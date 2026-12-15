@@ -19,12 +19,12 @@ const labels = {
 			"Start with installation and first-run setup: create an administrator, connect Bitmovin and storage, then run your first encoding. If the app is already installed, the same chapter explains where to continue.",
 		startLink: "Installation and first run",
 		groups: [
-			"Getting started",
-			"VOD encoding",
-			"Live encoding",
-			"Quality and usage",
-			"Content and administration",
-			"Troubleshooting and reference",
+			{ first: 1, title: "Getting started" },
+			{ first: 4, title: "VOD encoding" },
+			{ first: 7, title: "Live encoding" },
+			{ first: 11, title: "Quality and usage" },
+			{ first: 13, title: "Content and administration" },
+			{ first: 17, title: "Troubleshooting and reference" },
 		],
 	},
 	ja: {
@@ -36,28 +36,20 @@ const labels = {
 		previous: "前の章",
 		next: "次の章",
 		intro:
-			"VOD・Liveの設定と実行、出力の確認、アプリの管理について説明します。",
+			"VOD・Live の設定と実行、出力の確認、アプリの管理について説明します。",
 		start:
 			"初めて使う場合は「導入と初回設定」を開いてください。インストールから、管理者の作成、Bitmovin とストレージへの接続、最初のエンコードまでを説明しています。導入済みの環境に接続する手順も掲載しています。",
 		startLink: "導入と初回設定",
 		groups: [
-			"使い始める前に",
-			"VODエンコード",
-			"Liveエンコード",
-			"画質と利用状況",
-			"コンテンツと管理設定",
-			"困ったとき・参照情報",
+			{ first: 1, title: "導入と基本操作" },
+			{ first: 4, title: "VOD エンコード" },
+			{ first: 7, title: "Live・疑似ライブ" },
+			{ first: 11, title: "品質管理と利用状況" },
+			{ first: 13, title: "コンテンツ・自動化" },
+			{ first: 15, title: "管理設定・トラブル解決" },
 		],
 	},
 };
-const groups = [
-	[0, 3],
-	[3, 6],
-	[6, 10],
-	[10, 12],
-	[12, 16],
-	[16, 18],
-] as const;
 
 const BODY_SLOT = '<div class="guide-prose" id="guide-content"></div>';
 
@@ -65,13 +57,15 @@ function ChapterLinks({
 	chapters,
 	locale,
 	current,
+	label,
 }: {
 	chapters: GuideChapter[];
 	locale: SiteLocale;
 	current?: GuideChapterId;
+	label?: string;
 }) {
 	return (
-		<ol>
+		<ol start={chapters[0]?.number} aria-label={label}>
 			{chapters.map((chapter) => (
 				<li key={chapter.id}>
 					<a
@@ -113,6 +107,26 @@ export function renderGuidePage(
 	const index = chapter ? chapters.indexOf(chapter) : -1;
 	const previous = chapters[index - 1];
 	const next = chapters[index + 1];
+	const groups = copy.groups.map(({ first, title }, i) => {
+		const end = copy.groups[i + 1]?.first ?? chapters.length + 1;
+		return { title, items: chapters.slice(first - 1, end - 1) };
+	});
+	const chapterLinks =
+		locale === "ja" ? (
+			groups.map(({ title, items }) => (
+				<div className="guide-chapter-group" key={title}>
+					<p>{title}</p>
+					<ChapterLinks
+						chapters={items}
+						locale={locale}
+						current={id}
+						label={title}
+					/>
+				</div>
+			))
+		) : (
+			<ChapterLinks chapters={chapters} locale={locale} current={id} />
+		);
 	const html = renderToStaticMarkup(
 		<div className="site-landing site-guide" lang={locale}>
 			<a className="landing-skip" href="#guide-main">
@@ -125,7 +139,7 @@ export function renderGuidePage(
 						<a className="guide-index-link" href={guidePath(locale)}>
 							{copy.title}
 						</a>
-						<ChapterLinks chapters={chapters} locale={locale} current={id} />
+						{chapterLinks}
 					</nav>
 				</aside>
 				<main id="guide-main" className="guide-main" tabIndex={-1}>
@@ -153,9 +167,7 @@ export function renderGuidePage(
 					</nav>
 					<details className="guide-mobile-chapters">
 						<summary>{copy.chapters}</summary>
-						<nav aria-label={copy.chapters}>
-							<ChapterLinks chapters={chapters} locale={locale} current={id} />
-						</nav>
+						<nav aria-label={copy.chapters}>{chapterLinks}</nav>
 					</details>
 					<header className="guide-title">
 						{chapter ? (
@@ -212,16 +224,10 @@ export function renderGuidePage(
 						</>
 					) : (
 						<div className="guide-directory">
-							{groups.map(([start, end], i) => (
-								<section key={copy.groups[i]} aria-labelledby={`group-${i}`}>
-									<h2 id={`group-${i}`}>{copy.groups[i]}</h2>
-									<ol start={start + 1}>
-										{chapters.slice(start, end).map((item) => (
-											<li key={item.id}>
-												<a href={guidePath(locale, item.id)}>{item.title}</a>
-											</li>
-										))}
-									</ol>
+							{groups.map(({ title, items }, i) => (
+								<section key={title} aria-labelledby={`group-${i}`}>
+									<h2 id={`group-${i}`}>{title}</h2>
+									<ChapterLinks chapters={items} locale={locale} />
 								</section>
 							))}
 						</div>

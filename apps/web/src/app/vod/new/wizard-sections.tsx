@@ -868,7 +868,7 @@ export function LadderSection({
 										tooltip={
 											codec === "OPUS"
 												? ja
-													? "WebMに出力します。DASHの音声コンテナーもWEBMを選択してください。HLSにはAACなどの別トラックを使用してください。"
+													? "WebMに出力します。DASHの音声コンテナもWEBMを選択してください。HLSにはAACなどの別トラックを使用してください。"
 													: "Use WebM packaging and WEBM as the DASH audio muxing kind. Use a separate AAC or other supported track for HLS."
 												: undefined
 										}

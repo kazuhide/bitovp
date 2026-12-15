@@ -28,7 +28,7 @@ users 認証で現在の actor と effective user の一致を確認し、代理
 
 主目的は通常 Live の配信状況を詳しく確認することとする。AISA の有効化を理由に、配信状態・入力/出力診断・heartbeat と履歴・アラート・既存の運用セクションを外さない。これらを通常の順序で表示し、キーモーメントは補助的な1セクションとして追加する。標準操作の可否は、その操作に必要な実行状態・リソース・設定を個別に確認する。現在の実装経路で未対応の操作はセクション内で理由を説明し、通常 Live 全体を省略する条件にしない。取得していない監視値を正常・0件として表示しない。
 
-終了結果の取り込みは読み取り専用とする。選択した過去 run は解析と録画だけに適用し、配信の停止等は常に現在の run を対象とする。`?runId=...#sec-analysis`、VIEWER 投影、ingest とログの権限境界を維持する。VIEWER にも安全な入力/出力の監視値を返し、接続情報・未検証の raw telemetry は返さない。320 / 768 / 1024 / 1440px の画面、通常配信との分岐、初回未検出・履歴選択を検証する。
+終了結果の取り込みは読み取り専用とする。選択した過去 run は解析と録画だけに適用し、配信の停止等は常に現在の run を対象とする。`?runId=...#sec-analysis`、VIEWER 投影、ingest とログの権限境界を維持する。VIEWER にも安全な入力/出力の監視値を返し、接続情報・検証を経ていない raw telemetry は返さない。320 / 768 / 1024 / 1440px の画面、通常配信との分岐、初回未検出・履歴選択を検証する。
 
 取り込み時は同じ account の Analysis と backing Encoding がそれぞれ `FINISHED` または `ERROR` であり、対応する最終 snapshot があることを独立に確認する。両方が `FINISHED` の場合は `STOPPED`、どちらかが `ERROR` の場合は channel/run ともに `ERROR` として保存し、実際の provider 状態と取得済みのキーモーメントを保持する。最終結果が存在しても、正常終了したものとして扱わない。取り込みで provider の変更や新規配信を行わない。
 
@@ -40,11 +40,11 @@ users 認証で現在の actor と effective user の一致を確認し、代理
 - 非本人の監視 DTO は許可した数値・状態・時刻だけを投影し、Analysis ID・結果・stream key・encoder IP・入力 URL・raw 診断を混ぜない。通常Liveの既存ログと接続情報の権限は維持する。
 - 再生リンクの未解決は0件と区別して次の操作にも伝える。配信が進行中でも「最初のセグメント待ち」と誤案内せず、既存の出力監視へ誘導する。警告イベントを省略した VIEWER の監視値は「警告なし」と断定しない。
 - キャッシュされた ADMIN の診断を表示する際も、現在のセッションが非 impersonation の OPERATOR 以上であることを確認する。閲覧代理中に対象の会員 role が ADMIN でも、raw 診断の表示を許可しない。
-- 標準 Live の回帰テスト、AISA 有効時の監視テスト、権限テスト、型検査、build、実ブラウザ確認を行う。保存済みの実 heartbeat と解析結果を優先し、画面修正のための新しい課金配信は起動しない。
+- 標準 Live の回帰テスト、AISA 有効時の監視テスト、権限テスト、型検査、build、実ブラウザー確認を行う。保存済みの実 heartbeat と解析結果を優先し、画面修正のための新しい課金配信は起動しない。
 
 dev SDK `1.289.0-develop.4d2bbf1d` には `StartLiveEncodingRequest.aiSceneAnalysisLive` が存在する。値は boolean ではなく `AiSceneAnalysisLive` の `{ analysisId, outputs }` で、両フィールドは SDK のコメント上 required。serializer と `encoding.encodings.live.start` はこの設定を `/encoding/encodings/{id}/live/start` の body へ送る。通常の Encoding 開始に AISA を設定する SDK 契約があることと、現在のデモ・bitovp が使う経路を区別する。
 
-現在のデモと bitovp は Analysis が backing Encoding を管理する専用 create/start API を使う。この実装経路では対応する配信構成に限定しており、任意ラダー・DRM・ESAM 等を送信前とサーバー側で拒否する。これは現実装の範囲であり、上記 SDK 開始オプションの不存在や Bitmovin 全体の制限を意味しない。通常の Encoding と組み合わせる別経路の Analysis ID 作成・関連付け・停止の実動作は未検証。通常の設定を受理して裏で捨てる実装はしない。
+現在のデモと bitovp は Analysis が backing Encoding を管理する専用 create/start API を使う。この実装経路では対応する配信構成に限定しており、任意ラダー・DRM・ESAM 等を送信前とサーバー側で拒否する。これは現実装の範囲であり、上記 SDK 開始オプションの不存在や Bitmovin 全体の制限を意味しない。通常の Encoding と組み合わせる別経路の Analysis ID 作成・関連付け・停止には、実環境での動作確認が必要となる。通常の設定を受理して裏で捨てる実装はしない。
 
 ユーザーから共有された現在の key moments 対象はサッカー（football）、テニス、アメリカンフットボール。画面の Preview 説明と結果ゼロ件の説明に明記する。対象でも必ず検出されるとは約束せず、未知の category を除外しない。将来の分類拡張を妨げる入力 enum としてスポーツ種別を API へ送らない。
 
@@ -63,7 +63,7 @@ dev SDK `1.289.0-develop.4d2bbf1d` には `StartLiveEncodingRequest.aiSceneAnaly
 - 開始前のキャンセルは、CREATE 未送信の記録、または同じ run の Analysis と Encoding が両方 CREATED で START 未送信の独立した確認を、別の `NEVER_STARTED` 証明として保存する。証明と実行・ステップ記録が一致するときだけ再開始や削除を許可する。送信結果が不明な場合は許可しない。キャンセル要求の解除は、チャンネルと実行の終端状態・証明と同じ fenced transaction で確定する。
 - 作成前に失敗したリソースなしの ERROR は、存在するチャンネル・実行のログが CREATE 未送信を証明する場合に削除できる。実行がまだない場合も、最新の実行が存在しないこと、チャンネルに provider ID と CREATE 送信の記録がないことを確認する。削除トランザクションではチャンネル、最新の実行の順でロック・再読し、その時点の状態と証明を確認してから依存データを削除する。古い実行の停止確認で、新しく開始された実行を削除しない。
 - 停止の再試行は、読み取った claim の token・state・generation が同じ場合だけ所有者を更新する。競合で所有者が変わった場合は transaction を戻し、新しい所有者の処理とチャンネルの世代を保持する。
-- 通常のチャンネル詳細APIも同じ本人限定policyを使う。非本人にはallowlistの通常監視値と最小の管理対象markerだけを返し、Analysis identity/snapshot、plan本文、compiled payload、接続情報、未検証のraw containerは返さない。
+- 通常のチャンネル詳細APIも同じ本人限定policyを使う。非本人にはallowlistの通常監視値と最小の管理対象markerだけを返し、Analysis identity/snapshot、plan本文、compiled payload、接続情報、検証を経ていない raw containerは返さない。
 
 ## 機能と API
 
@@ -87,7 +87,7 @@ dev SDK `1.289.0-develop.4d2bbf1d` には `StartLiveEncodingRequest.aiSceneAnaly
 
 録画 manifest は固定の Bitmovin endpoint から認証付きで取得する。署名 URL を server 内で隠し、tenant/account/analysis/encoding に束縛した短命の opaque token へ書き換える。子リソースも expected-org を検証する。ユーザー入力の URL proxy、外部 storage への Bitmovin API key 転送、redirect 追従は行わない。
 
-確定した録画の重複取得を減らすため、現在の Analysis が `FINISHED` で、時刻整合性と `ENDLIST` を確認できる media playlist だけを server 内で最大30秒再利用する。認証・現在の組織/account・SDK の Analysis/Encoding 照合は毎回行う。key は組織/account/analysis/encoding の全組合せで、上限は8件・UTF-8合計8MiB。Google署名と実際に発行したproxy tokenの最短期限より5秒早く失効し、同じ暗号化URLを再利用して期限を延ばさない。期限不明、未完了、master、不正な時刻・重複singletonタグの playlist は対象外とする。録画・子mediaのどちらでも非 `FINISHED` を観測すると同じscopeを無効化し、その観測前に始まった取得による再登録も防ぐ。ブラウザ向け `private, no-store` は維持する。この短い再利用期間は録画内容の保持であり、現在の録画APIのHTTP healthを示すものではない。
+確定した録画の重複取得を減らすため、現在の Analysis が `FINISHED` で、時刻整合性と `ENDLIST` を確認できる media playlist だけを server 内で最大30秒再利用する。認証・現在の組織/account・SDK の Analysis/Encoding 照合は毎回行う。key は組織/account/analysis/encoding の全組合せで、上限は8件・UTF-8合計8MiB。Google署名と実際に発行したproxy tokenの最短期限より5秒早く失効し、同じ暗号化URLを再利用して期限を延ばさない。期限不明、未完了、master、不正な時刻・重複singletonタグの playlist は対象外とする。録画・子mediaのどちらでも非 `FINISHED` を観測すると同じscopeを無効化し、その観測前に始まった取得による再登録も防ぐ。ブラウザー向け `private, no-store` は維持する。この短い再利用期間は録画内容の保持であり、現在の録画APIのHTTP healthを示すものではない。
 
 ## 日本語訳
 
@@ -125,7 +125,7 @@ AISA 有効の管理対象 run も、既存 worker の Encoding heartbeat poll�
 | 操作 | 現在の AISA 管理対象 run |
 |---|---|
 | 入力・出力・エンコーダー監視、heartbeat 履歴、アラート、配信履歴 | 通常と同じ位置で表示。未取得・鮮度切れを正常と表示しない |
-| アラート操作・ルール、擬似ライブ feeder | 既存の権限・現在 run・publisher 占有制御を使用 |
+| アラート操作・ルール、疑似ライブ feeder | 既存の権限・現在 run・publisher 占有制御を使用 |
 | 互換 MPEG-TS の登録・手動挿入・挿入停止・予約解除 | 現在の Encoding に対する通常 API を使用。検査・CONNECTED の鮮度・run と effect fence を維持 |
 | 停止とスレート挿入の予約・ローカル予約取消 | 現在 run と fence に束縛した通常の予約経路を使用。停止は Analysis の終了処理を通す |
 | 開始予約 | 現在の scheduler に Analysis finalization の確認がないため未対応。解析終了後の通常の手動開始を案内 |
@@ -152,10 +152,10 @@ AISA 有効の管理対象 run も、既存 worker の Encoding heartbeat poll�
 
 - Vitest: 入力検証、未知 field 削除、sports 制限の説明、snapshot 撤回/改訂/identity/finality、gate、tenant account、ingest role、action state と audit の秘密除外。
 - 固定 SDK の作成・開始・停止と、REST の結果ページング・同一性・正規化を合成 HTTP 応答で検証する。
-- UI の作成・一覧・詳細・pending/empty/error・read-only を component tests とブラウザで確認する。
+- UI の作成・一覧・詳細・pending/empty/error・read-only を component tests とブラウザーで確認する。
 - 通常 Live の作成と履歴に統合され、AISA がない実行には解析問い合わせが発生しないことを確認する。未対応設定は provider write 前に拒否する。
 - 既存3つの実ラン（サッカー4件、テニス0件、アメフト4件）は実 ID・日時・最終結果を保って取り込み、provider write や新規 queue を発生させない。
-- 実録画からサムネイルを表示し、クリック後の開始位置・区間外 seek・終了停止をブラウザで確認する。PDT 不在、欠落、期限切れ、tenant 切り替えは fail closed。
+- 実録画からサムネイルを表示し、クリック後の開始位置・区間外 seek・終了停止をブラウザーで確認する。PDT 不在、欠落、期限切れ、tenant 切り替えは fail closed。
 - 導入済みのローカルモデルで実観測文を日本語へ翻訳し、原文保持、hash 不一致時の無効化、失敗表示、VIEWER/OPERATOR の境界を確認する。
 - 既存 Live 作成、権限/route coverage、i18n、SDK externalization、typecheck/build を実行する。
 - `rtk proxy pnpm --filter @bitovp/web exec vitest run <変更に対応するtest>`。

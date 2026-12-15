@@ -319,7 +319,7 @@ describe("Per-Title calculation explanation", () => {
 		expect(
 			screen.getByText(/本数の要件を満たすことを確認できていません/),
 		).toBeVisible();
-		expect(value("全体の下限 L (kbps)")).toHaveTextContent("未確定");
+		expect(value("全体の下限 L (kbps)")).toHaveTextContent("—");
 		expect(screen.queryByText(/幾何平均/)).toBeNull();
 		expect(container).not.toHaveTextContent(
 			/NaN|Infinity|INTERNAL_|required-intervals/,

@@ -81,7 +81,7 @@ const locales = {
 		useAsInput: "Use as input",
 		exportAudioOnly: "Export audio only",
 		inspectSource: "Inspect source tracks",
-		noCloudRequest: /No cloud request was sent/,
+		operationNotice: /No cloud request was sent/,
 		close: "Close",
 		summary: "Show summary",
 		manual: "Enter manually",
@@ -128,7 +128,7 @@ const locales = {
 		useAsInput: "入力に使う",
 		exportAudioOnly: "音声のみ書き出す",
 		inspectSource: "入力の音声トラックを検査",
-		noCloudRequest: /クラウドへの送信は行っていません/,
+		operationNotice: "この操作はインストール版で利用できます。",
 		close: "閉じる",
 		summary: "概要を表示",
 		manual: "手入力する",
@@ -417,6 +417,27 @@ async function runLocale(locale, copy) {
 		if (locale === "ja") {
 			assert.match(bodyText, /[\u3040-\u30ff\u4e00-\u9fff]/);
 			assert.match(await page.title(), /[\u3040-\u30ff\u4e00-\u9fff]/);
+			assert.equal(
+				bodyText.match(/掲載画面の数値・設定はデモ用の表示例です。/g)?.length,
+				1,
+			);
+			const captions = await page
+				.locator(".landing-screenshot figcaption")
+				.allTextContents();
+			assert.equal(captions.length, 6);
+			for (const caption of captions)
+				assert.doesNotMatch(caption, /サンプル|デモ用|ではありません/);
+			for (const feature of [
+				"ファイル QC",
+				"作業指示の一括取り込み",
+				"出力比較",
+				"疑似ライブ",
+			])
+				assert(
+					bodyText.includes(feature),
+					`Missing Japanese feature: ${feature}`,
+				);
+			assert.doesNotMatch(bodyText, /擬似ライブ/);
 		}
 		const brokenImages = await page
 			.locator(".site-landing img")
@@ -523,11 +544,17 @@ async function runLocale(locale, copy) {
 		return response.status;
 	}, channelId);
 	assert.equal(unsupported, 501);
-	await page.locator(".demo-notice").waitFor();
-	assert.match(
-		await page.locator(".demo-notice").innerText(),
-		locale === "ja" ? /稼働時間の上限設定/ : /runtime caps/i,
+	await expect(page.locator(".demo-notice")).toHaveText(
+		locale === "ja" ? copy.operationNotice : /runtime caps/i,
 	);
+	if (locale === "ja") {
+		await expect(page.locator(".demo-limits")).toContainText(
+			"稼働時間の上限設定",
+		);
+		await expect(page.locator(".demo-banner")).toContainText(
+			"サンプルデータによるデモです。実際のエンコードは行いません。",
+		);
+	}
 
 	await visit(`/vod/jobs/${jobId}`);
 	await page.getByText("FINISHED", { exact: true }).first().waitFor();
@@ -807,7 +834,7 @@ async function runLocale(locale, copy) {
 	await page
 		.getByRole("button", { name: copy.inspectSource, exact: true })
 		.click();
-	await expect(page.locator(".demo-notice")).toHaveText(copy.noCloudRequest);
+	await expect(page.locator(".demo-notice")).toHaveText(copy.operationNotice);
 	await expect(audioMode).toHaveValue("COPY");
 	assert.equal(page.url(), fileUrl);
 	await chooseFlow("streaming");

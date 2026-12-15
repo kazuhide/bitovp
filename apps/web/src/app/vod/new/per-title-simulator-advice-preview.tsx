@@ -96,11 +96,11 @@ export function PerTitleAdvicePreview({
 					</p>
 				)}
 			</div>
-			<p className="text-xs text-zinc-400">
-				{ja
-					? "実際の本数・解像度・画質は素材で確認します。"
-					: "Verify actual rendition count, resolutions and quality with media."}
-			</p>
+			{!ja ? (
+				<p className="text-xs text-zinc-400">
+					{"Verify actual rendition count, resolutions and quality with media."}
+				</p>
+			) : null}
 		</section>
 	);
 }

@@ -313,10 +313,10 @@ describe("InfrastructureClient — Japanese", () => {
 		mockApi();
 		wrap(<InfrastructureClient />, "ja");
 		await userEvent.click(
-			await screen.findByRole("button", { name: "「プロバイダ」の説明" }),
+			await screen.findByRole("button", { name: "「プロバイダー」の説明" }),
 		);
 		expect(
-			await screen.findByText(/Cloud Connect は Bitmovin のエンコーダ/),
+			await screen.findByText(/Cloud Connect は Bitmovin のエンコーダー/),
 		).toBeInTheDocument();
 		// The provider label is interpolated into the confirm copy and the dialog
 		// title; `translate` throws on an unfilled placeholder, so reaching this

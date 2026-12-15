@@ -460,7 +460,7 @@ describe("WatchFoldersClient", () => {
 		mockApi();
 		renderWithQuery(<WatchFoldersClient />, "ja");
 		expect(await screen.findByText("mezz-drop")).toBeInTheDocument();
-		expect(screen.getAllByText("監視フォルダ").length).toBeGreaterThan(0);
+		expect(screen.getAllByText("監視フォルダー").length).toBeGreaterThan(0);
 		expect(
 			screen.getByText(
 				"入力ファイルは読み取り専用で監視し、処理履歴はアプリのデータベースに保存します。",

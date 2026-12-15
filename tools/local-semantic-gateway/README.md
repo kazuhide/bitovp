@@ -193,9 +193,9 @@ PLaMo 3 Translateは字幕専用の別identity・専用jobとして明示設定�
 
 自分のHTTP接続を閉じ、そのtransport threadが終了しても、backendが受理したモデル読込や推論の終了を証明しません。読込途中では`/api/ps`も空になり得ます。Gatewayは固定モデル名が一致するchatの最終`done: true`をbackend完了ACKとして記録します。自分が開始した要求の後には、psが空でも固定モデルへunloadを送り、モデル名・`done: true`・`done_reason: "unload"`のACKとpsの空を確認します。
 
-chatのbackend完了ACKを受け取れなかった取消・transport lossでは、unloadが応答しても元の読込が後から走らないと断定しません。`FAILED / RUNTIME_STOP_UNCONFIRMED / cleanupConfirmed: false`とします。unload自体の失敗は`CLEANUP_FAILED`で同様に未確認です。
+chatのbackend完了ACKを受け取れなかった取消・transport lossでは、unloadが応答しても元の読込が後から走らないと断定しません。`FAILED / RUNTIME_STOP_UNCONFIRMED / cleanupConfirmed: false`とします。unload 自体が失敗した場合も、停止を確認できないため `CLEANUP_FAILED` とします。
 
-未確認時は共有flockを解放する前に、`gateway/state/jobs.sqlite3`の`runtime_quarantines`へprofileを記録します。単一の推論資源を共有するため、一つでも隔離profileがあれば**全profileの新規受付を503 `RUNTIME_QUARANTINED`で拒否し、既存queueもruntime呼出前に止めます**。同じrequestKeyの結果の再取得は可能です。Gatewayの再起動だけでは解除しません。進行中にクラッシュしたjobも再起動時に隔離対象となり、遅い結果は採用しません。
+停止を確認できない場合は共有 flock を解放する前に、`gateway/state/jobs.sqlite3`の`runtime_quarantines`へprofileを記録します。単一の推論資源を共有するため、一つでも隔離profileがあれば**全profileの新規受付を503 `RUNTIME_QUARANTINED`で拒否し、既存queueもruntime呼出前に止めます**。同じrequestKeyの結果の再取得は可能です。Gatewayの再起動だけでは解除しません。進行中にクラッシュしたjobも再起動時に隔離対象となり、遅い結果は採用しません。
 
 隔離状態のDB保存まで失敗した場合はworkerを停止し、新規作成POSTも503 `GATEWAY_STOPPING`で拒否します。停止中もGETとcancelは確認用に維持します。単なるstopping状態を正常なhealthとして返しません。
 

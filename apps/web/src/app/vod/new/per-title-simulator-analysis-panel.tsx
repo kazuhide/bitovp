@@ -24,6 +24,7 @@ import {
 	type PerTitleLadderAssessment,
 } from "./per-title-simulator-analysis-ladder";
 import { perTitleSettingLabel } from "./per-title-simulator-control-copy";
+import { perTitleSimulationFallback } from "./per-title-simulator-copy";
 import {
 	perTitleGlobalFields,
 	perTitleStreamFields,
@@ -57,7 +58,7 @@ const dependencyStatus = {
 		active: "有効",
 		inactive: "無効",
 		"no-effect": "効果なし",
-		"media-dependent": "素材確認が必要",
+		"media-dependent": perTitleSimulationFallback.ja.media,
 		unverified: "効果を判定できません",
 		unset: "未設定",
 	},
@@ -68,9 +69,7 @@ const rate = (value: number, locale: "en" | "ja") =>
 		? new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }).format(
 				value / 1000,
 			)
-		: locale === "ja"
-			? "未確定"
-			: "Unknown";
+		: perTitleSimulationFallback[locale].unknown;
 
 function DeclaredOutputStructure({
 	result,
@@ -91,9 +90,7 @@ function DeclaredOutputStructure({
 				? `${row.height}p`
 				: row?.width
 					? `${ja ? "幅" : "Width"} ${row.width} px`
-					: ja
-						? "未確定"
-						: "Unknown";
+					: perTitleSimulationFallback[locale].unknown;
 	};
 	const fixed = new Map<string, number>();
 	for (const rowId of structure.fixedRowIds) {
@@ -116,7 +113,7 @@ function DeclaredOutputStructure({
 	return (
 		<p className="text-xs text-zinc-300">
 			{ja
-				? `指定した出力構成: ${structure.required}本 = ${parts.join(" + ")}。実際の本数は素材で確認します。`
+				? `指定した出力構成 ${structure.required}本 = ${parts.join(" + ")}`
 				: `Declared output structure: ${structure.required} = ${parts.join(" + ")}. Native count requires media.`}
 		</p>
 	);
@@ -146,8 +143,7 @@ function FullLadderDetails({
 		[selected, referenceGoal],
 	);
 	const proposedRows = new Map(proposed?.rows.map((row) => [row.rowId, row]));
-	const unknown = ja ? "未確定" : "Unknown";
-	const media = ja ? "素材解析で決定" : "Determined by media";
+	const { unknown, media } = perTitleSimulationFallback[locale];
 	const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
 	type Row = PerTitleLadderAssessment["rows"][number];
 	const range = (value: Row["configured"], divisor = 1000) => {
@@ -319,11 +315,13 @@ function FullLadderDetails({
 					);
 				})}
 			</dl>
-			<p>
-				{ja
-					? "配置余地と容量は算術値で、実際の出力本数ではありません。"
-					: "Placement slots and capacity are arithmetic, not the native output count."}
-			</p>
+			{!ja ? (
+				<p>
+					{
+						"Placement slots and capacity are arithmetic, not the native output count."
+					}
+				</p>
+			) : null}
 		</details>
 	);
 }

@@ -251,7 +251,7 @@ describe("guided setup enters the existing simulator and draft review", () => {
 		).toHaveLength(6);
 		fireEvent.click(
 			screen.getByText(
-				locale === "ja" ? "パラメータの導出" : "Parameter derivation",
+				locale === "ja" ? "パラメーターの導出" : "Parameter derivation",
 			),
 		);
 		const sourceConditions = screen.getByRole("region", {

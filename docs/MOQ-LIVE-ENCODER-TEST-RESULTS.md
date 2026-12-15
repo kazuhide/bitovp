@@ -12,17 +12,17 @@
 要求 version は `BETA`。過去の実試験で返った `2.293.0` と、最終実試験で返った
 `selectedEncoderVersion: 2.294.0` は、要求値とは別に記録した。
 MoQ output の設定値は `DRAFT_16`／`DRAFT_18`。実 Encoder が提示・選択した ALPN は取得できておらず、
-最新版で wire protocol が更新されたかは未確定である。
+この結果からは最新版の wire protocol の変更有無を判断できない。
 
 ## 試験ごとの結果
 
 | 試験・ソース | Encoder／入力 | Relay／Player | 終了確認 |
 |---|---|---|---|
 | 初回 MoQ admission（`e949b77e`） | Live start が HTTP 400、provider code 2002。MoQ アカウント機能制限で起動前に拒否 | Relay 接続・映像送信には未到達 | provider `ERROR` を確認 |
-| 機能制限解除後の Sora（`e949b77e`、設定 draft 18） | `2.293.0` が `RUNNING`。30秒の合成 A/V を送信し、入力 `CONNECTED` を確認 | token なしの接続試験。認可、SETUP、catalog／media object 中継は未確認。Player 再生試験なし | 初回90秒待ちでは不確定。アプリの再照合と task `FINISHED` で確認 |
+| 機能制限解除後の Sora（`e949b77e`、設定 draft 18） | `2.293.0` が `RUNNING`。30秒の合成 A/V を送信し、入力 `CONNECTED` を確認 | token なしの接続試験。認可、SETUP、catalog／media object 中継を示す記録なし。Player 再生試験なし | 初回90秒待ちでは不確定。アプリの再照合と task `FINISHED` で確認 |
 | Cloudflare draft 18 初回（trial `0941830e`、`964fd0e7`） | `2.293.0` が起動したが、入力接続の確認前に provider `ERROR`。送信開始後の観測は約30秒 | 再生確認に進めず。この実行だけでは draft 18 の互換性を判定できない | provider 終端を確認 |
 | Cloudflare draft 16 初回（trial `76decb2b`、`ee835cb3`） | Tokyo の `2.293.0` と入力接続を確認 | Player bundle の native script 読み込みが組織照合で HTTP 409。SDK 実行・WebTransport 接続前のアプリ不具合 | provider `FINISHED` を確認 |
-| Cloudflare draft 16 再試験（trial `d453b290`、`1d7ce9fb`） | Tokyo の `2.293.0`、入力 `CONNECTED`。送信プロセスは終了コード0 | 修正後の bundle は200。ブラウザーの WebTransport 接続成立イベント後、約0.8秒で切断。映像フレームは未確認 | `2026-11-17T18:22:27Z` に task `FINISHED`、停止確認済み |
+| Cloudflare draft 16 再試験（trial `d453b290`、`1d7ce9fb`） | Tokyo の `2.293.0`、入力 `CONNECTED`。送信プロセスは終了コード0 | 修正後の bundle は200。ブラウザーの WebTransport 接続成立イベント後、約0.8秒で切断。映像フレームの受信記録なし | `2026-11-17T18:22:27Z` に task `FINISHED`、停止確認済み |
 | Cloudflare draft 18 再試験（trial `46bb5afe`、`1d7ce9fb`） | Tokyo の `2.293.0` が `RUNNING` の後、入力接続を確認する前に汎用エラーで `ERROR` | Player 試験に進めず。draft 18 の互換性は判定できない | `2026-11-17T18:33:32Z` に task `ERROR`、終了確認済み |
 | Cloudflare draft 16 映像確認（trial `46295f07`、`1d7ce9fb`） | Tokyo の `2.293.0`、入力 `CONNECTED` | ブラウザーは `moqt-16` を提示して WebTransport 接続成立。画面にカラーバーと UTC 時刻を確認。CDP は H.264 640×360／VideoToolbox と AAC を記録。ただし Canvas 非対応の観測処理が待機状態のままで、ハーネスは失敗。遅延・録画・Analytics の検証は未完了 | `2026-11-17T18:36:25Z` までに task `FINISHED`、停止確認済み |
 | Cloudflare draft 16 Canvas 対応後（trial `cc055d8d`、`cfc23162`） | Tokyo の `2.293.0`、入力 `CONNECTED` | 640×360 の受信 Canvas で20.2秒間に336回の画像変化を観測。時刻コード由来の遅延表示は観測時点で1,915 ms。ただし履歴は2点保存後の PUT が409、録画は保存されず、統合ハーネスは失敗 | `2026-11-17T20:02:24Z` までに task `FINISHED`、停止確認済み |
@@ -133,7 +133,7 @@ Sora の token なし試験、Cloudflare の短時間 ERROR、Player bootstrap �
 WebTransport の短時間接続、Canvas 映像表示後の観測不備、観測後の履歴保存不具合はそれぞれ異なる段階の結果である。
 いずれも「Encoder の draft が実際には23へ更新されている」や「draft 16／18 は必ず互換性がない」
 という結論には使えない。Cloudflare draft 16 設定では保存・再生・観測値の照合まで到達したが、実 Encoder の
-交渉済み ALPN、独立した MoQT SETUP／catalog／object の解析、長時間継続再生は未確認である。
+交渉済み ALPN、独立した MoQT SETUP／catalog／object の解析、長時間継続再生については、追加の検証が必要である。
 ブラウザーの提示 protocol `moqt-16` と接続成立イベントを、Encoder 側の交渉済み ALPN と同一視しない。
 
 ## 次回実試験の判定条件
@@ -142,7 +142,7 @@ WebTransport の短時間接続、Canvas 映像表示後の観測不備、観測
 エンコーダーとリレーの交渉済み ALPN は当該接続の記録、SETUP・catalog・media object はリレーの観測値で確認する。
 再生側は変化のある映像で 30 分以上連続した観測時間、観測元、最長時間、中断回数を停止前に控える。
 ブラウザー上の目標到達は映像更新の観測結果に限る。この記事の短時間試験を長時間合格に読み替えない。
-アプリが指定できる出力は引き続き draft 16 と 18 で、Sora の `moqt-23` との相互運用は未確定である。
+アプリが指定できる出力は引き続き draft 16 と 18 で、Sora の `moqt-23` と相互運用できるかは、追加の接続試験が必要である。
 
 ## ソースと検証の同一性
 

@@ -45,6 +45,7 @@ import {
 	assessPerTitleValidity,
 	type PerTitleValidityFinding,
 } from "./per-title-simulator-analysis-validity";
+import { perTitleSimulationFallback } from "./per-title-simulator-copy";
 import { tunePerTitleSettings } from "./per-title-simulator-tuning";
 import { assessPerTitleUpperLimit } from "./per-title-simulator-upper-limit";
 
@@ -174,20 +175,23 @@ function explanation(
 			maximumFractionDigits: 3,
 		}).format(value / 1000);
 	const global = item.proposal.api.global;
+	const roomChange = (side: "lowerSlots" | "upperSlots", fallback: string) =>
+		`${before[side]?.maximum ?? fallback}→${after[side]?.maximum ?? fallback}`;
+	const { unknown } = perTitleSimulationFallback.ja;
 	if (item.facts.ordinaryCapRepair === 1)
 		return {
 			en: `Keep the overall ${rate(global.minBitrate)}–${rate(global.maxBitrate)} kbps limits, ${item.goal.countPolicy.kind === "unrestricted" ? "unrestricted output count" : `${item.goal.countPolicy.kind === "maximum" ? "maximum of " : "requested "}${item.goal.countPolicy.count} outputs`}, template roles and quality controls. The revised spacing satisfies the count requirement when one is specified and permits an example with ${item.facts.capWitnessCount} placements ending at ${rate(global.maxBitrate)} kbps. The example is not a native output count or bitrate prediction; verify the generated ladder and quality with media.`,
-			ja: `全体 ${rate(global.minBitrate)}～${rate(global.maxBitrate)} kbps、${item.goal.countPolicy.kind === "unrestricted" ? "本数を指定しない条件" : `${item.goal.countPolicy.kind === "maximum" ? "最大" : "指定の"}${item.goal.countPolicy.count}本`}、テンプレート構成・画質設定を保つ案です。本数を指定した場合はその条件を満たし、${item.facts.capWitnessCount}本で最上段を ${rate(global.maxBitrate)} kbps に置く配置例を確認しました。例の本数やビットレートが実際に出力されるという予測ではありません。素材でラダーと画質を確認してください。`,
+			ja: `全体 ${rate(global.minBitrate)}～${rate(global.maxBitrate)} kbps、${item.goal.countPolicy.kind === "unrestricted" ? "本数を指定しない条件" : `${item.goal.countPolicy.kind === "maximum" ? "最大" : "指定の"}${item.goal.countPolicy.count}本`}、テンプレート構成・画質設定を保つ案です。変更後の段間隔で、${item.facts.capWitnessCount}本の最上段を ${rate(global.maxBitrate)} kbps に置ける計算例を確認しました。`,
 		};
 	if (item.facts.adaptiveRepair === 1)
 		return {
 			en: `Keep the bitrate limits, template roles and quality controls. ${item.goal.countPolicy.kind === "unrestricted" ? "No output count was specified or certified." : "The specified count constraint passes."} Cap permission and whole-interval spacing are checked under the explicit source conditions. Actual quality, savings and use of the cap require media verification.`,
-			ja: `ビットレート範囲・テンプレート構成・画質設定を保つ案です。${item.goal.countPolicy.kind === "unrestricted" ? "本数は指定されておらず、本数の認定は行っていません。" : "指定した本数条件を満たします。"}明示した素材条件の下で、上限を使える配置と評価区間全体の段間隔を確認しました。実際の画質・削減率・上限の使用は、素材で確認してください。`,
+			ja: `ビットレート範囲・テンプレート構成・画質設定を保つ案です。${item.goal.countPolicy.kind === "unrestricted" ? "" : "指定した本数条件を満たします。"}明示した素材条件の下で、上限を使える配置と評価区間全体の段間隔を確認しました。`,
 		};
 	if (item.facts.countRequirementRepair === 1)
 		return {
 			en: `Keep the requested ${item.goal.countPolicy.kind === "maximum" ? "maximum of " : ""}${item.goal.countPolicy.kind === "unrestricted" ? "" : item.goal.countPolicy.count} outputs, overall bitrate limits, template roles and quality controls. The revised spacing satisfies the count requirement in the configuration model. This does not establish native output count, resolutions, use of the upper bitrate limit or equal quality; verify those with representative media.`,
-			ja: `指定した${item.goal.countPolicy.kind === "maximum" ? "最大" : ""}${item.goal.countPolicy.kind === "unrestricted" ? "" : item.goal.countPolicy.count}本・全体のビットレート範囲・テンプレート構成・画質設定を保つ案です。変更後の段間隔は、計算モデル上で本数条件を満たします。実際の本数・解像度・上限ビットレートの使用・同等画質は素材で確認してください。`,
+			ja: `全体のビットレート範囲・テンプレート構成・画質設定を保つ案です。変更後の段間隔は計算上、${item.goal.countPolicy.kind === "unrestricted" ? "本数の" : `${item.goal.countPolicy.kind === "maximum" ? "最大" : "指定の"}${item.goal.countPolicy.count}本の`}条件を満たします。`,
 		};
 	if (
 		item.facts.upperLimitRepair === 1 &&
@@ -195,33 +199,31 @@ function explanation(
 	)
 		return {
 			en: `Keep the overall bitrate limits, required ${item.goal.countPolicy.count} outputs and template roles. The revised fixed ranges, complexity boundaries and spacing exclude two ordinary upper outputs over the checked analysis interval, including rounding margins. Forced additions are checked separately as an alternative. This upper-output limit does not certify the total native count, resolutions or quality.`,
-			ja: `全体のビットレート範囲・指定の ${item.goal.countPolicy.count} 本という要件・テンプレート構成を保つ案です。固定段の範囲・複雑度境界・段間隔を再検査し、丸めを含めた評価区間で上位2本を作る条件を除外しました。強制追加も別経路として確認しています。総出力本数・解像度・画質は素材で確認してください。`,
+			ja: `全体のビットレート範囲・指定の ${item.goal.countPolicy.count} 本という要件・テンプレート構成を保つ案です。固定段の範囲・複雑度境界・段間隔を再検査し、丸めを含めた評価区間で上位2本を作る条件を除外しました。強制追加の条件も別に確認しています。`,
 		};
 	if (item.facts.bandwidthStructureRepair === 1) {
-		const lowerRoom = `${before.lowerSlots?.maximum ?? "?"}→${after.lowerSlots?.maximum ?? "?"}`;
-		const upperRoom = `${before.upperSlots?.maximum ?? "?"}→${after.upperSlots?.maximum ?? "?"}`;
 		return {
-			en: `Retain global bitrate limits, count policy, template roles and quality controls while repairing ladder structure. Arithmetic placement room: lower ${lowerRoom}, upper ${upperRoom} (not native output count). Fixed upper targets never decrease over the analysis interval; some configured bitrates may increase. Savings, equal quality and native output count still require representative-media verification.`,
-			ja: `全体のビットレート範囲・本数条件・テンプレート構成・画質設定を保って、段構成を調整します。計算上の配置余地は下位 ${lowerRoom}、上位 ${upperRoom} です（実際の本数ではありません）。固定段の上側目標は下げず、設定ビットレートが増える場合があります。削減効果・同等画質・生成本数は素材で確認します。`,
+			en: `Retain global bitrate limits, count policy, template roles and quality controls while repairing ladder structure. Arithmetic placement room: lower ${roomChange("lowerSlots", "?")}, upper ${roomChange("upperSlots", "?")} (not native output count). Fixed upper targets never decrease over the analysis interval; some configured bitrates may increase. Savings, equal quality and native output count still require representative-media verification.`,
+			ja: `全体のビットレート範囲・本数条件・テンプレート構成・画質設定を保って、段構成を調整します。計算上の配置余地は下位 ${roomChange("lowerSlots", unknown)}、上位 ${roomChange("upperSlots", unknown)} です。固定段の上側目標は下げず、設定ビットレートが増える場合があります。`,
 		};
 	}
 	if ((item.facts.preservedCount ?? 0) > 0)
 		return {
 			en: `Keep the overall ${rate(global.minBitrate)}–${rate(global.maxBitrate)} kbps limits and the checked count of ${item.facts.preservedCount}. Recheck the revised boundaries and spacing over the whole input interval. This is a count-preserving configuration proposal, not a quality-equivalence result.`,
-			ja: `全体 ${rate(global.minBitrate)}～${rate(global.maxBitrate)} kbps と、検証済みの ${item.facts.preservedCount} 本を維持します。変更後の境界と段間隔も全区間で再検証した案です。画質が同等という判定ではありません。`,
+			ja: `全体 ${rate(global.minBitrate)}～${rate(global.maxBitrate)} kbps と、計算上の ${item.facts.preservedCount} 本という条件を維持します。変更後の境界と段間隔も全区間で再検証した案です。`,
 		};
 	if ((item.facts.requiredCount ?? 0) > 0)
 		return {
 			en: `Keep the overall ${rate(global.minBitrate)}–${rate(global.maxBitrate)} kbps limits and the ${item.facts.countIsMaximum === 1 ? "maximum of" : "required"} ${item.facts.requiredCount} outputs. ${item.proof === "model-count" ? "The proposed count passes the configuration model." : "Template roles and whole-interval spacing are rechecked; upper alternatives share the same output slot."} The native generated count still needs a media check.`,
-			ja: `全体 ${rate(global.minBitrate)}～${rate(global.maxBitrate)} kbps と、${item.facts.countIsMaximum === 1 ? "最大" : "指定の"} ${item.facts.requiredCount} 本という要件を維持する案です。${item.proof === "model-count" ? "候補の本数は計算モデルで確認しています。" : "構成と段間隔を全区間で再検査し、上位候補は同じ1枠の選択肢として扱います。"}実際の生成本数は素材で確認してください。`,
+			ja: `全体 ${rate(global.minBitrate)}～${rate(global.maxBitrate)} kbps と、${item.facts.countIsMaximum === 1 ? "最大" : "指定の"} ${item.facts.requiredCount} 本という要件を維持する案です。${item.proof === "model-count" ? "候補の本数は計算モデルで確認しています。" : "構成と段間隔を全区間で再検査し、上位候補は同じ1枠の選択肢として扱います。"}`,
 		};
 	if ((item.facts.wholeLadderImprovement ?? 0) > 0) {
 		const tracked = after.topResponse.status === "tracked";
 		const simpleBefore = before.topResponse.floor;
 		const simpleAfter = after.topResponse.floor;
 		return {
-			en: `${tracked ? `Direct connection passes over the whole ${rate(after.topResponse.domain?.minimum ?? global.minBitrate)}–${rate(global.maxBitrate)} kbps analysis interval.` : `Extend the fixed curves toward ${rate(global.maxBitrate)} kbps; spacing is rechecked over the whole input interval.`} Upper placement room: ${before.upperSlots?.maximum ?? "unknown"}→${after.upperSlots?.maximum ?? "unknown"} (not output count).${simpleBefore !== null && simpleAfter !== null && simpleAfter !== simpleBefore ? ` Simple-input forced target: ${rate(simpleBefore)}→${rate(simpleAfter)} kbps.` : ""} Global limits and quality controls stay unchanged; actual count and quality require media.`,
-			ja: `${tracked ? `解析値 ${rate(after.topResponse.domain?.minimum ?? global.minBitrate)}～${rate(global.maxBitrate)} kbps の全区間で、最上固定段から直接接続できる案です。` : `固定段が ${rate(global.maxBitrate)} kbps まで応答するよう調整し、段間隔を全区間で再検証した案です。`} 上側の配置余地は ${before.upperSlots?.maximum ?? "未確定"}→${after.upperSlots?.maximum ?? "未確定"} 段です。${simpleBefore !== null && simpleAfter !== null && simpleAfter !== simpleBefore ? `単純側の強制追加目標は ${rate(simpleBefore)}→${rate(simpleAfter)} kbps に変わります。` : ""} 全体範囲と画質設定は維持します。実際の本数と画質は素材で確認してください。`,
+			en: `${tracked ? `Direct connection passes over the whole ${rate(after.topResponse.domain?.minimum ?? global.minBitrate)}–${rate(global.maxBitrate)} kbps analysis interval.` : `Extend the fixed curves toward ${rate(global.maxBitrate)} kbps; spacing is rechecked over the whole input interval.`} Upper placement room: ${roomChange("upperSlots", "unknown")} (not output count).${simpleBefore !== null && simpleAfter !== null && simpleAfter !== simpleBefore ? ` Simple-input forced target: ${rate(simpleBefore)}→${rate(simpleAfter)} kbps.` : ""} Global limits and quality controls stay unchanged; actual count and quality require media.`,
+			ja: `${tracked ? `解析値 ${rate(after.topResponse.domain?.minimum ?? global.minBitrate)}～${rate(global.maxBitrate)} kbps の全区間で、最上固定段から直接接続できる案です。` : `固定段が ${rate(global.maxBitrate)} kbps まで応答するよう調整し、段間隔を全区間で再検証した案です。`} 上側の配置余地は ${roomChange("upperSlots", unknown)} 段です。${simpleBefore !== null && simpleAfter !== null && simpleAfter !== simpleBefore ? `単純側の強制追加目標は ${rate(simpleBefore)}→${rate(simpleAfter)} kbps に変わります。` : ""} 全体範囲と画質設定は維持します。`,
 		};
 	}
 	if (
@@ -233,7 +235,7 @@ function explanation(
 	)
 		return {
 			en: "Keep the requested bitrate bands and adjust complexity boundaries and steps. The count model is rechecked over the entire explicit minimum-to-maximum analysis interval; this is not a quality-equivalence result.",
-			ja: "指定したビットレート範囲を保ち、複雑度境界と段間比率を調整します。全体下限～上限の解析値で本数条件を再検証した案で、画質が同等という判定ではありません。",
+			ja: "指定したビットレート範囲を保ち、複雑度境界と段間比率を調整します。全体下限～上限の解析値で本数条件を再検証した案です。",
 		};
 	if (reach.status !== "conditional-reachable" || !reach.high || !reach.low)
 		return {
@@ -275,11 +277,11 @@ function explainPlacementRisk(
 		facts.capacityUnresolved === 1
 			? {
 					en: "Minimum spacing was reduced; arithmetic placement capacity exceeds the model bound. The increase is unresolved, not zero.",
-					ja: "最小段間隔を下げると配置本数の検証上限を超えます。増加量は未確定で、増えないという意味ではありません。",
+					ja: "最小段間隔を下げると配置本数の検証上限を超えるため、増加量を算出できません。",
 				}
 			: {
 					en: "Arithmetic placement room increases under the smaller minimum spacing. This is not a native output-count prediction.",
-					ja: "最小段間隔を下げるため、計算上の配置余地が増えます。実際の出力本数の予測ではありません。",
+					ja: "最小段間隔を下げるため、計算上の配置余地が増えます。",
 				};
 	return {
 		en: `${message.en} ${warning.en}`,
@@ -342,7 +344,7 @@ function analyzeCurrentSettings(
 			"declared-count-structure",
 			"info",
 			`The required ${countStructure.required} outputs are evaluated as ${countStructure.lower?.required ?? 0} lower + ${countStructure.fixedRowIds.length} fixed + ${countStructure.upper?.required ?? 0} upper. Upper templates are alternatives, not one output each. The declared requirement is separate from the native count check.`,
-			`指定の ${countStructure.required} 本を、下位 ${countStructure.lower?.required ?? 0} 本・固定 ${countStructure.fixedRowIds.length} 本・上位 ${countStructure.upper?.required ?? 0} 本として評価します。上位テンプレートは選択肢であり、候補ごとに1本とは数えません。指定要件と実際の生成本数は分けて確認します。`,
+			`指定の ${countStructure.required} 本を、下位 ${countStructure.lower?.required ?? 0} 本・固定 ${countStructure.fixedRowIds.length} 本・上位 ${countStructure.upper?.required ?? 0} 本として評価します。上位テンプレートは選択肢であり、候補ごとに1本とは数えません。`,
 		);
 	if (
 		countStructure.status === "declared-compatible" &&
@@ -392,7 +394,7 @@ function analyzeCurrentSettings(
 			"upper-extra-slot-capacity",
 			"warning",
 			`Minimum spacing permits up to ${ladder.upperSlots.maximum} ordinary upper placements at the high-input hypothesis, more than the ${forcedCount} forced additions. Placement capacity is not a native count prediction.`,
-			`上限の想定では、最小の段間比率で上側に ${ladder.upperSlots.maximum} 段を置ける余地があります。強制追加 ${forcedCount} 本の指定だけでは通常段の追加を制限できません。配置余地であり、実際の本数の予測ではありません。`,
+			`上限の想定では、最小の段間比率で上側に ${ladder.upperSlots.maximum} 段を置ける余地があります。強制追加 ${forcedCount} 本の指定だけでは通常段の追加を制限できません。`,
 		);
 	if (
 		proposal.status === "conflict" ||
@@ -425,7 +427,7 @@ function analyzeCurrentSettings(
 			"cap-conditionally-reachable",
 			"info",
 			"The upper limit is reachable under the stated high-input hypothesis. This is a configuration result, not a prediction that the media will use the limit.",
-			"複雑度が高い想定では上限に届く設定です。実際にそのビットレートを使うかは素材の解析で決まります。",
+			"複雑度が高い想定では上限に届く設定です。",
 		);
 	if (ordinaryCap.status === "blocked" && ordinaryCap.lastSlot) {
 		const one =
@@ -462,7 +464,7 @@ function analyzeCurrentSettings(
 			"ordinary-cap-spacing-permitted",
 			"info",
 			`The step bounds permit a ${ordinaryCap.count}-placement integer chain ending at ${ordinaryCap.cap} bps. This spacing result is separate from the count-cap check and does not predict native output count, resolutions or use of the upper bitrate limit.`,
-			`段間比率の範囲内で、${ordinaryCap.count} 本の最上段を ${ordinaryCap.cap} bps に置くことができます。本数上限の検証とは別の配置条件であり、実際の本数・解像度・上限ビットレートの使用を予測するものではありません。`,
+			`段間比率の範囲内で、${ordinaryCap.count} 本の最上段を ${ordinaryCap.cap} bps に置くことができます。本数の上限は別に判定します。`,
 		);
 	else if (
 		intent === "adaptive" &&
@@ -490,7 +492,7 @@ function analyzeCurrentSettings(
 			"count-conditional",
 			"warning",
 			"The requested count remains a constraint, but the current native template selection is not statically proven to satisfy it. Verify the generated ladder with media.",
-			"指定した本数は条件として維持しますが、実際に生成される本数は設定だけでは保証できません。素材で出力ラダーを確認してください。",
+			"指定した本数を条件として維持します。現在の設定だけでは条件を満たすか判定できません。",
 		);
 	if (
 		hasPerTitleEvaluationCountEvidence(normalized.goal, proposal) &&
@@ -500,21 +502,21 @@ function analyzeCurrentSettings(
 			"count-model-checked",
 			"info",
 			"The current settings satisfy the count requirement in the configuration model. Confirm the native generated count with representative media.",
-			"現在の設定は、計算モデル上では本数条件を満たします。実際の出力本数は素材で確認してください。",
+			"現在の設定は、計算モデル上では本数条件を満たします。",
 		);
 	if (intent === "bandwidth")
 		add(
 			"quality-measurement-required",
 			"info",
 			"Quality controls stay unchanged and fixed upper-target curves are not lowered. Spacing and forced additions may change output bitrates. Verify savings and equal quality with representative media.",
-			"画質設定は維持し、固定段の上側目標は下げません。段間隔や強制追加の調整で出力ビットレートは変わるため、削減効果と同等画質は素材で確かめます。",
+			"画質設定は維持し、固定段の上側目標は下げません。段間隔や強制追加の調整で出力ビットレートが変わります。",
 		);
 	if (intent === "adaptive")
 		add(
 			"adaptive-media-verification-required",
 			"info",
 			"Quality controls remain unchanged. Count constraints and permission to reach the cap are checked together; actual quality, bitrate savings and whether the source needs the cap require representative-media results.",
-			"画質設定を保ち、本数条件と上限を使える配置を合わせて確認します。実際の画質・削減率・素材が上限を必要とするかどうかは、素材での比較が必要です。",
+			"画質設定を保ち、本数条件と上限を使える配置を合わせて確認します。",
 		);
 	if (
 		(intent === "count" || intent === "preserve") &&
@@ -556,7 +558,7 @@ function analyzeCurrentSettings(
 			"preserve-count-unverified",
 			"warning",
 			"Evaluation uses the requested count as a requirement even when the current generated count is unresolved. Conditional proposals retain that requirement and the template roles; they do not certify that the native output count is unchanged.",
-			"現在の生成本数が未確定でも、指定した本数を要件として評価します。調整案はその要件とテンプレート構成を維持し、実際の本数は現設定と候補の出力で確認します。",
+			"指定した本数は目標値です。調整案はこの条件とテンプレート構成を維持します。",
 		);
 	}
 	if (hasAutomaticPerTitleSettings(goal)) {
@@ -576,7 +578,7 @@ function analyzeCurrentSettings(
 			status: "keep-current",
 			message: {
 				en: `${goal.countPolicy.kind === "unrestricted" ? "No output count was specified or certified. The spacing permits a cap-ending placement example." : "The specified count and cap-permission checks pass together."} These are configuration-model checks under the explicit source conditions. No spacing repair is required; actual quality, savings and use of the cap still require media verification.`,
-				ja: `${goal.countPolicy.kind === "unrestricted" ? "本数は指定されておらず、本数の認定は行っていません。上限に届く配置例を確認できました。" : "本数条件と上限を使える配置の両方を確認できました。"}明示した素材条件の下での計算結果であり、段間隔の修正は必要ありません。実際の画質・削減率・上限の使用は、素材で確認してください。`,
+				ja: `${goal.countPolicy.kind === "unrestricted" ? "本数の指定なしで、上限に届く配置例を確認しました。" : "本数の条件を満たし、最上段が上限に届く配置を確認しました。"}指定した素材条件では、今の段間隔を維持できます。`,
 			},
 		};
 		return result;
@@ -1029,13 +1031,13 @@ function analyzeCurrentSettings(
 				intent === "adaptive"
 					? {
 							en: `One adjustment permits use of the cap under the configuration model and its explicit source conditions, while retaining quality controls. ${goal.countPolicy.kind === "unrestricted" ? "No output count was specified or certified." : "The specified count constraint also passes."} Review the changes and verify actual quality and bitrate use with media.`,
-							ja: `明示した素材条件の下で、上限を使える配置を確認した案です。画質設定は維持しています。${goal.countPolicy.kind === "unrestricted" ? "本数は指定されておらず、本数の認定は行っていません。" : "指定した本数条件も満たします。"}変更内容を確認し、実際の画質とビットレートは素材で比較してください。`,
+							ja: `明示した素材条件の下で、上限を使える配置を確認した案です。画質設定は維持しています。${goal.countPolicy.kind === "unrestricted" ? "" : "指定した本数条件も満たします。"}`,
 						}
 					: intent === "cap" &&
 							result.advice.some((item) => item.facts.ordinaryCapRepair === 1)
 						? {
 								en: `${goal.countPolicy.kind === "unrestricted" ? "No output count was specified or certified." : "The specified count constraint passes in the configuration model."} The revised spacing permits a last placement at the overall maximum. Native output count, resolutions, bitrate use and quality remain media-dependent; review the changes before adoption.`,
-								ja: `${goal.countPolicy.kind === "unrestricted" ? "本数は指定されておらず、本数の認定は行っていません。" : "指定した本数の計算条件を保つ案です。"}最上段を全体上限に置ける段間隔を確認しました。実際の本数・解像度・ビットレート・画質は素材によって変わります。変更内容を確認してから反映できます。`,
+								ja: `${goal.countPolicy.kind === "unrestricted" ? "" : "指定した本数の計算条件を保つ案です。"}最上段を全体上限に置ける段間隔を確認しました。変更内容を確認してから反映できます。`,
 							}
 						: intent === "cap" &&
 								result.advice.some(
@@ -1043,7 +1045,7 @@ function analyzeCurrentSettings(
 								)
 							? {
 									en: "A spacing adjustment satisfies the requested count in the configuration model. This does not establish use of the upper bitrate limit or native output count. Review the proposed changes before adoption.",
-									ja: "指定本数に向けた段間隔の調整案を計算モデルで確認しました。上限ビットレートの使用や実際の出力本数を保証する判定ではありません。変更内容を確認してから反映できます。",
+									ja: "指定本数に向けた段間隔の調整案を計算モデルで確認しました。変更内容を確認してから反映できます。",
 								}
 							: intent === "count" &&
 									result.advice.some(
@@ -1051,7 +1053,7 @@ function analyzeCurrentSettings(
 									)
 								? {
 										en: "A conditional spacing adjustment improves the declared output structure while retaining the requested count. Native output count remains unverified; review the changes and media checks before adoption.",
-										ja: "指定本数を要件として維持し、宣言した出力構成と段間隔を改善する条件付きの案があります。実際の出力本数は未確定です。変更内容と素材での確認事項を確認してから反映できます。",
+										ja: "指定本数を要件として維持し、指定した出力構成と段間隔を改善する条件付きの案です。変更内容と適用条件を確認してから反映できます。",
 									}
 								: {
 										en: "A configuration adjustment passed the selected goal and constraint checks. Review its changes and tradeoffs before adoption.",
@@ -1076,7 +1078,10 @@ function analyzeCurrentSettings(
 			status: "keep-current",
 			message: {
 				en: `${goal.countPolicy.kind === "unrestricted" ? "No output count was specified or certified; the spacing permits a cap-ending integer example." : "The checked count and spacing already permit a last placement at the overall maximum."} Actual bitrate use and quality still require representative-media verification.`,
-				ja: `${goal.countPolicy.kind === "unrestricted" ? "本数は指定されておらず、本数の認定は行っていません。上限に届く整数の配置例を確認できました。" : "確認した本数と段間隔では、最上段を全体上限に置くことができます。"}実際のビットレートと画質は素材で確認してください。`,
+				ja:
+					goal.countPolicy.kind === "unrestricted"
+						? "本数の指定なしで、上限に届く整数の配置例を確認しました。"
+						: "確認した本数と段間隔では、最上段を全体上限に置くことができます。",
 			},
 		};
 	else if (
@@ -1093,7 +1098,7 @@ function analyzeCurrentSettings(
 			status: "keep-current",
 			message: {
 				en: "The checked count and spacing constraints require no repair. This does not establish a quality or bandwidth optimum.",
-				ja: "確認した本数と段間隔の条件には修正が必要な点はありません。画質や転送量が最適という判定ではありません。",
+				ja: "現在の設定は計算上、本数と段間隔の条件を満たします。",
 			},
 		};
 	else
@@ -1109,7 +1114,7 @@ function analyzeCurrentSettings(
 			status: "inspect-only",
 			message: {
 				en: "No structural adjustment passed this bounded search under the current requirements and held values. Quality-preserving bitrate savings also require representative-media results; inspect the configuration findings below.",
-				ja: "現在の要件と保持中の値を守る構成の調整案は、今回の探索では検証できませんでした。画質を保った削減の判断には素材での比較も必要です。以下の設定の評価結果を確認してください。",
+				ja: "現在の要件と保持中の値を守る構成の調整案は、今回の探索では検証できませんでした。以下の設定の評価結果を確認してください。",
 			},
 		};
 	if (result.decision.status === "no-certified-candidate")

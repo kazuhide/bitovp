@@ -7,7 +7,7 @@ bitovp 調査基点: `da31b866166763fda126dcc1cd6ec858d3ab42ce`。
 解除後は bitovp 経由で実 Encoder `2.293.0` の起動と入力受信を確認した。
 最終 Cloudflare 試験は実 Encoder `2.294.0` で受信・録画保存まで確認した。各回の失敗・到達段階は
 [実 Encoder 試験結果](MOQ-LIVE-ENCODER-TEST-RESULTS.md)に記録する。
-実 Encoder の交渉済み ALPN は取得できておらず、実送信 draft は未確定である。
+実 Encoder が交渉した ALPN の記録がないため、送信に使われた draft は特定できない。
 
 ## 判断
 
@@ -19,7 +19,7 @@ Bitmovin Encoder の公開対応は
 時雨堂の DevTools は23、Sora MoQ の公開説明は22で、共通対応は確認できない。
 実通信でも `sora-moq.sora-labo.shiguredo.app:443/UDP` は `moqt-23` を選択する一方、
 `moqt-16`／`moqt-18` を `no_application_protocol` で拒否した。
-別の接続先で旧 draft を併設できるかは未確認。
+別の接続先で旧 draft を併設できるかは、接続先の管理者に確認する必要がある。
 
 時雨堂に **draft 18 または16の評価用接続先** があるか確認するのが、最も変更量の
 少ない進め方である。最新 draft のみ提供される場合は、Encoder と Player の両方に
@@ -37,7 +37,7 @@ OBS等 → RTMP/SRT → Bitmovin Live Encoder
                   Player Web X
 ```
 
-[MOQT DevTools](https://moqt-devtools.shiguredo.app/) はブラウザ用クライアントで、
+[MOQT DevTools](https://moqt-devtools.shiguredo.app/) はブラウザー用クライアントで、
 Relay の公開先そのものではない。Encoder の出力先には別途 Relay の接続情報が必要。
 
 ### 公開接続先の実通信結果
@@ -72,7 +72,7 @@ bitovp に実装し、ユーザーが許可した Live 起動・映像送信を�
 | Transport | Encoder: `moqt://host:port`。Player デモ: HTTPS の WebTransport URL [B1][B3] | JS は WebTransport。Sora 資料の Rust／Python SDK は QUIC／WebTransport [S1][S3] | Encoder 用の native QUIC 接続先・UDP port と、Player 用の HTTPS 接続先・path・証明書を別々に確認 |
 | 認証 | `authToken: string`、任意の `authTokenType: number`。URL 中の資格情報は使われない [B1][B2] | C4M。現行 JS は Base64 の CAT を復号し、CBOR/CWT のバイト列を type 1 の SETUP token として送る [S4] | Encoder の文字列→wire byte 変換と SETUP／PUBLISH の token 提示を確認。`authTokenType: 1` だけでは互換性を保証できない |
 | Namespace／track | Namespace は1〜32要素のタプル。rendition ごとの media track と `catalog` [B1][B2] | Sora Labo は `[GitHub ID, channel]`。認可対象は `catalog`／`audio`／`video`／`events` [S3] | Encoder の実際の track 名と token scope を照合。`outputPath` がそのまま track 名になるとは仮定しない |
-| Media／catalog | H.264＋AAC、fMP4/CMAF と catalog [B1] | 現行 JS の高レベル API は LOC＋WebCodecs。MSF02 parser の packaging 一覧に CMAF はない [S1][S5] | DevTools での CMAF 再生は未確認。Relay が Encoder の object／catalog を透過中継できれば、Player Web X で再生を検証できる |
+| Media／catalog | H.264＋AAC、fMP4/CMAF と catalog [B1] | 現行 JS の高レベル API は LOC＋WebCodecs。MSF02 parser の packaging 一覧に CMAF はない [S1][S5] | DevTools での CMAF 再生を示す記録はない。Relay が Encoder の object／catalog を透過中継できれば、Player Web X で再生を検証できる |
 
 上表の LOC 対応はクライアントの説明であり、Relay が CMAF を拒否する根拠ではない。
 また、同じ `catalog` という track 名でも catalog の中身の互換性は別途確認する。
@@ -188,7 +188,7 @@ SDK による空の `acl`／`ignoredBy` 配列の付加も期待値に含めて�
 初回の調査範囲では、画面操作、実再生、QUIC TLS 以降の MoQT SETUP、
 WebTransport CONNECT、token 発行、Live 起動・課金処理、性能測定は未実施だった。
 後続ではブラウザー画面、有料 Live、Cloudflare token を使った WebTransport 接続まで試験した。
-その到達段階と未確認項目は実 Encoder 試験結果に集約し、本節の ALPN handshake 成功を
+その到達段階と検証が必要な項目は実 Encoder 試験結果に集約し、本節の ALPN handshake 成功を
 SETUP・media object 受信・再生成功へ読み替えない。
 
 ## 一次資料

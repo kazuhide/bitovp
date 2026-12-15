@@ -261,7 +261,7 @@ describe.each([
 			: "Upper slots at high input (arithmetic)";
 		const output = screen.getByText(label).parentElement;
 		expect(output).toHaveTextContent("4 → 3");
-		expect(output).not.toHaveTextContent(ja ? "未確定" : "Unknown");
+		expect(output).not.toHaveTextContent(ja ? "—" : "Unknown");
 	});
 
 	it("keeps the search conclusion visible alongside the concrete conflict", () => {

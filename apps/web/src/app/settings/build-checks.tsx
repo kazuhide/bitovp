@@ -18,8 +18,9 @@ const run = z.object({
 });
 const repository = "kazuhide/bitovp";
 type Run = z.infer<typeof run>;
+type CheckResult = Run | "empty" | null;
 
-async function readRun(file: string, commit: string): Promise<Run | null> {
+async function readRun(file: string, commit: string): Promise<CheckResult> {
 	try {
 		const params = new URLSearchParams({ branch: "main", per_page: "1" });
 		if (file !== "ffmpeg-source-build.yml") params.set("head_sha", commit);
@@ -34,7 +35,10 @@ async function readRun(file: string, commit: string): Promise<Run | null> {
 			},
 		);
 		if (!response.ok) return null;
-		const result = run.safeParse((await response.json()).workflow_runs?.[0]);
+		const runs: unknown = (await response.json()).workflow_runs;
+		if (!Array.isArray(runs)) return null;
+		if (runs.length === 0) return "empty";
+		const result = run.safeParse(runs[0]);
 		if (
 			!result.success ||
 			(file !== "ffmpeg-source-build.yml" && result.data.head_sha !== commit)
@@ -51,7 +55,7 @@ async function readRun(file: string, commit: string): Promise<Run | null> {
 export function BuildChecks({ commit }: { commit: string }) {
 	const { locale } = useT();
 	const ja = locale === "ja";
-	const [checks, setChecks] = useState<(Run | null)[]>();
+	const [checks, setChecks] = useState<CheckResult[]>();
 	const [loading, setLoading] = useState(false);
 	async function check() {
 		setLoading(true);
@@ -76,11 +80,16 @@ export function BuildChecks({ commit }: { commit: string }) {
 				{checks && (
 					<ul>
 						{workflows.map((w, i) => {
-							const record = checks[i];
+							const result = checks[i];
+							const record = result === "empty" ? null : result;
 							const label =
-								record?.status === "completed"
-									? record.conclusion
-									: record?.status;
+								result === "empty"
+									? ja
+										? "履歴なし"
+										: "No runs"
+									: record?.status === "completed"
+										? record.conclusion
+										: record?.status;
 							return (
 								<li className="flex flex-wrap gap-x-2" key={w.file}>
 									<span>{w.name}</span>
@@ -98,7 +107,7 @@ export function BuildChecks({ commit }: { commit: string }) {
 												? ja
 													? "失敗"
 													: "Failed"
-												: (label ?? (ja ? "未確認" : "Unverified"))}
+												: (label ?? (ja ? "取得不可" : "Unverified"))}
 									</a>
 									{record && (
 										<span className="text-zinc-400">

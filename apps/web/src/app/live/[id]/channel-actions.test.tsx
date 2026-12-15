@@ -588,7 +588,7 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 			);
 			expect(screen.getByRole("button", { name: start })).toBeInTheDocument();
 			expect(
-				screen.queryByRole("button", { name: /エンコーダ|encoder/i }),
+				screen.queryByRole("button", { name: /エンコーダー|encoder/i }),
 				locale,
 			).toBeNull();
 			created.unmount();
@@ -602,7 +602,7 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 			);
 			expect(screen.getByRole("button", { name: stop })).toBeInTheDocument();
 			expect(
-				screen.queryByRole("button", { name: /エンコーダ|encoder/i }),
+				screen.queryByRole("button", { name: /エンコーダー|encoder/i }),
 				locale,
 			).toBeNull();
 			running.unmount();

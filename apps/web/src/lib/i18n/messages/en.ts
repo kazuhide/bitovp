@@ -3346,7 +3346,8 @@ export const en = {
 			refreshFolder: "Refresh listing",
 			video: "Video {stream}",
 			audio: "Audio {stream}",
-			area: "Active area · Video {stream} · {count} observations · {unknown} unknown · {samples} crop samples",
+			area: "Active area · Video {stream} · {count} observations{breakdown} · {samples} crop samples",
+			areaUnknown: " · {unknown} unknown",
 			qualityMissing:
 				"The profile requires a perceptual measurement. Compare the original and output in VMAF Lab. This report remains unchanged.",
 			notPassed: "Verification did not pass",

@@ -99,6 +99,14 @@ describe("the first-installation guide path", () => {
 				...installationSections,
 			]) {
 				expect(appendix?.html).toContain(`id="${id}"`);
+				if (locale === "ja" && installationSections.includes(id)) {
+					const target = guides.ja[0]?.headings.find(
+						(heading) => heading.id === id,
+					);
+					expect(appendix?.html).toContain(
+						`${guidePath(locale, "getting-started")}#${id}" id="${id}">${target?.title}</a>`,
+					);
+				}
 				expect(
 					appendix?.html.includes(
 						`${guidePath(locale, "getting-started")}#${id}`,

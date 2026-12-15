@@ -66,7 +66,15 @@ describe("indexed SDR normalization admission", () => {
 		{ pix_fmt: "yuv420p10le" },
 		{ codec_tag_string: "encv" },
 		{ field_order: "tt" },
-		{ sample_aspect_ratio: "2:1" },
+		{ sample_aspect_ratio: "0:1" },
+		{ sample_aspect_ratio: "1:0" },
+		{ sample_aspect_ratio: "N/A" },
+		{ sample_aspect_ratio: undefined },
+		{ sample_aspect_ratio: "2/1" },
+		{ sample_aspect_ratio: "65536:409" },
+		{ sample_aspect_ratio: "2:1", display_aspect_ratio: "16:9" },
+		{ sample_aspect_ratio: "4:3" }, // 135 lines cannot be rounded here within tolerance.
+		{ sample_aspect_ratio: "2:1", tags: { rotate: "90" } },
 		{ avg_frame_rate: "23/1" },
 		{ r_frame_rate: "60/1", avg_frame_rate: "60/1" },
 		{ start_time: "1.000000" },
@@ -84,6 +92,41 @@ describe("indexed SDR normalization admission", () => {
 			...input.streams[0],
 		} as (typeof input.streams)[number]);
 		expect(() => inspectNormalizationSourceMetadata(input)).toThrow();
+	});
+	it.each([
+		[1920, 1080, "540:409", 1920, 818],
+		[1280, 720, "540:409", 1280, 546],
+		[960, 540, "540:409", 960, 410],
+		[320, 180, "2:1", 320, 90],
+		[720, 480, "8:9", 640, 480],
+	] as const)("maps %ix%i at %s to square pixels", (width, height, sar, w, h) => {
+		const raw = probe();
+		Object.assign(raw.streams[0] ?? {}, {
+			width,
+			height,
+			sample_aspect_ratio: sar,
+		});
+		const metadata = inspectNormalizationSourceMetadata(raw);
+		const [num, den] = sar.split(":").map(Number);
+		expect(metadata).toMatchObject({
+			width,
+			height,
+			sampleAspectRatio: { num, den },
+		});
+		const recipe = buildNormalizationRecipe(metadata);
+		expect(recipe.videoFilter).toContain(`scale=${w}:${h}`);
+		expect(recipe.videoFilter).toMatch(/,setsar=1\/1$/);
+		expect(recipe.sourceFrameIndex).toEqual(
+			buildNormalizationRecipe(inspectNormalizationSourceMetadata(probe()))
+				.sourceFrameIndex,
+		);
+	});
+	it("uses the original recipe and receipt shape for square pixels", () => {
+		const metadata = inspectNormalizationSourceMetadata(probe());
+		expect(metadata).not.toHaveProperty("sampleAspectRatio");
+		expect(buildNormalizationRecipe(metadata).videoFilter).toBe(
+			"fps=fps=30:start_time=0:round=up:eof_action=pass,trim=end_frame=60,setpts=N/(30*TB),setsar=1/1",
+		);
 	});
 	it("verifies every original PTS before indexing the resample", () => {
 		const source = inspectNormalizationSourceMetadata(probe());

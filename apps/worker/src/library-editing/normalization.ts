@@ -5,7 +5,9 @@ import {
 	type EditingNormalizationEvidence,
 	type EditingNormalizationSource,
 	editingNormalizationEvidenceSchema,
+	editingNormalizationFilters,
 	editingNormalizationSourceSchema,
+	editingSquarePixelDimensions,
 	hashEditingEvidence,
 	planLocalAvc,
 } from "@bitovp/core";
@@ -74,6 +76,31 @@ function sourceColorProfile(
 	return fail();
 }
 
+function sourceAspect(
+	video: Record<string, unknown>,
+	width: number,
+	height: number,
+) {
+	const sar = video.sample_aspect_ratio;
+	if (sar === "1:1") return {};
+	if (typeof sar !== "string" || !/^[1-9]\d{0,4}:[1-9]\d{0,4}$/.test(sar))
+		return fail();
+	const [num, den] = sar.split(":").map(Number);
+	if (!num || !den) return fail();
+	const sampleAspectRatio = { num, den };
+	if (!editingSquarePixelDimensions({ width, height, sampleAspectRatio }))
+		return fail();
+	const dar = video.display_aspect_ratio;
+	if (dar !== undefined) {
+		if (typeof dar !== "string" || !/^[1-9]\d{0,8}:[1-9]\d{0,8}$/.test(dar))
+			return fail();
+		const [w, h] = dar.split(":").map(BigInt);
+		if (!w || !h || BigInt(width * num) * h !== BigInt(height * den) * w)
+			return fail();
+	}
+	return { sampleAspectRatio };
+}
+
 /** Metadata is only admission; full decoded video/audio indices are also required. */
 export function inspectNormalizationSourceMetadata(
 	raw: unknown,
@@ -115,7 +142,6 @@ export function inspectNormalizationSourceMetadata(
 			: ["hvc1", "hev1"].includes(String(v.codec_tag_string))) ||
 		v.pix_fmt !== "yuv420p" ||
 		v.field_order !== "progressive" ||
-		v.sample_aspect_ratio !== "1:1" ||
 		numeric(v.start_time) !== 0 ||
 		(object(v.tags).rotate !== undefined &&
 			numeric(object(v.tags).rotate) !== 0) ||
@@ -158,6 +184,7 @@ export function inspectNormalizationSourceMetadata(
 	return {
 		width,
 		height,
+		...sourceAspect(v, width, height),
 		codec: v.codec_name as "h264" | "hevc",
 		fps,
 		timeBase: ratio(v.time_base),
@@ -221,7 +248,10 @@ function audioIndex(audio: AudioMetadata, csv: string) {
 }
 
 export function buildNormalizationRecipe(
-	source: Pick<EditingNormalizationSource, "frameCount" | "fps"> & {
+	source: Pick<
+		EditingNormalizationSource,
+		"frameCount" | "fps" | "width" | "height" | "sampleAspectRatio"
+	> & {
 		audio: object | null;
 	},
 ) {
@@ -236,15 +266,9 @@ export function buildNormalizationRecipe(
 		),
 	);
 	const sourceEndUs = Math.ceil((outputFrameCount * 1_000_000) / 30);
-	return {
-		outputFrameCount,
-		sourceFrameIndex,
-		sourceEndUs,
-		videoFilter: `fps=fps=30:start_time=0:round=up:eof_action=pass,trim=end_frame=${outputFrameCount},setpts=N/(30*TB),setsar=1/1`,
-		audioFilter: source.audio
-			? `aresample=48000:async=0:first_pts=0,apad=whole_len=${outputFrameCount * 1600},atrim=end_sample=${outputFrameCount * 1600},asetpts=N/SR/TB`
-			: null,
-	};
+	const filters = editingNormalizationFilters(source, outputFrameCount);
+	if (!filters) return fail();
+	return { outputFrameCount, sourceFrameIndex, sourceEndUs, ...filters };
 }
 
 const readInput = (path: string) => [
@@ -289,6 +313,7 @@ type NormalizationSourceInput = {
 
 function isIdentitySource(metadata: NormalizationMetadata) {
 	return (
+		metadata.sampleAspectRatio === undefined &&
 		metadata.codec === "h264" &&
 		metadata.fps.num === 30 &&
 		metadata.fps.den === 1 &&
@@ -528,8 +553,8 @@ export async function normalizeEditingMedia(input: {
 		}
 		if (
 			facts.frameCount !== recipe.outputFrameCount ||
-			facts.width !== source.width ||
-			facts.height !== source.height ||
+			facts.width !== recipe.dimensions.width ||
+			facts.height !== recipe.dimensions.height ||
 			facts.hasAudio !== (audio !== null)
 		)
 			throw new MediaOperationError("SOURCE_INCOMPLETE");

@@ -73,7 +73,7 @@ export function editingErrorMessage(failure: unknown, t: Translator): string {
 		REQUEST_KEY_REUSED: "editing.errors.requestKey",
 		SOURCE_OUT_OF_BOUNDS: "editing.rangeInvalid",
 		TIME_MAP_MISMATCH: "editing.errors.mapping",
-		UNSUPPORTED_MEDIA: "editing.support",
+		UNSUPPORTED_MEDIA: "editing.errors.unsupportedMedia",
 		CANCELED: "editing.states.CANCELED",
 		TIMED_OUT: "editing.errors.timeout",
 	} as const;

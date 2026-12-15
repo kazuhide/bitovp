@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
 import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
@@ -141,12 +142,15 @@ function EditingLibraryView({
 			<header className="flex flex-wrap items-start justify-between gap-3">
 				<div>
 					{showMethod && <ClipMethodBadge method="LOCAL" />}
-					<h1 className="font-semibold text-2xl">
-						{content.data?.title ?? t("editing.projects")}
-					</h1>
-					<p className="mt-1 max-w-3xl text-sm text-zinc-400">
-						{t("editing.support")}
-					</p>
+					<div className="flex items-center gap-2">
+						<h1 className="min-w-0 break-words font-semibold text-2xl">
+							{content.data?.title ?? t("editing.projects")}
+						</h1>
+						<InfoHint
+							text={t("editing.support")}
+							labelFor={t("editing.mediaVersions")}
+						/>
+					</div>
 				</div>
 				<Button
 					variant="secondary"

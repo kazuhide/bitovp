@@ -7,6 +7,18 @@ import { ja } from "@/lib/i18n/messages/ja";
 import { editingErrorMessage } from "./editing-errors";
 
 describe("editing error messages", () => {
+	it("offers recovery without treating an earlier format failure as an active restriction", () => {
+		expect(
+			editingErrorMessage("UNSUPPORTED_MEDIA", (key, values) =>
+				translate(en, key, values),
+			),
+		).toMatch(/retry.*another output/i);
+		expect(
+			editingErrorMessage("UNSUPPORTED_MEDIA", (key, values) =>
+				translate(ja, key, values),
+			),
+		).toContain("再試行");
+	});
 	const english: Translator = (key, values) => translate(en, key, values);
 	const japanese: Translator = (key, values) => translate(ja, key, values);
 	it("maps known codes and conflict without exposing backend identifiers", () => {

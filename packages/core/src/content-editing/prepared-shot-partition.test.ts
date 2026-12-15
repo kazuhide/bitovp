@@ -19,6 +19,48 @@ describe("verified immutable normalization clock", () => {
 		expect(verifyPreparedNormalizationReceipt(f.verify)).toEqual(f.proof);
 		expect(JSON.stringify(f)).toBe(before);
 	});
+	it("replays the exact non-square conversion and rejects stale geometry or filter evidence", () => {
+		const f = preparedClockFixture();
+		const source = {
+			...f.proof.source,
+			width: 960,
+			height: 540,
+			sampleAspectRatio: { num: 540, den: 409 },
+		};
+		const output = { ...f.proof.output, width: 960, height: 410 };
+		const recipeHash = hashEditingEvidence({
+			profile: f.proof.profile,
+			mode: f.proof.mode,
+			source,
+			videoFilter:
+				"fps=fps=30:start_time=0:round=up:eof_action=pass,trim=end_frame=60,setpts=N/(30*TB),scale=960:410:flags=lanczos,setsar=1/1",
+			audioFilter: null,
+		});
+		const proof = { ...f.proof, source, output, recipeHash };
+		function verify(candidate: typeof proof) {
+			return verifyPreparedNormalizationReceipt({
+				...f.verify,
+				width: candidate.output.width,
+				height: candidate.output.height,
+				proof: candidate,
+				proofHash: hashEditingEvidence(candidate),
+			});
+		}
+		expect(verify(proof)).toEqual(proof);
+		expect(() =>
+			verify({ ...proof, recipeHash: f.proof.recipeHash }),
+		).toThrow();
+		for (const height of [408, 409, 540])
+			expect(() =>
+				verify({ ...proof, output: { ...output, height } }),
+			).toThrow();
+		expect(() =>
+			verify({
+				...proof,
+				source: { ...source, sampleAspectRatio: { num: 1080, den: 818 } },
+			}),
+		).toThrow();
+	});
 	it.each([
 		"organizationId",
 		"sourceId",

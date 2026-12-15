@@ -179,7 +179,8 @@ describe("catalogue parity", () => {
 		// A delivery request is distinct from a completed delivery and a missing verdict.
 		// Includes the S3 output guidance from VOD failure reporting.
 		// Live delivery presets, external relay and PWX measurement help.
-		pinWithDriftAid(long.length, 1906, "long");
+		// Clip preparation failures now give recovery guidance separately from format help.
+		pinWithDriftAid(long.length, 1907, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

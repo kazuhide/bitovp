@@ -457,6 +457,8 @@ export const en = {
 				"The source file is no longer available. Choose another file.",
 			sourceDenied:
 				"The source cannot be read with the current storage access.",
+			unsupportedMedia:
+				"The video format prevented preparation. Check the supported formats and retry, or select another output.",
 			sourceRead:
 				"The source could not be read. Check storage access and retry.",
 			outputUnsupported:
@@ -510,7 +512,7 @@ export const en = {
 		prepareHelp:
 			"Choose an existing output and a separate output folder. The original stays unchanged.",
 		support:
-			"Preparation supports SDR H.264 / 8-bit HEVC MP4 or MOV, square pixels, no rotation, and constant 24 / 25 / 29.97 / 30 fps. It produces 30 fps editing media. HDR and variable frame rates are unsupported.",
+			"Use unrotated SDR H.264 or 8-bit HEVC in MP4 or MOV at a constant 24, 25, 29.97 or 30 fps. Editing copies use square pixels and 30 fps. Non-square pixels are supported when the display aspect ratio can be preserved.",
 		file: "Source file",
 		output: "Output folder",
 		chooseOutput: "Choose output folder",

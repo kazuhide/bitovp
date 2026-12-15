@@ -7,6 +7,7 @@ import {
 } from "./auto-portrait";
 import { selectContentHighlightClips } from "./content-highlight";
 import {
+	editingNormalizationFilters,
 	type NormalizationCaptureReceipt,
 	normalizationCaptureReceiptSchema,
 } from "./normalization-evidence";
@@ -59,10 +60,9 @@ export function verifyPreparedNormalizationReceipt(input: {
 			1n) /
 			BigInt(n.source.fps.num),
 	);
-	const videoFilter = `fps=fps=30:start_time=0:round=up:eof_action=pass,trim=end_frame=${count},setpts=N/(30*TB),setsar=1/1`;
-	const audioFilter = n.source.audio
-		? `aresample=48000:async=0:first_pts=0,apad=whole_len=${count * 1600},atrim=end_sample=${count * 1600},asetpts=N/SR/TB`
-		: null;
+	const filters = editingNormalizationFilters(n.source, count);
+	requireClock(filters);
+	const { videoFilter, audioFilter } = filters;
 	requireClock(
 		input.proofHash === hashEditingEvidence(input.proof) &&
 			n.organizationId === input.organizationId &&

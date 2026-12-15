@@ -534,6 +534,7 @@ export function PrepareGenerationControls({
 		setAcknowledgedTask(null);
 		setView({ phase: retry ? "checking" : "preparing", intent });
 		onBusyChange(true);
+		let preparing = !retry;
 		try {
 			requireActive(intent);
 			if (retry) {
@@ -588,6 +589,7 @@ export function PrepareGenerationControls({
 				throw new ApiError(422, prepared.error ?? "PREPARATION_FAILED");
 			intent.mediaVersionId = prepared.id;
 			await waitForPreparedMedia(intent);
+			preparing = false;
 			requireActive(intent);
 			await inspect(intent);
 		} catch (failure) {
@@ -597,7 +599,11 @@ export function PrepareGenerationControls({
 						(failure instanceof Error &&
 							failure.message === "PREPARATION_READ_STOPPED")
 						? c.preparationReadStopped
-						: editingErrorMessage(failure, t),
+						: editingErrorMessage(
+								failure,
+								t,
+								preparing ? "preparation" : undefined,
+							),
 				);
 		}
 	}

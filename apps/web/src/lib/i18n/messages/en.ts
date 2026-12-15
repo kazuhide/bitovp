@@ -458,6 +458,10 @@ export const en = {
 			sourceDenied:
 				"The source cannot be read with the current storage access.",
 			unsupportedMedia:
+				"The video format could not be validated. Check the video settings and try again.",
+			unsupportedRenderMedia:
+				"The rendered video failed format validation. Check the render settings and try again.",
+			unsupportedPreparationMedia:
 				"The video format prevented preparation. Check the supported formats and retry, or select another output.",
 			sourceRead:
 				"The source could not be read. Check storage access and retry.",

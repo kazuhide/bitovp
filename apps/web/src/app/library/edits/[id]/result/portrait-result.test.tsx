@@ -77,6 +77,17 @@ function run(state: string, generation = 1): EditingRenderView {
 	};
 }
 
+it("reports a failed export validation without blaming the prepared source", async () => {
+	const value = project();
+	value.renders = [{ ...run("FAILED"), error: "UNSUPPORTED_MEDIA" }];
+	apiFetch.mockResolvedValue(value);
+	renderWithQuery(<PortraitResult id={editingIds.project} />);
+	expect(
+		await screen.findByText(/rendered video failed format validation/i),
+	).toBeVisible();
+	expect(screen.queryByText(/another output/i)).toBeNull();
+});
+
 it("plays only the latest real export and displays fixed output duration with navigation", async () => {
 	const value = project();
 	value.draft.clips = value.draft.clips.map((clip) => ({

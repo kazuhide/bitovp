@@ -90,12 +90,39 @@ function sourceAspect(
 	const sampleAspectRatio = { num, den };
 	if (!editingSquarePixelDimensions({ width, height, sampleAspectRatio }))
 		return fail();
+	// Rotation alone cannot identify a mirror or a nonuniform display matrix.
+	// The recipe uses the entire decoded raster, without a clean-aperture crop.
+	if (
+		video.side_data_list !== undefined &&
+		(!Array.isArray(video.side_data_list) ||
+			video.side_data_list.some((entry) => {
+				const side = object(entry);
+				return (
+					side.displaymatrix !== undefined ||
+					/display\s*matrix|cropping/i.test(String(side.side_data_type))
+				);
+			}))
+	)
+		return fail();
 	const dar = video.display_aspect_ratio;
 	if (dar !== undefined) {
 		if (typeof dar !== "string" || !/^[1-9]\d{0,8}:[1-9]\d{0,8}$/.test(dar))
 			return fail();
 		const [w, h] = dar.split(":").map(BigInt);
-		if (!w || !h || BigInt(width * num) * h !== BigInt(height * den) * w)
+		if (!w || !h) return fail();
+		const exact = ratio(`${width * num}/${height * den}`);
+		// ffprobe limits both DAR terms to 2^20. Require equality whenever
+		// representable, otherwise allow less than one part per million.
+		const cap = 1n << 20n;
+		const reference = BigInt(exact.num) * h;
+		const error = reference - BigInt(exact.den) * w;
+		if (
+			error !== 0n &&
+			(BigInt(Math.max(exact.num, exact.den)) <= cap ||
+				w > cap ||
+				h > cap ||
+				(error < 0n ? -error : error) * cap > reference)
+		)
 			return fail();
 	}
 	return { sampleAspectRatio };
@@ -205,10 +232,21 @@ export function validateNormalizationVideoIndex(
 	source: NormalizationMetadata,
 	csv: string,
 ): string {
-	const values = csv
-		.split(/\r?\n/)
-		.map((row) => row.split(",")[0]?.trim() ?? "")
-		.filter(Boolean);
+	const sar = source.sampleAspectRatio;
+	const values: string[] = [];
+	for (const row of csv.split(/\r?\n/)) {
+		if (!row.trim()) continue;
+		const [pts, width, height, aspect] = row.split(",", 4);
+		if (
+			sar &&
+			(width !== String(source.width) ||
+				height !== String(source.height) ||
+				aspect !== `${sar.num}:${sar.den}` ||
+				/display\s*matrix|cropping/i.test(row))
+		)
+			return fail();
+		if (pts?.trim()) values.push(pts.trim());
+	}
 	if (values.length !== source.frameCount)
 		throw new MediaOperationError("SOURCE_INCOMPLETE");
 	for (const [index, value] of values.entries()) {
@@ -391,7 +429,11 @@ async function readNormalizationSource(
 			(
 				await read([
 					...videoArgs,
-					"frame=best_effort_timestamp",
+					// Project side-data names only. Matrix payloads contain embedded
+					// newlines which are not additional frames.
+					metadata.sampleAspectRatio
+						? "frame=best_effort_timestamp,width,height,sample_aspect_ratio:frame_side_data=side_data_type"
+						: "frame=best_effort_timestamp",
 					"-of",
 					"csv=p=0",
 				])

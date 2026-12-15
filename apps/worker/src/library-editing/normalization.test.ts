@@ -75,6 +75,16 @@ describe("indexed SDR normalization admission", () => {
 		{ sample_aspect_ratio: "2:1", display_aspect_ratio: "16:9" },
 		{ sample_aspect_ratio: "4:3" }, // 135 lines cannot be rounded here within tolerance.
 		{ sample_aspect_ratio: "2:1", tags: { rotate: "90" } },
+		{
+			sample_aspect_ratio: "2:1",
+			side_data_list: [{ side_data_type: "Display Matrix", rotation: 0 }],
+		},
+		{
+			sample_aspect_ratio: "2:1",
+			side_data_list: [
+				{ side_data_type: "Frame Cropping", crop_left: 8, crop_right: 8 },
+			],
+		},
 		{ avg_frame_rate: "23/1" },
 		{ r_frame_rate: "60/1", avg_frame_rate: "60/1" },
 		{ start_time: "1.000000" },
@@ -120,6 +130,55 @@ describe("indexed SDR normalization admission", () => {
 			buildNormalizationRecipe(inspectNormalizationSourceMetadata(probe()))
 				.sourceFrameIndex,
 		);
+	});
+	it("accepts bounded ffprobe DAR reduction only when the exact DAR exceeds its term cap", () => {
+		const raw = probe();
+		const v = raw.streams[0] ?? {};
+		Object.assign(v, {
+			width: 1920,
+			height: 818,
+			sample_aspect_ratio: "1200:1001",
+			display_aspect_ratio: "840511:298709",
+		});
+		expect(inspectNormalizationSourceMetadata(raw).sampleAspectRatio).toEqual({
+			num: 1200,
+			den: 1001,
+		});
+		Object.assign(v, { display_aspect_ratio: "16:9" });
+		expect(() => inspectNormalizationSourceMetadata(raw)).toThrow();
+		Object.assign(v, {
+			width: 960,
+			height: 540,
+			sample_aspect_ratio: "540:409",
+			display_aspect_ratio: "959993:408997",
+		});
+		expect(() => inspectNormalizationSourceMetadata(raw)).toThrow();
+	});
+	it("requires one stable decoded geometry throughout anamorphic sources", () => {
+		const raw = probe("24/1", 3);
+		Object.assign(raw.streams[0] ?? {}, { sample_aspect_ratio: "2:1" });
+		const source = inspectNormalizationSourceMetadata(raw);
+		const rows =
+			"0,320,180,2:1,H.26[45] User Data Unregistered SEI message\n5000,320,180,2:1\n10000,320,180,2:1";
+		expect(validateNormalizationVideoIndex(source, rows)).toMatch(
+			/^[a-f0-9]{64}$/,
+		);
+		for (const changed of [
+			"320,180,1:1",
+			"320,180,N/A",
+			"640,360,2:1",
+			"320,184,2:1",
+			"320,180,2:1,3x3 displaymatrix",
+			"320,180,2:1,Frame Cropping",
+			"320,180",
+		]) {
+			expect(() =>
+				validateNormalizationVideoIndex(
+					source,
+					rows.replace("5000,320,180,2:1", `5000,${changed}`),
+				),
+			).toThrow("UNSUPPORTED_MEDIA");
+		}
 	});
 	it("uses the original recipe and receipt shape for square pixels", () => {
 		const metadata = inspectNormalizationSourceMetadata(probe());

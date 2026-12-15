@@ -7,20 +7,29 @@ import { ja } from "@/lib/i18n/messages/ja";
 import { editingErrorMessage } from "./editing-errors";
 
 describe("editing error messages", () => {
-	it("offers recovery without treating an earlier format failure as an active restriction", () => {
-		expect(
-			editingErrorMessage("UNSUPPORTED_MEDIA", (key, values) =>
-				translate(en, key, values),
-			),
-		).toMatch(/retry.*another output/i);
-		expect(
-			editingErrorMessage("UNSUPPORTED_MEDIA", (key, values) =>
-				translate(ja, key, values),
-			),
-		).toContain("再試行");
-	});
 	const english: Translator = (key, values) => translate(en, key, values);
 	const japanese: Translator = (key, values) => translate(ja, key, values);
+	it("reserves source selection guidance for preparation and distinguishes render validation", () => {
+		const code = "UNSUPPORTED_MEDIA";
+		expect(editingErrorMessage(code, english, "preparation")).toMatch(
+			/retry.*another output/i,
+		);
+		expect(editingErrorMessage(code, japanese, "preparation")).toContain(
+			"再試行",
+		);
+		expect(editingErrorMessage(code, english, "render")).toMatch(
+			/render.*validation/i,
+		);
+		expect(editingErrorMessage(code, japanese, "render")).toContain(
+			"生成した映像",
+		);
+		for (const t of [english, japanese]) {
+			for (const phase of [undefined, "render"] as const)
+				expect(editingErrorMessage(code, t, phase)).not.toMatch(
+					/preparation|another output|準備|別の出力/i,
+				);
+		}
+	});
 	it("maps known codes and conflict without exposing backend identifiers", () => {
 		expect(
 			editingErrorMessage(new ApiError(409, "EDIT_CONFLICT"), english),

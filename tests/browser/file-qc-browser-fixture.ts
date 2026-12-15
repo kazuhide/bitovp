@@ -215,7 +215,12 @@ async function verifyVideoComparison(
 		.toBe(2);
 	await panel.getByRole("button", { name: "Finding start" }).click();
 	await expectComparisonFrame(panel, 15, PREVIEW.startSeconds * 1000);
-	await panel.getByRole("button", { name: "Close comparison" }).click();
+	const close = page.getByRole("button", {
+		name: "Close comparison",
+		exact: true,
+	});
+	await expect(close).toHaveCount(1);
+	await close.click();
 	await expect(panel).toHaveCount(0);
 	await expect(open).toBeFocused();
 	return [new URL(input.url()), new URL(output.url())];

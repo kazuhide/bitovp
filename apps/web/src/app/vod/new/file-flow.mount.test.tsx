@@ -1803,12 +1803,14 @@ describe("VodWizard — the file-output flow", () => {
 		);
 		const bitrate = screen.getByRole("spinbutton", { name: "Bitrate (bps)" });
 		expect(bitrate).not.toHaveAccessibleDescription();
-		// AV1 has no CRF here: the bitrate is what it is encoded to.
+		// AV1 has no CRF here, and an omitted bitrate is not a validation error.
 		await user.selectOptions(
 			screen.getByRole("combobox", { name: "Codec" }),
 			"AV1",
 		);
-		expect(bitrate).toHaveAccessibleDescription("Enter a bitrate.");
+		expect(bitrate).toHaveAccessibleDescription(
+			/To set a target bitrate for AV1/,
+		);
 		cleanup();
 
 		await restore(

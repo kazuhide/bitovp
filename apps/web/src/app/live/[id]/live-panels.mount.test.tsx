@@ -1,5 +1,5 @@
 import { liveChannelPlanSchema } from "@bitovp/core";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureVmafPanel } from "@/app/live/[id]/capture-vmaf-panel";
 import { DvrPanel } from "@/app/live/[id]/dvr-panel";
@@ -56,6 +56,12 @@ const PLAN = liveChannelPlanSchema.parse(
 	}),
 );
 
+const target = {
+	runId: "00000000-0000-4000-8000-0000000000c2",
+	encodingId: "enc",
+	generation: 7,
+};
+
 describe("DvrPanel (ledger #149 batch 2d)", () => {
 	it.each([
 		"ja",
@@ -67,6 +73,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		};
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="ch-1"
 				status="STOPPED"
 				plan={plan}
@@ -138,6 +145,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		};
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="channel"
 				status="STOPPED"
 				plan={plan}
@@ -156,6 +164,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 	it("renders one gauge per live manifest from the real default plan", () => {
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="ch-1"
 				status="RUNNING"
 				plan={PLAN}
@@ -173,6 +182,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 	it("timeshift reset is gated to RUNNING, and says so", () => {
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="ch-1"
 				status="STOPPED"
 				plan={PLAN}
@@ -185,6 +195,120 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		expect(
 			screen.getByText(/Timeshift can only be reset on a RUNNING channel/),
 		).toBeInTheDocument();
+		expect(
+			screen.getByRole("checkbox", { name: /Restart HLS/ }),
+		).toBeDisabled();
+		expect(apiFetch).not.toHaveBeenCalled();
+	});
+
+	it("requires confirmation on the selected scope even if only HLS sequence reset is checked", async () => {
+		apiFetch.mockResolvedValue({});
+		renderWithQuery(
+			<DvrPanel
+				target={target}
+				channelId="ch-1"
+				status="RUNNING"
+				plan={PLAN}
+				stepEntries={[
+					{
+						step: "manifest-hls",
+						kind: "CREATE_MANIFEST_HLS",
+						status: "DONE",
+						resourceId: "hls-id",
+					} as never,
+					{
+						step: "manifest-dash",
+						kind: "CREATE_MANIFEST_DASH",
+						status: "DONE",
+						resourceId: "dash-id",
+					} as never,
+				]}
+			/>,
+		);
+		const button = screen.getByRole("button", { name: "Reset timeshift" });
+		fireEvent.click(screen.getByRole("checkbox", { name: /Restart HLS/ }));
+		fireEvent.click(button);
+		const dialog = screen.getByRole("dialog");
+		expect(dialog).toHaveTextContent(/all manifests/);
+		expect(dialog).toHaveTextContent(/only the latest segment/);
+		expect(dialog).toHaveTextContent(/Restart HLS/);
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		expect(apiFetch).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("checkbox", { name: /manifest-dash/ }));
+		expect(screen.queryByRole("checkbox", { name: /Restart HLS/ })).toBeNull();
+		fireEvent.click(button);
+		const scoped = screen.getByRole("dialog");
+		expect(scoped).toHaveTextContent(/selected manifests \(1\)/);
+		expect(scoped).toHaveTextContent("dash-id");
+		expect(scoped).not.toHaveTextContent("hls-id");
+		expect(scoped).not.toHaveTextContent(/Restart HLS/);
+		fireEvent.click(
+			within(scoped).getByRole("button", { name: "Reset history" }),
+		);
+		await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
+		expect(JSON.parse(apiFetch.mock.calls[0]?.[1].body)).toEqual({
+			action: "reset-timeshift",
+			target,
+			manifestIds: ["dash-id"],
+		});
+	});
+	it("does not expand a lost selection to every manifest or send without a run binding", () => {
+		const props = { target, channelId: "ch-1", status: "RUNNING", plan: PLAN };
+		const view = renderWithQuery(
+			<DvrPanel
+				{...props}
+				stepEntries={[
+					{
+						step: "manifest-hls",
+						kind: "CREATE_MANIFEST_HLS",
+						status: "DONE",
+						resourceId: "hls-id",
+					} as never,
+				]}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("checkbox", { name: /manifest-hls/ }));
+		fireEvent.change(screen.getByLabelText("Residual period (s)"), {
+			target: { value: "0" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Reset timeshift" }));
+		expect(screen.getByRole("dialog")).toHaveTextContent("hls-id");
+		view.rerender(<DvrPanel {...props} stepEntries={[]} />);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Reset timeshift" }),
+		).toBeDisabled();
+		view.rerender(<DvrPanel {...props} stepEntries={[]} target={null} />);
+		expect(
+			screen.getByRole("button", { name: "Reset timeshift" }),
+		).toBeDisabled();
+		expect(apiFetch).not.toHaveBeenCalled();
+	});
+
+	it("drops the pending confirmation, HLS choice and cutoff across broadcasts", () => {
+		const panel = (generation: number) => (
+			<DvrPanel
+				target={{ ...target, generation }}
+				channelId="ch-1"
+				status="RUNNING"
+				plan={PLAN}
+				stepEntries={[]}
+			/>
+		);
+		const view = renderWithQuery(panel(1));
+		fireEvent.click(screen.getByRole("checkbox", { name: /Restart HLS/ }));
+		fireEvent.click(screen.getByRole("button", { name: "Reset timeshift" }));
+		expect(screen.getByRole("dialog")).toBeVisible();
+		view.rerender(panel(2));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(
+			screen.getByRole("checkbox", { name: /Restart HLS/ }),
+		).not.toBeChecked();
+		fireEvent.change(screen.getByLabelText("Residual period (s)"), {
+			target: { value: "30" },
+		});
+		view.rerender(panel(3));
+		expect(screen.getByLabelText("Residual period (s)")).toHaveValue("");
 		expect(apiFetch).not.toHaveBeenCalled();
 	});
 
@@ -205,6 +329,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		});
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="ch-1"
 				status="RUNNING"
 				plan={plan}
@@ -222,10 +347,17 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 			screen.getByRole("checkbox", { name: "Move the MP4 archive start" }),
 		);
 		fireEvent.click(screen.getByRole("button", { name: "Reset timeshift" }));
+		expect(apiFetch).not.toHaveBeenCalled();
+		const dialog = screen.getByRole("dialog");
+		expect(dialog).toHaveTextContent(/Move the MP4 archive start/);
+		fireEvent.click(
+			within(dialog).getByRole("button", { name: "Reset history" }),
+		);
 		await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
 		const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
 		expect(JSON.parse(init.body)).toEqual({
 			action: "reset-timeshift",
+			target,
 			shiftProgressiveMuxingStartPosition: true,
 		});
 	});
@@ -238,6 +370,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 	])("blocks an incomplete cut (%s) instead of sending a full reset", (value) => {
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="ch-1"
 				status="RUNNING"
 				plan={PLAN}
@@ -256,6 +389,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		apiFetch.mockResolvedValue({});
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="ch-1"
 				status="RUNNING"
 				plan={PLAN}
@@ -275,6 +409,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
 		expect(JSON.parse(init.body)).toEqual({
 			action: "reset-timeshift",
+			target,
 			cutoffDateTime,
 			resetMediaSequence: true,
 		});
@@ -283,6 +418,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		apiFetch.mockResolvedValue({});
 		renderWithQuery(
 			<DvrPanel
+				target={target}
 				channelId="ch-1"
 				status="RUNNING"
 				plan={PLAN}
@@ -308,6 +444,7 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		// and "no offset" are different requests to Bitmovin.
 		expect(JSON.parse(init.body)).toEqual({
 			action: "reset-timeshift",
+			target,
 			residualPeriodInSeconds: 600,
 			manifestIds: ["man-1"],
 		});

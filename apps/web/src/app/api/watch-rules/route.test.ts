@@ -73,6 +73,22 @@ beforeEach(() => {
 });
 
 describe("POST /api/watch-rules", () => {
+	it("refuses retired output templates even when creating an initially disabled rule", async () => {
+		presetFindUnique.mockResolvedValueOnce({
+			kind: "FULL_PLAN",
+			body: {
+				...VALID_PLAN,
+				outputs: [{ key: "origin", kind: "SFTP", credentialId: CRED_ID }],
+			},
+		});
+		const response = await POST(post(body({ enabled: false })));
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			details: { issues: [{ code: "PLAN_RETIRED_OUTPUT" }] },
+		});
+		expect(ruleCreate).not.toHaveBeenCalled();
+	});
+
 	it("creates a rule with defaults applied", async () => {
 		const res = await POST(post(body()));
 		expect(res.status).toBe(201);

@@ -1569,6 +1569,11 @@ export function LiveWizard({
 										label={t("fields.lmiId3Passthrough")}
 										htmlFor="lw-lmi-id3"
 										help={t("fields.lmiId3Help")}
+										hint={
+											state.output.id3Passthrough && !state.nielsen
+												? t("fields.lmiEnableNielsen")
+												: undefined
+										}
 									>
 										<input
 											id="lw-lmi-id3"

@@ -81,6 +81,60 @@ describe("ChannelDangerZone — delete", () => {
 });
 
 describe("ChannelLifecycleActions — restart is only offered where it can work (ledger #107)", () => {
+	it.each([
+		["SFTP", [{ kind: "SFTP" }], [], /SFTP output/],
+		[
+			"old preset",
+			[],
+			[
+				{
+					codec: "H264",
+					key: "video",
+					height: 720,
+					bitrate: 1500000,
+					presetConfiguration: "LIVE_LOWER_LATENCY",
+				},
+			],
+			/video configuration/,
+		],
+		[
+			"over 135 slices",
+			[],
+			[
+				{
+					codec: "H264",
+					key: "video",
+					height: 720,
+					bitrate: 1500000,
+					slices: 136,
+				},
+			],
+			/video configuration/,
+		],
+	])("keeps copy and stop available but prevents starting an incompatible %s channel", async (_name, outputs, renditions, reason) => {
+		const panel = (status: "STOPPED" | "RUNNING") => (
+			<ChannelLifecycleActions
+				channelId={CHANNEL_ID}
+				plan={{ ...rtmpPlan, outputs, renditions } as LiveChannelPlan}
+				status={status}
+				hasEncoding
+			>
+				<button type="button">Copy setup</button>
+			</ChannelLifecycleActions>
+		);
+		const view = wrap(panel("STOPPED"));
+		expect(screen.getByText(reason)).toBeVisible();
+		expect(screen.getByRole("button", { name: "Copy setup" })).toBeEnabled();
+		expect(
+			screen.queryByRole("button", { name: "Start a new run" }),
+		).toBeNull();
+		view.rerender(panel("RUNNING"));
+		expect(screen.getByRole("button", { name: "Stop channel" })).toBeEnabled();
+		expect(screen.queryByRole("button", { name: /Restart/ })).toBeNull();
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(false);
+	});
 	it("sends the airing, encoding and generation displayed by the ordinary Stop confirmation", async () => {
 		wrap(
 			<ChannelLifecycleActions

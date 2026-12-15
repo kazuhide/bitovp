@@ -1119,6 +1119,33 @@ describe("POST /api/live-channels/[id]/actions", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		"start",
+		"restart",
+	])("refuses %s with a retired SFTP output before claiming or enqueueing", async (action) => {
+		const plan = liveChannelPlanSchema.parse(reairPlan());
+		plan.outputs = [
+			{
+				key: "origin",
+				kind: "SFTP",
+				name: "Old output",
+				credentialId: CHANNEL_ID,
+			},
+		];
+		findUnique.mockResolvedValue(
+			channel({ status: action === "start" ? "STOPPED" : "RUNNING", plan }),
+		);
+		const response = await postAction({ action });
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			details: {
+				issues: [expect.objectContaining({ code: "PLAN_RETIRED_OUTPUT" })],
+			},
+		});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
 	it("still allows stopping a legacy fallback-bearing channel", async () => {
 		const saved = liveChannelPlanSchema.parse(reairPlan());
 		saved.bitmovin.fallbackCloudRegions = ["AUTO"];
@@ -2482,6 +2509,45 @@ describe("POST /api/live-channels/[id]/actions", () => {
 		const res = await postAction({ action: "restart" });
 		expect(res.status).toBe(409);
 		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
+	it("binds a displayed DVR reset to the same run, encoder and generation without forwarding UI metadata", async () => {
+		const target = { runId: RUN_ID, encodingId: "bm-live-enc", generation: 0 };
+		for (const changed of [
+			{ runId: CHANNEL_ID },
+			{ encodingId: "former" },
+			{ generation: 1 },
+		]) {
+			const response = await postAction({
+				action: "reset-timeshift",
+				target: { ...target, ...changed },
+			});
+			expect(response.status).toBe(409);
+		}
+		expect(queueAdd).not.toHaveBeenCalled();
+		expect(
+			(
+				await postAction({
+					action: "reset-timeshift",
+					resetMediaSequence: true,
+					target,
+				})
+			).status,
+		).toBe(200);
+		expect(queueAdd).toHaveBeenCalledWith(
+			"live-channel",
+			expect.objectContaining({
+				action: "reset-timeshift",
+				params: { resetMediaSequence: true },
+				effect: expect.objectContaining({
+					liveChannelRunId: RUN_ID,
+					providerEncodingId: "bm-live-enc",
+					admissionFenceVersion: 0,
+					action: "TIMESHIFT_RESET",
+				}),
+			}),
+			expect.anything(),
+		);
 	});
 
 	it("rejects conflicting DVR positions and unsupported encoder pins before queueing", async () => {

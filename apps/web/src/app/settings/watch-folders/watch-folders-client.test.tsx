@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import { renderWithQuery } from "@/test/render";
 
 vi.mock("@/lib/auth/use-role-access", () => import("@/test/owner-role-access"));
@@ -454,6 +455,34 @@ describe("WatchFoldersClient", () => {
 		expect(JSON.parse(String((patches[0]?.[1] as RequestInit).body))).toEqual({
 			enabled: true,
 		});
+	});
+
+	it("explains retired template settings in Japanese on enable", async () => {
+		mockApi({ rules: [{ ...RULE, enabled: false }] });
+		const read = apiFetch.getMockImplementation();
+		apiFetch.mockImplementation((url: string, options?: RequestInit) =>
+			options?.method === "PATCH"
+				? Promise.reject(
+						new ApiError(422, "Preset cannot serve as a watch template", {
+							issues: [
+								{ code: "PLAN_RETIRED_OUTPUT", message: "Unsupported SFTP" },
+								{
+									code: "PLAN_RETIRED_AUDIO_CODEC",
+									message: "Unsupported AC3",
+								},
+							],
+						}),
+					)
+				: read?.(url, options),
+		);
+		renderWithQuery(<WatchFoldersClient />, "ja");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "有効化" }),
+		);
+		const error = await screen.findByRole("alert");
+		expect(error).toHaveTextContent("SFTP 出力を別の出力先に変更してください");
+		expect(error).toHaveTextContent("AC3 は Dolby Digital");
+		expect(error).not.toHaveTextContent("Unsupported");
 	});
 
 	it("renders Japanese throughout", async () => {

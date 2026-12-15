@@ -134,6 +134,21 @@ export const ja = {
 		},
 	},
 	liveDvb: {
+		versionError:
+			"DVB TTML の IMSC 変換にはエンコーダー 2.295.0 以降が必要です。",
+		versionWarning:
+			"DVB TTML に対応するエンコーダー 2.295.0 以降を指定して、互換性を確認してください。",
+		keyConflict: "字幕トラックごとに異なるキーを指定してください。",
+		positionConflict:
+			"別のトラックが使用している入力位置です。異なる位置を指定してください。",
+		cmafInput: "CMAF 字幕には DVB TTML 入力を指定してください。",
+		destination:
+			"すべての対象マニフェストから参照できるファイルストレージを字幕の出力先に指定してください。",
+		labelConflict: "同じ HLS グループ内で字幕トラックの名前が重複しています。",
+		ttmlManifest:
+			"分割 TTML には暗号化なしの DASH を、fMP4・CMAF の IMSC には暗号化なしの HLS または DASH を指定してください。",
+		webVttManifest:
+			"fMP4 の WebVTT には暗号化なしの DASH を、分割 WebVTT には暗号化なしの HLS または DASH を指定してください。",
 		burnIn: "DVB 字幕の焼き込み",
 		burnInPositionHint:
 			"Zixi の MPEG-TS 入力でのトラックの絶対位置を指定します。",
@@ -142,7 +157,7 @@ export const ja = {
 		add: "DVB 字幕トラックを追加",
 		help: "MPEG-TS 内の字幕トラックの位置を 0 から数えて指定してください。",
 		inputFormat: "入力字幕",
-		bitmap: "DVB 画像字幕を WebVTT に変換（OCR）",
+		bitmap: "DVB 画像字幕 → WebVTT（OCR）",
 		ttml: "DVB TTML を IMSC に変換",
 		ttmlHint:
 			"エンコーダー 2.295.0 以降が必要です。入力字幕のスタイルは引き継ぎません。",
@@ -1155,6 +1170,8 @@ export const ja = {
 		hint: "このブラウザーに保存されます。",
 	},
 	vodFlow: {
+		av1BitrateHint:
+			"AV1 の目標ビットレートを指定する場合は bps で入力してください。CRF は指定できません。",
 		switchTitle: "作成するものを変更しますか？",
 		switchExplanation:
 			"この作成方法の設定は切り替えて戻ったときも残ります。ジョブ名、アカウント、リージョン、エンコーダーバージョン、入力ファイルを引き継ぎます。",
@@ -1576,6 +1593,8 @@ export const ja = {
 		received: "Analytics 記録 {count} 点",
 	},
 	providerDiagnostics: {
+		channelStartHint:
+			"24/7 常時配信チャンネルとして開始した配信のみ確認できます。",
 		title: "エンコーダーの診断",
 		view: "表示",
 		summary: "状態",
@@ -4232,6 +4251,9 @@ export const ja = {
 		evidenceMissing: "欠落",
 	},
 	hevcV2: {
+		incompatibleHeaders:
+			"HEVCv2 では H.265 の AUD と B ピラミッドを指定できません。設定を解除するか、H265 に戻してください。",
+		clearHeaders: "AUD と B ピラミッドの設定を解除",
 		mctf: "動き補償付き時間方向フィルター (MCTF)",
 		mctfHelp:
 			"未設定はプロバイダー既定値を使用します。OFF は時間方向フィルターを無効化し、AUTO と ON は明示指定です。Per-Title の TargetQualityQP とは別のコーデック設定です。",
@@ -4472,6 +4494,12 @@ export const ja = {
 			"この配信の S3 プレフィックスを中継設定の source.prefix に指定します。再配信ごとに更新してください。",
 	},
 	live: {
+		retiredVideo:
+			"旧映像設定では配信を開始できません。「設定をコピーして編集」でプリセットと H.264 のスライス数（1〜135）を確認してください。",
+		retiredAudio:
+			"旧音声設定では配信を開始できません。「設定をコピーして編集」で Dolby Digital または Dolby Digital Plus を選んでください。",
+		retiredOutput:
+			"SFTP 出力では配信を開始できません。「設定をコピーして編集」で出力先を変更してください。",
 		setup: {
 			missing: "未入力・要確認",
 			preset: "配信プリセット",
@@ -4874,6 +4902,14 @@ export const ja = {
 			"約30秒間隔で取得し、JSONでエクスポートできます。受信Mbps、fps、keyFrameIntervalAvg / Maxは先頭の映像ストリームの値です。マニフェスト経過は最新HLS更新からの経過時間です。各行にその回で新たに確認したイベントを表示します。取得した全項目はJSONで確認できます。",
 	},
 	dvr: {
+		fullResetTitle: "タイムシフトの履歴をリセットしますか？",
+		fullResetAll: "すべてのマニフェストが対象です。",
+		fullResetSelection: "選択したマニフェスト（{count} 件）が対象です。",
+		fullResetEffect:
+			"直近のセグメントを残し、過去の再生区間がマニフェストから外れます。DASH では設定に応じて追加の区間が残ります。",
+		fullResetAction: "履歴をリセット",
+		runUnavailable:
+			"配信とエンコーダーの対応を確認できません。画面を更新してください。",
 		resetTitle: "タイムシフトをリセット(RUNNING 時のみ)",
 		resetEnqueued:
 			"リセットを登録しました。実行中のエンコーディングに順次適用します。",
@@ -6300,6 +6336,8 @@ export const ja = {
 			"Bitmovin に送信し、このアプリには保存しません",
 	},
 	fields: {
+		lmiEnableNielsen:
+			"ID3 タグを生成するには「6. エンコーディング」で Nielsen の変換を有効にしてください。",
 		spekeUrl: "SPEKEエンドポイント",
 		spekeApiKey: "APIキー（任意）",
 		spekeGatewayRegion: "API Gatewayリージョン（任意）",
@@ -6501,6 +6539,9 @@ export const ja = {
 		title: "通知を受信する公開アクセス先",
 	},
 	wizard: {
+		retiredSftp: "SFTP 出力は廃止されました。別の出力先を選択してください。",
+		retiredDolby:
+			"AC3 は Dolby Digital、EAC3 は Dolby Digital Plus に変更し、音声設定を確認してください。",
 		codecDarPair: "表示アスペクト比の分子と分母を両方設定してください。",
 		minGopFrames: "最小GOP長（フレーム）",
 		maxGopFrames: "最大GOP長（フレーム）",
@@ -9207,6 +9248,12 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
+		invalidTemplate: "このテンプレートは監視に使用できません。",
+		invalidPlan:
+			"テンプレートを開き、廃止されたプリセットや無効な設定を変更してください。",
+		retiredOutput: "テンプレートの SFTP 出力を別の出力先に変更してください。",
+		retiredCodec:
+			"テンプレートの AC3 は Dolby Digital、EAC3 は Dolby Digital Plus に変更してください。",
 		reArmCost:
 			"{bucket}/{key} を {preset} で再エンコードすると、別のジョブが作成され追加料金がかかる場合があります。",
 		reArmDisabled: "このルールは無効です。",

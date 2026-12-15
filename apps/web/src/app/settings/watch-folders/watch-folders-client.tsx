@@ -23,7 +23,7 @@ import { ApiError, apiFetch } from "@/lib/api";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
-import { useT } from "@/lib/i18n/context";
+import { type Translator, useT } from "@/lib/i18n/context";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
 import {
 	type WatchRuleCreate,
@@ -88,6 +88,48 @@ const STATE_TONE: Record<ObjectRow["state"], "neutral" | "ok" | "error"> = {
 
 const SELECT_CLASS =
 	"h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2 text-sm text-zinc-200";
+
+// The API supplies the same template diagnostics for create and re-enable.
+// Consolidate repeated migration instructions from a multi-rendition ladder.
+function templateError(t: Translator, error: unknown) {
+	if (
+		!(error instanceof ApiError) ||
+		error.status !== 422 ||
+		!error.details ||
+		typeof error.details !== "object" ||
+		!("issues" in error.details) ||
+		!Array.isArray(error.details.issues)
+	)
+		return null;
+	const messages = new Set<string>();
+	for (const issue of error.details.issues) {
+		if (!issue || typeof issue !== "object") continue;
+		switch (issue.code) {
+			case "PLAN_RETIRED_OUTPUT":
+				messages.add(t("watch.retiredOutput"));
+				break;
+			case "PLAN_RETIRED_AUDIO_CODEC":
+				messages.add(t("watch.retiredCodec"));
+				break;
+			case "NOT_A_PLAN":
+				messages.add(t("watch.invalidPlan"));
+				break;
+			default:
+				if (typeof issue.message === "string") messages.add(issue.message);
+		}
+	}
+	if (!messages.size) return null;
+	return (
+		<>
+			{t("watch.invalidTemplate")}
+			{[...messages].map((message) => (
+				<span className="block" key={message}>
+					{message}
+				</span>
+			))}
+		</>
+	);
+}
 
 export function WatchFoldersClient() {
 	const { t } = useT();
@@ -371,33 +413,10 @@ export function WatchFoldersClient() {
 					) : null}
 					{create.isError ? (
 						<div role="alert" className="mt-2 text-red-400 text-xs">
-							<p>
-								{/* N-5: narrow on ApiError, not Error — every throw is an
-							    Error, so the fallback was dead and raw transport noise
-							    reached the screen. */}
-								{create.error instanceof ApiError
+							{templateError(t, create.error) ??
+								(create.error instanceof ApiError
 									? create.error.message
-									: t("watch.createFailed")}
-							</p>
-							{/* N-6: the 422's per-issue details were computed server-side
-						    and thrown away here — the operator saw the verdict with
-						    no reason. */}
-							{create.error instanceof ApiError &&
-							typeof create.error.details === "object" &&
-							create.error.details !== null &&
-							Array.isArray(
-								(create.error.details as { issues?: unknown }).issues,
-							)
-								? (
-										create.error.details as {
-											issues: { code?: string; message?: string }[];
-										}
-									).issues.map((issue) => (
-										<p key={`${issue.code}-${issue.message}`} className="pl-3">
-											{issue.message}
-										</p>
-									))
-								: null}
+									: t("watch.createFailed"))}
 						</div>
 					) : null}
 					<div className="mt-3">
@@ -423,11 +442,12 @@ export function WatchFoldersClient() {
 			)}
 			{(toggle.isError || remove.isError) && (
 				<p role="alert" className="mt-4 text-red-400 text-sm">
-					{localizedCustomerError(
-						t,
-						remove.error ?? toggle.error,
-						"common.requestFailed",
-					)}
+					{templateError(t, remove.error ?? toggle.error) ??
+						localizedCustomerError(
+							t,
+							remove.error ?? toggle.error,
+							"common.requestFailed",
+						)}
 				</p>
 			)}
 			{/* Rules */}

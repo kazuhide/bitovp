@@ -927,3 +927,56 @@ describe("HeartbeatLogPanel", () => {
 		}
 	});
 });
+
+it("keeps Push and Poll readings on one line and applies the selected clock to both upload lists", async () => {
+	mockApi("OPERATOR");
+	const original = apiFetch.getMockImplementation();
+	if (!original) throw new Error("fixture missing");
+	const uploadStartTime = "2026-09-02T07:46:22.456Z";
+	const uploadOutliers = [
+		{ durationMs: 1820, uploadStartTime, segmentOutputPath: "run/00.m4s" },
+	];
+	const poll = row(2, []);
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url.includes("/heartbeat-receipts?"))
+			return {
+				run: PAGE_ONE.run,
+				rows: [
+					{ id: "push", receivedAt: poll.at, value: poll.raw, uploadOutliers },
+				],
+			};
+		if (url.includes("/heartbeats?"))
+			return {
+				...PAGE_ONE,
+				rows: [
+					{
+						...poll,
+						raw: { ...poll.raw, output: { segments: { uploadOutliers } } },
+					},
+				],
+			};
+		return original(url);
+	});
+	renderWithQuery(
+		<HeartbeatLogPanel channelId={CHANNEL_ID} currentRunId={RUN_ID} open />,
+		"ja",
+	);
+	await waitFor(() =>
+		expect(screen.getAllByText("アップロード遅延（1件）")).toHaveLength(2),
+	);
+	for (const toggle of screen.getAllByText("アップロード遅延（1件）")) {
+		const table = toggle.closest("table");
+		expect(table).toHaveClass("whitespace-nowrap");
+		expect(table?.parentElement).toHaveAttribute("tabindex", "0");
+		await userEvent.click(toggle);
+	}
+	const times = screen.getAllByText(uploadStartTime);
+	expect(times).toHaveLength(2);
+	await userEvent.click(screen.getByRole("button", { name: /現地時刻に切替/ }));
+	for (const time of times) {
+		expect(time).toHaveAttribute("datetime", uploadStartTime);
+		expect(time).toHaveTextContent(/GMT/);
+	}
+	await userEvent.click(screen.getByRole("button", { name: /UTC に切替/ }));
+	for (const time of times) expect(time).toHaveTextContent(uploadStartTime);
+});

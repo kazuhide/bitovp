@@ -1,5 +1,6 @@
 import type { StepLogEntry } from "@bitovp/core";
 import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderLocalized as render } from "@/test/render";
 import { StepTimeline } from "./step-timeline";
@@ -198,4 +199,39 @@ describe("StepTimeline", () => {
 		expect(screen.getByText(/"Live Channel"/)).toBeInTheDocument();
 		expect(screen.getByText(/"enc-123"/)).toBeInTheDocument();
 	});
+});
+
+it("copies only a complete, redacted Live start from the request detail", async () => {
+	const user = userEvent.setup();
+	const encodingId = "2b4b83c5-f0f6-44dd-a75d-9955f01a1c5d";
+	const start = entry({
+		step: "start-live",
+		kind: "START_LIVE_ENCODING",
+		status: "DONE",
+		refs: { encodingId: "encoding" },
+		payload: { encodingOption: "CHANNEL" },
+		request: {
+			encodingOption: "CHANNEL",
+			streamKey: "fixture-input",
+			refs: { encodingId },
+		},
+	});
+	const { container, rerender } = render(<StepTimeline entries={[start]} />);
+	const summary = container.querySelector("summary");
+	if (!summary) throw new Error("Missing request detail");
+	await user.click(summary);
+	await user.click(screen.getByRole("button", { name: "Copy as cURL" }));
+	const text = await navigator.clipboard.readText();
+	expect(text).toContain(
+		"/encoding/encodings/" + encodingId + "/live/channel/start",
+	);
+	expect(text).not.toContain("fixture-input");
+	rerender(
+		<StepTimeline
+			entries={[{ ...start, request: { encodingOption: "CHANNEL" } }]}
+		/>,
+	);
+	expect(
+		screen.queryByRole("button", { name: "Copy as cURL", hidden: true }),
+	).toBeNull();
 });

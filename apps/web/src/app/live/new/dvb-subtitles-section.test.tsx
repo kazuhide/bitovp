@@ -16,6 +16,7 @@ import {
 import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
 import { createLiveEncryptionModel } from "./encryption-section";
 import { LiveLadderSection } from "./ladder-section";
+import { LivePlanDiagnostics } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import { LiveManifestListSection } from "./manifest-list-section";
 import { manifestLegs } from "./manifests-section";
@@ -488,4 +489,28 @@ it("sets DVB burn-in on a Zixi H.264 rendition and preserves it in drafts and co
 	expect(buildLiveChannelPlan(copied.state).dvbBurnIns).toEqual(
 		plan.dvbBurnIns,
 	);
+});
+
+it("explains the TTML version and DASH requirements in Japanese", () => {
+	const state = normal();
+	state.encoderVersion = "2.294.0";
+	state.manifests.dash.enabled = false;
+	state.dvbSubtitles = [
+		{
+			key: "ja",
+			position: 2,
+			label: "日本語",
+			language: "ja",
+			inputFormat: "TTML",
+			packaging: "CHUNKED_TEXT",
+		},
+	];
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const issues = validateLiveChannel(plan);
+	renderWithQuery(
+		<LivePlanDiagnostics evaluation={{ ok: true, plan, issues, ops: [] }} />,
+		"ja",
+	);
+	expect(screen.getByText(/2\.295\.0 以降/)).toBeVisible();
+	expect(screen.getByText(/分割 TTML.*DASH/)).toBeVisible();
 });

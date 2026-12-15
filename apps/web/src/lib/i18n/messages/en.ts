@@ -156,6 +156,20 @@ export const en = {
 		},
 	},
 	liveDvb: {
+		versionError: "DVB TTML to IMSC requires Live encoder 2.295.0 or newer.",
+		versionWarning:
+			"Select encoder 2.295.0 or later to confirm DVB TTML compatibility.",
+		keyConflict: "Choose a unique subtitle track key.",
+		positionConflict: "This input position is already used by another track.",
+		cmafInput: "CMAF subtitles require DVB TTML input.",
+		destination:
+			"Choose file storage that all selected manifests can access for subtitles.",
+		labelConflict:
+			"Use a unique name for each subtitle track in the HLS group.",
+		ttmlManifest:
+			"Choose an unencrypted DASH manifest for segmented TTML, or unencrypted HLS or DASH for fMP4 or CMAF IMSC.",
+		webVttManifest:
+			"Choose unencrypted DASH for fMP4 WebVTT, or unencrypted HLS or DASH for segmented WebVTT.",
 		burnIn: "DVB subtitle burn-in",
 		burnInPositionHint:
 			"Enter the absolute track position in the Zixi MPEG-TS input.",
@@ -169,14 +183,14 @@ export const en = {
 		ttml: "DVB TTML → IMSC",
 		ttmlHint: "Requires encoder 2.295.0 or newer. Input styling is removed.",
 		imscPackaging: "IMSC delivery",
-		imscFmp4: "IMSC in fMP4 (HLS and DASH)",
-		imscCmaf: "IMSC in CMAF (HLS and DASH)",
+		imscFmp4: "IMSC in fMP4 (HLS/DASH)",
+		imscCmaf: "IMSC in CMAF (HLS/DASH)",
 		ttmlText: "Segmented TTML (DASH only)",
 		position: "Input stream position",
 		language: "Language tag",
 		label: "Subtitle name",
 		packaging: "WebVTT delivery",
-		chunked: "Segmented WebVTT (HLS and DASH)",
+		chunked: "WebVTT segments (HLS/DASH)",
 		fmp4: "WebVTT in fMP4 (DASH)",
 		remove: "Remove subtitle track",
 		transport:
@@ -1184,6 +1198,8 @@ export const en = {
 		hint: "Saved in this browser.",
 	},
 	vodFlow: {
+		av1BitrateHint:
+			"To set a target bitrate for AV1, enter it in bps. CRF is unavailable.",
 		switchTitle: "Change what to create?",
 		switchExplanation:
 			"Settings specific to this workflow will be here when you switch back. The job name, account, region, encoder version and input files carry over.",
@@ -1600,6 +1616,7 @@ export const en = {
 		received: "{count} Analytics observations",
 	},
 	providerDiagnostics: {
+		channelStartHint: "Available only for broadcasts started as 24/7 channels.",
 		title: "Provider diagnostics",
 		view: "View",
 		summary: "Status",
@@ -4264,6 +4281,9 @@ export const en = {
 		evidenceMissing: "Missing",
 	},
 	hevcV2: {
+		incompatibleHeaders:
+			"HEVCv2 cannot use the H.265 AUD or B-pyramid settings. Clear them or switch back to H265.",
+		clearHeaders: "Clear AUD and B-pyramid settings",
 		mctf: "Motion compensated temporal filtering (MCTF)",
 		mctfHelp:
 			"Unset uses the provider default. OFF disables temporal filtering; AUTO and ON are explicit settings. This changes codec filtering, not Per-Title TargetQualityQP.",
@@ -4513,6 +4533,12 @@ export const en = {
 			"Set source.prefix in the relay configuration to this S3 prefix. Update it for each broadcast.",
 	},
 	live: {
+		retiredVideo:
+			"This video configuration can no longer start a broadcast. Use Copy settings and edit to review the preset and H.264 slice count (1–135).",
+		retiredAudio:
+			"This audio configuration can no longer start a broadcast. Use Copy settings and edit to choose Dolby Digital or Dolby Digital Plus.",
+		retiredOutput:
+			"SFTP output can no longer start a broadcast. Use Copy settings and edit to change the output.",
 		setup: {
 			missing: "Required fields",
 			preset: "Delivery preset",
@@ -4925,6 +4951,14 @@ export const en = {
 			"Poll samples are collected about every 30 seconds and can be exported as JSON. Bitrate, fps and keyFrameIntervalAvg / Max come from the first video stream. Manifest age is measured from the latest HLS update. Each row lists newly observed events. JSON details show all recorded fields.",
 	},
 	dvr: {
+		fullResetTitle: "Reset the timeshift history?",
+		fullResetAll: "This affects all manifests.",
+		fullResetSelection: "This affects the selected manifests ({count}).",
+		fullResetEffect:
+			"Each manifest will keep only the latest segment. DASH may keep additional segments depending on its live edge offset. Viewers will lose access to earlier playback.",
+		fullResetAction: "Reset history",
+		runUnavailable:
+			"Unable to match this broadcast to an encoder. Refresh the page.",
 		resetTitle: "Reset timeshift (RUNNING only)",
 		resetEnqueued:
 			"Reset enqueued — it is applied to the running encoding shortly.",
@@ -6356,6 +6390,8 @@ export const en = {
 			"Write-only — passes through to Bitmovin, never stored here",
 	},
 	fields: {
+		lmiEnableNielsen:
+			"Enable Nielsen conversion in step 6 (Encoding) to generate ID3 tags.",
 		spekeUrl: "SPEKE endpoint",
 		spekeApiKey: "API key (optional)",
 		spekeGatewayRegion: "API Gateway region (optional)",
@@ -6554,6 +6590,10 @@ export const en = {
 		title: "Public ingress",
 	},
 	wizard: {
+		retiredSftp:
+			"SFTP output is no longer supported. Choose a different destination.",
+		retiredDolby:
+			"Replace AC3 with Dolby Digital or EAC3 with Dolby Digital Plus and review the audio settings.",
 		codecDarPair:
 			"Display aspect ratio requires both numerator and denominator",
 		minGopFrames: "Minimum GOP length (frames)",
@@ -9253,6 +9293,12 @@ export const en = {
 		nextFire: "Next: {action} {time}",
 	},
 	watch: {
+		invalidTemplate: "This template cannot be used with a watch rule.",
+		invalidPlan:
+			"Open the template and replace any retired presets or invalid settings.",
+		retiredOutput: "Choose a different output instead of SFTP in the template.",
+		retiredCodec:
+			"In the template, replace AC3 with Dolby Digital and EAC3 with Dolby Digital Plus.",
 		reArmCost:
 			"Re-encoding {bucket}/{key} with {preset} starts another job and may incur additional charges.",
 		reArmDisabled: "This rule is disabled.",

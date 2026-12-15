@@ -31,6 +31,10 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Confirm DVR resets that discard playback history and prevent a reset from following the operator into a different broadcast. Keep upload details readable on narrow screens and use the selected time zone.
+- Check retired settings before enabling watch rules or starting Live channels. Preserve access to previous recordings and provider history.
+- Keep subtitle choices legible and show when audio, watermarking or codec settings are incompatible. Copy a redacted Live start request from the recorded step when enough details are available.
+
 - Show the failed VOD output and what to check when an upload fails. Keep technical details available and open the matching error definition when a code was recorded. The catalogue now loads with Bitmovin's undefined retry entry.
 - Keep File QC loudness measurements and silence findings when a loud signal cuts to digital silence. Update the worker media tools to the matching `fileqc14` build.
 - Use consistent typography in Live detail disclosures and wrap long section labels within the available width. Clear the previous end time after a successful restart of the same Live run.

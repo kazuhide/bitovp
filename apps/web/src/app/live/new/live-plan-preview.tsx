@@ -176,6 +176,42 @@ export function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
 	);
 }
 
+function liveDvbIssueMessage(
+	issue: PlanIssue,
+	plan: LiveChannelPlan,
+	t: Translator,
+) {
+	if (issue.code !== "LIVE_DVB_SUBTITLE_INVALID") return undefined;
+	if (issue.path === "bitmovin.encoderVersion")
+		return t(
+			issue.level === "error"
+				? "liveDvb.versionError"
+				: "liveDvb.versionWarning",
+		);
+	if (issue.path === "liveInput.kind") return t("liveDvb.transport");
+	const match = /^dvbSubtitles\[(\d+)\]\.(\w+)$/.exec(issue.path);
+	if (!match) return undefined;
+	const row = plan.dvbSubtitles?.[Number(match[1])];
+	if (!row) return undefined;
+	switch (match[2]) {
+		case "key":
+			return t("liveDvb.keyConflict");
+		case "label":
+			return t("liveDvb.labelConflict");
+		case "position":
+			return t("liveDvb.positionConflict");
+		case "destination":
+			return t("liveDvb.destination");
+		case "packaging":
+			if (row.inputFormat === "TTML") return t("liveDvb.ttmlManifest");
+			return t(
+				row.packaging === "CMAF"
+					? "liveDvb.cmafInput"
+					: "liveDvb.webVttManifest",
+			);
+	}
+}
+
 export function LivePlanDiagnostics({
 	evaluation,
 }: {
@@ -193,7 +229,9 @@ export function LivePlanDiagnostics({
 		<WizardPlanIssues
 			issues={evaluation.issues}
 			formatIssue={(issue) =>
-				codecControlIssueMessage(issue.code, t) ?? issue.message
+				codecControlIssueMessage(issue.code, t) ??
+				liveDvbIssueMessage(issue, evaluation.plan, t) ??
+				issue.message
 			}
 		/>
 	);

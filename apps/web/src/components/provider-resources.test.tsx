@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/api";
 import { renderWithQuery } from "@/test/render";
 import { ProviderResources } from "./provider-resources";
+import { ResourceDiagnostics } from "./resource-diagnostics";
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
 vi.mock("@/lib/api", async (original) => ({
@@ -252,4 +253,26 @@ it("pages short provider diagnostics in both directions without skipping results
 	await user.click(screen.getByRole("button", { name: "Previous page" }));
 	expect(await screen.findByText("39")).toBeVisible();
 	expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
+});
+
+it.each([
+	true,
+	false,
+])("localizes Nielsen diagnostics when enabled is %s", async (enabled) => {
+	apiFetch.mockReset();
+	apiFetch.mockResolvedValue({ fields: { pcmToId3TaggingEnabled: enabled } });
+	renderWithQuery(
+		<ResourceDiagnostics
+			endpoint="/api/encoding-jobs/job/resources"
+			subject={{ id: "encoding", step: "encoding", attempt: 1 }}
+			choices={[{ key: "nielsen", label: "Nielsen", labelJa: "Nielsen" }]}
+			fixedDiagnostic="nielsen"
+		/>,
+		"ja",
+	);
+	expect(
+		await screen.findByText("Nielsen PCM から ID3 への変換"),
+	).toBeVisible();
+	expect(screen.getByText(enabled ? "有効" : "無効")).toBeVisible();
+	expect(screen.queryByText(String(enabled))).not.toBeInTheDocument();
 });

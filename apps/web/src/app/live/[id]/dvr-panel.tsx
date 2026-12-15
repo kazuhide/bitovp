@@ -12,6 +12,7 @@ import { actionFailureMessage } from "@/app/live/live-shared";
 import { DvrGauge } from "@/app/live/new/dvr-gauge";
 import { Button } from "@/components/ui/button";
 import { DetailPopover } from "@/components/ui/detail-popover";
+import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
@@ -25,26 +26,41 @@ function seconds(value: string) {
 	return /^(?:\d+\.?\d*|\.\d+)$/.test(value) ? Number(value) : Number.NaN;
 }
 
-/**
- * DVR panel: per-manifest timeshift with the C8 calculation on demand (same per-leg math
- * as validateLiveChannel via liveManifestSegmentLists) plus the
- * reset-timeshift action form (one cut position, HLS sequence restart and
- * manifest selection). Manifest ids come from the DONE step-log entries —
- * absent selection means "all manifests" (SDK semantics).
- */
-export function DvrPanel({
-	channelId,
-	status,
-	plan,
-	stepEntries,
-}: {
+type DvrPanelProps = {
 	channelId: string;
 	status: string;
 	plan: LiveChannelPlan;
 	stepEntries: StepLogEntry[];
-}) {
+	target: { runId: string; encodingId: string; generation: number } | null;
+};
+
+/** Never transfer consent, a manifest selection or a draft cut to another airing. */
+export function DvrPanel(props: DvrPanelProps) {
+	const { channelId, status, target } = props;
+	return (
+		<DvrControls
+			key={JSON.stringify([
+				channelId,
+				status,
+				target?.runId,
+				target?.encodingId,
+				target?.generation,
+			])}
+			{...props}
+		/>
+	);
+}
+
+function DvrControls({
+	channelId,
+	status,
+	plan,
+	stepEntries,
+	target,
+}: DvrPanelProps) {
 	const { t } = useT();
 	const queryClient = useQueryClient();
+	const [confirmation, setConfirmation] = useState<string | null>(null);
 	const [residual, setResidual] = useState("");
 	const [offset, setOffset] = useState("");
 	const [cutoffDateTime, setCutoffDateTime] = useState("");
@@ -67,12 +83,11 @@ export function DvrPanel({
 			entry.resourceId,
 	);
 
+	const selectedResources = manifestResources.filter((entry) =>
+		selectedManifests.includes(entry.resourceId ?? ""),
+	);
 	const targetsHls = selectedManifests.length
-		? manifestResources.some(
-				(item) =>
-					item.kind === "CREATE_MANIFEST_HLS" &&
-					selectedManifests.includes(item.resourceId ?? ""),
-			)
+		? selectedResources.some((item) => item.kind === "CREATE_MANIFEST_HLS")
 		: plan.liveManifests.some((manifest) => manifest.kind === "HLS");
 	const options = {
 		...(residual !== "" ? { residualPeriodInSeconds: seconds(residual) } : {}),
@@ -84,20 +99,26 @@ export function DvrPanel({
 		!liveResetTimeshiftParamsSchema.safeParse(options).success ||
 		(advanced === false &&
 			(cutoffDateTime !== "" || options.resetMediaSequence));
+	const missingManifest = selectedManifests.some(
+		(id) => !selectedResources.some((entry) => entry.resourceId === id),
+	);
+	const fullReset =
+		(residual === "" && offset === "" && cutoffDateTime === "") ||
+		options.residualPeriodInSeconds === 0;
+	const body = JSON.stringify({
+		action: "reset-timeshift",
+		target,
+		...options,
+		...(canShiftArchive && shiftArchive
+			? { shiftProgressiveMuxingStartPosition: true }
+			: {}),
+		...(selectedManifests.length > 0 ? { manifestIds: selectedManifests } : {}),
+	});
 	const reset = useMutation({
-		mutationFn: () =>
+		mutationFn: (request: string) =>
 			apiFetch(`/api/live-channels/${channelId}/actions`, {
 				method: "POST",
-				body: JSON.stringify({
-					action: "reset-timeshift",
-					...options,
-					...(canShiftArchive && shiftArchive
-						? { shiftProgressiveMuxingStartPosition: true }
-						: {}),
-					...(selectedManifests.length > 0
-						? { manifestIds: selectedManifests }
-						: {}),
-				}),
+				body: request,
 			}),
 		onSuccess: () => {
 			setResetMediaSequence(false);
@@ -107,6 +128,8 @@ export function DvrPanel({
 		},
 	});
 
+	const unavailable = status !== "RUNNING" || !target || reset.isPending;
+	const blocked = unavailable || invalid || missingManifest;
 	return (
 		<div className="mt-2 space-y-3">
 			<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -137,7 +160,10 @@ export function DvrPanel({
 					<DetailSummary className="select-none px-3 py-2">
 						{t("dvr.resetTitle")}
 					</DetailSummary>
-					<div className="space-y-3 border-zinc-800 border-t p-3">
+					<fieldset
+						disabled={unavailable}
+						className="min-w-0 space-y-3 border-zinc-800 border-t p-3"
+					>
 						<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
 							<Field
 								label={t("dvr.residualPeriod")}
@@ -253,7 +279,6 @@ export function DvrPanel({
 									type="checkbox"
 									className="h-3.5 w-3.5 accent-emerald-600"
 									checked={shiftArchive}
-									disabled={status !== "RUNNING" || reset.isPending}
 									onChange={(event) => setShiftArchive(event.target.checked)}
 								/>
 								{t("dvr.shiftArchiveStart")}
@@ -272,8 +297,10 @@ export function DvrPanel({
 						<Button
 							variant="secondary"
 							size="sm"
-							disabled={status !== "RUNNING" || reset.isPending || !!invalid}
-							onClick={() => reset.mutate()}
+							disabled={blocked}
+							onClick={() =>
+								fullReset ? setConfirmation(body) : reset.mutate(body)
+							}
 						>
 							{reset.isPending ? t("dvr.resetting") : t("dvr.reset")}
 						</Button>
@@ -281,8 +308,66 @@ export function DvrPanel({
 							<p className="text-[11px] text-zinc-500">
 								{t("uiX.timeshiftResetRunningOnly", { status })}
 							</p>
+						) : !target || missingManifest ? (
+							<p role="alert" className="text-xs text-amber-400">
+								{t("dvr.runUnavailable")}
+							</p>
 						) : null}
-					</div>
+					</fieldset>
+					<Dialog
+						open={confirmation === body && !blocked}
+						onOpenChange={(open) => {
+							if (!open) setConfirmation(null);
+						}}
+						title={t("dvr.fullResetTitle")}
+						description={t("dvr.fullResetEffect")}
+					>
+						<div className="space-y-2 text-sm">
+							<p>
+								{selectedManifests.length
+									? t("dvr.fullResetSelection", {
+											count: selectedManifests.length,
+										})
+									: t("dvr.fullResetAll")}
+							</p>
+							{selectedManifests.length > 0 ? (
+								<ul className="max-h-32 space-y-1 overflow-y-auto wrap-anywhere font-mono text-xs text-zinc-300">
+									{selectedResources.map((entry) => (
+										<li key={entry.step}>
+											{entry.step} · {entry.resourceId}
+										</li>
+									))}
+								</ul>
+							) : null}
+							{options.resetMediaSequence && (
+								<p className="text-amber-400">{t("dvr.resetSequence")}</p>
+							)}
+							{canShiftArchive && shiftArchive && (
+								<p>{t("dvr.shiftArchiveStart")}</p>
+							)}
+						</div>
+						<div className="mt-4 flex flex-wrap justify-end gap-2">
+							<Button
+								variant="secondary"
+								size="sm"
+								onClick={() => setConfirmation(null)}
+							>
+								{t("common.cancel")}
+							</Button>
+							<Button
+								variant="destructive"
+								size="sm"
+								disabled={blocked}
+								onClick={() => {
+									if (confirmation !== body || blocked) return;
+									setConfirmation(null);
+									reset.mutate(confirmation);
+								}}
+							>
+								{t("dvr.fullResetAction")}
+							</Button>
+						</div>
+					</Dialog>
 				</details>
 			</RoleAccess>
 		</div>

@@ -304,7 +304,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 			);
 			expect(text).toContain("v360,4,1,7,2,0.08,WARN,5,");
 		} else {
-			expect(text).toContain("PASS WITH WARNINGS");
+			expect(text).toContain("Pass with warnings");
 			expect(text).toContain("≤ 5 (WARN)");
 			expect(text).toContain("<dt>Detector</dt><dd>CAMBI</dd>");
 			expect(text).not.toContain("<dt>VMAF model</dt>");
@@ -442,7 +442,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		);
 		const html = await res.text();
 		expect(html).not.toMatch(/bitovp/i);
-		expect(html).toContain("FAIL");
+		expect(html).toContain("Failure");
 		expect(html).toContain("3×");
 		expect(html).toContain("1920×1080");
 		expect(html).toContain("@page");
@@ -586,7 +586,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		expect(body.overriddenAt).toBe("2026-08-14T01:00:00.000Z");
 		const [reqH, paramsH] = request("html");
 		const html = await (await GET(reqH, paramsH)).text();
-		expect(html).toContain("Delivery was forced despite a failing gate");
+		expect(html).toContain("Delivery requested despite Failure");
 		// review-203 I1: the CSV was the silent format — a compliance reader
 		// concluded BLOCKED where it shipped. Now a stable trailing block.
 		const [reqC, paramsC] = request("csv");
@@ -619,7 +619,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		);
 		const [req, params] = request("html");
 		const html = await (await GET(req, params)).text();
-		expect(html).toContain("Delivery was forced without a gate verdict");
+		expect(html).toContain("Delivery requested without a gate verdict");
 		expect(html).not.toContain("despite a failing gate");
 	});
 
@@ -706,7 +706,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 
 		const [htmlReq, htmlParams] = request("html");
 		const html = await (await GET(htmlReq, htmlParams)).text();
-		expect(html).toContain("PASS");
+		expect(html).toContain("Pass");
 		expect(html).not.toContain("MEASUREMENT FAILED");
 		// The re-run's failure is disclosed — under Other runs, not as the
 		// gate's own state. Both halves matter: hiding it would be the same

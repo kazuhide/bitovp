@@ -1,5 +1,4 @@
 import {
-	type ArtifactConstraint,
 	allowsFileQcPublication,
 	checkDeliveryCommitment,
 	compareFileQcVideoTimelines,
@@ -7,11 +6,13 @@ import {
 	deliverySpecMetaSchema,
 	type EncodingPlan,
 	encodingPlanSchema,
+	FILE_QC_ALGORITHM_VERSION,
 	type FileQcDeliveredReceipt,
 	type FileQcPublicationAdmission,
 	type FileQcPublicationIntent,
 	type FileQcTargetIdentity,
 	fileQcDeliveredReceiptSchema,
+	fileQcPromotionReadiness,
 	fileQcPublicationAdmissionSchema,
 	fileQcPublicationIntentSchema,
 	fileQcTargetIdentitySchema,
@@ -34,6 +35,7 @@ import {
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import type {
 	EncodingJob,
+	FileQcFinding,
 	FileQcJob,
 	FileQcStatus,
 	Prisma,
@@ -43,6 +45,7 @@ import {
 	type AppTransactionClient,
 	dbSql,
 } from "./client";
+import { matchesFileQcAac } from "./file-qc-aac";
 import {
 	createFileQcJobInTransaction,
 	FileQcInvalidRequest,
@@ -51,6 +54,7 @@ import {
 	parseFileQcSourceIdentity,
 	requireFileQcOrganization,
 } from "./file-qc-admission";
+import { FILE_QC_GATE_FINDING_SELECT, fileQcReportGate } from "./file-qc-gate";
 import { fileQcDatabaseTime } from "./file-qc-jobs";
 
 export const ENCODING_ATTEMPT_LEASE_MS = 10 * 60 * 1_000;
@@ -508,7 +512,9 @@ export async function claimFileQcPublicationAttemptForDelivery(
 export async function authorizeFileQcStageStart(
 	prisma: AppPrismaClient,
 	lease: FileQcPublicationLease,
-): Promise<"AUTHORIZED" | "CANCELED" | "INACTIVE" | "LEASE_LOST"> {
+): Promise<
+	"AUTHORIZED" | "CANCELED" | "INACTIVE" | "LEASE_LOST" | "QC_FAILED"
+> {
 	const organizationId = requireFileQcOrganization(prisma);
 	return prisma.$transaction(async (tx) => {
 		const job = await lockEncodingJob(tx, organizationId, lease.id);
@@ -519,6 +525,18 @@ export async function authorizeFileQcStageStart(
 		)
 			return "LEASE_LOST";
 		if (job.cancelRequested) return "CANCELED";
+		// A review can be revoked after admission, including during SDK backoff.
+		const context = readContext(job.fileQcPublicationContext, organizationId);
+		const report = await lockReport(
+			tx,
+			organizationId,
+			context.referenceReportId,
+		);
+		if (
+			!report ||
+			!(await passedReference(tx, organizationId, report, context))
+		)
+			return "QC_FAILED";
 		const active = await lockActivePublicationOrganization(tx);
 		if (!holdsLiveAttempt(job, lease, await fileQcDatabaseTime(tx)))
 			return "LEASE_LOST";
@@ -895,7 +913,7 @@ export async function prepareFileQcPublicationAdmission(
 	if (
 		!target ||
 		!reference ||
-		!completeMeasurement(reference) ||
+		!(await passedReference(tx, organizationId, reference, context)) ||
 		!timeline.data?.cadenceTicks ||
 		!matchesFileQcTargetIdentity(context.referenceTarget, target)
 	)
@@ -1128,48 +1146,82 @@ export async function createAndPinFileQcPublicationReport(
 	}
 }
 
-function measuredConstraints(
-	summary: Record<string, unknown>,
-	rules: readonly ArtifactConstraint[],
+function lockGateFindings(
+	tx: AppTransactionClient,
+	organizationId: string,
+	id: string,
 ) {
-	const results = summary.artifactConstraintResults ?? [];
+	return tx.$queryRaw<
+		Pick<
+			FileQcFinding,
+			"id" | "ruleId" | keyof typeof FILE_QC_GATE_FINDING_SELECT
+		>[]
+	>`
+		SELECT id, "ruleId", severity, "ignoredByRegion", "reviewStatus", "reviewedBy", "reviewNote", "reviewedAt"
+		FROM "FileQcFinding"
+		WHERE "organizationId" = ${organizationId}::uuid AND "qcJobId" = ${id}::uuid
+		ORDER BY id FOR SHARE
+	`;
+}
+
+async function passedReference(
+	tx: AppTransactionClient,
+	organizationId: string,
+	row: FileQcJob,
+	context: FileQcPublicationAdmission,
+) {
+	if (
+		context.algorithmVersion !== FILE_QC_ALGORITHM_VERSION ||
+		row.direction !== "INTAKE" ||
+		row.id !== context.referenceReportId ||
+		fileQcReportGate(
+			row,
+			await lockGateFindings(tx, organizationId, row.id),
+		) !== "PASSED"
+	)
+		return false;
+	const target = recordedTarget(row);
 	return (
-		Array.isArray(results) &&
-		results.length === rules.length &&
-		rules.every((rule, index) => {
-			const result = jsonRecord(results[index]);
-			if (
-				result?.id !== rule.id ||
-				result.path !== rule.path ||
-				result.requirement !== rule.requirement ||
-				result.severity !== rule.severity
-			)
-				return false;
-			return (
-				result.outcome === "pass" ||
-				(!rule.requireMeasured && result.outcome === "skippedOptional") ||
-				((rule.severity === "WARN" || rule.severity === "INFO") &&
-					jsonRecord(jsonRecord(result.outcome)?.fail)?.reason === "mismatch")
-			);
-		})
+		!!target && matchesFileQcTargetIdentity(context.referenceTarget, target)
 	);
 }
 
-function completeMeasurement(report: FileQcJob) {
-	const summary = jsonRecord(report.signalSummary);
-	const structure = jsonRecord(report.structuralProbe);
-	const runtime = jsonRecord(jsonRecord(report.provenance)?.runtime);
+function matchesPlannedTracks(plan: EncodingPlan, report: FileQcJob) {
+	// The dedicated path allows one progressive MP4 with one video and
+	// only explicitly selected AAC tracks. A missing track must never vanish
+	// from the expected inventory just because it was absent from the file.
+	const video = jsonRecord(report.structuralProbe)?.video;
+	const audio = jsonRecord(report.structuralProbe)?.audio;
+	const picture =
+		Array.isArray(video) && video.length === 1 && jsonRecord(video[0]);
+	const muxing = plan.muxings[0];
+	const stream = plan.renditions.find((r) => r.key === muxing?.streamKey);
+	if (
+		!picture ||
+		!stream ||
+		!Array.isArray(audio) ||
+		audio.length + 1 !== plan.renditions.length ||
+		picture.codec !==
+			({ H264: "h264", H265: "hevc", AV1: "av1" } as Record<string, string>)[
+				stream.codec
+			] ||
+		("height" in stream &&
+			stream.height !== undefined &&
+			picture.height !== stream.height) ||
+		("width" in stream &&
+			stream.width !== undefined &&
+			picture.width !== stream.width)
+	)
+		return false;
+	if (muxing?.kind !== "MP4") return false;
+	const keys = muxing.additionalStreamKeys ?? [];
 	return (
-		summary?.completed === true &&
-		jsonRecord(summary.progress)?.ended === true &&
-		jsonRecord(summary.decodeErrors)?.count === 0 &&
-		jsonRecord(summary.processErrors)?.count === 0 &&
-		runtime?.mediaInfoAvailable === true &&
-		typeof runtime.ffmpegVersion === "string" &&
-		runtime.ffmpegVersion.length > 0 &&
-		typeof runtime.ffprobeVersion === "string" &&
-		runtime.ffprobeVersion.length > 0 &&
-		structure !== undefined
+		keys.length === audio.length &&
+		audio.every((track, index) => {
+			const measured = jsonRecord(track);
+			const selected = plan.renditions.find((r) => r.key === keys[index]);
+			return matchesFileQcAac(selected, measured);
+		})
 	);
 }
 
@@ -1289,26 +1341,27 @@ async function assessFileQcPromotion(
 		output: outputTimeline.data ?? null,
 		outputToExpectedOffsetSeconds: context.outputToReferenceOffsetSeconds,
 	});
-	const findings = await tx.$queryRaw<
-		{
-			id: string;
-			ruleId: string;
-			severity: string;
-			ignoredByRegion: boolean;
-		}[]
-	>`
-		SELECT id, "ruleId", severity, "ignoredByRegion" FROM "FileQcFinding"
-		WHERE "organizationId" = ${organizationId}::uuid AND "qcJobId" = ${output.id}::uuid
-		ORDER BY id FOR SHARE
-	`;
-	const summary = jsonRecord(output.signalSummary);
-	const requiredEvidenceComplete =
-		summary !== undefined &&
-		completeMeasurement(output) &&
-		completeMeasurement(reference) &&
-		timeline.status === "MATCH" &&
-		measuredConstraints(summary, context.profileSnapshot.artifactConstraints);
+	const findings = await lockGateFindings(tx, organizationId, output.id);
+	const plan = encodingPlanSchema.safeParse(job.plan).data;
+	const outputGate = fileQcReportGate(output, findings);
+	// Both target identities are locked and checked above. Re-read the review
+	// decisions on each wake, including after reopening an input warning.
+	const readiness = fileQcPromotionReadiness({
+		input: fileQcReportGate(
+			reference,
+			await lockGateFindings(tx, organizationId, reference.id),
+		),
+		output: outputGate,
+		bindingsMatch:
+			context.algorithmVersion === FILE_QC_ALGORITHM_VERSION &&
+			reference.id === context.referenceReportId &&
+			!!plan &&
+			matchesPlannedTracks(plan, output) &&
+			timeline.status === "MATCH",
+	});
 	if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) return null;
+	if (readiness === "WAIT") return { decision: "PENDING" } as const;
+	const requiredEvidenceComplete = readiness === "READY";
 	// The Lean-backed promotion guard remains the only path to a storage read.
 	if (
 		mayBeginFileQcPromotion({
@@ -1329,10 +1382,15 @@ async function assessFileQcPromotion(
 					reportId: output.id,
 					direction: output.direction,
 					target,
-					findings: findings.map((finding) => ({
-						...finding,
-						review: "OPEN",
-					})),
+					findings: findings.map(
+						({ id, ruleId, severity, ignoredByRegion }) => ({
+							id,
+							ruleId,
+							severity,
+							ignoredByRegion,
+							review: "OPEN",
+						}),
+					),
 				},
 			},
 		})
@@ -1345,7 +1403,9 @@ async function assessFileQcPromotion(
 		} as const;
 
 	return denied(
-		requiredEvidenceComplete ? "QC_NOT_PASSED" : "REQUIRED_EVIDENCE_MISSING",
+		requiredEvidenceComplete || outputGate === "FAILED"
+			? "QC_NOT_PASSED"
+			: "REQUIRED_EVIDENCE_MISSING",
 		target.sha256,
 	);
 }
@@ -1756,8 +1816,7 @@ export async function assertFileQcPackageReady(
 						select: {
 							id: true,
 							ruleId: true,
-							severity: true,
-							ignoredByRegion: true,
+							...FILE_QC_GATE_FINDING_SELECT,
 						},
 					},
 				},
@@ -1773,8 +1832,16 @@ export async function assertFileQcPackageReady(
 			const expected = timeline(reference);
 			if (!expected) return reject();
 
+			const objects = new Set<string>();
 			for (const row of reports) {
 				const source = parseFileQcSourceIdentity(row.sourceIdentity);
+				const address = verificationRequestSha256([
+					row.namespaceId,
+					row.bucket,
+					row.objectKey,
+				]);
+				if (objects.has(address)) return reject();
+				objects.add(address);
 				if (
 					isPublicationStagingKey(row.objectKey.replace(/^\/+/, "")) ||
 					(!source.generation &&
@@ -1782,23 +1849,14 @@ export async function assertFileQcPackageReady(
 					row.cancelRequestedAt ||
 					row.encodingJobId ||
 					row.triggerKey?.startsWith(FILE_QC_PUBLICATION_TRIGGER_PREFIX) ||
-					!completeMeasurement(row) ||
-					(row.verdict !== "PASS" && row.verdict !== "PASS_WITH_WARNINGS") ||
 					row.findings.some(
-						(f) => f.severity === "FATAL" || f.severity === "ERROR",
-					)
+						(f) => f.severity === "ERROR" || f.severity === "FATAL",
+					) ||
+					fileQcReportGate(row, row.findings) !== "PASSED"
 				)
 					return reject();
 				const target = recordedTarget(row, source);
-				const profile = parseFileQcProfileSnapshot(row.profileSnapshot);
-				if (
-					!target ||
-					target.algorithmVersion !== algorithmVersion ||
-					!measuredConstraints(
-						jsonRecord(row.signalSummary) ?? {},
-						profile.artifactConstraints,
-					)
-				)
+				if (!target || target.algorithmVersion !== algorithmVersion)
 					return reject();
 				if (row.id === referenceId) continue;
 				const item = renditions.find((r) => r.reportId === row.id);
@@ -1841,10 +1899,15 @@ export async function assertFileQcPackageReady(
 						status: row.status,
 						direction: row.direction,
 						target,
-						findings: row.findings.map((finding) => ({
-							...finding,
-							review: "OPEN",
-						})),
+						findings: row.findings.map(
+							({ id, ruleId, severity, ignoredByRegion }) => ({
+								id,
+								ruleId,
+								severity,
+								ignoredByRegion,
+								review: "OPEN",
+							}),
+						),
 					})
 				)
 					return reject();

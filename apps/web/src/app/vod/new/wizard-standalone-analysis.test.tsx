@@ -220,6 +220,21 @@ it("restores clip preferences and submits them with inline AISA after the instru
 	});
 });
 
+it("prevents standalone analysis on an input QC capture before starting an encoding", async () => {
+	draft.intakeQc = {
+		reportId: "00000000-0000-4000-8000-00000000000b",
+		targetDigest: "a".repeat(64),
+	};
+	draft.standaloneVodAnalysis = { mode: "PREPARE_CLIPS" };
+	await restore();
+	const submit = await goToReview();
+	expect(submit).toBeDisabled();
+	expect(
+		screen.getByText(/The Clipping API cannot use an input QC capture/),
+	).toBeVisible();
+	expect(requests()).toHaveLength(0);
+});
+
 it("blocks a standalone request with an unsupported output and supports removing the option", async () => {
 	draft.output = {
 		...DEFAULT_WIZARD_STATE.output,

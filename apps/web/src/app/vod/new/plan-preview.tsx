@@ -197,27 +197,42 @@ export function evaluatePlanDocument(
 	const parsed = encodingPlanSchema.safeParse(raw);
 	if (!parsed.success) {
 		const first = parsed.error.issues[0];
+		const intakeRequired =
+			translate?.("wizard.intakeQcRequired") ??
+			"Select a passing input QC report.";
 		return {
 			ok: false,
 			inputIssues: parsed.error.issues.map((issue) => ({
 				path: issue.path,
-				message: translate ? zodIssueMessage(issue, translate) : issue.message,
+				message:
+					issue.path[0] === "intakeQc"
+						? intakeRequired
+						: translate
+							? zodIssueMessage(issue, translate)
+							: issue.message,
 				muxing: rawMuxingTarget(raw, issue.path),
 			})),
 			// Empty = no zod detail to show. The fallback copy is localized where it
 			// is rendered: this is a plain function, not a component, so it has no
 			// translator, and every one of its dozen test call sites would have had
 			// to pass one.
-			zodMessage: first
-				? `${first.path.join(".")}: ${translate ? zodIssueMessage(first, translate) : first.message}`
-				: "",
+			zodMessage:
+				first?.path[0] === "intakeQc"
+					? intakeRequired
+					: first
+						? `${first.path.join(".")}: ${translate ? zodIssueMessage(first, translate) : first.message}`
+						: "",
 		};
 	}
 	const plan = options.azureOutputAccounts
 		? bindAzureOutputAccounts(parsed.data, options.azureOutputAccounts)
 		: parsed.data;
 	if (!plan) return { ok: false, zodMessage: azureOutputAccountError };
-	const issues = validatePlan(plan, options);
+	const issues = validatePlan(plan, options).map((issue) =>
+		translate && issue.code === "PLAN_INTAKE_QC_SOURCE"
+			? { ...issue, message: translate("wizard.intakeQcSource") }
+			: issue,
+	);
 	const ops = issues.some((i) => i.level === "error") ? [] : compilePlan(plan);
 	return { ok: true, plan, issues, opCount: ops.length, ops };
 }

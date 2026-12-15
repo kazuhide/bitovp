@@ -93,7 +93,7 @@ it("presents remediation only once the source QC has finished and keeps read-onl
 	};
 	await user.click(screen.getByRole("button", { name: "更新" }));
 	expect(await screen.findByText("修正後の QC を実行中")).toBeInTheDocument();
-	expect(screen.getByText("修正後の QC は OK")).toBeInTheDocument();
+	expect(screen.getByText("修正後の QC は Pass")).toBeInTheDocument();
 	expect(
 		screen.getAllByRole("link", { name: "修正後の QC 結果を開く" })[0],
 	).toHaveAttribute("href", `/qc/files/${verificationId}`);
@@ -374,7 +374,9 @@ it("distinguishes the generated file from failed verification and absent measure
 	expect(await screen.findByText("Verification did not pass")).toBeVisible();
 	expect(screen.getByText("Output file created")).toBeVisible();
 	expect(screen.getByText("Audio 1 · -24.00 LUFS")).toBeVisible();
-	expect(screen.getByText("Verification QC · Fail · 3 findings")).toBeVisible();
+	expect(
+		screen.getByText("Verification QC · Failure · 3 findings"),
+	).toBeVisible();
 	expect(
 		screen.getAllByText("Verification incomplete or unmatched"),
 	).toHaveLength(2);

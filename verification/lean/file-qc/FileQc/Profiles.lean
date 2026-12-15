@@ -5,7 +5,7 @@ open Lean
 namespace bitovp.FileQc
 
 inductive StandardProfile where
-  | STANDARD_FULL_GUARD | OUTPUT_FOCUSED | STRICT_DUAL_FULL
+  | STANDARD_FULL_GUARD | OUTPUT_FOCUSED | STRICT_DUAL_FULL | FULL_SIGNAL_REVIEW
   deriving Repr, BEq, DecidableEq, FromJson, ToJson
 
 inductive SignalScan where
@@ -45,9 +45,9 @@ def profileChecks (profile : StandardProfile) (direction : Direction) : StageChe
       requirePrivateOutput := false
       publicationGate := none }
   | .OUTPUT =>
-    { signalScan := if profile = .STRICT_DUAL_FULL then .FULL else .TARGETED
+    { signalScan := if profile = .STRICT_DUAL_FULL ∨ profile = .FULL_SIGNAL_REVIEW then .FULL else .TARGETED
       loudness := if profile == .STANDARD_FULL_GUARD then .IF_AUDIO_CHANGED else .REQUIRED
-      perceptualQuality := if profile == .STANDARD_FULL_GUARD then .BY_POLICY else .REQUIRED
+      perceptualQuality := if profile = .STANDARD_FULL_GUARD ∨ profile = .FULL_SIGNAL_REVIEW then .BY_POLICY else .REQUIRED
       deliveryConstraints := true
       compareTimelineToIntake := true
       compareKnownIntakeFindings := decide (profile = .STRICT_DUAL_FULL)
@@ -64,5 +64,11 @@ theorem reference_comparison_requires_full_signal_scan (profile : StandardProfil
     (enabled : (profileChecks profile direction).compareKnownIntakeFindings = true) :
     profile = .STRICT_DUAL_FULL ∧ direction = .OUTPUT ∧ (profileChecks profile direction).signalScan = .FULL := by
   cases profile <;> cases direction <;> simp_all [profileChecks]
+
+theorem full_review_requires_both_measures (direction : Direction) :
+    (profileChecks .FULL_SIGNAL_REVIEW direction).signalScan = .FULL ∧
+    (profileChecks .FULL_SIGNAL_REVIEW direction).loudness = .REQUIRED ∧
+    (profileChecks .FULL_SIGNAL_REVIEW direction).compareKnownIntakeFindings = false := by
+  cases direction <;> decide
 
 end bitovp.FileQc

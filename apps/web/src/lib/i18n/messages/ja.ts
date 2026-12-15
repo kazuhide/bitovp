@@ -1260,7 +1260,7 @@ export const ja = {
 		blockerGateTargets:
 			"エンコーディング（対象レンディションを選んだ QC ゲートのルール）",
 		qcGateHint:
-			"測定値（VMAF、PSNR、バンディング）に対するしきい値ルールです。PER_RENDITION はすべてのファイルが個別に基準を満たす必要があり、OVERALL はファイル全体の平均で判定します。不合格はジョブに記録され、「QC ゲート不合格」の通知が送られます。ファイルの書き出しは止まりません。",
+			"VMAF と PSNR はファイルごと、または対象全体の平均で判定します。バンディングはファイルごとに判定します。Failure の場合は結果をジョブに記録して通知し、書き出しを続けます。",
 		bandingGateHint:
 			"CAMBI は各ファイルの上限値で判定します。まず警告として設定し、実際の視聴条件で映像を確認してください。5 は検討の開始値であり、どの映像にも共通する可視性の境界ではありません。",
 		qcMirrorFolderHelp:
@@ -2752,8 +2752,8 @@ export const ja = {
 		newJob: "VOD ジョブを作成",
 		// QC gate column + filter .
 		qc: "QC",
-		qcPass: "合格",
-		qcFail: "不合格",
+		qcPass: "Pass",
+		qcFail: "Failure",
 		filterByLabel: "ラベルで絞り込み…",
 		selectAllLoaded: "読み込み済みのジョブをすべて選択",
 		loadFailed: "ジョブを読み込めませんでした。",
@@ -3033,15 +3033,15 @@ export const ja = {
 		fileQcWaiting: "出力 QC の判定待ち",
 		fileQcVerifying: "配信先を検証中",
 		fileQcPublished: "配信確認済み",
-		fileQcBlocked: "公開ブロック",
+		fileQcBlocked: "公開を保留中",
 		fileQcCanceled: "公開を中止",
 		fileQcReport: "File QC レポートを見る",
 		qcGateTitle: "QC ゲート",
 		qcGateAwaiting: "測定待ち",
 		qcGateMeasurementFailed: "測定失敗",
 		qcGateNoVerdict: "判定なし",
-		qcGateBlocking: "不合格時はマニフェスト生成を保留",
-		qcGateMarkOnly: "不合格でも記録のみ(配信は継続)",
+		qcGateBlocking: "Failure の場合はマニフェストの生成を保留",
+		qcGateMarkOnly: "Failure を記録して配信を続ける",
 		qcGateAwaitingBody:
 			"エンコードは完了しています。VMAF 測定の判定が出るまでマニフェスト生成を保留しています。",
 		qcGateMetric: "指標",
@@ -3058,12 +3058,12 @@ export const ja = {
 		qcGateExportHtml: "印刷用レポート (HTML)",
 		// Override-and-deliver .
 		qcGateOverrideButton: "それでも配信する",
-		qcGateOverrideConfirm: "確認: 不合格のまま配信",
-		qcGateOverriding: "配信処理中…",
-		qcGateOverridden: "{at} に不合格のまま配信を強制しました。",
-		qcGateOverriddenNoVerdict:
-			"{at} に判定なしのまま配信を強制しました(測定は完了していません)。",
-		qcGateOverrideFailed: "強制配信に失敗しました: {error}",
+		qcGateOverrideConfirm: "Failure のまま配信を依頼する",
+		qcGateOverrideConfirmNoVerdict: "判定なしで配信を依頼する",
+		qcGateOverriding: "配信を依頼中…",
+		qcGateOverridden: "{at} に Failure のまま配信を依頼しました。",
+		qcGateOverriddenNoVerdict: "{at} に判定なしで配信を依頼しました。",
+		qcGateOverrideFailed: "配信を依頼できませんでした。{error}",
 		viewReport: "レポートを見る →",
 		stepTimeline: "ステップ履歴",
 		stepLogUnavailable: "このジョブのステップログはありません。",
@@ -3688,10 +3688,10 @@ export const ja = {
 			intentional: "意図どおりと確認済み",
 		},
 		verdict: {
-			PASS: "OK",
-			PASS_WITH_WARNINGS: "OK（警告あり）",
+			PASS: "Pass",
+			PASS_WITH_WARNINGS: "Pass with warnings",
 			NEEDS_REMEDIATION: "要修正",
-			FAIL: "NG",
+			FAIL: "Failure",
 		},
 		direction: { INTAKE: "入力", OUTPUT: "出力" },
 		severity: {
@@ -3741,7 +3741,7 @@ export const ja = {
 				PENDING: "待機中",
 				RUNNING: "前処理中",
 				VERIFYING: "修正後の QC を実行中",
-				FINISHED: "修正後の QC は OK",
+				FINISHED: "修正後の QC は Pass",
 				ERROR: "エラー",
 				CANCELED: "キャンセル済み",
 			},
@@ -3782,14 +3782,17 @@ export const ja = {
 				"別のリビジョンが保存されました。編集中の入力は保持されています。",
 			rebase: "編集内容をリビジョン {revision} に引き継ぐ",
 		},
+		profileHelp:
+			"標準は入力の全編を調べ、出力は項目を絞ります。出力でも黒画面・静止・無音を調べるには「入出力の全編を検査」を選びます。出力重視と厳格では、出力の知覚品質も測定する必要があります。",
 		standards: {
+			FULL_SIGNAL_REVIEW: "入出力の全編を検査",
 			STANDARD_FULL_GUARD: "標準",
 			OUTPUT_FOCUSED: "出力重視",
 			STRICT_DUAL_FULL: "入出力ともに厳格",
 		},
 		constraint: {
-			pass: "適合",
-			fail: "不適合",
+			pass: "Pass",
+			fail: "Failure",
 			unmeasuredFail: "必須項目が未測定",
 			skippedOptional: "任意項目が未測定",
 		},
@@ -5649,7 +5652,7 @@ export const ja = {
 	vodSupplements: {
 		opSubmitted: "投入日時",
 		opFinished: "完了日時",
-		opTerminal: "完了・エラー・QC 不合格の投入日時",
+		opTerminal: "完了・エラー・QC Failure のジョブの投入日時",
 		opPriority: "投入優先度 {value} の完了日時",
 		opUnspecified: "未指定",
 		opAll: "test ラベルを含む",
@@ -7231,6 +7234,9 @@ export const ja = {
 		streamMode: "ストリームモード",
 		modeMixed: "混在",
 		modePerTitle: "Per-Title",
+		intakeQcRequired: "入力 QC で問題のない検査結果を選んでください。",
+		intakeQcSource:
+			"入力 QC には、バージョン管理を有効にした S3 または Generic S3 の動画を 1 本選んでください。",
 		modeStandard: "標準",
 		streamModeAll: "ストリームモード(全映像レンディション)",
 		strength: "強度",
@@ -7367,15 +7373,15 @@ export const ja = {
 		qcDisabledRemoveBlock: "QC 設定を削除",
 		// QC gate editor .
 		qcGateHint:
-			"VMAF/PSNR 測定に対するしきい値ルールです。PER_RENDITION は全レンディションが個別に基準を満たす必要があり、OVERALL はラダー平均で判定します。MARK_ONLY は判定を記録するだけ、BLOCK_MANIFESTS はゲート合格(または強制配信)までマニフェスト生成を保留します。",
+			"画質ごとに判定する場合はすべての画質で基準を満たす必要があります。全体の平均で判定する場合は対象の測定値を平均します。Failure の場合に配信を続けるか、マニフェストの生成を保留するかを選べます。",
 		qcGateHintMoreInformation: "QC ゲートの詳細",
-		qcGateAddRule: "ゲートルールを追加",
-		qcGateRemoveRule: "ゲートルールを削除",
-		qcGateTargets: "対象レンディション(未選択 = 全て)",
-		qcGateOnFail: "不合格時の動作",
+		qcGateAddRule: "判定条件を追加",
+		qcGateRemoveRule: "判定条件を削除",
+		qcGateTargets: "対象の画質（選択しない場合はすべて）",
+		qcGateOnFail: "Failure の場合",
 		qcGatePsnrOffOption: "{metric}(先に PSNR を有効化)",
 		qcGateBlockNeedsPost:
-			"BLOCK にはすべてのマニフェストをエンコード完了後に生成する必要があります。JIT マニフェストは測定前に生成されてしまうためです。",
+			"保留する場合は全マニフェストの生成時期を「エンコード完了後」にしてください。",
 		// Delivery-spec drift banner .
 		deliverySpecLoaded: "配信仕様: {name}",
 		deliveryCommitmentLabel: "要件を満たさない場合の動作",

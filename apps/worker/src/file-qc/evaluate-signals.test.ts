@@ -29,6 +29,15 @@ const profile = qcProfileRulesSchema.parse({
 	ignoreRegions: { headSec: 2 },
 });
 const signal = new AbortController().signal;
+const pictureClock: FileQcVideoTimeline = {
+	clock: "FILTER_PRESENTATION",
+	streamIndex: 0,
+	timeBase: { num: 1, den: 1000 },
+	frameCount: 300,
+	firstPts: 0,
+	lastPts: 11960,
+	cadenceTicks: 40,
+};
 
 function audioStructure(codec: string, format?: string, includeVideo = true) {
 	return normalizeFileQcStructure(
@@ -74,6 +83,84 @@ function evaluate(overrides: Partial<Evaluation>) {
 }
 
 describe("File QC measured report", () => {
+	it.each([
+		["FULL_SIGNAL_REVIEW", "INTAKE", false, 6000, "WARN", "WARN"],
+		["FULL_SIGNAL_REVIEW", "INTAKE", false, 6001, "WARN", "ERROR"],
+		["FULL_SIGNAL_REVIEW", "INTAKE", true, 6000, "ERROR", "ERROR"],
+		["FULL_SIGNAL_REVIEW", "OUTPUT", false, 6000, "ERROR", "ERROR"],
+		["STANDARD_FULL_GUARD", "INTAKE", false, 6000, "ERROR", "ERROR"],
+	] as const)("keeps every detection and reviews only sounded intake scenes (%s %s silence=%s end=%i)", async (standardProfile, direction, silent, endMs, black, freeze) => {
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+		});
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const analysis = parser.finish();
+		const a = analysis.audio[0],
+			v = analysis.video[0];
+		if (!a || !v) throw new Error("Expected video and audio");
+		a.observedEndMs = 12000;
+		a.loudnessSamples = [3500, 4500, 5500].map((atMs) => ({
+			atMs,
+			momentaryCentiLufs: -2050,
+			shortTermCentiLufs: -2100,
+			integratedCentiLufs: -2300,
+		}));
+		if (silent) a.silence.push({ startMs: 4000, endMs: 5000 });
+		v.black.push({ startMs: 3000, endMs: 6000 });
+		v.freeze.push({ startMs: 3200, endMs });
+		const report = await evaluate({
+			observedVideoTimeline: pictureClock,
+			structure: audioStructure("pcm_s24le", "PCM"),
+			analysis,
+			profile: qcProfileRulesSchema.parse({
+				formatVersion: 1,
+				standardProfile,
+			}),
+			direction,
+		});
+		expect(
+			report.findings.filter((f) => f.category === "VIDEO_DEFECT"),
+		).toMatchObject([
+			{ ruleId: "VIDEO_BLACK", severity: black },
+			{ ruleId: "VIDEO_FREEZE", severity: freeze },
+		]);
+	});
+	it.each([
+		null,
+		{ ...pictureClock, lastPts: 8960, frameCount: 225 },
+		{ ...pictureClock, firstPts: 7000, frameCount: 125 },
+		{ ...pictureClock, streamIndex: 2 },
+	])("does not soften a padding-closed or leading blackout using longer audio %j", async (clock) => {
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+		});
+		parser.writeStderr(
+			"[blackdetect@v0 @ 0x111] [info] black_start_pts:7000 black_end_pts:9000 tb=1/1000 close=padding\n",
+		);
+		parser.writeProgress("out_time_us=9050000\nprogress=end\n");
+		const analysis = parser.finish(),
+			a = analysis.audio[0];
+		if (!a) throw new Error("Missing track");
+		a.observedEndMs = 9050;
+		a.loudnessSamples = [7500, 8500].map((atMs) => ({
+			atMs,
+			momentaryCentiLufs: -2100,
+			shortTermCentiLufs: -2100,
+			integratedCentiLufs: -2100,
+		}));
+		const report = await evaluate({
+			structure: audioStructure("pcm_s24le", "PCM"),
+			analysis,
+			profile: qcProfileRulesSchema.parse({
+				formatVersion: 1,
+				standardProfile: "FULL_SIGNAL_REVIEW",
+			}),
+			observedVideoTimeline: clock,
+		});
+		expect(
+			report.findings.find((f) => f.ruleId === "VIDEO_BLACK"),
+		).toMatchObject({ severity: "ERROR", startSec: 7, endSec: 9 });
+	});
 	it("binds normalized CROP samples to the summary before compression", async () => {
 		const parser = measuredParser({ requireActiveArea: true });
 		parser.writeStderr(

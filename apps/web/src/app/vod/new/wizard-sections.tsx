@@ -2837,7 +2837,7 @@ export function EncodingOptionsSection({
 	const xdcamOnly =
 		state.videos.length > 0 &&
 		state.videos.every((video) => video.codec === "H262");
-	const { t } = useT();
+	const { t, locale } = useT();
 	const startOptions = state.startOptions ?? {};
 	const usesCodecMode = wizardUsesCodecEncodingMode(state);
 	useEffect(() => {
@@ -3660,10 +3660,39 @@ export function EncodingOptionsSection({
 													>
 														{metric === "PSNR_MEAN" && !qc.psnr
 															? t("wizardX.qcGatePsnrOffOption", { metric })
-															: metric}
+															: {
+																	VMAF_HARMONIC_MEAN:
+																		locale === "ja"
+																			? "VMAF 調和平均"
+																			: "Harmonic mean VMAF",
+																	VMAF_P1_LOW:
+																		locale === "ja"
+																			? "VMAF 下位 1% の平均"
+																			: "Lowest 1% mean VMAF",
+																	VMAF_MIN:
+																		locale === "ja"
+																			? "VMAF 最小"
+																			: "Minimum VMAF",
+																	VMAF_MEAN:
+																		locale === "ja" ? "VMAF 平均" : "Mean VMAF",
+																	PSNR_MEAN:
+																		locale === "ja" ? "PSNR 平均" : "Mean PSNR",
+																	CAMBI_MAX:
+																		locale === "ja"
+																			? "CAMBI 最大"
+																			: "Maximum CAMBI",
+																}[metric]}
 													</option>
 												))}
 											</SelectNative>
+											<InfoHint
+												labelFor={t("jobDetail.qcGateMetric")}
+												text={
+													locale === "ja"
+														? "VMAF と PSNR は選んだ指標に下限を設定します。VMAF の調和平均は低い値の影響を強く受けます。下位 1% の平均や最小値で一時的な劣化を確認できます。階調の段差を測る CAMBI には上限を設定します。"
+														: "Set a minimum for the selected VMAF or PSNR statistic. The harmonic mean gives low scores more weight. The lowest 1% mean and the minimum expose brief drops. For banding, set a ceiling on the maximum CAMBI."
+												}
+											/>
 											<SelectNative
 												aria-label={`${t("jobDetail.qcGateScope")} ${index + 1}`}
 												className="w-40"
@@ -3677,9 +3706,27 @@ export function EncodingOptionsSection({
 													})
 												}
 											>
-												<option value="PER_RENDITION">PER_RENDITION</option>
-												<option value="OVERALL">OVERALL</option>
+												<option value="PER_RENDITION">
+													{locale === "ja"
+														? fileView
+															? "ファイルごと"
+															: "画質ごと"
+														: fileView
+															? "Per file"
+															: "Per rendition"}
+												</option>
+												<option value="OVERALL">
+													{locale === "ja" ? "全体の平均" : "Overall mean"}
+												</option>
 											</SelectNative>
+											<InfoHint
+												labelFor={t("jobDetail.qcGateScope")}
+												text={
+													locale === "ja"
+														? "個別に判定する場合はすべての対象で基準を満たす必要があります。全体の平均では、一部が基準を下回っても Pass になることがあります。"
+														: "Per-file and per-rendition checks require every selected item to meet the threshold. The overall mean may hide a low individual score."
+												}
+											/>
 											<label
 												htmlFor={`wz-qc-gate-gte-${index}`}
 												className="flex items-center gap-1 text-xs text-zinc-400"
@@ -3837,16 +3884,25 @@ export function EncodingOptionsSection({
 									{t("wizardX.qcGateAddRule")}
 								</Button>
 								{gateRules.some((rule) => rule.metric === "CAMBI_MAX") ? (
-									<p className="text-xs text-zinc-500">
-										{t(
+									<InfoHint
+										labelFor={t("banding.severity")}
+										text={t(
 											fileView ? "vodFlow.bandingGateHint" : "banding.gateHint",
 										)}
-									</p>
+									/>
 								) : null}
 								{gateRules.length > 0 && !fileView ? (
 									<div className="space-y-1">
-										<span className="text-xs text-zinc-400">
+										<span className="inline-flex items-center gap-1 text-xs text-zinc-400">
 											{t("wizardX.qcGateOnFail")}
+											<InfoHint
+												labelFor={t("wizardX.qcGateOnFail")}
+												text={
+													gateOnFail === "BLOCK_MANIFESTS"
+														? t("wizardX.qcGateBlockNeedsPost")
+														: t("wizardX.qcGateHint")
+												}
+											/>
 										</span>
 										{(["MARK_ONLY", "BLOCK_MANIFESTS"] as const).map((mode) => (
 											<label
@@ -3865,11 +3921,6 @@ export function EncodingOptionsSection({
 													: t("jobDetail.qcGateBlocking")}
 											</label>
 										))}
-										{gateOnFail === "BLOCK_MANIFESTS" ? (
-											<p className="text-xs text-zinc-500">
-												{t("wizardX.qcGateBlockNeedsPost")}
-											</p>
-										) : null}
 									</div>
 								) : null}
 							</div>

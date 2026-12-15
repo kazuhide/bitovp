@@ -54,6 +54,26 @@ const completeState: WizardState = {
 };
 
 describe("evaluateWizardState (plan preview state)", () => {
+	it("keeps the intake requirement in the wizard and blocks compilation when no pass is selected", () => {
+		const waiting = evaluateWizardState({
+			...completeState,
+			intakeQc: { reportId: "", targetDigest: "" },
+		});
+		expect(waiting).toMatchObject({
+			ok: false,
+			zodMessage: "Select a passing input QC report.",
+		});
+		const intakeQc = {
+			reportId: "00000000-0000-4000-8000-00000000000a",
+			targetDigest: "a".repeat(64),
+		};
+		const valid = evaluateWizardState({ ...completeState, intakeQc });
+		if (!valid.ok) throw new Error(valid.zodMessage);
+		expect(valid.plan.intakeQc).toEqual(intakeQc);
+		expect(
+			valid.ops.some((step) => step.payload.requireIntakeQcCapture === true),
+		).toBe(true);
+	});
 	it.each([
 		"ja",
 		"en",

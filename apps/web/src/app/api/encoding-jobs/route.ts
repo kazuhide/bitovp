@@ -17,6 +17,7 @@ import type {
 	Prisma,
 } from "@bitovp/db";
 import {
+	assertIntakeQcForSubmission,
 	findOrganizationDeliveryPreset,
 	listVmafCloudProfiles,
 } from "@bitovp/db";
@@ -26,6 +27,7 @@ import {
 	WORK_ORDER_PREVIEW_CHANGED,
 	WORK_ORDER_RECEIPT_PENDING,
 } from "@/app/vod/intake/contract";
+import { roleAtLeast } from "@/lib/auth/roles";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
@@ -48,7 +50,10 @@ import {
 	lookupCreateRequest,
 	recordCreateRequest,
 } from "@/lib/server/create-request";
-import { readFeatureFlags } from "@/lib/server/feature-flags";
+import {
+	readFeatureFlags,
+	readLockedFeatureFlags,
+} from "@/lib/server/feature-flags";
 import { publicFileQcEncodingError } from "@/lib/server/file-qc";
 import {
 	jsonError,
@@ -56,6 +61,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import { validateIntakeQc } from "@/lib/server/intake-qc";
 import {
 	operationsAllowed,
 	operationsJobs,
@@ -367,6 +373,7 @@ async function readCreationReceipt(req: Request, digest: string) {
 }
 
 class WorkOrderPending extends Error {}
+class IntakeQcChanged extends Error {}
 
 // Next's route context, headers and JSON cannot supply admission controls.
 // Only the in-process Work Order caller binds its batch to a transaction.
@@ -497,6 +504,22 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 		// Bind after idempotent replay. The request digest continues to describe
 		// the authored bytes, while the worker receives the checked accounts.
 		let plan = body.data.plan;
+		if (plan && typeof plan === "object" && "intakeQc" in plan) {
+			if (
+				!ctx.tenant ||
+				ctx.tenant.isImpersonating ||
+				!roleAtLeast(ctx.tenant.role, "OPERATOR")
+			)
+				return jsonError(403, "Insufficient role");
+			// This independent operation needs a native input after the encoding starts.
+			// Reject before validating live storage or creating either paid intent.
+			if (standaloneAnalysis)
+				return jsonError(
+					422,
+					"Standalone VOD analysis cannot use an input QC capture. Inline AISA is available.",
+					{ code: "VOD_ANALYSIS_SOURCE_UNSUPPORTED" },
+				);
+		}
 		if (needsAzureAccountCheck(plan)) {
 			const parsed = encodingPlanSchema.safeParse(plan);
 			if (!parsed.success) return validationError(parsed.error);
@@ -512,6 +535,7 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 		}
 		const outcome = await submitEncodingJob(plan, {
 			validateInputPreparation: validateVodInputPreparation,
+			validateIntakeQc: (plan) => validateIntakeQc(ctx, plan),
 			loadDeliveryPreset: (presetId) =>
 				findOrganizationDeliveryPreset(
 					ctx.prisma,
@@ -571,6 +595,7 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 					select: { id: true },
 				} satisfies Prisma.EncodingJobCreateArgs;
 				if (
+					data.plan.intakeQc ||
 					standaloneAnalysis ||
 					ordinaryIdentity ||
 					(verificationKey !== undefined &&
@@ -592,6 +617,18 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 								requestSha256,
 							});
 						}
+						if (
+							data.plan.intakeQc &&
+							(!ctx.tenant ||
+								!(await readLockedFeatureFlags(tx, ctx.tenant.organizationId))
+									.qcVmaf ||
+								!(await assertIntakeQcForSubmission(
+									tx,
+									ctx.tenant.organizationId,
+									data.plan,
+								)))
+						)
+							throw new IntakeQcChanged();
 						const row = await tx.encodingJob.create(createArgs);
 						if (standaloneAnalysis)
 							await createStandaloneVodAnalysis(
@@ -640,7 +677,10 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 			if (outcome.code === "QC_CLOUD_UNAVAILABLE") {
 				return jsonError(503, outcome.message);
 			}
-			if (outcome.code === "FILE_QC_UNAVAILABLE") {
+			if (
+				outcome.code === "FILE_QC_UNAVAILABLE" ||
+				outcome.code === "INTAKE_QC_REQUIRED"
+			) {
 				return jsonError(422, outcome.message, { code: outcome.code });
 			}
 			if (outcome.code === "QC_DISABLED") {
@@ -678,6 +718,12 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 			},
 		);
 	} catch (err) {
+		if (err instanceof IntakeQcChanged)
+			return jsonError(
+				422,
+				"Input QC changed. Recheck the file before submitting.",
+				{ code: "INTAKE_QC_REQUIRED" },
+			);
 		if (err instanceof WorkOrderPending)
 			return jsonError(
 				409,

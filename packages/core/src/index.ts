@@ -286,6 +286,11 @@ export {
 	remediationStreamIndexSchema,
 	remediationTimecodePattern,
 } from "./file-qc/remediation-recipes";
+export {
+	coversFileQcScene,
+	intakeBlackReview,
+	sceneOverlap,
+} from "./file-qc/scene-review";
 export type {
 	ArtifactConstraint,
 	ArtifactConstraintOutcome,
@@ -299,6 +304,7 @@ export {
 	evaluateArtifactDeliverySpec,
 	resolveArtifactFact,
 } from "./file-qc/spec-v2";
+export * from "./file-qc/stage-gates";
 export type { FileQcVideoTimeline } from "./file-qc/timeline";
 export {
 	compareFileQcVideoTimelines,
@@ -1003,6 +1009,7 @@ export {
 	inputStreamDependencies,
 	inputStreamLeaves,
 } from "./plan/input-stream-graph";
+export * from "./plan/intake-qc";
 export type { InternalHevcV2 } from "./plan/internal-hevc-v2";
 export {
 	checkInternalHevcV2Plan,

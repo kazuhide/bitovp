@@ -11,6 +11,7 @@ import { type Translator, useNamespace, useT } from "@/lib/i18n/context";
 import { FileQcState } from "../file-qc-badges";
 import {
 	type FileQcDetail,
+	type FileQcFindingItem,
 	fileQcPlaybackRange,
 	fileQcPlaybackVideo,
 } from "../file-qc-shared";
@@ -25,6 +26,8 @@ import {
 } from "./pair-review-data";
 import { PairedLocalVideo } from "./paired-local-video";
 import { clock, reviewMetadata } from "./review-clock";
+import { SceneDifferences } from "./scene-panel";
+import type { SubtitleTrack } from "./subtitle-track";
 
 function measurements(job: FileQcDetail, t: Translator) {
 	const { video, durationMs, fps } = reviewMetadata(job);
@@ -76,10 +79,14 @@ function measurements(job: FileQcDetail, t: Translator) {
 function PairedResults({
 	input,
 	output,
+	onInspect,
+	subtitles,
 	canPreview,
 }: {
 	input: FileQcDetail;
 	output: FileQcDetail;
+	onInspect?: (item: FileQcFindingItem) => void;
+	subtitles?: SubtitleTrack | null;
 	canPreview: boolean;
 }) {
 	const { t } = useT();
@@ -178,6 +185,7 @@ function PairedResults({
 					))}
 				</tbody>
 			</table>
+			<SceneDifferences input={input} output={output} select={onInspect} />
 			<div className="space-y-2 border-zinc-800 border-t p-3 text-xs text-zinc-300">
 				{output.nextFindingCursor ? (
 					<p>
@@ -222,6 +230,8 @@ function PairedResults({
 					output={right}
 					endMs={endMs}
 					marks={blackStarts(input, endMs)}
+					subtitles={subtitles}
+					timed={a.track?.index != null && b.track?.index != null}
 				/>
 			) : null}
 		</>
@@ -232,11 +242,15 @@ function LoadPair({
 	job,
 	inputId,
 	org,
+	onInspect,
+	subtitles,
 	canPreview,
 }: {
 	job: FileQcDetail;
 	inputId: string;
 	org: string;
+	onInspect?: (item: FileQcFindingItem) => void;
+	subtitles?: SubtitleTrack | null;
 	canPreview: boolean;
 }) {
 	const { t } = useT();
@@ -274,6 +288,8 @@ function LoadPair({
 			key={JSON.stringify([org, job.id, inputId])}
 			input={query.data}
 			output={job}
+			subtitles={subtitles}
+			onInspect={onInspect}
 			canPreview={canPreview}
 		/>
 	) : (
@@ -287,6 +303,8 @@ export function PairReview({
 	job,
 	inputId,
 	org,
+	onInspect,
+	subtitles,
 	canPreview,
 	open,
 	toggle,
@@ -294,6 +312,8 @@ export function PairReview({
 	job: FileQcDetail;
 	inputId: string;
 	org: string;
+	onInspect?: (item: FileQcFindingItem) => void;
+	subtitles?: SubtitleTrack | null;
 	canPreview: boolean;
 	open: boolean;
 	toggle: () => void;
@@ -324,6 +344,8 @@ export function PairReview({
 					job={job}
 					inputId={inputId}
 					org={org}
+					subtitles={subtitles}
+					onInspect={onInspect}
 					canPreview={canPreview}
 				/>
 			) : null}

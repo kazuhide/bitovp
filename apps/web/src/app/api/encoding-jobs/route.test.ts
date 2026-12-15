@@ -7,8 +7,10 @@ import {
 	verificationRequestSha256,
 	vodClipEnabled,
 } from "@bitovp/core";
+import * as db from "@bitovp/db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+import * as intake from "@/lib/server/intake-qc";
 
 vi.mock("@bitovp/core", async (original) => {
 	const core = await original<typeof import("@bitovp/core")>();
@@ -204,6 +206,65 @@ afterEach(() => {
 });
 
 describe("POST /api/encoding-jobs", () => {
+	it("keeps intake QC mandatory for direct requests, without provisioning a job on a refusal", async () => {
+		const submit = () =>
+			POST(
+				postRequest({
+					plan: {
+						...planWithAccount(),
+						intakeQc: { reportId: PRESET_ID, targetDigest: "a".repeat(64) },
+					},
+				}),
+			);
+		tenantRole = "VIEWER";
+		expect((await submit()).status).toBe(403);
+		tenantRole = "OPERATOR";
+		isImpersonating = true;
+		expect((await submit()).status).toBe(403);
+		isImpersonating = false;
+		qcVmafEnabled = false;
+		expect((await submit()).status).toBe(422);
+		qcVmafEnabled = true;
+		vi.stubEnv("BITOVP_CAPTURE_INPUT_SECRET", "");
+		const changed = await submit();
+		expect(changed.status).toBe(422);
+		expect(await changed.text()).toContain("INTAKE_QC_REQUIRED");
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it.each([
+		[false, true, 422],
+		[true, false, 422],
+		[true, true, 201],
+	] as const)("rechecks QC enabled=%s and unchanged=%s in the creation transaction before queueing", async (enabled, unchanged, expected) => {
+		const check = vi.spyOn(intake, "validateIntakeQc").mockResolvedValue(true);
+		const lock = vi
+			.spyOn(db, "assertIntakeQcForSubmission")
+			.mockResolvedValue(unchanged);
+		queryRaw.mockResolvedValue([{ value: { qcVmaf: enabled } }]);
+		try {
+			const intakeQc = { reportId: PRESET_ID, targetDigest: "a".repeat(64) };
+			const response = await POST(
+				postRequest({ plan: { ...planWithAccount(), intakeQc } }),
+			);
+			expect(response.status).toBe(expected);
+			expect(check).toHaveBeenCalledOnce();
+			expect(lock).toHaveBeenCalledTimes(enabled ? 1 : 0);
+			if (enabled)
+				expect(lock).toHaveBeenCalledWith(
+					prismaMock,
+					"org",
+					expect.objectContaining({ intakeQc }),
+				);
+			expect(create).toHaveBeenCalledTimes(expected === 201 ? 1 : 0);
+			expect(queueAdd).toHaveBeenCalledTimes(expected === 201 ? 1 : 0);
+			if (expected === 201)
+				expect(create.mock.calls[0]?.[0].data.plan.intakeQc).toEqual(intakeQc);
+		} finally {
+			lock.mockRestore();
+			check.mockRestore();
+		}
+	});
 	it.each([
 		["unknown level", 0, { level: "INVALID_LEVEL" }, "level"],
 		["inherited function", 0, { level: "toString" }, "level"],
@@ -1577,6 +1638,38 @@ describe("standalone VOD Analysis submission", () => {
 		expect(response.status).toBe(422);
 		expect(create).not.toHaveBeenCalled();
 		expect(vodClipOperationCreate).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ mode: "ANALYSIS" },
+		{ mode: "PREPARE_CLIPS" },
+		{ mode: "GENERATE_CLIPS", prompt: "A short trailer", subtitles: true },
+	])("refuses $mode on an intake capture before provisioning or queueing", async (standaloneVodAnalysis) => {
+		vi.mocked(vodClipEnabled).mockReturnValue(true);
+		const validate = vi
+			.spyOn(intake, "validateIntakeQc")
+			.mockResolvedValue(true);
+		try {
+			const response = await POST(
+				postRequest({
+					plan: {
+						...analysisPlan,
+						intakeQc: { reportId: PRESET_ID, targetDigest: "a".repeat(64) },
+					},
+					standaloneVodAnalysis,
+				}),
+			);
+			expect(response.status).toBe(422);
+			expect(await response.text()).toContain(
+				"VOD_ANALYSIS_SOURCE_UNSUPPORTED",
+			);
+			expect(validate).not.toHaveBeenCalled();
+			expect(create).not.toHaveBeenCalled();
+			expect(vodClipOperationCreate).not.toHaveBeenCalled();
+			expect(queueAdd).not.toHaveBeenCalled();
+		} finally {
+			validate.mockRestore();
+		}
 	});
 
 	it("accepts one pair of dependent intents with inline AISA off and replays the same submission", async () => {

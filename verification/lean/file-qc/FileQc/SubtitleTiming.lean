@@ -152,4 +152,55 @@ theorem subtitle_timing_exact (before after : List EvidenceInterval)
       simpa only [Int.not_lt.mpr nonnegative, false_or] using flag_at duration 0 0 before after x ordered
   · contradiction
 
+structure SubtitleSpeechInput where
+  cue : EvidenceInterval
+  speech : Option EvidenceInterval
+  startToleranceMs : Int
+  endToleranceMs : Int
+  deriving FromJson, ToJson
+
+structure SubtitleSpeechDelta where
+  startMs : Int
+  endMs : Int
+  startOutside : Bool
+  endOutside : Bool
+  deriving ToJson
+
+/-- Bound both complete intervals and retain the two independently measured edges. -/
+def subtitleSpeechDelta (i : SubtitleSpeechInput) : Option SubtitleSpeechDelta :=
+  i.speech.bind fun s =>
+    if 0 ≤ i.cue.startMs ∧ i.cue.startMs < i.cue.endMs ∧ i.cue.endMs ≤ 9007199254740991 ∧
+        0 ≤ s.startMs ∧ s.startMs < s.endMs ∧ s.endMs ≤ 9007199254740991 ∧
+        0 ≤ i.startToleranceMs ∧ i.startToleranceMs ≤ 10000 ∧
+        0 ≤ i.endToleranceMs ∧ i.endToleranceMs ≤ 10000 then
+      let start := i.cue.startMs - s.startMs
+      let finish := i.cue.endMs - s.endMs
+      some ⟨start, finish,
+        decide (start < -i.startToleranceMs ∨ i.startToleranceMs < start),
+        decide (finish < -i.endToleranceMs ∨ i.endToleranceMs < finish)⟩
+    else none
+
+/-- A missing alignment cannot be reported as a perfect timing match. -/
+theorem subtitle_speech_abstain (i : SubtitleSpeechInput) (unmatched : i.speech = none) :
+    subtitleSpeechDelta i = none := by simp [subtitleSpeechDelta, unmatched]
+
+/-- Positive values mean a later subtitle. Equality to either tolerance is in range.
+The two deltas reconstruct the difference in duration exactly. -/
+theorem subtitle_speech_signed (i : SubtitleSpeechInput) (s : EvidenceInterval)
+    (d : SubtitleSpeechDelta) (matchFound : i.speech = some s)
+    (accepted : subtitleSpeechDelta i = some d) :
+    (0 < d.startMs ↔ s.startMs < i.cue.startMs) ∧
+    (0 < d.endMs ↔ s.endMs < i.cue.endMs) ∧
+    (d.startOutside = false ↔ s.startMs - i.startToleranceMs ≤ i.cue.startMs ∧
+      i.cue.startMs ≤ s.startMs + i.startToleranceMs) ∧
+    (d.endOutside = false ↔ s.endMs - i.endToleranceMs ≤ i.cue.endMs ∧
+      i.cue.endMs ≤ s.endMs + i.endToleranceMs) ∧
+    d.endMs - d.startMs = (i.cue.endMs - i.cue.startMs) - (s.endMs - s.startMs) := by
+  simp only [subtitleSpeechDelta, matchFound, Option.bind_some] at accepted
+  split at accepted
+  · cases accepted
+    simp
+    omega
+  · contradiction
+
 end bitovp.FileQc

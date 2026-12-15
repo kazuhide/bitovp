@@ -1,6 +1,23 @@
+import {
+	maxCharacters,
+	maxCues,
+	parseAss,
+	parseTtml,
+} from "./subtitle-formats";
+
 export const SUBTITLE_MAX_BYTES = 2 * 1024 * 1024;
-const maxCues = 10_000;
-const maxCharacters = 4096;
+
+export async function subtitleFingerprint(bytes: ArrayBuffer) {
+	// Local inspection also works where the browser does not offer Web Crypto.
+	try {
+		const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+		return Array.from(new Uint8Array(digest), (b) =>
+			b.toString(16).padStart(2, "0"),
+		).join("");
+	} catch {
+		return null;
+	}
+}
 
 export type SubtitleCue = {
 	from: number;
@@ -9,8 +26,8 @@ export type SubtitleCue = {
 	number: number;
 };
 
-type Result =
-	| { format: "SRT" | "WebVTT"; cues: SubtitleCue[] }
+export type SubtitleResult =
+	| { format: "SRT" | "WebVTT" | "TTML" | "ASS"; cues: SubtitleCue[] }
 	| { error: "size" | "encoding" | "syntax" | "limit"; line?: number };
 
 // A file of only line breaks must not allocate millions of array entries.
@@ -86,7 +103,7 @@ function timing(line: string, vtt: boolean) {
 
 /** Plain local sidecars. Preserve source order and markup as literal text.
  * A malformed block invalidates the whole result, including earlier cues. */
-export function parseSubtitles(bytes: Uint8Array): Result {
+export function parseSubtitles(bytes: Uint8Array): SubtitleResult {
 	if (!bytes.byteLength || bytes.byteLength > SUBTITLE_MAX_BYTES)
 		return { error: "size" };
 	let source: string;
@@ -95,6 +112,9 @@ export function parseSubtitles(bytes: Uint8Array): Result {
 	} catch {
 		return { error: "encoding" };
 	}
+	if (source.trimStart().startsWith("<")) return parseTtml(source);
+	if (/^\s*\[(?:script info|events)\]/iu.test(source))
+		return parseAss(lines(source));
 	const vtt = source.startsWith("WEBVTT");
 	const cues: SubtitleCue[] = [];
 	let state: "header" | "separator" | "note" | "start" | "timing" = vtt

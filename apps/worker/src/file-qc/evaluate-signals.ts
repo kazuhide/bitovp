@@ -5,8 +5,11 @@ import {
 	artifactConstraintFindingSeverity,
 	classifyFileQcIntervalFinding,
 	computeFileQcVerdict,
+	coversFileQcScene,
 	evaluateArtifactConstraint,
 	type FileQcDirection,
+	fileQcVideoTimelineSchema,
+	intakeBlackReview,
 	normalizeFileQcIgnoreRegions,
 	type QcProfileRules,
 	remediationLoudnessRecipeSchema,
@@ -168,6 +171,32 @@ export async function evaluateFileQcSignals(options: {
 		? scanEndMs
 		: null;
 	const ignore = normalizeFileQcIgnoreRegions(profile.ignoreRegions);
+	const pictureClock = fileQcVideoTimelineSchema.safeParse(
+		options.observedVideoTimeline,
+	).data;
+	// out_time_us can describe a longer audio stream. Require actual video
+	// timestamps on both sides, allowing for rounding in the event clock.
+	function surroundedByPicture(
+		stream: number,
+		window: { startMs: number; endMs: number },
+	) {
+		if (
+			!pictureClock ||
+			pictureClock.streamIndex !== stream ||
+			pictureClock.frameCount < 3
+		)
+			return false;
+		const { timeBase, firstPts, lastPts } = pictureClock;
+		const multiplier = BigInt(timeBase.num) * 1000n,
+			denominator = BigInt(timeBase.den);
+		return (
+			Number.isSafeInteger(window.startMs) &&
+			Number.isSafeInteger(window.endMs) &&
+			BigInt(firstPts) * multiplier <
+				(BigInt(window.startMs) - 1n) * denominator &&
+			BigInt(lastPts) * multiplier > (BigInt(window.endMs) + 1n) * denominator
+		);
+	}
 	let discarded = 0;
 	function emit(
 		ruleId: string,
@@ -454,17 +483,67 @@ export async function evaluateFileQcSignals(options: {
 				);
 			}
 		}
+		// Only the explicitly selected intake profile can route a short sounded
+		// transition to human review. Existing rules and output checks win.
+		const reviewRanges =
+			profile.standardProfile === "FULL_SIGNAL_REVIEW" &&
+			options.direction === "INTAKE" &&
+			!options.remediation &&
+			analysis &&
+			signal &&
+			!settings.has("VIDEO_BLACK") &&
+			!settings.has("VIDEO_FREEZE") &&
+			!ignore.headMs &&
+			!ignore.tailMs &&
+			!ignore.explicit.length &&
+			structure.audio.length === analysis.audio.length &&
+			structure.audio.every(
+				(track, i) =>
+					!track.skipAudioAnalysis &&
+					!track.isDolbyE &&
+					track.index === analysis.audio[i]?.track.stream,
+			)
+				? signal.black.filter(
+						(window) =>
+							surroundedByPicture(streamIndex, window) &&
+							intakeBlackReview({
+								window,
+								durationMs,
+								audio: analysis.audio,
+								cleanScan:
+									analysis.completed &&
+									analysis.progress.ended &&
+									analysis.decodeErrors.count === 0 &&
+									analysis.processErrors.count === 0 &&
+									Object.values(analysis.truncated).every(
+										(count) => count === 0,
+									),
+							}),
+					)
+				: [];
+
 		for (const [id, message, intervals, minimumMs] of [
 			["VIDEO_BLACK", "Black video interval", signal?.black ?? [], 500],
 			["VIDEO_FREEZE", "Frozen video interval", signal?.freeze ?? [], 2_000],
 		] as const) {
 			for (const interval of intervals) {
+				const review =
+					id === "VIDEO_BLACK"
+						? reviewRanges.includes(interval)
+						: reviewRanges.some((black) => coversFileQcScene(black, interval));
 				emit(
 					id,
 					"VIDEO_DEFECT",
-					"ERROR",
+					review ? "WARN" : "ERROR",
 					message,
-					{},
+					review
+						? {
+								sceneReview:
+									id === "VIDEO_BLACK"
+										? "SOUNDED_BLACK"
+										: "FREEZE_INSIDE_SOUNDED_BLACK",
+							}
+						: {},
 					{
 						streamIndex,
 						interval,
@@ -712,7 +791,9 @@ export async function evaluateFileQcSignals(options: {
 		// Only a complete rounded intake clock may anchor a count comparison
 		// against an exact output period. Never infer a common presentation origin.
 		const rate =
-			!options.remediation && profile.standardProfile === "STANDARD_FULL_GUARD"
+			!options.remediation &&
+			(profile.standardProfile === "STANDARD_FULL_GUARD" ||
+				profile.standardProfile === "FULL_SIGNAL_REVIEW")
 				? input?.quantizedCadence?.frameRate
 				: undefined;
 		const comparable =

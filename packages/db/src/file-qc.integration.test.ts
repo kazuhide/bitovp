@@ -5,9 +5,11 @@ import {
 	compilePlan,
 	type EncodingJobCreateData,
 	type EncodingPlanInput,
+	encodingPlanSchema,
 	type FileQcPublicationAdmission,
 	type FileQcTargetIdentity,
 	initStepLog,
+	intakeQcSource,
 	type StandardFileQcProfile,
 	submitFileQcEncodingJob,
 	verificationRequestSha256,
@@ -30,6 +32,8 @@ import {
 	parseFileQcSourceIdentity,
 	prepareFileQcJobData,
 } from "./file-qc-admission";
+import { readFileQcDownload } from "./file-qc-download";
+import { assertIntakeQcForSubmission, readIntakeQc } from "./file-qc-intake";
 import {
 	authorizeFileQcSpoolReclaim,
 	claimFileQcJob,
@@ -347,7 +351,14 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		async function finishPublicationReport(
 			report: FileQcJob,
 			sha256: string,
-			options: { missingConstraint?: boolean; missingTimeline?: boolean } = {},
+			options: {
+				warning?: boolean;
+				missingConstraint?: boolean;
+				missingTimeline?: boolean;
+				missingAudio?: boolean;
+				mp4?: boolean;
+				audio?: { channels: number | null; channelLayout: string | null };
+			} = {},
 		) {
 			const identity = parseFileQcSourceIdentity(report.sourceIdentity);
 			const { profileDigest, artifactConstraints } = parseFileQcProfileSnapshot(
@@ -362,13 +373,16 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				objectVersion: verificationRequestSha256(identity),
 				sha256,
 				profileDigest,
-				algorithmVersion: "file-qc-v1",
+				algorithmVersion: "file-qc-v2",
 			};
+			const staged = !!report.encodingJobId;
 			const lease = await claimFileQcJob(a, { id: report.id, leaseMs: 30_000 });
 			if (!lease) throw new Error("Missing fixture QC lease");
+			const { qcJobId: _reportId, ...issue } = findingData(report.id);
 			expect(
 				await finalizeFileQcJob(a, lease, {
-					verdict: "PASS",
+					verdict: options.warning ? "PASS_WITH_WARNINGS" : "PASS",
+					findings: options.warning ? [{ ...issue, severity: "WARN" }] : [],
 					sourceIdentity: identity,
 					targetBytes: BigInt(identity.size),
 					targetSha256: sha256,
@@ -380,22 +394,101 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 							mediaInfoAvailable: true,
 						},
 					},
+					findingCounts: {
+						INFO: 0,
+						WARN: options.warning ? 1 : 0,
+						ERROR: 0,
+						FATAL: 0,
+					},
 					structuralProbe: options.missingTimeline
 						? {}
 						: {
 								observedVideoTimeline: timelineFixture,
+								...(options.mp4
+									? {
+											container: {
+												formats: ["mov", "mp4", "m4a", "3gp", "3g2", "mj2"],
+												mediaInfoFormat: "MPEG-4",
+												formatProfile: "Base Media",
+											},
+										}
+									: {}),
+								audio: options.missingAudio
+									? []
+									: [
+											{
+												index: 1,
+												codec: "aac",
+												sampleRate: 48000,
+												...(options.audio ?? {
+													channels: 2,
+													channelLayout: "stereo",
+												}),
+											},
+										],
 								video: [
 									{
 										index: 0,
 										attachedPicture: false,
 										codec: "h264",
 										width: 320,
-										height: 180,
+										height: staged ? 720 : 180,
 									},
 								],
 							},
 					signalSummary: {
 						...publicationScan,
+						video: [
+							{
+								stream: 0,
+								idet: [
+									{
+										pointer: "0x1",
+										counts: {
+											tff: 0,
+											bff: 0,
+											progressive: 20,
+											undetermined: 0,
+											repeatNeither: 20,
+											repeatTop: 0,
+											repeatBottom: 0,
+										},
+									},
+								],
+								black: [],
+								freeze: [],
+								openFreezeAtMs: null,
+								cropSampleCount: 1,
+								activeArea: {
+									version: 1,
+									observations: 1,
+									unknown: { signal: 0, clock: 0, format: 0 },
+									samplesSha256: "a".repeat(64),
+								},
+							},
+						],
+						audio: options.missingAudio
+							? []
+							: [
+									{
+										track: { stream: 1 },
+										silence: [],
+										openSilenceAtMs: null,
+										loudness: {
+											integratedCentiLufs: -2300,
+											truePeakCentiDbTp: -350,
+										},
+									},
+								],
+						truncated: {
+							stderrLines: 0,
+							progressLines: 0,
+							phaseLines: 0,
+							intervals: 0,
+							intervalEdges: 0,
+							samples: 0,
+							filterInstances: 0,
+						},
 						...(options.missingConstraint
 							? {}
 							: {
@@ -415,8 +508,89 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			return target;
 		}
 
+		it("delivers only the current manual pair and renews the receipt on either review", async () => {
+			const profileSnapshot = {
+				formatVersion: 1,
+				rules: { formatVersion: 1, standardProfile: "FULL_SIGNAL_REVIEW" },
+			};
+			const path = randomUUID();
+			const source = {
+				...runtimeJobData(credentialA),
+				namespaceId: "s3:aws",
+				objectKey: `${path}/input.mov`,
+				sourceIdentity: publicationSourceVersion,
+				profileSnapshot,
+			};
+			const { job: input } = await createFileQcJob(a, source);
+			await finishPublicationReport(input, digest, { warning: true });
+			const delivery = {
+				...source,
+				direction: "OUTPUT" as const,
+				referenceQcJobId: input.id,
+				objectKey: `${path}/encoded.mp4`,
+				sourceIdentity: publicationOutputVersion,
+			};
+			const { job: output } = await createFileQcJob(a, delivery);
+			await finishPublicationReport(output, publicationDigest, {
+				warning: true,
+				mp4: true,
+			});
+			const read = () => readFileQcDownload(a, output.id, input.id);
+			async function review(job: FileQcJob, reason: string) {
+				const issue = await a.fileQcFinding.findFirstOrThrow({
+					where: { qcJobId: job.id },
+				});
+				expect(
+					await reviewFileQcFinding(a, job.id, issue.id, {
+						actor: "user:delivery",
+						reviewStatus: "WAIVED",
+						reason,
+						expectedReviewedAt: issue.reviewedAt,
+					}),
+				).not.toBeNull();
+			}
+			expect(await read()).toBeNull();
+			await review(output, "Checked the output");
+			expect(await read()).toBeNull();
+			await review(input, "Checked the source");
+			const first = await read();
+			expect(first).toMatchObject({
+				input: {
+					id: input.id,
+					key: source.objectKey,
+					sha256: digest,
+					...publicationSourceVersion,
+				},
+				output: {
+					id: output.id,
+					key: delivery.objectKey,
+					sha256: publicationDigest,
+					...publicationOutputVersion,
+				},
+				receipt: expect.stringMatching(/^[a-f0-9]{64}$/u),
+			});
+			expect(await read()).toEqual(first);
+			expect(await readFileQcDownload(b, output.id, input.id)).toBeNull();
+			await review(input, "Checked the master again");
+			const second = await read();
+			expect(second).not.toBeNull();
+			expect(second?.receipt).not.toBe(first?.receipt);
+			await review(output, "Checked delivery again");
+			const third = await read();
+			expect(third).not.toBeNull();
+			expect(third?.receipt).not.toBe(second?.receipt);
+			const alias = await a.credential.create({ data: credentialData() });
+			const newer = await createFileQcJob(a, {
+				...source,
+				credentialId: alias.id,
+			});
+			expect(await read()).toBeNull();
+			await requestFileQcCancellation(a, newer.job.id);
+			expect(await read()).toBeNull();
+		});
+
 		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
-			async function evidence(staged?: "source" | "output") {
+			async function evidence(staged?: "source" | "output" | "duplicate") {
 				const { job: source } = await createFileQcJob(a, {
 					...runtimeJobData(credentialA),
 					...(staged === "source"
@@ -437,7 +611,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						objectKey:
 							staged === "output" && n === 0
 								? "bitovp-file-qc-staging/reserved-output.mp4"
-								: `output-${n}.mp4`,
+								: staged === "duplicate"
+									? "same-key.mp4"
+									: `output-${n}.mp4`,
 						sourceIdentity: identity,
 					});
 					const sha256 = String(n + 1).repeat(64);
@@ -457,18 +633,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				return { source, renditions };
 			}
 			const { source, renditions } = await evidence();
-			for (const staged of ["source", "output"] as const) {
+			for (const staged of ["source", "output", "duplicate"] as const) {
 				const reserved = await evidence(staged);
 				await expect(
 					assertFileQcPackageReady(
 						a,
 						reserved.source.id,
 						reserved.renditions,
-						"file-qc-v1",
+						"file-qc-v2",
 					),
 				).rejects.toThrow();
 			}
-			const algorithm = "file-qc-v1";
+			const algorithm = "file-qc-v2";
 			await expect(
 				assertFileQcPackageReady(a, source.id, renditions, algorithm),
 			).resolves.toBeUndefined();
@@ -664,7 +840,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				outputToReferenceOffsetSeconds: { num: 0, den: 1 },
 				profileSnapshot: publicationProfile,
 				presetRevision: null,
-				algorithmVersion: "file-qc-v1",
+				algorithmVersion: "file-qc-v2",
 			} satisfies FileQcPublicationAdmission;
 			expect(await admitFileQcPublication(a, id, admission)).toBe(true);
 			await beforeOutput?.(source.id);
@@ -3690,6 +3866,55 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			expect(disqualified).toEqual({ status: "fulfilled", value: null });
 		});
 
+		it("holds a staged output across early worker wakes until its warning has a recorded decision", async () => {
+			const f = await publicationFixture();
+			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
+			await finishPublicationReport(f.output, publicationDigest, {
+				warning: true,
+			});
+			for (let wake = 0; wake < 2; wake++) {
+				expect(await prepareFileQcPublication(a, f.lease)).toEqual({
+					decision: "PENDING",
+				});
+				expect(await readFileQcPromotionCandidate(a, f.lease)).toBeNull();
+				expect(await beginFileQcPromotion(a, f.lease, f.readback)).toBeNull();
+			}
+			expect(
+				await a.encodingJob.findUnique({ where: { id: f.lease.id } }),
+			).toMatchObject({
+				fileQcPublicationPhase: "AWAITING_FILE_QC",
+				fileQcPublicationReportId: f.output.id,
+			});
+			const issue = await a.fileQcFinding.findFirstOrThrow({
+				where: { qcJobId: f.output.id },
+			});
+			await reviewFileQcFinding(a, f.output.id, issue.id, {
+				actor: "user:fixture",
+				reviewStatus: "WAIVED",
+				expectedReviewedAt: null,
+				reason: "Confirmed silent passage in the master",
+			});
+			expect(await prepareFileQcPublication(a, f.lease)).toMatchObject({
+				decision: "AUTHORIZED",
+			});
+			expect(await beginFileQcPromotion(a, f.lease, f.readback)).not.toBeNull();
+			expect(await completeFileQcPublication(a, f.lease, f.delivery)).toBe(
+				true,
+			);
+
+			const invalid = await publicationFixture();
+			expect(
+				await pinFileQcPublicationReport(a, invalid.lease, invalid.staged),
+			).toBe(true);
+			await finishPublicationReport(invalid.output, publicationDigest, {
+				warning: true,
+				missingAudio: true,
+			});
+			expect(await prepareFileQcPublication(a, invalid.lease)).toEqual({
+				decision: "DENIED",
+			});
+		});
+
 		it("binds live ownership, protected evidence, and the exact delivered version even when other bytes have the same size", async () => {
 			const f = await publicationFixture();
 			expect(await pinFileQcPublicationReport(a, f.lease, f.staged)).toBe(true);
@@ -5190,6 +5415,59 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}
 				return { decision: await authorization, waited };
 			}
+
+			// Even complete measurements cannot qualify a rendition missing planned audio.
+			const silent = await publicationFixture();
+			expect(
+				await pinFileQcPublicationReport(a, silent.lease, silent.staged),
+			).toBe(true);
+			await finishPublicationReport(silent.output, publicationDigest, {
+				missingAudio: true,
+			});
+			await expect(prepareFileQcPublication(a, silent.lease)).resolves.toEqual({
+				decision: "DENIED",
+			});
+
+			for (const audio of [
+				{ channels: 1, channelLayout: "mono" },
+				{ channels: 2, channelLayout: null },
+				{ channels: null, channelLayout: "stereo" },
+				{ channels: 1, channelLayout: "stereo" },
+				{ channels: 2, channelLayout: "mono" },
+			]) {
+				const mismatch = await publicationFixture();
+				expect(
+					await pinFileQcPublicationReport(a, mismatch.lease, mismatch.staged),
+				).toBe(true);
+				await finishPublicationReport(mismatch.output, publicationDigest, {
+					audio,
+				});
+				await expect(
+					prepareFileQcPublication(a, mismatch.lease),
+				).resolves.toEqual({ decision: "DENIED" });
+			}
+
+			const gated = await publicationFixture();
+			const plan = encodingPlanSchema.parse({ ...gated.plan, qc: undefined });
+			const source = intakeQcSource(plan);
+			if (!source) throw new Error("Invalid intake fixture");
+			const inspected = await readIntakeQc(a, source);
+			if (inspected.status !== "PASSED") throw new Error(inspected.status);
+			expect(inspected.reportId).toBe(gated.admission.referenceReportId);
+			expect(await readIntakeQc(b, source)).toEqual({ status: "NOT_FOUND" });
+			const recheck = () =>
+				a.$transaction((tx) =>
+					assertIntakeQcForSubmission(tx, orgA, {
+						...plan,
+						intakeQc: inspected.selection,
+					}),
+				);
+			expect(await recheck()).toBe(true);
+			await a.fileQcFinding.create({ data: findingData(inspected.reportId) });
+			expect(await recheck()).toBe(false);
+			await expect(authorizeFileQcStageStart(a, gated.lease)).resolves.toBe(
+				"QC_FAILED",
+			);
 
 			const canceled = await publicationFixture();
 			const paused = await publicationFixture();

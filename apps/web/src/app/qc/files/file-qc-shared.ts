@@ -10,6 +10,8 @@ import type {
 } from "@bitovp/db";
 import { z } from "zod";
 
+export const FILE_QC_DOWNLOAD_MAX_BYTES = 4 * 1024 ** 3;
+
 export type FileQcProfileItem = Pick<
 	QcProfile,
 	| "id"
@@ -82,6 +84,7 @@ export type FileQcFindingItem = Pick<
 };
 
 export type FileQcDetail = FileQcListItem & {
+	stageGate?: import("@bitovp/core").FileQcReportGate;
 	fullRemediationScan?: true;
 	profileSnapshot: Prisma.JsonValue;
 	provenance: Prisma.JsonValue;

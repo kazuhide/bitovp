@@ -150,7 +150,7 @@ type Check = number | null | "excluded";
 
 // Historic full scans recorded crop samples before active-area receipts
 // existed. An empty placeholder has neither, even if the scan exited cleanly.
-function videoIntervals(job: FileQcDetail) {
+export function videoIntervals(job: FileQcDetail) {
 	const picture = videoProbe
 		.safeParse(job.structuralProbe)
 		.data?.video.filter((v) => !v.attachedPicture);
@@ -212,16 +212,23 @@ export function audioLevels(job: FileQcDetail) {
 		: null;
 }
 
+export function fullPictureScan(job: FileQcDetail) {
+	const standard = profile.safeParse(job.profileSnapshot).data?.rules
+		.standardProfile;
+	return (
+		!!standard &&
+		((job.direction === "OUTPUT" && !!job.fullRemediationScan) ||
+			standardFileQcStageChecks(standard, job.direction).signalScan === "FULL")
+	);
+}
+
 // "Excluded" describes the configured profile, never a clean measurement.
 // A remediation scan can explicitly extend that policy, even on OUTPUT.
 export function intervalCounts(job: FileQcDetail): [Check, Check, Check] {
 	const standard = profile.safeParse(job.profileSnapshot).data?.rules
 		.standardProfile;
 	if (!standard || !job.signalSummary) return [null, null, null];
-	const scan =
-		job.fullRemediationScan && job.direction === "OUTPUT"
-			? "FULL"
-			: standardFileQcStageChecks(standard, job.direction).signalScan;
+	const full = fullPictureScan(job);
 	const summary = job.signalSummary;
 	// Empty arrays are also emitted for a track whose presentation could not
 	// be measured. Require the actual stream inventory and measurement receipts.
@@ -239,7 +246,7 @@ export function intervalCounts(job: FileQcDetail): [Check, Check, Check] {
 			: undefined;
 	const normal = counts.safeParse(summary).success;
 	const value = (amount?: number): Check => {
-		if (scan !== "FULL" && !amount) return "excluded";
+		if (!full && !amount) return "excluded";
 		return normal && amount !== undefined ? amount : null;
 	};
 	// Positive intervals stand on their own. An empty array only establishes

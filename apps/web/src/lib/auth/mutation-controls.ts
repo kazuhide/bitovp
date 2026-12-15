@@ -281,6 +281,16 @@ export const MUTATION_CONTROLS = {
 		source: "app/qc/profiles/file-qc-profiles-client.tsx",
 		bindings: 1,
 	},
+	"qc.files.download": {
+		minRole: "OPERATOR",
+		source: "app/qc/files/[id]/qc-download.tsx",
+		bindings: 1,
+	},
+	"qc.files.translate": {
+		minRole: "OPERATOR",
+		source: "app/qc/files/[id]/local-translation.tsx",
+		bindings: 1,
+	},
 	"qc.files.start": {
 		minRole: "OPERATOR",
 		source: "app/storage/file-qc-start-dialog.tsx",
@@ -671,6 +681,14 @@ export const MUTATION_SOURCE_CENSUS = {
 	"app/qc/profiles/file-qc-profiles-client.tsx": {
 		writeCalls: 2,
 		controls: ["qc.profiles.manage"],
+	},
+	"app/qc/files/[id]/qc-download.tsx": {
+		writeCalls: 1,
+		controls: ["qc.files.download"],
+	},
+	"app/qc/files/[id]/local-translation.tsx": {
+		writeCalls: 1,
+		controls: ["qc.files.translate"],
 	},
 	"app/qc/files/[id]/file-qc-remediation-panel.tsx": {
 		writeCalls: 2,
@@ -1174,6 +1192,18 @@ export const MUTATION_WRITE_FAMILIES = {
 		{
 			write: "PATCH /api/file-qc/profiles/x",
 			controls: ["qc.profiles.manage"],
+		},
+	],
+	"app/qc/files/[id]/qc-download.tsx": [
+		{
+			write: "POST /api/file-qc/jobs/x/delivery",
+			controls: ["qc.files.download"],
+		},
+	],
+	"app/qc/files/[id]/local-translation.tsx": [
+		{
+			write: "POST /api/file-qc/jobs/x/speech-translation",
+			controls: ["qc.files.translate"],
 		},
 	],
 	"app/qc/files/[id]/file-qc-remediation-panel.tsx": [

@@ -39,6 +39,12 @@ positive denominator. Intervals use integer milliseconds and denote
 | Operation | Input contract | Result |
 | --- | --- | --- |
 | `ignoreRegions` | Finding interval, minimum trigger, media duration, exclusion spec and rule ID | Residual intervals, total and longest run, audit flag and trigger |
+| `stageGate` | Seven booleans describing a report and its findings | A report passes only when complete, finished, full, current, versioned, and free of failures or open warnings. The worker separately checks the live input. |
+| `window` | Expected and actual presentation start plus duration in microseconds and an exclusive byte interval | A continuous, positive interval inside a non-empty file, or the first timing or range error |
+| `sceneOverlap` | Two half-open millisecond intervals | Duration of the intersection and both differences. Invalid intervals return `null`. |
+| `subtitleSpeechDelta` | Subtitle and matched speech intervals and independent tolerances | Signed start and end offsets and timing flags, or no decision for insufficient evidence |
+| `burninSample` | Subtitle start and exclusive end in milliseconds, shared video end | Midpoint and symmetric flanking seek times inside the cue and both videos. Partial or invalid intervals return `null`. Repeated seek times do not establish distinct frames. |
+| `burninShape` | Two measured line sizes, shape correspondence, alignment and crop evidence | Flags width-to-height ratio changes strictly outside ±12%. Returns `null` when comparison is unsupported. Does not establish text identity, recognition accuracy or a QC verdict. |
 | `admCoverage` | PCM channel count, declared CHNA track count, physical assignments, normalized AXML UID records | Whether assignments cover each physical track, uniquely bind every UID, and agree on track, pack and declared PCM parameters |
 | `reviewDelta` | Optional input and output readings with integer `atMs` and nullable integer `value` in the same metric and scale | Output minus input for equal nonnegative times and a safe integer difference, otherwise `null` |
 | `readingFlags` | Cue `metrics` and integer `policy` limits | Independent `short`, `fast`, `wide` and `tall` flags, or `null` for invalid inputs |
@@ -86,6 +92,7 @@ evidence for the exact string and pattern it matched.
 | Profile | Intake | Output |
 | --- | --- | --- |
 | `STANDARD_FULL_GUARD` | Full signal scan | Targeted field-order checks, loudness upon audio changes, perceptual checks by policy |
+| `FULL_SIGNAL_REVIEW` | Full signal scan and loudness | Full signal scan and loudness, perceptual checks by policy, no automatic reuse of intake decisions |
 | `OUTPUT_FOCUSED` | Structure-only probe | Targeted field-order checks, required loudness and perceptual checks |
 | `STRICT_DUAL_FULL` | Full signal scan | Full signal scan, required perceptual checks and comparison to known intake findings |
 

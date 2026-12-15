@@ -13,13 +13,10 @@ on:
       - packages/core/src/plan/schema.ts
       - packages/core/package.json
       - apps/web/package.json
-      - apps/web/src/app/qc/files/adm/**
-      - apps/web/src/app/qc/files/review-delta.ts
-      - apps/web/src/app/qc/files/*/review-frames.ts
-      - apps/web/src/app/qc/files/*/review-coverage.ts
-      - apps/web/src/app/qc/files/*/subtitle-timing.ts
-      - apps/web/src/app/qc/files/*/review-measures.ts
-      - apps/web/src/app/qc/files/*/subtitle-reading.ts
+      - apps/web/src/app/qc/files/**
+      - apps/web/src/app/api/file-qc/**
+      - apps/web/src/lib/server/file-qc*.ts
+      - packages/db/src/file-qc*.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
   push:
@@ -35,13 +32,10 @@ on:
       - packages/core/src/plan/schema.ts
       - packages/core/package.json
       - apps/web/package.json
-      - apps/web/src/app/qc/files/adm/**
-      - apps/web/src/app/qc/files/review-delta.ts
-      - apps/web/src/app/qc/files/*/review-frames.ts
-      - apps/web/src/app/qc/files/*/review-coverage.ts
-      - apps/web/src/app/qc/files/*/subtitle-timing.ts
-      - apps/web/src/app/qc/files/*/review-measures.ts
-      - apps/web/src/app/qc/files/*/subtitle-reading.ts
+      - apps/web/src/app/qc/files/**
+      - apps/web/src/app/api/file-qc/**
+      - apps/web/src/lib/server/file-qc*.ts
+      - packages/db/src/file-qc*.ts
       - pnpm-lock.yaml
       - apps/worker/src/file-qc/**
 

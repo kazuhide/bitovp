@@ -3,6 +3,7 @@
 // enforce a global omit on ciphertext columns) and reach secrets only
 // through the stores.
 
+export type { FileQcReportGate } from "@bitovp/core";
 export type * from "../generated/client";
 export type {
 	AisaLiveImportOutcome,
@@ -73,6 +74,13 @@ export {
 	parseFileQcSourceIdentity,
 	verifiedFileQcIntakeReference,
 } from "./file-qc-admission";
+export { readFileQcDownload } from "./file-qc-download";
+export {
+	FILE_QC_GATE_FINDING_SELECT,
+	FILE_QC_GATE_SELECT,
+	fileQcReportGate,
+} from "./file-qc-gate";
+export { assertIntakeQcForSubmission, readIntakeQc } from "./file-qc-intake";
 export type {
 	FileQcDiscoveryCursor,
 	FileQcFindingData,

@@ -1,10 +1,13 @@
 import { Readable } from "node:stream";
 import {
 	createInputCaptureCredentials,
+	FILE_QC_ALGORITHM_VERSION,
 	hashEditingEvidence,
+	verificationRequestSha256,
 } from "@bitovp/core";
 import { ObjectVersionMismatchError } from "@bitovp/storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fixture from "../../../../../../../../packages/core/src/plan/__fixtures__/fixed-bitrate-hls-on-aws.plan.json";
 import audioPlan from "../../../../../../../../packages/core/src/testing/verified-audio-copy.plan.json";
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	receipt: vi.fn(),
 	job: vi.fn(),
 	browser: vi.fn(),
+	qcBrowser: vi.fn(),
 	object: vi.fn(),
 }));
 vi.mock("@/lib/server/context", () => ({
@@ -19,6 +23,7 @@ vi.mock("@/lib/server/context", () => ({
 }));
 vi.mock("@/lib/server/storage", () => ({
 	browserForCredentialId: mocks.browser,
+	fileQcBrowserForCredentialId: mocks.qcBrowser,
 }));
 
 import { GET, HEAD } from "./route";
@@ -74,6 +79,112 @@ function receipt() {
 		proofHash: hashEditingEvidence(value),
 	};
 }
+it("pins the measured object and namespace on every range, and closes intake access at the end of encoding", async () => {
+	const { sourceFacts: _facts, ...base } = proof();
+	const storage = {
+		...base.storage,
+		expect: { ...base.storage.expect, etag: '"fixed"' },
+	};
+	const namespaceId = "https://storage.example.test";
+	const profileDigest = "f".repeat(64);
+	const measurements = "e".repeat(64);
+	const algorithmVersion = FILE_QC_ALGORITHM_VERSION;
+	const provider = "GENERIC_S3";
+	const { bucket, key, credentialId } = storage;
+	const target = {
+		orgId: base.organizationId,
+		credentialId,
+		namespaceId,
+		bucket,
+		key,
+		profileDigest,
+		algorithmVersion,
+		objectVersion: verificationRequestSha256({ ...storage.expect, size }),
+		sha256: base.sha256,
+	};
+	const selection = {
+		reportId: id(9),
+		targetDigest: verificationRequestSha256({ target, measurements }),
+	};
+	const plan = {
+		...fixture,
+		intakeQc: selection,
+		inputs: [{ key: "main", credentialId, bucket, kind: provider }],
+		ingest: fixture.ingest.map((i) => ({ ...i, inputPath: key })),
+	};
+	const value = {
+		...base,
+		storage,
+		profile: "PINNED_QC_INPUT_V1",
+		algorithmVersion,
+		selection,
+		measurements,
+		namespaceId,
+		provider,
+		profileDigest,
+		planHash: hashEditingEvidence(plan),
+	};
+	const job = {
+		id: id(3),
+		organizationId: id(1),
+		bitmovinEncodingId: id(4),
+		plan,
+		status: "RUNNING",
+	};
+	mocks.receipt.mockResolvedValue({
+		...receipt(),
+		proof: value,
+		proofHash: hashEditingEvidence(value),
+	});
+	mocks.job.mockResolvedValue(job);
+	mocks.qcBrowser.mockReset().mockResolvedValue({
+		browser: { getObject: mocks.object, dispose: vi.fn() },
+	});
+	const response = await call();
+	expect(response.status).toBe(200);
+	expect((await response.arrayBuffer()).byteLength).toBe(size);
+	expect(mocks.qcBrowser.mock.calls.length).toBeGreaterThan(1);
+	expect(mocks.browser).not.toHaveBeenCalled();
+	for (const [, id, locator] of mocks.qcBrowser.mock.calls) {
+		expect(id).toBe(credentialId);
+		expect(locator).toEqual({
+			provider,
+			namespaceId,
+			bucket,
+			key,
+			captureOrganizationId: base.organizationId,
+		});
+	}
+	for (const [params] of mocks.object.mock.calls)
+		expect(params).toMatchObject({
+			bucket,
+			key,
+			expect: { ...storage.expect, size },
+			expectSize: size,
+		});
+	mocks.object.mockClear();
+	mocks.job.mockResolvedValueOnce({ ...job, status: "FINISHED" });
+	expect((await call()).status).toBe(404);
+	for (const patch of [
+		{ namespaceId: "moved" },
+		{ measurements: "0".repeat(64) },
+		{
+			storage: {
+				...storage,
+				expect: { ...storage.expect, versionId: "replaced" },
+			},
+		},
+	]) {
+		const altered = { ...value, ...patch };
+		mocks.receipt.mockResolvedValueOnce({
+			...receipt(),
+			proof: altered,
+			proofHash: hashEditingEvidence(altered),
+		});
+		expect((await call()).status).toBe(404);
+	}
+	expect(mocks.object).not.toHaveBeenCalled();
+});
 it.each([
 	"/take.mov",
 	"take.mov",

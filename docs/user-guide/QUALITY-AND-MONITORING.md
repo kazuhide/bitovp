@@ -18,6 +18,94 @@ provide Live Units or a sum across overlapping labels.
 For failures, use the job/channel lists and system queue status rather than
 assuming the usage dashboard is an incident monitor.
 
+## Decide whether a file can advance
+
+Open **File QC** and filter the loaded rows by stage, result, name, job ID
+or rule. **Pass** and **Pass with warnings** describe completed reports.
+**Failure** describes a failed check. A repair request, measurement error,
+interrupted job or missing verdict has its own state. Open the report for
+the stage decision, affected file, rule, measured value and time. Marking
+a warning as intentional does not erase the finding. A waiver or false
+positive needs a reviewer and a reason. An active error still stops the
+checked workflow.
+
+Choose **Full input and output scan** when both stages need black frame,
+freeze, silence and loudness measurements. During intake, a blackout up
+to five seconds inside the program can become a warning when all audio
+tracks have sustained level measurements above −50 LUFS and no overlapping
+silence. A freeze wholly within that blackout also needs review. This rule
+requires a clean scan without manual exclusions or overrides of either rule.
+It never softens an output defect. Use the scene list for overlapping
+silence and prolonged events first. The linked comparison separates times
+unique to either picture when both have complete comparable measurements.
+The comparison does not establish that both cuts are editorially identical.
+
+For a single S3 video, choose **Input QC before encoding → Require a pass**
+in the VOD wizard. See [input requirements](../API-USAGE.md#require-input-qc-before-a-vod-encode).
+A qualifying input can also be used with AISA in that encoding. The capture
+proves the input version for encoding only. It does not grant clipping
+rights or authorize delivery. On an ordinary job the quality rules can
+hold post-encoding manifest generation. This cannot retract a file already
+written to the destination. The dedicated private publication workflow
+checks its own intake and output reports before publication, including
+the required track inventory. The local review tools do not issue that approval.
+
+## Download an inspected MP4 for handoff
+
+1. Use a private working prefix on versioned S3 or Generic S3. Keep the
+   final destination separate. A download check cannot protect a publicly
+   readable working file.
+2. Run full input QC, then run **Full input and output scan** on the
+   H.264/AAC MP4. Select the input report. Leave the option to carry over
+   known input findings off so the output is judged independently. Review
+   all warnings. Each applicable exception needs a reason.
+3. As an operator, open the finished output in **File QC** and choose
+   **Download delivery file**. Keep this tab active. Choose a new file
+   name. The browser checks the byte count and SHA-256 before requesting
+   a final decision. An interrupted save can leave an empty file name.
+   Browsers with a save picker support up to 4 GiB. Other browsers can
+   offer a verified download up to 128 MiB.
+
+Both full signal scans must still be current. The decision covers the
+selected reports, their review history, the measured video timelines,
+the applicable QC profiles and any delivery constraints captured in the
+output report. If a file has changed, run QC again. If someone reopened a
+warning, record the decision before trying again. A recorded download
+permission does not establish that the recipient received a copy. The
+action does not change storage permissions, run an encode, publish a
+manifest or switch on the separate single-MP4 staging driver.
+
+## Inspect a local VOD package
+
+Choose **HLS / DASH → Choose folder**, select the master playlist or static
+MPD and choose **Inspect**. Keep the manifests, initialization files and
+segments under the selected folder. The browser resolves only relative
+references within it. Each issue includes the relevant path and time when
+available. **Save results** exports relative paths and the first 200 issues
+with the total count. Review the paths before sharing.
+
+The checks cover HLS playlists, DASH SegmentTemplate and SegmentList,
+declared timelines and byte ranges, and the structure of supported fMP4
+and 188-byte MPEG-TS segments. For clear single-program TS with H.264 and
+AAC, the inspector checks the program tables and elementary streams. An
+unverified track type cannot count as checked. A playlist that omits the
+type joins the matching switching set after the media identifies it.
+The inspector flags switching boundaries
+more than 50 ms apart within a switching set and overall durations differing
+by more than 100 ms in one period. These are review thresholds. A segment
+can still contain damaged pictures or incorrectly timed samples. Encrypted
+content, unsupported formats and live playlists do not get a clean result.
+No external URL or key is fetched. See the [HLS playlist specification](https://www.rfc-editor.org/rfc/rfc8216.html)
+and [DASH-IF timing model](https://dashif.org/Guidelines-TimingModel/).
+
+**Sample playback** tests the first, middle and last segments of each
+available track in this browser. One decoded frame or audio readiness
+is evidence only for that sample. The browser may lack a decoder even
+when the structure is valid. Limits include 20,000 files, 10,000 segments,
+96 tracks, 48 hours, 2 MiB per manifest, 8 MiB of manifests, 8 MiB per
+initialization segment, 128 MiB per media segment and 32 GiB of media
+inspection including repeated initialization bytes.
+
 ## Browse visual evidence in File QC
 
 Open a finished report in **File QC** (`/qc/files`) and choose **Show visual
@@ -72,13 +160,38 @@ They use 8-bit display RGB and approximate Rec. 709 luma weights. Use
 these plots to locate changes for inspection. Exact frame alignment,
 source HDR levels and delivery compliance remain unverified.
 
+### Check burned-in subtitles
+
+Choose **Check burned-in subtitles** for one verified local video, or
+**Compare burned-in subtitles** after loading both verified files. Select
+horizontal or vertical text and a search region. Inspect a single position,
+sample at one-second intervals, or load timed subtitles and sample the
+cues. Use **Next batch** to continue after up to 24 positions.
+
+Select a sample and line to inspect the image, bounding box, contrast,
+edge sharpness, clipping, crowding and changes between adjacent frames.
+The comparison flags aspect ratio changes above 12% when the two line
+shapes, alignment and crop support the comparison. Search the whole frame
+when a line touches a crop edge. The browser compares local font shapes
+and can use glyphs from the reference subtitles. Vertical text assumes
+upright characters. Signs may look like subtitles. Rotation, ruby, font
+differences and complex scenes can leave recognition incomplete. The
+measurement export includes times and file hashes and omits images,
+file names and text. Inspect the selected pictures before reporting a defect.
+
 ## Check subtitle timing and share a summary
 
 In a completed full File QC report with a visible source, select **Load
-subtitles**. Choose a UTF-8 numbered SRT or basic WebVTT file ordered by
-start time. Limits are 2 MiB, 10,000 cues and 4,096 characters per cue.
-WebVTT styles, regions and timestamp maps are unsupported. Markup appears as
-plain text. The file stays in this browser tab. Remove it or reload to clear it.
+subtitles**. Choose a UTF-8 file ordered by start time. Limits are 2 MiB,
+10,000 cues and 4,096 Unicode code points per cue. Remove it or reload to
+clear the local data.
+
+- Numbered SRT and basic WebVTT show markup literally. WebVTT styles,
+  regions and timestamp maps are unsupported.
+- Text TTML requires explicit media times on paragraphs. Nested timing,
+  sequential containers, images and DTDs are unsupported.
+- Text ASS requires an Events format with Text last. Overrides are stripped.
+  Drawing mode and timer rescaling are unsupported.
 
 Blue marks show cues on the review timeline. Choose **Flagged cues** to see
 both sides of overlaps and cues ending past the recorded media duration.
@@ -93,11 +206,59 @@ reading flags appears once with all its reasons. The limits and flags
 stay in the current tab and are included in the printable summary when
 enabled. The stored verdict and publication gate stay unchanged.
 
+Use **Text and spacing** for minimum gaps, long holds, repeated text,
+unpaired brackets, invisible controls, replacement characters and empty
+visible cues. Inspect the surrounding lines before changing intentional
+repetitions or punctuation.
+
 Choose **Full text** to reveal all lines of long cues, including cues outside
 the timeline. Select a cue to move the timeline and audio plots. A playing preview closes
 if the time is outside its permitted interval. A still image continues to
 represent the selected finding. Choose **Follow playhead** to resume automatic
 paging after browsing the cue list.
+
+### Compare subtitles with speech
+
+Open **Speech timing** and choose one or both sources from the same cut
+and timeline origin. The browser cannot verify that a supplied transcript or
+soundtrack belongs to the QC job.
+
+- **Timed transcript** accepts the subtitle formats above and UTF-8 JSON
+  with start and end times in seconds. A segment can include a translation,
+  confidence from 0 to 1 and `"kind":"annotation"`. For word timestamps,
+  use a top-level `words` array with `start`, `end`, `word` and optional `probability`.
+- **Local audio or video** estimates speech activity on the device. Use a
+  single audio track. PCM WAV is read in chunks for up to four hours.
+  Browser-decoded media is limited to 64 MiB and 20 minutes. Only complete
+  20 ms windows count toward coverage. Music and effects can resemble speech.
+  This check does not transcribe audio.
+
+```json
+{"segments":[{"start":1.2,"end":2.6,"text":"Good morning","translation":"おはよう","confidence":0.92}]}
+```
+
+Choose **Different languages** for translated subtitles. Use embedded
+translations or select **Reference translation** with identical transcript
+times and order. If the server has a local model and your role permits it,
+choose the subtitle language and **Translate speech on the server**.
+This explicit action sends transcript text, segment numbers and the target
+language to bitovp. Media stays on your device. Model suggestions require
+review and are excluded from transcript timing statistics.
+
+The transcript check matches normalized phrases in order across split or
+merged lines. It can join up to four adjacent cues or twelve transcript words.
+Ambiguous wording, unmatched lines and confidence below 0.65 leave timing
+unresolved. A missing line between known matches is a candidate for review.
+Check the original speech and translated text before deciding whether a
+paraphrase or omission is appropriate.
+
+Positive offsets indicate later subtitles. Adjust start and end tolerances
+to match the delivery. Review the signed median, absolute 95th percentile
+and isolated changes separately for transcript matches and acoustic
+estimates. Select a time to move the playhead. Switching **Evidence** keeps
+both sets of measurements available.
+
+### Save a review summary
 
 Load any remaining findings and finish saving reviews. If the refresh after
 a save fails, choose **Refresh** before loading more. Choose **Download
@@ -105,7 +266,9 @@ review summary (HTML)** to save a printable file in the current language.
 It includes all saved findings regardless of the visible filters, with local
 subtitle flags in a separate section when loaded. Check the QC job ID and
 the subtitle digest (when available) before sharing. The summary omits
-subtitle text, file names, storage paths, review notes and thumbnails.
+subtitle text, transcript text, translations, raw audio, file names, storage
+paths, review notes and thumbnails. Speech tables show the source status,
+timing, match type and available confidence.
 The original PDF and JSON downloads cover the stored report only.
 
 ## Review audio in File QC

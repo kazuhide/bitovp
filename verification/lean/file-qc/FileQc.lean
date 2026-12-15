@@ -1,5 +1,8 @@
 import FileQc.AcquisitionPolicy
 import FileQc.ActiveArea
+import FileQc.Burnin
+import FileQc.StageGates
+import FileQc.SegmentWindows
 import FileQc.AdmCoverage
 import FileQc.ArtifactConstraints
 import FileQc.IgnoreRegions
@@ -15,6 +18,7 @@ import FileQc.ReviewFrames
 import FileQc.ReviewMeasures
 import FileQc.SampledFieldOrder
 import FileQc.SignalAggregation
+import FileQc.SceneReview
 import FileQc.StagingWake
 import FileQc.SubtitleTiming
 import FileQc.VerdictAndGate

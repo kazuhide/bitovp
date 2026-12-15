@@ -4,6 +4,7 @@ import {
 	encodingPlanSchema,
 	hashEditingEvidence,
 	INPUT_CAPTURE_MAX_BYTES,
+	intakeQcCaptureMatchesPlan,
 	providerInputCaptureSchema,
 } from "@bitovp/core";
 import {
@@ -80,6 +81,15 @@ export async function servePinnedInputCapture(
 			!["RUNNING", "FINISHED", "AWAITING_QC", "QC_FAILED"].includes(job.status)
 		)
 			return head(hidden());
+		if (proof.profile === "PINNED_QC_INPUT_V1") {
+			const plan = encodingPlanSchema.safeParse(job.plan);
+			if (
+				job.status !== "RUNNING" ||
+				!plan.success ||
+				!intakeQcCaptureMatchesPlan(plan.data, proof)
+			)
+				return head(hidden());
+		}
 		if (proof.profile === "PINNED_AUDIO_INPUT_V1") {
 			const plan = encodingPlanSchema.safeParse(job.plan);
 			if (!plan.success || !audioInputCaptureMatchesPlan(plan.data, proof))
@@ -93,9 +103,19 @@ export async function servePinnedInputCapture(
 			expect: { ...proof.storage.expect, size: proof.storage.size },
 			contentType: "application/octet-stream",
 		};
+		const storage =
+			proof.profile === "PINNED_QC_INPUT_V1"
+				? {
+						provider: proof.provider,
+						namespaceId: proof.namespaceId,
+						bucket: target.bucket,
+						key: target.key,
+						captureOrganizationId: auth.organizationId,
+					}
+				: undefined;
 		const response = req.headers.has("range")
-			? await serveObjectPreview(ctx, req, target)
-			: await serveObjectDownload(ctx, req, target, receiptId);
+			? await serveObjectPreview(ctx, req, target, storage)
+			: await serveObjectDownload(ctx, req, target, receiptId, storage);
 		return head(response);
 	} catch {
 		// No storage locator, account response, HMAC or request headers escape errors.

@@ -12,6 +12,7 @@ export const standardFileQcProfileSchema = z.enum([
 	"STANDARD_FULL_GUARD",
 	"OUTPUT_FOCUSED",
 	"STRICT_DUAL_FULL",
+	"FULL_SIGNAL_REVIEW",
 ]);
 export type StandardFileQcProfile = z.infer<typeof standardFileQcProfileSchema>;
 
@@ -104,6 +105,18 @@ const stagePolicies = {
 			signalScan: "TARGETED",
 			loudness: "REQUIRED",
 			perceptualQuality: "REQUIRED",
+		},
+	},
+	FULL_SIGNAL_REVIEW: {
+		INTAKE: {
+			signalScan: "FULL",
+			loudness: "REQUIRED",
+			perceptualQuality: "OFF",
+		},
+		OUTPUT: {
+			signalScan: "FULL",
+			loudness: "REQUIRED",
+			perceptualQuality: "BY_POLICY",
 		},
 	},
 	STRICT_DUAL_FULL: {

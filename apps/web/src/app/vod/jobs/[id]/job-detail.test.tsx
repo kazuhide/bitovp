@@ -2920,7 +2920,7 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 		);
 		const activity = testActivityStream(view.client);
 		try {
-			await screen.findByText("Fail");
+			await screen.findByText("Failure");
 			await act(() => vi.advanceTimersByTimeAsync(100));
 			if (scenario === "older active report") {
 				completed = true;
@@ -2933,7 +2933,7 @@ describe("JobDetail — the QC/VMAF flag (ledger #131)", () => {
 				await act(() => vi.advanceTimersByTimeAsync(100));
 			}
 			expect(screen.getByText("Pass")).toBeInTheDocument();
-			expect(screen.queryByText("Fail")).toBeNull();
+			expect(screen.queryByText("Failure")).toBeNull();
 			const settledReads = [jobReads, reportReads];
 			await act(() => vi.advanceTimersByTimeAsync(15_100));
 			expect([jobReads, reportReads]).toEqual(settledReads);

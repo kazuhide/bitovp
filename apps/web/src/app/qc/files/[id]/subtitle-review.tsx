@@ -1,39 +1,50 @@
 "use client";
 
 import {
+	AudioLines,
 	BookOpenCheck,
 	Captions,
 	ChevronLeft,
 	ChevronRight,
 	FileUp,
+	SpellCheck,
 	WrapText,
 	X,
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
 import { useNamespace, useT } from "@/lib/i18n/context";
 import { ReadingControls } from "./reading-controls";
 import { clock } from "./review-clock";
+import { subtitleCopy } from "./subtitle-copy";
+import { textDefaults } from "./subtitle-diagnostics";
+import { subtitleAccept } from "./subtitle-formats";
 import { readingExample, readingIssue, readingValue } from "./subtitle-reading";
+import { TextSettings } from "./subtitle-settings";
+import { SubtitleSpeechReview } from "./subtitle-speech-review";
 import { subtitleActive } from "./subtitle-timing";
 import type { SubtitleFile, SubtitleTrack } from "./subtitle-track";
 
 const pageSize = 5;
 
 function CueList({
-	reading,
+	file,
 	track,
 	cursor,
 	seek,
 	timelineMs,
 }: {
 	track: SubtitleTrack;
-	reading: SubtitleFile["reading"];
+	file: SubtitleFile;
 	cursor: number;
 	seek: (ms: number) => void;
 	timelineMs: number;
 }) {
-	const { t } = useT();
+	const { t, locale } = useT();
+	const { reading } = file;
+	const [inspectSpeech, setSpeech] = useState(false);
+	const labels = subtitleCopy(locale);
 	const copy = useNamespace("fileQc").reading;
 	const [issues, filter] = useState(false);
 	const [expanded, expand] = useState(false);
@@ -89,6 +100,33 @@ function CueList({
 					<BookOpenCheck aria-hidden size={14} />
 					{t("fileQc.reading.title")}
 				</Button>
+				<Button
+					size="sm"
+					type="button"
+					variant="secondary"
+					aria-pressed={!!track.textLimits}
+					className="aria-pressed:border-sky-300 aria-pressed:text-sky-300"
+					onClick={() => {
+						page(null);
+						file.setTextLimits(track.textLimits ? null : textDefaults);
+					}}
+				>
+					<SpellCheck size={14} aria-hidden />
+					{labels.text}
+				</Button>
+				<InfoHint labelFor={labels.text} text={labels.textHint} />
+				<Button
+					size="sm"
+					type="button"
+					variant="secondary"
+					aria-expanded={inspectSpeech}
+					className="aria-expanded:border-sky-300 aria-expanded:text-sky-300"
+					onClick={() => setSpeech(!inspectSpeech)}
+				>
+					<AudioLines size={14} aria-hidden />
+					{labels.speech}
+				</Button>
+				<InfoHint labelFor={labels.speech} text={labels.speechHint} />
 				{!reading.policy ? (
 					<span className="text-zinc-400">
 						{t("fileQc.workflow.readingOff")}
@@ -129,9 +167,25 @@ function CueList({
 				) : null}
 			</div>
 			<ReadingControls track={track} reading={reading} />
+			{track.textLimits ? (
+				<TextSettings limits={track.textLimits} change={file.setTextLimits} />
+			) : null}
+			{inspectSpeech ? (
+				<SubtitleSpeechReview
+					file={file.speech}
+					track={track}
+					cursor={cursor}
+					timelineMs={timelineMs}
+					seek={seek}
+				/>
+			) : null}
 			{rows.length === 0 && !reading.pending && !reading.unavailable ? (
 				<p className="mt-2 text-sm text-zinc-300">
-					{t(track.reading ? "fileQc.reading.none" : "fileQc.captions.empty")}
+					{t(
+						track.reading || track.textLimits
+							? "fileQc.reading.none"
+							: "fileQc.captions.empty",
+					)}
 				</p>
 			) : null}
 			<ol className="@container mt-2 divide-y divide-zinc-800">
@@ -187,6 +241,9 @@ function CueList({
 											))}
 										</>
 									) : null}
+									{cue.textIssues?.map((key) => (
+										<span key={key}>{labels[key]}</span>
+									))}
 									{cue.overlap ? (
 										<span>{t("fileQc.captions.overlap")}</span>
 									) : null}
@@ -217,7 +274,8 @@ export function SubtitleReview({
 	seek: (ms: number) => void;
 	timelineMs: number;
 }) {
-	const { t } = useT();
+	const { t, locale } = useT();
+	const labels = subtitleCopy(locale);
 	const input = useRef<HTMLInputElement>(null);
 	const pick = useRef<HTMLButtonElement>(null);
 	const { track, loading, failure, load } = file;
@@ -231,6 +289,10 @@ export function SubtitleReview({
 					<Captions size={17} aria-hidden className="text-sky-300" />
 					{t("fileQc.captions.title")}
 				</h3>
+				<InfoHint
+					labelFor={t("fileQc.captions.title")}
+					text={labels.fileHint}
+				/>
 				{track ? (
 					<span className="flex min-w-0 items-center gap-2 text-xs text-zinc-300">
 						<span className="font-mono text-sky-300">{track.format}</span>
@@ -242,18 +304,14 @@ export function SubtitleReview({
 						{t("common.loading")}
 					</span>
 				) : null}
-				{!track && !loading ? (
-					<span className="text-xs text-zinc-400">
-						{t("fileQc.captions.hint")}
-					</span>
-				) : null}
+
 				<div className="ml-auto flex items-center gap-2">
 					<input
 						ref={input}
 						type="file"
 						hidden
 						aria-label={t("fileQc.captions.title")}
-						accept=".srt,.vtt,text/vtt,application/x-subrip"
+						accept={subtitleAccept}
 						onChange={(e) => {
 							const selected = e.currentTarget.files?.[0];
 							e.currentTarget.value = "";
@@ -286,7 +344,9 @@ export function SubtitleReview({
 			</div>
 			{failure ? (
 				<p role="alert" className="mt-2 text-amber-300 text-sm">
-					{t(`fileQc.captions.error.${failure.error}`)}{" "}
+					{failure.error === "syntax"
+						? labels.syntax
+						: t(`fileQc.captions.error.${failure.error}`)}{" "}
 					{failure.line
 						? t("fileQc.captions.line", { line: failure.line })
 						: null}
@@ -294,7 +354,7 @@ export function SubtitleReview({
 			) : null}
 			{track ? (
 				<CueList
-					reading={file.reading}
+					file={file}
 					track={track}
 					cursor={cursor}
 					seek={seek}

@@ -1,6 +1,7 @@
 import "server-only";
 import type { ServerContext } from "./context";
 import { type ObjectPreviewTarget, serveObjectPreview } from "./object-preview";
+import type { FileQcPlaybackBinding } from "./storage";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -20,6 +21,7 @@ export async function serveObjectDownload(
 	req: Request,
 	target: ObjectPreviewTarget,
 	artifactId: string,
+	playbackStorage?: FileQcPlaybackBinding,
 ): Promise<Response> {
 	const respond = (response: Response) =>
 		req.method === "HEAD"
@@ -80,6 +82,7 @@ export async function serveObjectDownload(
 				signal: abort.signal,
 			}),
 			pinned,
+			playbackStorage,
 		);
 		if (!response.ok) return { ok: false, response };
 		if (

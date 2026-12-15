@@ -121,7 +121,11 @@ export function QcGatePanel(props: {
 							{override.isPending
 								? t("jobDetail.qcGateOverriding")
 								: confirmOverride
-									? t("jobDetail.qcGateOverrideConfirm")
+									? t(
+											verdict
+												? "jobDetail.qcGateOverrideConfirm"
+												: "jobDetail.qcGateOverrideConfirmNoVerdict",
+										)
 									: t("jobDetail.qcGateOverrideButton")}
 						</Button>
 					) : null}

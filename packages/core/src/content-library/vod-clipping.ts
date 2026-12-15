@@ -77,7 +77,9 @@ const originalVideoCodecs = new Set(["H264", "H265", "H262", "AV1", "VP9"]);
 export function resolveStandaloneVodAnalysisTarget(
 	plan: EncodingPlan,
 ): StandaloneTarget | null {
-	if (plan.qc?.only) return null;
+	// Clipping binds a native input resource. Intake QC compiles to a
+	// version-pinned HTTP capture instead. Inline AISA uses START directly.
+	if (plan.qc?.only || plan.intakeQc) return null;
 	const pictureIngest = plan.renditions
 		.filter((rendition) => originalVideoCodecs.has(rendition.codec))
 		.map((rendition) =>

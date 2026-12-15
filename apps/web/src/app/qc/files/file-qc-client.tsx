@@ -16,6 +16,8 @@ import { findingLabel } from "./[id]/review-label";
 import { AdmReview } from "./adm-review";
 import { FileQcState } from "./file-qc-badges";
 import { type FileQcListItem, isActiveFileQcStatus } from "./file-qc-shared";
+import { PackageReview, PackageToggle } from "./package-review";
+import { allFiles, QueueFilters, visibleJobs } from "./stage-review";
 
 export type FileQcJobPage = { items: FileQcListItem[]; nextCursor?: string };
 
@@ -60,6 +62,8 @@ export function FileQcClient({
 } = {}) {
 	const { t } = useT();
 	const canStart = useMutationAccess("qc.files.start");
+	const [filter, change] = useState(allFiles);
+	const [packages, showPackages] = useState(false);
 	const [inspectAdm, toggleAdm] = useState(false);
 	const jobs = useInfiniteQuery({
 		queryKey: operations ? ["file-qc-jobs", operations] : ["file-qc-jobs"],
@@ -79,6 +83,7 @@ export function FileQcClient({
 				: false,
 	});
 	const rows = jobs.data?.pages.flatMap((page) => page.items) ?? [];
+	const visible = visibleJobs(rows, filter);
 	const empty = !operations && jobs.isSuccess && rows.length === 0;
 	return (
 		<section className="space-y-4">
@@ -92,6 +97,10 @@ export function FileQcClient({
 					</h1>
 				</div>
 				<div className="flex flex-wrap gap-2">
+					<PackageToggle
+						open={packages}
+						toggle={() => showPackages((value) => !value)}
+					/>
 					{!empty ? (
 						<Button
 							variant="secondary"
@@ -127,6 +136,7 @@ export function FileQcClient({
 					</Button>
 				</div>
 			</header>
+			{packages ? <PackageReview /> : null}
 			{operations ? (
 				<OperationsScope
 					filter={operations}
@@ -158,6 +168,15 @@ export function FileQcClient({
 				</div>
 			) : null}
 			{inspectAdm ? <AdmReview /> : null}
+			{rows.length > 0 ? (
+				<QueueFilters
+					filter={filter}
+					change={change}
+					rows={rows}
+					visible={visible.length}
+					more={jobs.hasNextPage}
+				/>
+			) : null}
 			{jobs.isError ? (
 				<p role="alert" className="text-red-300 text-sm">
 					{t("fileQc.loadFailed")}
@@ -170,7 +189,7 @@ export function FileQcClient({
 			) : null}
 			{rows.length > 0 ? (
 				<ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800">
-					{rows.map((job) => (
+					{visible.map((job) => (
 						<li
 							key={job.id}
 							className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"

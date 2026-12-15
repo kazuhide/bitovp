@@ -182,9 +182,13 @@ class Master {
 				),
 			);
 		this.next =
-			audioOnly && !fields.has("RESOLUTION") && !fields.has("VIDEO")
-				? "audio"
-				: "video";
+			fields.has("RESOLUTION") || fields.has("VIDEO")
+				? "video"
+				: audioOnly
+					? "audio"
+					: codecs.length
+						? "video"
+						: "unspecified";
 	}
 
 	private include(path: string, kind: TrackKind) {

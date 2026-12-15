@@ -150,7 +150,7 @@ export function IntakeQcControl({
 		result?.status !== "REVIEW_REQUIRED" &&
 		result?.status !== "GATEWAY_UNAVAILABLE";
 	return (
-		<div className="flex min-w-0 flex-wrap items-end gap-3">
+		<div className="flex min-w-0 flex-wrap items-start gap-3">
 			<Field label={labels.title} htmlFor={id} tooltip={labels.help}>
 				<SelectNative
 					id={id}

@@ -102,7 +102,7 @@ import {
 
 import { inspectWindow } from "../../../apps/web/src/app/qc/files/package-window";
 import { sceneOverlap } from "../../../packages/core/src/file-qc/scene-review";
-import { fileQcStageGateDecision } from "../../../packages/core/src/file-qc/stage-gates";
+import { fileQcPromotionReadiness, fileQcStageGateDecision } from "../../../packages/core/src/file-qc/stage-gates";
 
 type Fraction = { num: number; den: number };
 type WireValue =
@@ -141,6 +141,7 @@ type WireInterval = { startMs: number; endMs: number };
 type InputByOperation = {
 	window: Parameters<typeof inspectWindow>[0];
 	sceneOverlap: Parameters<typeof sceneOverlap>[0];
+	promotionReadiness: Parameters<typeof fileQcPromotionReadiness>[0];
 	stageGate: Parameters<typeof fileQcStageGateDecision>[0];
 	readingFlags: {
 		metrics: Parameters<typeof readingFlags>[0];
@@ -276,6 +277,8 @@ function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
 		case "window": return inspectWindow(entry.input);
 		case "sceneOverlap": return sceneOverlap(entry.input);
+		case "promotionReadiness":
+			return fileQcPromotionReadiness(entry.input);
 		case "stageGate":
 			return fileQcStageGateDecision(entry.input);
 		case "readingFlags":
@@ -453,6 +456,15 @@ test("every combination of the seven delivery and intake gate conditions agrees 
 		versioned: Boolean(mask & 8), current: Boolean(mask & 16), complete: Boolean(mask & 32),
 		openWarning: Boolean(mask & 64),
 	})));
+});
+
+test("a pending review pauses only otherwise eligible promotion pairs", () => {
+ const stages = ["INSPECTION_ONLY","FAILED","INCOMPLETE","UNVERSIONED","OUTDATED","EVIDENCE_MISSING","REVIEW_REQUIRED","PASSED"] as const;
+ const cases: Request[] = [];
+ for (const input of stages) for (const output of stages)
+ for (const bindingsMatch of [true,false])
+ cases.push(request("promotionReadiness",{input,output,bindingsMatch}));
+ checkMeasures(cases);
 });
 
 test("manifest timing and exclusive byte ranges agree with Lean", () => {

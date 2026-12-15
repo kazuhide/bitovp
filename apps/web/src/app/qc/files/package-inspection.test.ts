@@ -146,6 +146,63 @@ describe("offline VOD package", () => {
 			{ numRuns: 2000, seed: 3921 },
 		);
 	});
+	it("finds the widest spread at each switch and period end in any order", () => {
+		const first = read(manifest(raw))[0] as DashTrack;
+		const variants = [0, -1, 1].map((sign) => ({
+			...first,
+			id: String(sign),
+			segments: first.segments.map((s, i) => ({
+				...s,
+				startUs: s.startUs + (i === 1 ? sign * 40000 : 0),
+				durationUs: s.durationUs + (i === 2 ? sign * 80000 : 0),
+			})),
+		}));
+		fc.assert(
+			fc.property(
+				fc.shuffledSubarray(variants, { minLength: 3, maxLength: 3 }),
+				(ordered) => {
+					const found = new Set<string>();
+					compareTracks(ordered, (i) => found.add(i.code));
+					expect(found).toEqual(new Set(["duration", "alignment"]));
+				},
+			),
+			{ seed: 91, numRuns: 40 },
+		);
+	});
+	it("reports period ordinals and absolute timestamps where IDs are reused", async () => {
+		const multi = manifest(raw)
+			.replace("PT6S", "PT12S")
+			.replace("<Period>", '<Period duration="PT6S">')
+			.replace(
+				"</MPD>",
+				manifest(raw).slice(manifest(raw).indexOf("<Period>")),
+			);
+		const result = await inspectPackage(
+			packageFolder([file("v.mpd", multi)]),
+			"v.mpd",
+			new AbortController().signal,
+			() => {},
+		);
+		expect(
+			result.tracks.map((t) => [t.id, t.periodIndex, t.periodStartUs]),
+		).toEqual([
+			["1080", 0, 0],
+			["1080", 1, 6000000],
+		]);
+		expect(result.issues.map((i) => i.atUs)).toEqual([
+			0, 2000000, 4000000, 6000000, 8000000, 10000000,
+		]);
+	});
+	it("withholds unsupported index references", () => {
+		for (const template of [
+			raw.replace("timescale=", 'index="missing-$Number$.idx" timescale='),
+			raw.replace(
+				"<SegmentTimeline>",
+				'<RepresentationIndex sourceURL="missing.idx"/><SegmentTimeline>',
+			),
+		])
+			expect(() => read(manifest(template))).toThrow("unsupported");
+	});
 	it("compares video switch points rather than imposing video cuts on AAC", () => {
 		const a = read(manifest(raw))[0] as DashTrack;
 		const b = {

@@ -69,17 +69,29 @@ type Check = {
 	beforeStart: boolean;
 };
 
-async function verifyCapturedInputs({
-	prisma,
-	jobId,
-	organizationId,
-	plan,
-	entries,
-}: Check) {
-	const encodingId = entries.find(
-		(entry) => entry.kind === "CREATE_ENCODING",
-	)?.resourceId;
-	if (!encodingId) return fail();
+type CaptureJob = Pick<
+	Check,
+	"prisma" | "jobId" | "organizationId" | "plan" | "entries"
+>;
+
+/** Replay the ingest receipt, not a fresh lookup of the latest report. After
+ * START only the gateway URL expires. The captured version remains evidence. */
+export async function readVerifiedIntakeCapture(
+	{ prisma, jobId, organizationId, plan, entries }: CaptureJob,
+	use: { kind: "START" } | { kind: "MEASUREMENT"; encodingId: string | null },
+) {
+	const encoding = entries.find((entry) => entry.kind === "CREATE_ENCODING");
+	const encodingId = encoding?.resourceId;
+	if (
+		!encodingId ||
+		encoding?.status !== "DONE" ||
+		tenantOrganizationId(prisma) !== organizationId
+	)
+		return fail();
+	if (use.kind === "MEASUREMENT") {
+		if (encodingId !== use.encodingId) return fail();
+		verifyIntakeQcJournal(plan, entries);
+	}
 	const receipts = await prisma.libraryEvidenceReceipt.findMany({
 		where: { organizationId, jobId, encodingId, kind: "INPUT_CAPTURE" },
 		take: 101,
@@ -87,6 +99,7 @@ async function verifyCapturedInputs({
 	if (receipts.length !== plan.ingest.length) return fail();
 	const planHash = hashEditingEvidence(plan);
 	const now = Math.floor(Date.now() / 1000);
+	let video: ReturnType<typeof pinnedIntakeQcInputSchema.parse> | undefined;
 	for (const entry of entries) {
 		if (entry.kind !== "CREATE_INGEST_INPUT_STREAM") continue;
 		const request = entry.request;
@@ -127,13 +140,15 @@ async function verifyCapturedInputs({
 			proof.organizationId !== organizationId ||
 			proof.jobId !== jobId ||
 			proof.encodingId !== encodingId ||
-			proof.expiresAt <= now ||
+			(use.kind === "START" && proof.expiresAt <= now) ||
 			entry.step !== `ingest:${proof.ingestKey}` ||
 			request.inputPath !== inputCaptureContentPath(row.id) ||
 			!intakeQcCaptureMatchesPlan(plan, proof)
 		)
 			return fail();
+		if (entry.payload.selectionMode === "VIDEO_RELATIVE") video = proof;
 	}
+	return video ?? fail();
 }
 
 export async function verifyEncodingIntake(input: Check) {
@@ -148,7 +163,8 @@ export async function verifyEncodingIntake(input: Check) {
 			!(await qcVmafEnabled(prisma))
 		)
 			return fail();
-		if (input.beforeStart) await verifyCapturedInputs(input);
+		if (input.beforeStart)
+			await readVerifiedIntakeCapture(input, { kind: "START" });
 		const result = await readIntakeQc(prisma, source, plan);
 		if (result.status !== "PASSED") return fail();
 		const { storage, provider, namespaceId } = result.binding;

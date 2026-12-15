@@ -31,24 +31,57 @@ function append(cues: SubtitleCue[], from: number, to: number, text: string) {
 const namespace = "http://www.w3.org/ns/ttml";
 const parameter = `${namespace}#parameter`;
 
-function ttmlMs(value: string | null, fps: number) {
-	if (!value) return NaN;
-	const offset = /^(\d+(?:\.\d+)?)(ms|s|m|h|f)$/u.exec(value);
+// Keep TTML times as exact fractions of a millisecond until the cue
+// boundary is known. A duration shares the start's fractional offset.
+type Milliseconds = { numerator: bigint; denominator: bigint };
+
+function add(a: Milliseconds, b: Milliseconds): Milliseconds {
+	return {
+		numerator: a.numerator * b.denominator + b.numerator * a.denominator,
+		denominator: a.denominator * b.denominator,
+	};
+}
+function roundedMs({ numerator, denominator }: Milliseconds) {
+	return Number((2n * numerator + denominator) / (2n * denominator));
+}
+function ttmlMs(
+	value: string | null,
+	frame: Milliseconds,
+): Milliseconds | null {
+	// Bound integer arithmetic on untrusted XML attributes.
+	if (!value || value.length > 128) return null;
+	const offset = /^(\d+)(?:\.(\d+))?(ms|s|m|h|f)$/u.exec(value);
 	if (offset) {
-		const unit = { ms: 1, s: 1000, m: 60000, h: 3600000, f: 1000 / fps };
-		return Math.round(Number(offset[1]) * unit[offset[2] as keyof typeof unit]);
+		const unit = { ms: 1n, s: 1000n, m: 60000n, h: 3600000n };
+		const scale =
+			offset[3] === "f"
+				? frame
+				: { numerator: unit[offset[3] as keyof typeof unit], denominator: 1n };
+		const fraction = offset[2] ?? "";
+		return {
+			numerator: BigInt((offset[1] ?? "0") + fraction) * scale.numerator,
+			denominator: 10n ** BigInt(fraction.length) * scale.denominator,
+		};
 	}
 	const clock = /^(\d{2,}):([0-5]\d):([0-5]\d)(?:\.(\d+)|:(\d{2,3}))?$/u.exec(
 		value,
 	);
-	if (!clock) return NaN;
-	const frames = Number(clock[5] ?? 0);
-	if (frames >= Math.ceil(fps)) return NaN;
-	return (
-		Number(clock[1]) * 3600000 +
-		Number(clock[2]) * 60000 +
-		Number(clock[3]) * 1000 +
-		Math.round((frames ? frames / fps : Number(`0.${clock[4] ?? 0}`)) * 1000)
+	if (!clock) return null;
+	const frames = BigInt(clock[5] ?? "0");
+	if (frames * frame.numerator >= 1000n * frame.denominator) return null;
+	const seconds =
+		BigInt(clock[1] ?? "0") * 3600n +
+		BigInt(clock[2] ?? "0") * 60n +
+		BigInt(clock[3] ?? "0");
+	const fraction = clock[4] ?? "";
+	return add(
+		{ numerator: seconds * 1000n, denominator: 1n },
+		clock[5] !== undefined
+			? { numerator: frames * frame.numerator, denominator: frame.denominator }
+			: {
+					numerator: BigInt(fraction || "0") * 1000n,
+					denominator: 10n ** BigInt(fraction.length),
+				},
 	);
 }
 
@@ -80,8 +113,15 @@ export function parseTtml(source: string): SubtitleResult {
 		root.getAttribute("timeContainer") === "seq"
 	)
 		return error;
-	const fps = (Number(rate) * Number(multiplier[1])) / Number(multiplier[2]);
-	if (fps < 1 || fps > 240) return error;
+	const frame = {
+		numerator: 1000n * BigInt(multiplier[2] ?? "0"),
+		denominator: BigInt(rate) * BigInt(multiplier[1] ?? "0"),
+	};
+	if (
+		frame.numerator > 1000n * frame.denominator ||
+		240n * frame.numerator < 1000n * frame.denominator
+	)
+		return error;
 	const bodies = doc.getElementsByTagNameNS(namespace, "body");
 	const body = bodies[0];
 	if (!body || bodies.length !== 1 || body.parentElement !== root) return error;
@@ -130,11 +170,16 @@ export function parseTtml(source: string): SubtitleResult {
 		if (tag !== "p") return true;
 		if (element.hasAttribute("dur") === element.hasAttribute("end"))
 			return false;
-		const from = ttmlMs(element.getAttribute("begin"), fps);
-		const to = element.hasAttribute("dur")
-			? from + ttmlMs(element.getAttribute("dur"), fps)
-			: ttmlMs(element.getAttribute("end"), fps);
-		return append(cues, from, to, fragments.join(""));
+		const from = ttmlMs(element.getAttribute("begin"), frame);
+		const relative = element.hasAttribute("dur");
+		const stop = ttmlMs(element.getAttribute(relative ? "dur" : "end"), frame);
+		if (!from || !stop) return false;
+		return append(
+			cues,
+			roundedMs(from),
+			roundedMs(relative ? add(from, stop) : stop),
+			fragments.join(""),
+		);
 	}
 	if (!visit(body, false, 0) || !cues.length)
 		return cues.length >= maxCues ? { error: "limit" } : error;

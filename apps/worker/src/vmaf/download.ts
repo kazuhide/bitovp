@@ -28,7 +28,7 @@ import { cachedVmafInput } from "./input-cache";
 export type VmafDownloadArgs = {
 	signal?: AbortSignal;
 	credential: ResolvedCredential;
-	/** A checked Watch receipt requires exactly this provider version. */
+	/** An immutable Watch or intake QC receipt requires exactly this version. */
 	watchIdentity?: ObjectIdentity;
 	bucket: string;
 	key: string;

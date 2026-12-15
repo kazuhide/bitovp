@@ -9,7 +9,7 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/vmaf/resource-plan.test.ts": 12,
 				"src/vmaf/banding-resources.test.ts": 3,
-				"src/vmaf/processor.test.ts": 328,
+				"src/vmaf/processor.test.ts": 337,
 			},
 		},
 		{
@@ -70,7 +70,7 @@ export const FEATURES = Object.freeze(
 				"VOD, Live and single-pass feeder creation and request identity",
 			files: {
 				"src/lib/server/create-request.test.ts": 11,
-				"src/app/api/encoding-jobs/route.test.ts": 93,
+				"src/app/api/encoding-jobs/route.test.ts": 100,
 				"src/app/api/live-channels/route.test.ts": 99,
 				"src/app/api/feeder-sessions/route.test.ts": 50,
 			},

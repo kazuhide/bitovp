@@ -30,6 +30,18 @@ describe("standalone VOD analysis at encoding submission", () => {
 		});
 	});
 
+	it("requires a native original input and declines version-pinned QC captures", () => {
+		expect(
+			resolveStandaloneVodAnalysisTarget({
+				...plan,
+				intakeQc: {
+					reportId: "00000000-0000-4000-8000-00000000000b",
+					targetDigest: "b".repeat(64),
+				},
+			}),
+		).toBeNull();
+	});
+
 	it("rejects an ambiguous or derived picture source and unsupported primary output", () => {
 		const rendition = plan.renditions[0];
 		const ingest = plan.ingest[0];

@@ -51,4 +51,33 @@ theorem required_stage_must_exist_and_pass (required : List String)
   have h := passed.2 id mem
   cases he : evidence id <;> simp_all
 
+structure PromotionReview where
+  input : StageGateDecision
+  output : StageGateDecision
+  bindingsMatch : Bool
+  deriving FromJson, ToJson
+
+def promotionReadiness (r : PromotionReview) : String :=
+  if !r.bindingsMatch then "BLOCK"
+  else match r.input, r.output with
+  | .PASSED, .PASSED => "READY"
+  | .PASSED, .REVIEW_REQUIRED | .REVIEW_REQUIRED, .PASSED
+  | .REVIEW_REQUIRED, .REVIEW_REQUIRED => "WAIT"
+  | _, _ => "BLOCK"
+
+theorem promotion_ready_iff (r : PromotionReview) :
+    promotionReadiness r = "READY" ↔
+    r.bindingsMatch = true ∧ r.input = .PASSED ∧ r.output = .PASSED := by
+  rcases r with ⟨i,o,b⟩
+  cases b <;> cases i <;> cases o <;> decide
+
+theorem review_holds_but_does_not_reject (r : PromotionReview) :
+    promotionReadiness r = "WAIT" ↔
+    r.bindingsMatch = true ∧
+    (r.input = .PASSED ∨ r.input = .REVIEW_REQUIRED) ∧
+    (r.output = .PASSED ∨ r.output = .REVIEW_REQUIRED) ∧
+    (r.input = .REVIEW_REQUIRED ∨ r.output = .REVIEW_REQUIRED) := by
+  rcases r with ⟨i,o,b⟩
+  cases b <;> cases i <;> cases o <;> decide
+
 end bitovp.FileQc

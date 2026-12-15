@@ -140,6 +140,7 @@ private def runRequest (json : Json) : Except String Json := do
   | "firstPublicationConflict" => evaluate input mayRejectFirstPublicationConflict
   | "sceneOverlap" => evaluate input SceneWindow.overlap
   | "window" => evaluate input inspectWindow
+  | "promotionReadiness" => evaluate input promotionReadiness
   | "stageGate" => evaluate input stageGateDecision
   | "stagingWake" => evaluate input stagingWakeDecision
   | "aggregateSignals" => evaluateSignals input

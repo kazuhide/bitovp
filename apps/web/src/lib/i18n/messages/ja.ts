@@ -3028,12 +3028,12 @@ export const ja = {
 		qcGateExportHtml: "印刷用レポート (HTML)",
 		// Override-and-deliver .
 		qcGateOverrideButton: "それでも配信する",
-		qcGateOverrideConfirm: "Failure のまま配信する",
-		qcGateOverriding: "配信処理中…",
-		qcGateOverridden: "{at} に Failure のまま配信を開始しました。",
-		qcGateOverriddenNoVerdict:
-			"{at} に判定なしのまま配信を強制しました(測定は完了していません)。",
-		qcGateOverrideFailed: "強制配信に失敗しました: {error}",
+		qcGateOverrideConfirm: "Failure のまま配信を依頼する",
+		qcGateOverrideConfirmNoVerdict: "判定なしで配信を依頼する",
+		qcGateOverriding: "配信を依頼中…",
+		qcGateOverridden: "{at} に Failure のまま配信を依頼しました。",
+		qcGateOverriddenNoVerdict: "{at} に判定なしで配信を依頼しました。",
+		qcGateOverrideFailed: "配信を依頼できませんでした。{error}",
 		viewReport: "レポートを見る →",
 		stepTimeline: "ステップ履歴",
 		stepLogUnavailable: "このジョブのステップログはありません。",

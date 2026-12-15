@@ -195,6 +195,8 @@ function representation(
 	);
 	const nodes: Element[] = [];
 	for (const parent of parents) {
+		if (one(parent, "RepresentationIndex"))
+			throw new PackageFault("unsupported");
 		const child = one(parent, "SegmentTemplate"),
 			list = one(parent, "SegmentList");
 		if ((child && list) || one(parent, "SegmentBase"))
@@ -202,6 +204,17 @@ function representation(
 		if (child) nodes.push(child);
 		if (list) nodes.push(list);
 	}
+	if (
+		nodes.some(
+			(n) =>
+				n.hasAttribute("index") ||
+				n.hasAttribute("indexRange") ||
+				one(n, "RepresentationIndex") ||
+				one(n, "BitstreamSwitching") ||
+				n.hasAttribute("bitstreamSwitching"),
+		)
+	)
+		throw new PackageFault("unsupported");
 	const primary = nodes[0];
 	if (!primary || nodes.some((n) => n.localName !== primary.localName))
 		throw new PackageFault("unsupported");
@@ -331,7 +344,7 @@ export function parseDash(path: string, xml: string): DashTrack[] {
 				if (ids.has(track.id)) throw new PackageFault("ambiguous");
 				ids.add(track.id);
 				remaining -= track.segments.length;
-				tracks.push(track);
+				tracks.push({ ...track, periodIndex: i, periodStartUs: start });
 			}
 		}
 	}

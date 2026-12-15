@@ -680,9 +680,9 @@ function verdictBadge(report: Report): { text: string; cls: string } {
 			? report.verdict.ruleResults.some(
 					(entry) => !entry.pass && qcRuleSeverity(entry.rule) === "WARN",
 				)
-				? { text: "PASS WITH WARNINGS", cls: "pending" }
-				: { text: "PASS", cls: "pass" }
-			: { text: "FAIL", cls: "fail" };
+				? { text: "Pass with warnings", cls: "pending" }
+				: { text: "Pass", cls: "pass" }
+			: { text: "Failure", cls: "fail" };
 	}
 	if (report.measurement?.status === "ERROR") {
 		return { text: "MEASUREMENT FAILED", cls: "fail" };
@@ -730,7 +730,7 @@ function reportHtml(report: Report): string {
 <td class="num">${ruleResult.rule.metric === "CAMBI_MAX" ? `≤ ${ruleResult.rule.lte} (${qcRuleSeverity(ruleResult.rule)})` : `≥ ${num(ruleResult.rule.gte) ?? esc(String(ruleResult.rule.gte))}`}</td>
 <td>${esc(actual.rendition)}${actual.variant ? ` <span class="muted">(${esc(actual.variant)})</span>` : ""}</td>
 <td class="num">${num(actual.value) ?? "unmeasured"}</td>
-<td class="${actual.pass ? "pass" : "fail"}">${actual.pass ? "pass" : qcRuleSeverity(ruleResult.rule) === "WARN" && typeof actual.value === "number" ? "WARN" : "FAIL"}</td>
+<td class="${actual.pass ? "pass" : "fail"}">${actual.pass ? "Pass" : qcRuleSeverity(ruleResult.rule) === "WARN" && typeof actual.value === "number" ? "Warning" : "Failure"}</td>
 </tr>`,
 			),
 		)
@@ -777,8 +777,8 @@ ${
 	report.overridden
 		? `<dt>Override</dt><dd>${
 				report.verdict
-					? "Delivery was forced despite a failing gate"
-					: "Delivery was forced without a gate verdict (the measurement never completed)"
+					? "Delivery requested despite Failure"
+					: "Delivery requested without a gate verdict"
 			}${report.overriddenAt ? ` — ${esc(report.overriddenAt)}` : ""}</dd>`
 		: ""
 }

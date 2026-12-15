@@ -111,6 +111,7 @@ import type { DecodePolicy } from "./hardware-decode";
 import { hdrReferenceInputOptions } from "./hdr-reference-input";
 import { runHdrVmafScore } from "./hdr-score";
 import { acquireHlsQcOutput } from "./hls-source";
+import { bindIntakeQcReference } from "./intake-reference";
 import type {
 	LocalVmafResourceSession,
 	LocalVmafResources,
@@ -1721,6 +1722,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				encodingJob: {
 					select: {
 						...deliveryIdentity,
+						bitmovinEncodingId: true,
 						plan: true,
 						status: true,
 						// Per-title over-counting scope: createdAt bounds the time window
@@ -2316,6 +2318,20 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 						plan,
 						target.reference.inputKey,
 					);
+					const intake = plan.intakeQc
+						? await bindIntakeQcReference(
+								deps.prisma,
+								{
+									organizationId: row.organizationId,
+									jobId: row.encodingJobId,
+									encodingId: parent.bitmovinEncodingId,
+									plan,
+									stepLog: parent.stepLog,
+								},
+								{ ...src, key: target.reference.inputPath },
+							)
+						: undefined;
+					const key = intake?.key ?? target.reference.inputPath;
 					const watch =
 						generation === undefined
 							? undefined
@@ -2326,18 +2342,21 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 										generation,
 										receipts: parent.watchedObjects,
 									},
-									{ ...src, key: target.reference.inputPath },
+									{ ...src, key },
 									signal,
 								);
+					if (watch) intake?.requireIdentity(watch.identity);
+					const requiredIdentity = watch?.identity ?? intake?.identity;
 					const referenceProvenance = await download({
 						signal,
-						...(watch && { watchIdentity: watch.identity }),
+						...(requiredIdentity && { watchIdentity: requiredIdentity }),
 						credential: src.credential,
 						bucket: src.bucket,
-						key: target.reference.inputPath,
+						key,
 						destPath: referencePath,
 						label: `reference source for rendition ${target.renditionKey} (input "${target.reference.inputKey}")`,
 					});
+					intake?.verify(referenceProvenance);
 					await watch?.verify(referenceProvenance);
 					const referenceInputOptions = hdr
 						? await hdrReferenceInputOptions(

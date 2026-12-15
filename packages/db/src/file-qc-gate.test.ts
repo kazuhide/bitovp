@@ -8,6 +8,7 @@ import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import fixture from "../../core/src/plan/__fixtures__/fixed-bitrate-hls-on-aws.plan.json";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
+import { matchesFileQcAac } from "./file-qc-aac";
 import { parseFileQcProfileSnapshot } from "./file-qc-admission";
 import { fileQcReportGate } from "./file-qc-gate";
 import { assertIntakeQcForSubmission, readIntakeQc } from "./file-qc-intake";
@@ -27,6 +28,29 @@ const sha256 = "b".repeat(64);
 const createdAt = new Date(1_000);
 const finishedAt = new Date(2_000);
 const sourceIdentity = { size: 42, etag: '"v1"', versionId: "1" };
+const fieldCounts = {
+	tff: 0,
+	bff: 0,
+	progressive: 20,
+	undetermined: 0,
+	repeatNeither: 20,
+	repeatTop: 0,
+	repeatBottom: 0,
+};
+const measuredVideo = {
+	stream: 0,
+	idet: [{ pointer: "0x1", counts: fieldCounts }],
+	black: [],
+	freeze: [],
+	openFreezeAtMs: null,
+	cropSampleCount: 1,
+	activeArea: {
+		version: 1,
+		observations: 1,
+		unknown: { signal: 0, clock: 0, format: 0 },
+		samplesSha256: "a".repeat(64),
+	},
+};
 const summary = {
 	completed: true,
 	progress: { ended: true },
@@ -41,10 +65,12 @@ const summary = {
 		samples: 0,
 		filterInstances: 0,
 	},
-	video: [{ stream: 0 }],
+	video: [measuredVideo],
 	audio: [
 		{
 			track: { stream: 1 },
+			silence: [],
+			openSilenceAtMs: null,
 			loudness: { integratedCentiLufs: -2300, truePeakCentiDbTp: -400 },
 		},
 	],
@@ -125,6 +151,91 @@ const warning: Finding = {
 	reviewedAt: new Date(3000),
 };
 
+describe("AAC delivery evidence", () => {
+	const aac = plan.renditions.find((r) => r.codec === "AAC");
+	if (aac?.codec !== "AAC") throw new Error("Missing AAC fixture");
+	const probe = { codec: "aac", sampleRate: aac.rate };
+	it.each([
+		["MONO", 1, "mono", "stereo"],
+		["CL_STEREO", 2, "stereo", "mono"],
+		["CL_SURROUND", 3, "3.0", "3.0(back)"],
+		["CL_4_0", 4, "4.0", "quad"],
+		["CL_5_0_BACK", 5, "5.0", "5.0(side)"],
+		["CL_5_1_BACK", 6, "5.1", "5.1(side)"],
+		["CL_7_1", 8, "7.1", "7.1(wide)"],
+		["CL_7_1_WIDE_BACK", 8, "7.1(wide)", "7.1(wide-side)"],
+	] as const)("requires count and speaker positions for %s", (channelLayout, count, layout, other) => {
+		const selected = { ...aac, channelLayout };
+		expect(
+			matchesFileQcAac(selected, {
+				...probe,
+				channels: count,
+				channelLayout: layout,
+			}),
+		).toBe(true);
+		expect(
+			matchesFileQcAac(selected, {
+				...probe,
+				channels: count,
+				channelLayout: other,
+			}),
+		).toBe(false);
+		expect(matchesFileQcAac(selected, { ...probe, channels: count })).toBe(
+			false,
+		);
+		expect(
+			matchesFileQcAac(selected, { ...probe, channelLayout: layout }),
+		).toBe(false);
+		fc.assert(
+			fc.property(
+				fc.option(fc.integer({ min: 0, max: 32 })),
+				fc.constantFrom(layout, other, null),
+				(channels, measuredLayout) => {
+					return (
+						matchesFileQcAac(selected, {
+							...probe,
+							channels,
+							channelLayout: measuredLayout,
+						}) === (channels === count && measuredLayout === layout)
+					);
+				},
+			),
+		);
+	});
+	it("keeps NONE and optional HE-AAC layouts unconstrained while enforcing explicit requirements", () => {
+		expect(matchesFileQcAac({ ...aac, channelLayout: "NONE" }, probe)).toBe(
+			true,
+		);
+		for (const codec of ["HE_AAC_V1", "HE_AAC_V2"] as const) {
+			const selected = {
+				...aac,
+				bitrate: 64000,
+				codec,
+				channelLayout: undefined,
+			};
+			expect(matchesFileQcAac(selected, probe)).toBe(true);
+			expect(matchesFileQcAac(selected, { ...probe, sampleRate: 32000 })).toBe(
+				false,
+			);
+			const stereo = { ...selected, channelLayout: "CL_STEREO" };
+			expect(
+				matchesFileQcAac(stereo, {
+					...probe,
+					channels: 1,
+					channelLayout: "mono",
+				}),
+			).toBe(false);
+			expect(
+				matchesFileQcAac(stereo, {
+					...probe,
+					channels: 2,
+					channelLayout: "stereo",
+				}),
+			).toBe(true);
+		}
+	});
+});
+
 describe("report gate", () => {
 	it("keeps profile exclusions while refusing fatal findings and mandatory unavailable measurements", () => {
 		const row = report();
@@ -151,6 +262,122 @@ describe("report gate", () => {
 		).toBe("EVIDENCE_MISSING");
 		expect(fileQcReportGate(report("OUTPUT_FOCUSED"), [])).toBe(
 			"EVIDENCE_MISSING",
+		);
+	});
+	it("requires observed picture evidence for FULL even when no black or freeze intervals were detected", () => {
+		const row = report();
+		const { activeArea, ...targeted } = measuredVideo;
+		const withoutArea = { ...targeted, cropSampleCount: 0 };
+		for (const video of [
+			{ stream: 0 },
+			withoutArea,
+			{ ...withoutArea, idet: [] },
+			{ ...measuredVideo, idet: [] },
+			{
+				...measuredVideo,
+				idet: [
+					{
+						pointer: "0x1",
+						counts: { ...fieldCounts, progressive: 0, repeatNeither: 0 },
+					},
+				],
+			},
+			{ ...measuredVideo, activeArea: { ...activeArea, observations: 0 } },
+			{ ...measuredVideo, activeArea: { ...activeArea, samplesSha256: "" } },
+			{ ...measuredVideo, cropSampleCount: 2 },
+			{ ...measuredVideo, openFreezeAtMs: 0 },
+			{ ...measuredVideo, black: [{ startMs: -1, endMs: 5 }] },
+			{ ...measuredVideo, freeze: [{ startMs: 4, endMs: 4 }] },
+		]) {
+			for (const direction of ["INTAKE", "OUTPUT"] as const) {
+				expect(
+					fileQcReportGate(
+						{
+							...row,
+							direction,
+							signalSummary: { ...summary, video: [video] },
+						},
+						[],
+					),
+				).toBe("EVIDENCE_MISSING");
+			}
+		}
+		// A targeted output measures field order without running active-area or interval filters.
+		const output = {
+			...report("STANDARD_FULL_GUARD"),
+			direction: "OUTPUT" as const,
+		};
+		expect(
+			fileQcReportGate(
+				{ ...output, signalSummary: { ...summary, video: [withoutArea] } },
+				[],
+			),
+		).toBe("PASSED");
+		expect(
+			fileQcReportGate(
+				{
+					...output,
+					signalSummary: { ...summary, video: [{ ...withoutArea, idet: [] }] },
+				},
+				[],
+			),
+		).toBe("EVIDENCE_MISSING");
+	});
+	it("distinguishes an observed unsupported picture format from no observation", () => {
+		const video = {
+			...measuredVideo,
+			cropSampleCount: 0,
+			activeArea: {
+				...measuredVideo.activeArea,
+				unknown: { signal: 0, clock: 0, format: 1 },
+				samplesSha256:
+					"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+			},
+		};
+		expect(
+			fileQcReportGate(
+				{ ...report(), signalSummary: { ...summary, video: [video] } },
+				[],
+			),
+		).toBe("PASSED");
+	});
+	it("blocks any lost signal receipt even after a warning has been waived", () => {
+		const row: Row = {
+			...report(),
+			verdict: "PASS_WITH_WARNINGS",
+			findingCounts: { ...report().findingCounts, WARN: 1 },
+		};
+		fc.assert(
+			fc.property(
+				fc.subarray([
+					"black",
+					"freeze",
+					"openFreezeAtMs",
+					"activeArea",
+					"cropSampleCount",
+					"idet",
+					"silence",
+					"openSilenceAtMs",
+				]),
+				fc.boolean(),
+				(omitted, output) => {
+					const signals = structuredClone(summary);
+					for (const field of omitted) {
+						for (const track of [...signals.video, ...signals.audio])
+							Reflect.deleteProperty(track, field);
+					}
+					expect(
+						fileQcReportGate(
+							{
+								...row,
+								direction: output ? "OUTPUT" : "INTAKE",
+								signalSummary: signals,
+							},
+							[warning],
+						),
+					).toBe(omitted.length ? "EVIDENCE_MISSING" : "PASSED");
+				},
+			),
 		);
 	});
 	it("requires a reasoned, attributable waiver after completion for every active warning", () => {

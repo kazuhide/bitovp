@@ -122,19 +122,36 @@ export function bindTranslations(
 // join two independently cut files by ordinal alone.
 export function bindTimedTranslations(
 	input: readonly Utterance[],
-	reference: readonly SubtitleCue[],
-) {
-	if (
-		input.some(
-			(row, i) =>
-				row.from !== reference[i]?.from || row.to !== reference[i]?.to,
+	reference: readonly Utterance[],
+): Utterance[] | null {
+	if (!input.length || input.length !== reference.length) return null;
+	const rows: Utterance[] = [];
+	for (const item of input) {
+		const ref = reference[rows.length];
+		if (
+			!ref ||
+			ref.number !== item.number ||
+			ref.from !== item.from ||
+			ref.to !== item.to ||
+			!validText(ref.text)
 		)
-	)
-		return null;
-	return bindTranslations(
-		input,
-		reference.map(({ number, text }) => ({ number, translation: text })),
-	);
+			return null;
+		// Both tracks contribute evidence. A missing score stays unknown if
+		// neither track reported one. Zero is a real score.
+		const confidence =
+			item.confidence === undefined
+				? ref.confidence
+				: ref.confidence === undefined
+					? item.confidence
+					: Math.min(item.confidence, ref.confidence);
+		rows.push({
+			...item,
+			translation: ref.text,
+			confidence,
+			annotation: annotation(item) || annotation(ref),
+		});
+	}
+	return rows;
 }
 
 export function dialogueText(text: string) {
@@ -154,9 +171,27 @@ export function annotation(cue: Utterance) {
 }
 
 export function matchKey(text: string) {
-	return dialogueText(text)
-		.normalize("NFKC")
-		.toLowerCase()
-		.replace(/(?<!\p{N})[.,]|[.,](?!\p{N})/gu, "")
-		.replace(/[^\p{L}\p{M}\p{N}.,+%−$¥€£-]/gu, "");
+	return (
+		dialogueText(text)
+			.normalize("NFKC")
+			.toLowerCase()
+			// Retain numeric separators. Stripping the slash from 1/12 and
+			// 11/2 would give both dates the same timing anchor.
+			.replace(
+				/[^\p{L}\p{M}\p{N}+%−$¥€£-]+/gu,
+				(separator: string, at: number, source: string) => {
+					const after = at + separator.length;
+					const left = /\p{N}$/u.test(source.slice(Math.max(0, at - 2), at));
+					const right = /^\p{N}/u.test(source.slice(after, after + 2));
+					if (left && right) return separator.replace(/\s+/gu, " ");
+					// An adjacent cue may carry the other side of a date or time.
+					if (
+						((left && after === source.length) || (right && at === 0)) &&
+						/[/⁄:]/u.test(separator)
+					)
+						return separator;
+					return "";
+				},
+			)
+	);
 }

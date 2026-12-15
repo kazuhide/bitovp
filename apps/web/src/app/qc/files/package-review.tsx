@@ -139,15 +139,15 @@ export function PackageReview() {
 		try {
 			if (decode && report) {
 				const samples = report.tracks.flatMap((track, i) =>
-					track.samples.map((s) => ({ i, s })),
+					track.samples.map((s) => ({ i, s, kind: track.kind })),
 				);
-				for (const [j, { i, s }] of samples.entries()) {
+				for (const [j, { i, s, kind }] of samples.entries()) {
 					signal.throwIfAborted();
 					update(
 						(ja ? "再生確認 " : "Decoding ") +
 							[j + 1, samples.length].join("/"),
 					);
-					const result = await decodeSegment(s.init, s.media, signal);
+					const result = await decodeSegment(s.init, s.media, signal, kind);
 					signal.throwIfAborted();
 					played((old) => ({ ...old, [[i, s.atUs].join("/")]: result }));
 				}
@@ -363,6 +363,12 @@ export function PackageReview() {
 													: ja
 														? "字幕"
 														: "Text"}
+										</span>
+									) : null}
+									{track.periodIndex !== undefined ? (
+										<span className="mr-2 font-sans text-zinc-400">
+											{ja ? "区間" : "Period"} {track.periodIndex + 1} ·{" "}
+											{clock((track.periodStartUs ?? 0) / 1000)}
 										</span>
 									) : null}
 									{track.id}

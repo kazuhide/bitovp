@@ -1,16 +1,22 @@
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	capturePerTitleResults,
+	compilePlan,
 	encodingPlanSchema,
 	enumerateExistingHlsQcTargets,
 	HDR_LIBVMAF_REVISION,
 	HDR_VMAF_MODELS,
+	hashEditingEvidence,
 	hdrInputFromProbe,
 	hdrMeasurementSchema,
+	initStepLog,
+	inputCaptureContentPath,
 	type LocalVmafExecution,
 	NATIVE_OFFICIAL_REVISION,
 	PER_TITLE_ATTRIBUTION_VERSION,
@@ -22,18 +28,28 @@ import {
 	type ScannedMuxing,
 	type ScannedStream,
 	VMAF_SCORING_VERSION,
+	verificationRequestSha256,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
-import { labManualTriggerPrefix, watchMeasurementOutput } from "@bitovp/db";
-import { createBrowserForCredential } from "@bitovp/storage";
+import {
+	labManualTriggerPrefix,
+	TENANT_ORGANIZATION,
+	watchMeasurementOutput,
+} from "@bitovp/db";
+import {
+	createBrowserForCredential,
+	VersionExpectationUnsupportedError,
+} from "@bitovp/storage";
+import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { createBandingResourcePlanner } from "./banding-resources";
 import * as bandingScoring from "./banding-score";
-import type { VmafDownload } from "./download";
+import { defaultVmafDownload, type VmafDownload } from "./download";
 import * as hdrScoring from "./hdr-score";
 import * as hlsAcquisition from "./hls-source";
+import { bindIntakeQcReference } from "./intake-reference";
 import {
 	createLocalVmafResources,
 	type LocalVmafResources,
@@ -64,11 +80,8 @@ vi.mock("@bitovp/db", async (original) => ({
 // The fixture injects download and listing implementations. A missing
 // injection must fail locally even if a new path starts opening storage.
 vi.mock("@bitovp/storage", async (original) => {
-	const { readWatchObject, compareWatchPoll } =
-		await original<typeof import("@bitovp/storage")>();
 	return {
-		readWatchObject,
-		compareWatchPoll,
+		...(await original<typeof import("@bitovp/storage")>()),
 		createBrowserForCredential: vi.fn(() => {
 			throw new Error("Unexpected storage browser in isolated processor test");
 		}),
@@ -665,6 +678,346 @@ beforeEach(() => {
 });
 afterEach(() => {
 	rmSync(workDir, { recursive: true, force: true });
+});
+
+describe("Input QC reference binding", () => {
+	const organizationId = randomUUID();
+	const encodingId = randomUUID();
+	const original = { etag: '"original"', versionId: "v1", size: 5 };
+	const sha256 = createHash("sha256").update("first").digest("hex");
+	const replacement = { etag: '"changed"', versionId: "v2", size: 5 };
+	const bucket = "src-bucket";
+	const key = "src/master.mkv";
+	afterEach(() => {
+		vi.mocked(createBrowserForCredential).mockReset();
+	});
+
+	function capturedRun(
+		options: {
+			cloud?: boolean;
+			changedBytes?: boolean;
+			generic?: boolean;
+			noVersions?: boolean;
+		} = {},
+	) {
+		const provider = options.generic ? "GENERIC_S3" : "AWS_S3";
+		const namespaceId = options.generic ? "https://s3.example.test" : "s3:aws";
+		const profileDigest = "a".repeat(64);
+		const algorithmVersion = "file-qc-v2";
+		const measurements = "b".repeat(64);
+		const target = {
+			orgId: organizationId,
+			credentialId: INPUT_CRED,
+			namespaceId,
+			bucket,
+			key,
+			objectVersion: verificationRequestSha256(original),
+			sha256,
+			profileDigest,
+			algorithmVersion,
+		};
+		const selection = {
+			reportId: randomUUID(),
+			targetDigest: verificationRequestSha256({ target, measurements }),
+		};
+		const raw = qcPlan();
+		const plan = encodingPlanSchema.parse({
+			...raw,
+			inputs: [
+				{
+					key: "main",
+					kind: options.generic ? "GENERIC_S3" : "S3",
+					credentialId: INPUT_CRED,
+					bucket,
+				},
+			],
+			ingest: (raw.ingest as Row[]).map((i) => ({
+				...i,
+				inputPath: `/${key}`,
+			})),
+			intakeQc: selection,
+			qc: {
+				vmaf: true,
+				psnr: true,
+				gate: {
+					rules: [{ metric: "VMAF_MEAN", scope: "PER_RENDITION", gte: 80 }],
+					onFail: "BLOCK_MANIFESTS",
+				},
+			},
+		});
+		const entries = initStepLog(compilePlan(plan));
+		const receipts: Array<{ id: string; proof: unknown; proofHash: string }> =
+			[];
+		for (const entry of entries) {
+			if (entry.kind === "CREATE_ENCODING") {
+				entry.status = "DONE";
+				entry.resourceId = encodingId;
+			}
+			if (entry.kind !== "CREATE_INGEST_INPUT_STREAM") continue;
+			const id = randomUUID();
+			const proof = {
+				schemaVersion: 1,
+				profile: "PINNED_QC_INPUT_V1",
+				organizationId,
+				jobId: ENCODING_JOB_ID,
+				encodingId,
+				// Historical measurements may outlive the provider's temporary URL.
+				expiresAt: 1,
+				ingestKey: entry.step.slice("ingest:".length),
+				planHash: hashEditingEvidence(plan),
+				selection,
+				profileDigest,
+				algorithmVersion,
+				measurements,
+				provider,
+				namespaceId,
+				sha256,
+				storage: {
+					credentialId: INPUT_CRED,
+					bucket,
+					key,
+					size: original.size,
+					expect: { etag: original.etag, versionId: original.versionId },
+				},
+			};
+			receipts.push({ id, proof, proofHash: hashEditingEvidence(proof) });
+			const inputId = randomUUID();
+			entry.resourceId = randomUUID();
+			entry.status = "DONE";
+			entry.request = {
+				inputId,
+				inputPath: inputCaptureContentPath(id),
+				refs: { encodingId },
+				selectionMode: entry.payload.selectionMode,
+				position: entry.payload.position,
+			};
+			entry.response = {
+				id: entry.resourceId,
+				inputReceiptId: id,
+				providerInputId: inputId,
+			};
+		}
+		const headObject = vi.fn(async () => replacement);
+		const getObject = vi.fn(
+			async (input: { bucket: string; key: string; expect?: unknown }) => {
+				if (input.bucket === bucket && options.noVersions && input.expect)
+					throw new VersionExpectationUnsupportedError(
+						bucket,
+						key,
+						original,
+						"unsupported",
+					);
+				return Readable.from([
+					Buffer.from(
+						input.bucket === bucket &&
+							!options.changedBytes &&
+							(input.expect as Row | undefined)?.versionId === "v1"
+							? "first"
+							: "other",
+					),
+				]);
+			},
+		);
+		vi.mocked(createBrowserForCredential).mockImplementation(
+			() =>
+				({ headObject, getObject }) as unknown as ReturnType<
+					typeof createBrowserForCredential
+				>,
+		);
+		const cloudScore = vi.fn<NonNullable<VmafProcessorDeps["cloudScore"]>>(
+			async (request) => {
+				await writeFile(request.options.logPath, vmafJson([95], [42]));
+			},
+		);
+		const t = setup({
+			plan,
+			encodingJob: { stepLog: entries },
+			job: {
+				organizationId,
+				params: options.cloud
+					? { execution: { backend: "CLOUD", profileId: "gcp", budgetUsd: 10 } }
+					: {},
+			},
+			frameScores: [95],
+			psnrScores: [42],
+			download: defaultVmafDownload,
+			cloudScore,
+		});
+		if (!t.encodingJobRow) throw new Error("Missing test encoding");
+		Object.assign(t.encodingJobRow, { bitmovinEncodingId: encodingId });
+		if (options.generic)
+			t.resolveCredential.mockImplementation(async (id) =>
+				id === INPUT_CRED
+					? {
+							provider: "GENERIC_S3",
+							config: {
+								host: "s3.example.test",
+								region: "eu-west-1",
+								ssl: true,
+								port: 443,
+							},
+							secret: {},
+						}
+					: { provider: "AWS_S3", config: { region: "us-east-1" }, secret: {} },
+			);
+		const findMany = vi.fn(async () => receipts);
+		Object.assign(t.deps.prisma, {
+			[TENANT_ORGANIZATION]: organizationId,
+			libraryEvidenceReceipt: { findMany },
+		});
+		return {
+			...t,
+			plan,
+			receipts,
+			entries,
+			headObject,
+			getObject,
+			cloudScore,
+			findMany,
+			run: () => t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		};
+	}
+
+	it.each([
+		false,
+		true,
+	])("scores VMAF and PSNR from the captured version across the ladder after a same-size replacement (cloud=%s)", async (cloud) => {
+		const t = capturedRun({ cloud, generic: cloud });
+		await expect(t.run()).resolves.toMatchObject({
+			status: "FINISHED",
+			results: 2,
+		});
+		expect(t.findMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					organizationId,
+					jobId: ENCODING_JOB_ID,
+					encodingId,
+					kind: "INPUT_CAPTURE",
+				},
+			}),
+		);
+		const refs = t.getObject.mock.calls.filter(
+			([args]) => args.bucket === bucket,
+		);
+		expect(refs).toEqual([[{ bucket, key, expect: original }]]);
+		expect(t.cloudScore).toHaveBeenCalledTimes(cloud ? 2 : 0);
+		expect(t.job.gateVerdict).toMatchObject({ pass: true });
+		for (const result of t.results) {
+			expect(result.provenance).toMatchObject({
+				reference: { key, identity: original, pinned: true, sha256 },
+			});
+			expect(result.pooled).toHaveProperty("psnr");
+		}
+	});
+
+	it.each([
+		{ changedBytes: true },
+		{ noVersions: true },
+	])("denies the gate without probing, fallback or cloud scoring when the capture cannot be read exactly (%j)", async (options) => {
+		const t = capturedRun({ ...options, cloud: true });
+		await expect(t.run()).rejects.toThrow();
+		expect(
+			t.getObject.mock.calls.filter(([args]) => args.bucket === bucket),
+		).toEqual([[{ bucket, key, expect: original }]]);
+		expect(t.runner.run).not.toHaveBeenCalled();
+		expect(t.cloudScore).not.toHaveBeenCalled();
+		expect(t.job.status).toBe("ERROR");
+		expect(t.results).toHaveLength(0);
+		expect(t.job.gateVerdict).toBeUndefined();
+	});
+
+	it.each([
+		"receipt",
+		"journal",
+		"encoding",
+		"namespace",
+	])("refuses a changed %s before fetching the input", async (field) => {
+		const t = capturedRun();
+		if (field === "receipt") t.receipts.pop();
+		if (field === "journal") {
+			const entry = t.entries.find(
+				(e) => e.kind === "CREATE_INGEST_INPUT_STREAM",
+			);
+			if (!entry) throw new Error("Missing test ingest");
+			entry.request = {
+				...(entry.request as Row),
+				inputPath: "another-file.mp4",
+			};
+		}
+		if (field === "encoding")
+			Object.assign(t.encodingJobRow ?? {}, {
+				bitmovinEncodingId: randomUUID(),
+			});
+		if (field === "namespace")
+			t.resolveCredential.mockResolvedValue({
+				provider: "AWS_S3",
+				config: { region: "cn-north-1" },
+				secret: {},
+			});
+		await expect(t.run()).rejects.toThrow(/reference could not be verified/);
+		expect(t.getObject).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
+
+	it("only accepts the exact receipt version, locator, size and SHA-256 even on retry", async () => {
+		const t = capturedRun();
+		const binding = await bindIntakeQcReference(
+			t.deps.prisma,
+			{
+				organizationId,
+				jobId: ENCODING_JOB_ID,
+				encodingId,
+				plan: t.plan,
+				stepLog: t.entries,
+			},
+			{
+				credential: await t.resolveCredential(INPUT_CRED),
+				credentialId: INPUT_CRED,
+				bucket,
+				key,
+			},
+		);
+		const valid = {
+			pinned: true,
+			bucket,
+			key,
+			bytes: original.size,
+			sha256,
+			identity: { ...original },
+		};
+		expect(() => binding.verify(valid)).not.toThrow();
+		fc.assert(
+			fc.property(
+				fc.string({ minLength: 1 }),
+				fc.integer({ min: 1, max: 65536 }),
+				(suffix, delta) => {
+					for (const change of [
+						{ pinned: false },
+						{ key: key + suffix },
+						{ bucket: bucket + suffix },
+						{ bytes: original.size + delta },
+						{
+							sha256: createHash("sha256")
+								.update(`first${suffix}`)
+								.digest("hex"),
+						},
+						{ identity: undefined },
+						{ identity: { ...original, size: original.size + delta } },
+						{ identity: { ...original, etag: original.etag + suffix } },
+						{
+							identity: { ...original, versionId: original.versionId + suffix },
+						},
+						{ identity: { ...original, generation: suffix } },
+					]) {
+						expect(() => binding.verify({ ...valid, ...change })).toThrow(
+							/input QC capture/,
+						);
+					}
+				},
+			),
+		);
+	});
 });
 
 describe("Watch Folder reference binding", () => {

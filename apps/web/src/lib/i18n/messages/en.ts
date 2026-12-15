@@ -3068,11 +3068,11 @@ export const en = {
 		qcGateExportHtml: "Printable report (HTML)",
 		// Override-and-deliver .
 		qcGateOverrideButton: "Deliver anyway",
-		qcGateOverrideConfirm: "Confirm: deliver despite FAIL",
-		qcGateOverriding: "Delivering…",
-		qcGateOverridden: "Delivery was forced past a failing gate at {at}.",
-		qcGateOverriddenNoVerdict:
-			"Delivery was forced without a gate verdict at {at} (the measurement never completed).",
+		qcGateOverrideConfirm: "Request delivery despite Failure",
+		qcGateOverrideConfirmNoVerdict: "Request delivery without a verdict",
+		qcGateOverriding: "Requesting delivery…",
+		qcGateOverridden: "Delivery requested despite Failure at {at}.",
+		qcGateOverriddenNoVerdict: "Delivery requested without a verdict at {at}.",
 		qcGateOverrideFailed: "Override failed: {error}",
 		viewReport: "View report →",
 		stepTimeline: "Step timeline",

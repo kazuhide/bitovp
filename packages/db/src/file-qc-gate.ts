@@ -122,6 +122,71 @@ function measuredConstraints(
 	);
 }
 
+function isCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function measuredIntervals(value: unknown) {
+	return (
+		Array.isArray(value) &&
+		value.every(
+			(interval) =>
+				isRecord(interval) &&
+				isCount(interval.startMs) &&
+				isCount(interval.endMs) &&
+				interval.startMs < interval.endMs,
+		)
+	);
+}
+
+function measuredFieldOrder(value: unknown) {
+	if (!Array.isArray(value)) return false;
+	// FFmpeg can emit zeroed summaries for unused instances alongside the real scan.
+	let observed = false;
+	for (const instance of value) {
+		if (!isRecord(instance) || !isRecord(instance.counts)) return false;
+		const counts = instance.counts;
+		const fields = ["tff", "bff", "progressive", "undetermined"];
+		if (
+			![...fields, "repeatNeither", "repeatTop", "repeatBottom"].every((key) =>
+				isCount(counts[key]),
+			)
+		)
+			return false;
+		observed ||= fields.some((key) => counts[key] !== 0);
+	}
+	return observed;
+}
+
+// Only the full graph runs the active-area, black and freeze filters. The
+// parser also emits empty interval arrays for unmeasurable presentations.
+// A recorded unknown area (e.g. RGB) still proves the filter saw a picture.
+function measuredFullPicture(track: Record<string, unknown>) {
+	const { activeArea, cropSampleCount } = track;
+	if (
+		!measuredIntervals(track.black) ||
+		!measuredIntervals(track.freeze) ||
+		track.openFreezeAtMs !== null ||
+		!isCount(cropSampleCount) ||
+		!isRecord(activeArea) ||
+		activeArea.version !== 1 ||
+		!isCount(activeArea.observations) ||
+		activeArea.observations === 0 ||
+		!isRecord(activeArea.unknown) ||
+		typeof activeArea.samplesSha256 !== "string" ||
+		!/^[a-f0-9]{64}$/u.test(activeArea.samplesSha256)
+	)
+		return false;
+	const { signal, clock, format } = activeArea.unknown;
+	// The parser deduplicates crop samples and drops those beyond the decoded end.
+	return (
+		isCount(signal) &&
+		isCount(clock) &&
+		isCount(format) &&
+		cropSampleCount + signal + clock + format <= activeArea.observations
+	);
+}
+
 function completeMeasurement(report: Report) {
 	const summary = report.signalSummary;
 	const structure = report.structuralProbe;
@@ -184,6 +249,8 @@ function completeMeasurement(report: Report) {
 		summary.video.length !== 1 ||
 		!isRecord(summary.video[0]) ||
 		summary.video[0].stream !== clock.streamIndex ||
+		!measuredFieldOrder(summary.video[0].idet) ||
+		(policy.signalScan === "FULL" && !measuredFullPicture(summary.video[0])) ||
 		!Array.isArray(audio) ||
 		!Array.isArray(summary.audio) ||
 		audio.length !== summary.audio.length
@@ -204,6 +271,9 @@ function completeMeasurement(report: Report) {
 			!isRecord(measured) ||
 			!isRecord(measured.track) ||
 			measured.track.stream !== stream.index ||
+			(policy.signalScan === "FULL" &&
+				(!measuredIntervals(measured.silence) ||
+					measured.openSilenceAtMs !== null)) ||
 			!isRecord(measured.loudness)
 		)
 			return false;

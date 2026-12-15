@@ -12,6 +12,7 @@ import {
 	type FileQcPublicationIntent,
 	type FileQcTargetIdentity,
 	fileQcDeliveredReceiptSchema,
+	fileQcPromotionReadiness,
 	fileQcPublicationAdmissionSchema,
 	fileQcPublicationIntentSchema,
 	fileQcTargetIdentitySchema,
@@ -44,6 +45,7 @@ import {
 	type AppTransactionClient,
 	dbSql,
 } from "./client";
+import { matchesFileQcAac } from "./file-qc-aac";
 import {
 	createFileQcJobInTransaction,
 	FileQcInvalidRequest,
@@ -1218,13 +1220,7 @@ function matchesPlannedTracks(plan: EncodingPlan, report: FileQcJob) {
 		audio.every((track, index) => {
 			const measured = jsonRecord(track);
 			const selected = plan.renditions.find((r) => r.key === keys[index]);
-			return (
-				measured?.codec === "aac" &&
-				!!selected &&
-				(!("rate" in selected) ||
-					selected.rate === undefined ||
-					selected.rate === measured.sampleRate)
-			);
+			return matchesFileQcAac(selected, measured);
 		})
 	);
 }
@@ -1348,13 +1344,24 @@ async function assessFileQcPromotion(
 	const findings = await lockGateFindings(tx, organizationId, output.id);
 	const plan = encodingPlanSchema.safeParse(job.plan).data;
 	const outputGate = fileQcReportGate(output, findings);
-	const requiredEvidenceComplete =
-		!!plan &&
-		matchesPlannedTracks(plan, output) &&
-		outputGate === "PASSED" &&
-		(await passedReference(tx, organizationId, reference, context)) &&
-		timeline.status === "MATCH";
+	// Both target identities are locked and checked above. Re-read the review
+	// decisions on each wake, including after reopening an input warning.
+	const readiness = fileQcPromotionReadiness({
+		input: fileQcReportGate(
+			reference,
+			await lockGateFindings(tx, organizationId, reference.id),
+		),
+		output: outputGate,
+		bindingsMatch:
+			context.algorithmVersion === FILE_QC_ALGORITHM_VERSION &&
+			reference.id === context.referenceReportId &&
+			!!plan &&
+			matchesPlannedTracks(plan, output) &&
+			timeline.status === "MATCH",
+	});
 	if (!ownsAttempt(job, lease, await fileQcDatabaseTime(tx))) return null;
+	if (readiness === "WAIT") return { decision: "PENDING" } as const;
+	const requiredEvidenceComplete = readiness === "READY";
 	// The Lean-backed promotion guard remains the only path to a storage read.
 	if (
 		mayBeginFileQcPromotion({
@@ -1396,9 +1403,7 @@ async function assessFileQcPromotion(
 		} as const;
 
 	return denied(
-		requiredEvidenceComplete ||
-			outputGate === "FAILED" ||
-			outputGate === "REVIEW_REQUIRED"
+		requiredEvidenceComplete || outputGate === "FAILED"
 			? "QC_NOT_PASSED"
 			: "REQUIRED_EVIDENCE_MISSING",
 		target.sha256,

@@ -36,6 +36,11 @@ function word(data: Buffer, type: string, offset: number, n: number) {
 	return copy;
 }
 
+it("does not credit video bytes to a declared audio rendition, or decode a different role", async () => {
+	expect(await inspectSegment(init, media, signal, "video")).toBe("valid");
+	expect(await inspectSegment(init, media, signal, "audio")).toBe("invalid");
+	expect(await decodeSegment(init, media, signal, "audio")).toBe("failed");
+});
 it("validates a real fMP4, even when assembled from two slices of one file", async () => {
 	expect(await inspectSegment(init, media, signal)).toBe("valid");
 	const joined = local(

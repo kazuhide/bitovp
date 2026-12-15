@@ -8,6 +8,7 @@ import {
 	coversFileQcScene,
 	evaluateArtifactConstraint,
 	type FileQcDirection,
+	fileQcVideoTimelineSchema,
 	intakeBlackReview,
 	normalizeFileQcIgnoreRegions,
 	type QcProfileRules,
@@ -170,6 +171,32 @@ export async function evaluateFileQcSignals(options: {
 		? scanEndMs
 		: null;
 	const ignore = normalizeFileQcIgnoreRegions(profile.ignoreRegions);
+	const pictureClock = fileQcVideoTimelineSchema.safeParse(
+		options.observedVideoTimeline,
+	).data;
+	// out_time_us can describe a longer audio stream. Require actual video
+	// timestamps on both sides, allowing for rounding in the event clock.
+	function surroundedByPicture(
+		stream: number,
+		window: { startMs: number; endMs: number },
+	) {
+		if (
+			!pictureClock ||
+			pictureClock.streamIndex !== stream ||
+			pictureClock.frameCount < 3
+		)
+			return false;
+		const { timeBase, firstPts, lastPts } = pictureClock;
+		const multiplier = BigInt(timeBase.num) * 1000n,
+			denominator = BigInt(timeBase.den);
+		return (
+			Number.isSafeInteger(window.startMs) &&
+			Number.isSafeInteger(window.endMs) &&
+			BigInt(firstPts) * multiplier <
+				(BigInt(window.startMs) - 1n) * denominator &&
+			BigInt(lastPts) * multiplier > (BigInt(window.endMs) + 1n) * denominator
+		);
+	}
 	let discarded = 0;
 	function emit(
 		ruleId: string,
@@ -476,18 +503,22 @@ export async function evaluateFileQcSignals(options: {
 					!track.isDolbyE &&
 					track.index === analysis.audio[i]?.track.stream,
 			)
-				? signal.black.filter((window) =>
-						intakeBlackReview({
-							window,
-							durationMs,
-							audio: analysis.audio,
-							cleanScan:
-								analysis.completed &&
-								analysis.progress.ended &&
-								analysis.decodeErrors.count === 0 &&
-								analysis.processErrors.count === 0 &&
-								Object.values(analysis.truncated).every((count) => count === 0),
-						}),
+				? signal.black.filter(
+						(window) =>
+							surroundedByPicture(streamIndex, window) &&
+							intakeBlackReview({
+								window,
+								durationMs,
+								audio: analysis.audio,
+								cleanScan:
+									analysis.completed &&
+									analysis.progress.ended &&
+									analysis.decodeErrors.count === 0 &&
+									analysis.processErrors.count === 0 &&
+									Object.values(analysis.truncated).every(
+										(count) => count === 0,
+									),
+							}),
 					)
 				: [];
 

@@ -142,10 +142,25 @@ describe("QcGatePanel", () => {
 		expect(screen.queryByText("Pass")).toBeNull();
 	});
 
-	it("QC_FAILED with NO verdict reads MEASUREMENT FAILED, never FAIL", () => {
-		renderPanel({ status: "QC_FAILED", verdict: null });
+	it("keeps a missing verdict distinct through confirmation and the delivery request", async () => {
+		const { unmount } = renderPanel({ status: "QC_FAILED", verdict: null });
 		expect(screen.getByText("測定失敗")).toBeTruthy();
 		expect(screen.queryByText("Failure")).toBeNull();
+		await userEvent
+			.setup()
+			.click(screen.getByRole("button", { name: "それでも配信する" }));
+		expect(
+			screen.getByRole("button", { name: "判定なしで配信を依頼する" }),
+		).toBeTruthy();
+		expect(apiFetch).not.toHaveBeenCalled();
+		unmount();
+		renderPanel({
+			status: "QUEUED",
+			verdict: null,
+			overriddenAt: "2026-08-14T01:00:00.000Z",
+		});
+		expect(screen.getByText(/に判定なしで配信を依頼しました。/)).toBeTruthy();
+		expect(screen.queryByText(/配信を開始|Failure のまま/)).toBeNull();
 	});
 
 	it("MARK_ONLY + errored measurement: FINISHED job, no verdict → 測定失敗, not 判定なし (review-202 I2)", () => {
@@ -206,7 +221,7 @@ describe("QcGatePanel", () => {
 		// First click ARMS — no POST yet.
 		expect(apiFetch).not.toHaveBeenCalled();
 		const confirm = screen.getByRole("button", {
-			name: "Failure のまま配信する",
+			name: "Failure のまま配信を依頼する",
 		});
 		await user.click(confirm);
 		await waitFor(() => {
@@ -233,11 +248,11 @@ describe("QcGatePanel", () => {
 		).toBeNull();
 		// A forced delivery is never silent (design §4).
 		expect(
-			screen.getByText(/に Failure のまま配信を開始しました。/),
+			screen.getByText(/に Failure のまま配信を依頼しました。/),
 		).toBeTruthy();
 		unmount();
 		renderPanel({ status: "FINISHED", verdict: failingVerdict });
-		expect(screen.queryByText(/配信を強制しました/)).toBeNull();
+		expect(screen.queryByText(/配信を依頼しました/)).toBeNull();
 	});
 
 	it("names the onFail mode — blocking vs mark-only read differently", () => {

@@ -7,7 +7,7 @@ export type Segment = {
 	durationUs: number;
 	discontinuity?: boolean;
 };
-export type TrackKind = "audio" | "video" | "text";
+export type TrackKind = "audio" | "video" | "text" | "unspecified";
 export type HlsPlaylist =
 	| { kind: "master"; children: { uri: string; kind: TrackKind }[] }
 	| { kind: "media"; segments: Segment[]; encrypted: boolean };
@@ -46,6 +46,8 @@ export type DashTrack = {
 	segments: Segment[];
 	encrypted: boolean;
 	group: string;
+	periodIndex?: number;
+	periodStartUs?: number;
 };
 export function resolveRelative(base: string, reference: string): string {
 	if (

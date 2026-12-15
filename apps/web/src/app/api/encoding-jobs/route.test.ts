@@ -1640,6 +1640,38 @@ describe("standalone VOD Analysis submission", () => {
 		expect(vodClipOperationCreate).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		{ mode: "ANALYSIS" },
+		{ mode: "PREPARE_CLIPS" },
+		{ mode: "GENERATE_CLIPS", prompt: "A short trailer", subtitles: true },
+	])("refuses $mode on an intake capture before provisioning or queueing", async (standaloneVodAnalysis) => {
+		vi.mocked(vodClipEnabled).mockReturnValue(true);
+		const validate = vi
+			.spyOn(intake, "validateIntakeQc")
+			.mockResolvedValue(true);
+		try {
+			const response = await POST(
+				postRequest({
+					plan: {
+						...analysisPlan,
+						intakeQc: { reportId: PRESET_ID, targetDigest: "a".repeat(64) },
+					},
+					standaloneVodAnalysis,
+				}),
+			);
+			expect(response.status).toBe(422);
+			expect(await response.text()).toContain(
+				"VOD_ANALYSIS_SOURCE_UNSUPPORTED",
+			);
+			expect(validate).not.toHaveBeenCalled();
+			expect(create).not.toHaveBeenCalled();
+			expect(vodClipOperationCreate).not.toHaveBeenCalled();
+			expect(queueAdd).not.toHaveBeenCalled();
+		} finally {
+			validate.mockRestore();
+		}
+	});
+
 	it("accepts one pair of dependent intents with inline AISA off and replays the same submission", async () => {
 		vi.mocked(vodClipEnabled).mockReturnValue(true);
 		const body = {

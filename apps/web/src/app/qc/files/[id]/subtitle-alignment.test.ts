@@ -7,7 +7,11 @@ import {
 	timingSummary,
 } from "./subtitle-diagnostics";
 import { subtitleSpeechDelta, subtitleTiming } from "./subtitle-timing";
-import type { Utterance } from "./subtitle-transcript";
+import {
+	bindTimedTranslations,
+	parseTranscript,
+	type Utterance,
+} from "./subtitle-transcript";
 
 const limits = { startMs: 300, endMs: 500 };
 const rows = (texts: string[], shift = 0): Utterance[] =>
@@ -90,6 +94,9 @@ it("never turns uncertain ASR, repeated phrases, non-dialogue or conflicting num
 	for (const [input, output, reason] of [
 		[["yes", "yes"], ["yes", "yes"], "repeated"],
 		[["Pay $10"], ["Pay $20"], "differentNumber"],
+		[["Date 1/12"], ["Date 11/2"], "differentNumber"],
+		[["Time 01:12"], ["Time 011:2"], "differentNumber"],
+		[["Order 1 23"], ["Order 12 3"], "differentNumber"],
 		[["[music]"], ["♪ Congratulations"], "annotation"],
 		[["I am going"], ["I am gone"], "similar"],
 	] as const) {
@@ -108,6 +115,172 @@ it("never turns uncertain ASR, repeated phrases, non-dialogue or conflicting num
 	expect(
 		alignTranscript([one], [{ ...one, confidence: 0.2 }], "same", limits),
 	).toMatchObject([{ relation: "confidence", delta: null, confidence: 0.2 }]);
+});
+
+it("keeps numeric boundaries in split captions, word timestamps and translated speech", () => {
+	for (const mode of ["same", "translation", "model"] as const) {
+		const voice = rows(["Order", "1", "23"]).map((row) => ({
+			...row,
+			translation: row.text,
+		}));
+		for (const label of ["Order 123", "Order 12 3", "Order 12/3"]) {
+			expect(
+				alignTranscript(rows([label]), voice, mode, limits, true).every(
+					(r) => r.delta === null,
+				),
+			).toBe(true);
+		}
+		expect(
+			alignTranscript(rows(["Order １ ２３"]), voice, mode, limits, true),
+		).toMatchObject([{ relation: mode === "model" ? "model" : "exact" }]);
+		const joined = rows(["Order 123"]).map((row) => ({
+			...row,
+			translation: row.text,
+		}));
+		expect(
+			alignTranscript(rows(["Order 1", "23"]), joined, mode, limits).every(
+				(r) => r.delta === null,
+			),
+		).toBe(true);
+	}
+});
+
+it("treats timed JSON reference metadata as evidence before measuring offsets", () => {
+	const speech = rows(["One", "Two", "Three", "Four"]).map((row) => ({
+		...row,
+		confidence: 0.9,
+	}));
+	const parsed = parseTranscript(
+		new TextEncoder().encode(
+			JSON.stringify({
+				segments: [
+					{ start: 1, end: 2, text: "ひとつ", confidence: 0.4 },
+					{ start: 3, end: 4, text: "ふたつ", kind: "annotation" },
+					{ start: 5, end: 6, text: "みっつ", probability: 0 },
+					{ start: 7, end: 8, text: "よっつ", confidence: 0.95 },
+				],
+			}),
+		),
+	);
+	if ("error" in parsed) throw new Error(parsed.error);
+	const bound = bindTimedTranslations(speech, parsed.cues);
+	if (!bound) throw new Error("Expected matching clocks");
+	const result = alignTranscript(
+		rows(
+			parsed.cues.map((c) => c.text),
+			50,
+		),
+		bound,
+		"translation",
+		limits,
+	);
+	const withSpeech = result.filter((r) => r.speech.length);
+	expect(withSpeech).toMatchObject([
+		{ relation: "confidence", confidence: 0.4, delta: null },
+		{ relation: "annotation", confidence: 0.9, delta: null },
+		{ relation: "confidence", confidence: 0, delta: null },
+		{ relation: "exact", confidence: 0.9, delta: { startMs: 50, endMs: 50 } },
+	]);
+	expect(result.filter((r) => r.delta !== null)).toHaveLength(1);
+	expect(speech.every((r) => r.confidence === 0.9 && !r.annotation)).toBe(true);
+});
+
+it("PBT binds the least reported confidence and annotation on either side", () => {
+	const confidence = fc.option(
+		fc.integer({ min: 0, max: 100 }).map((p) => p / 100),
+		{ nil: undefined },
+	);
+	fc.assert(
+		fc.property(
+			confidence,
+			confidence,
+			fc.boolean(),
+			fc.boolean(),
+			(sourceScore, refScore, sourceNote, refNote) => {
+				const speech = rows(["Ride the train"]).map((row) => ({
+					...row,
+					confidence: sourceScore,
+					annotation: sourceNote,
+				}));
+				const ref = rows(["電車に乗る"]).map((row) => ({
+					...row,
+					confidence: refScore,
+					annotation: refNote,
+				}));
+				const bound = bindTimedTranslations(speech, ref);
+				if (!bound) throw new Error("Unexpected reference rejection");
+				const scores = [sourceScore, refScore].filter(
+					(s): s is number => s !== undefined,
+				);
+				expect(bound[0]?.confidence).toBe(
+					scores.length ? Math.min(...scores) : undefined,
+				);
+				expect(!!bound[0]?.annotation).toBe(sourceNote || refNote);
+				const result = alignTranscript(
+					rows(["電車に乗る"]),
+					bound,
+					"translation",
+					limits,
+				);
+				expect(result.some((r) => r.delta !== null)).toBe(
+					!sourceNote && !refNote && scores.every((score) => score >= 0.65),
+				);
+			},
+		),
+		{ numRuns: 300, seed: 18443 },
+	);
+});
+
+it("retains textual annotations and still rejects malformed timed translations", () => {
+	const speech = rows(["Train"]);
+	const [note] = rows(["[電車の音]"]);
+	if (!note) throw new Error("Missing note");
+	expect(bindTimedTranslations(speech, [note])).toMatchObject([
+		{ annotation: true },
+	]);
+	expect(bindTimedTranslations(speech, [{ ...note, number: 2 }])).toBeNull();
+	expect(bindTimedTranslations(speech, [{ ...note, text: " " }])).toBeNull();
+	expect(bindTimedTranslations(speech, [note, note])).toBeNull();
+});
+
+it("never measures speeds changed from a fraction to an integer after normalization", () => {
+	const speech = rows(["Speed 1/2x"]).map((row) => ({
+		...row,
+		translation: row.text,
+	}));
+	for (const mode of ["same", "translation", "model"] as const)
+		expect(
+			alignTranscript(rows(["Speed 12x"]), speech, mode, limits).every(
+				(r) => r.delta === null,
+			),
+		).toBe(true);
+});
+
+it("PBT never treats shifted boundaries within the same digit string as an exact timing anchor", () => {
+	fc.assert(
+		fc.property(
+			fc.nat(9),
+			fc.nat(9),
+			fc.nat(9),
+			fc.constantFrom("/", ":", ".", ",", " ", "／", "\n", "·", "_"),
+			(a, b, c, separator) => {
+				const cue = rows([`Value ${a}${separator}${b}${c}`]);
+				const spoken = rows([`Value ${a}${b}${separator}${c}`]);
+				expect(
+					alignTranscript(cue, spoken, "same", limits).every(
+						(r) => r.delta === null,
+					),
+				).toBe(true);
+				const split = rows(["Value", String(a), `${b}${c}`]);
+				expect(
+					alignTranscript(split, spoken, "same", limits).every(
+						(r) => r.delta === null,
+					),
+				).toBe(true);
+			},
+		),
+		{ numRuns: 400, seed: 512 },
+	);
 });
 
 it("only calls a speech-only gap a possible omission when anchored on both sides", () => {

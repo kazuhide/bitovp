@@ -504,15 +504,22 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 		// Bind after idempotent replay. The request digest continues to describe
 		// the authored bytes, while the worker receives the checked accounts.
 		let plan = body.data.plan;
-		if (
-			plan &&
-			typeof plan === "object" &&
-			"intakeQc" in plan &&
-			(!ctx.tenant ||
+		if (plan && typeof plan === "object" && "intakeQc" in plan) {
+			if (
+				!ctx.tenant ||
 				ctx.tenant.isImpersonating ||
-				!roleAtLeast(ctx.tenant.role, "OPERATOR"))
-		)
-			return jsonError(403, "Insufficient role");
+				!roleAtLeast(ctx.tenant.role, "OPERATOR")
+			)
+				return jsonError(403, "Insufficient role");
+			// This independent operation needs a native input after the encoding starts.
+			// Reject before validating live storage or creating either paid intent.
+			if (standaloneAnalysis)
+				return jsonError(
+					422,
+					"Standalone VOD analysis cannot use an input QC capture. Inline AISA is available.",
+					{ code: "VOD_ANALYSIS_SOURCE_UNSUPPORTED" },
+				);
+		}
 		if (needsAzureAccountCheck(plan)) {
 			const parsed = encodingPlanSchema.safeParse(plan);
 			if (!parsed.success) return validationError(parsed.error);

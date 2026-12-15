@@ -49,16 +49,19 @@ function groups(
 		let key = "";
 		for (let j = i; j < Math.min(i + limit, items.length); j++) {
 			const item = items[j],
+				part = keys[j],
 				previous = items[j - 1];
 			if (
 				!item ||
-				!keys[j] ||
+				!part ||
 				(j > i &&
 					previous &&
 					(item.from - previous.to > 2000 || item.from < previous.to))
 			)
 				break;
-			key += keys[j];
+			// A new cue or ASR word is a boundary between adjacent numbers.
+			if (/\p{N}$/u.test(key) && /^\p{N}/u.test(part)) key += " ";
+			key += part;
 			if (key.length > 4096) break;
 			if (matchable(key))
 				map.set(key, map.has(key) ? null : { start: i, end: j + 1 });

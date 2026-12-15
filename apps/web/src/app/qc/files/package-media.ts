@@ -3,6 +3,9 @@
 export type MediaSlice = { file: File; start: number; end: number };
 type Inspection = "valid" | "invalid" | "unsupported";
 type Decode = "decoded" | "unavailable" | "failed";
+
+import type { TrackKind } from "./package-types";
+
 type Kind = "video/mp4" | "audio/mp4" | "video/mp2t";
 type Segment = { kind: Kind; parts: Blob[] };
 
@@ -308,11 +311,14 @@ async function examine(
 	init: MediaSlice | null,
 	media: MediaSlice,
 	signal: AbortSignal,
+	role: TrackKind,
 ): Promise<Segment> {
 	signal.throwIfAborted();
+	if (role === "text") throw new Unsupported();
 	const part = slice(media, mediaLimit);
 	if (!init) {
 		await transport(part, media.file.name, signal);
+		if (role !== "unspecified") throw new Unsupported();
 		return { kind: "video/mp2t", parts: [part] };
 	}
 	if (init.file === media.file)
@@ -324,6 +330,8 @@ async function examine(
 		media.end === media.file.size,
 		signal,
 	);
+	if (role === "video") check(kind === "video/mp4");
+	if (role === "audio") check(kind === "audio/mp4");
 	return { kind, parts: [first, part] };
 }
 
@@ -333,9 +341,10 @@ export async function inspectSegment(
 	init: MediaSlice | null,
 	media: MediaSlice,
 	signal: AbortSignal,
+	role: TrackKind = "unspecified",
 ): Promise<Inspection> {
 	try {
-		await examine(init, media, signal);
+		await examine(init, media, signal, role);
 		return "valid";
 	} catch (error) {
 		signal.throwIfAborted();
@@ -368,10 +377,11 @@ export async function decodeSegment(
 	init: MediaSlice | null,
 	media: MediaSlice,
 	signal: AbortSignal,
+	role: TrackKind = "unspecified",
 ): Promise<Decode> {
 	let segment: Segment;
 	try {
-		segment = await examine(init, media, signal);
+		segment = await examine(init, media, signal, role);
 	} catch (error) {
 		signal.throwIfAborted();
 		return error instanceof Unsupported ? "unavailable" : "failed";
@@ -411,6 +421,7 @@ export async function decodeSegment(
 					return finish("failed");
 				if (video.readyState < 2) return;
 				if (video.videoWidth && video.videoHeight) {
+					if (role === "audio") return finish("failed");
 					try {
 						finish(firstFrame(video));
 					} catch {

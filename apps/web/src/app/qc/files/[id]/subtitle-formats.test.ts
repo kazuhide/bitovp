@@ -41,6 +41,48 @@ it("reads TTML text spans, entities, line breaks, frame and offset clocks withou
 		),
 	).toMatchObject({ cues: [{ to: 1001 }] });
 });
+it("adds the exact TTML start and duration before rounding, including mixed clocks", () => {
+	for (const [start, length, end, expected] of [
+		["1f", "25f", "26f", 1083],
+		["00:00:00:01", "25f", "26f", 1083],
+		["0.00049s", "1.01ms", "00:00:00.0015", 2],
+		["00:00:00.00049", "1.01ms", "1.5ms", 2],
+		["0.0015s", "2.99999ms", "4.49999ms", 4],
+	] as const) {
+		const body = `<p begin="${start}" dur="${length}">a</p><p begin="${end}" dur="2s">b</p>`;
+		expect(parse(ttml(body, 'ttp:frameRate="24"'))).toMatchObject({
+			cues: [{ to: expected }, { from: expected }],
+		});
+	}
+});
+
+it("PBT contiguous frame intervals remain adjacent at integer and fractional TTML rates", () => {
+	fc.assert(
+		fc.property(
+			fc.nat(200000),
+			fc.integer({ min: 1, max: 5000 }),
+			fc.constantFrom(24, 25, 30, 60),
+			fc.boolean(),
+			(start, count, rate, ntsc) => {
+				const factor = ntsc ? 1001 : 1000;
+				const body = `<p begin="${start}f" dur="${count}f">a</p><p begin="${start + count}f" dur="1f">b</p>`;
+				const expected = Math.floor(
+					(2 * (start + count) * factor + rate) / (2 * rate),
+				);
+				expect(
+					parse(
+						ttml(
+							body,
+							`ttp:frameRate="${rate}" ttp:frameRateMultiplier="1000 ${factor}"`,
+						),
+					),
+				).toMatchObject({ cues: [{ to: expected }, { from: expected }] });
+			},
+		),
+		{ numRuns: 180, seed: 240001 },
+	);
+});
+
 it.each([
 	ttml('<p begin="00:00:02:30" end="10s">A</p>'),
 	ttml('<p begin="1s" dur="10s" end="5s">A</p>'),

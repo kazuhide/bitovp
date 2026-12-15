@@ -634,6 +634,11 @@ export function VodWizard({
 	if (analysisRequest) {
 		if (!vodClipping)
 			standaloneIssue = t("wizard.standaloneVodAnalysisUnavailable");
+		else if (state.intakeQc)
+			standaloneIssue =
+				locale === "ja"
+					? "入力 QC を必須にするとクリップ API は使えません。クリップ API をオフにしてください。エンコード中の AISA 解析は利用できます。"
+					: "The Clipping API cannot use an input QC capture. Turn off the Clipping API. You can still analyze within the main encoding.";
 		else if (!analysisRequest.success)
 			standaloneIssue = t("wizard.standaloneVodAnalysisPromptRequired");
 		else if (

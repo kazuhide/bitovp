@@ -145,7 +145,18 @@ async function setup(
 		videoTracks: [0],
 		audioTracks: [{ stream: 1, isDolbyE: false }],
 		durationMs: 12000,
+		requireActiveArea: true,
+		requireExactVideoEnd: true,
 	});
+	parser.writeStderr(
+		[
+			"[idet@v0 @ 0x2] [info] Repeated Fields: Neither: 300 Top: 0 Bottom: 0",
+			"[idet@v0 @ 0x2] [info] Multi frame detection: TFF: 0 BFF: 0 Progressive: 300 Undetermined: 0",
+			"[activeareadetect@v0 @ 0x3] [info] pts:0 tb=1/25 size=320x180 active=320:180:0:0",
+			"[tpad@v0 @ 0x4] [info] Decoded video frame end: pts=300 tb=1/25",
+			"",
+		].join("\n"),
+	);
 	parser.writeStderr(
 		"[ebur128@a0 @ 0x1] [info] Summary:\n  Integrated loudness:\n    I: -23.0 LUFS\n\n  Loudness range:\n    LRA: 3 LU\n\n  True peak:\n    Peak: -4 dBFS\n",
 	);

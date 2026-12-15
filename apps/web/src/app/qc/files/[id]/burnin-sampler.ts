@@ -2,6 +2,7 @@ import { sampleCue } from "./burnin-analysis";
 import {
 	difference,
 	inspect,
+	lineSlots,
 	type Moment,
 	type Sample,
 } from "./burnin-inspect";
@@ -156,8 +157,14 @@ function preview(
 	canvas: HTMLCanvasElement,
 	grid: Grid,
 	sample: Sample,
+	before?: Sample,
 ): Preview {
-	const lines = sample.detection?.lines ?? [];
+	const visible = sample.detection?.lines ?? [];
+	// Include the previous line locations in the center crop so a gap outside
+	// the surviving rows is still visible. Never copy previous pixels.
+	const lines = visible.length
+		? [...visible, ...(before?.detection?.lines ?? [])]
+		: visible;
 	const margin = Math.max(0, ...lines.map((l) => Math.min(l.width, l.height)));
 	const x = lines.length
 		? Math.max(0, Math.min(...lines.map((l) => l.x)) - margin)
@@ -266,10 +273,10 @@ async function sampleSide(
 	const before = span.before < span.at ? await capture(span.before) : undefined;
 	const center = await capture(span.at);
 	if (!center) return null;
-	const crop = preview(canvas, grid, center);
+	const crop = preview(canvas, grid, center, before);
 	const after = span.after > span.at ? await capture(span.after) : undefined;
 	const moment: Moment = { before, center, after };
-	return { moment, crop, grid };
+	return { moment, crop, grid, slots: lineSlots(moment, grid) };
 }
 
 async function scanTarget(
@@ -290,15 +297,16 @@ async function scanTarget(
 	signal.throwIfAborted();
 	const [a, b] = captures;
 	const aligned = scope.timed && loaded.every((v) => v.origin <= 2);
-	const count = Math.max(
-		1,
-		...captures.map((c) => c?.moment.center.detection?.lines.length ?? 0),
-	);
+	const count = Math.max(1, ...captures.map((c) => c?.slots.length ?? 0));
 	function measure(index: number) {
 		const observations = captures.map((c) => {
 			if (!c) return null;
-			const metrics = inspect(c.moment, c.grid, index);
-			const line = c.moment.center.detection?.lines[index];
+			const metrics = inspect(c.moment, c.grid, index, c.slots);
+			const original = c.slots[index]?.index;
+			const line =
+				original === undefined
+					? undefined
+					: c.moment.center.detection?.lines[original];
 			if (reader && line) {
 				try {
 					metrics.reading = reader(line, target.cue?.text);
@@ -308,11 +316,19 @@ async function scanTarget(
 			}
 			return { metrics, crop: c.crop };
 		});
+		const inputIndex = a?.slots[index]?.index,
+			outputIndex = b?.slots[index]?.index;
 		return {
 			observations,
 			comparison:
-				a && b
-					? difference(a.moment.center, b.moment.center, aligned, index)
+				a && b && inputIndex !== undefined && outputIndex !== undefined
+					? difference(
+							a.moment.center,
+							b.moment.center,
+							aligned,
+							inputIndex,
+							outputIndex,
+						)
 					: null,
 		};
 	}

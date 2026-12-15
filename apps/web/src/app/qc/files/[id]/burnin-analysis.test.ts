@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import { compareLine, sampleCue } from "./burnin-analysis";
-import { difference, inspect, type Sample } from "./burnin-inspect";
+import { difference, inspect, lineSlots, type Sample } from "./burnin-inspect";
 import { closeRows, detectLines, similarity } from "./burnin-pixels";
 import { grids } from "./burnin-sampler";
 
@@ -231,6 +231,107 @@ it("requires three distinct frames and matching flanks for a temporal change", (
 		inspect({ before, after, center: { ptsMs: 1000, detection: null } }, grid)
 			.temporal,
 	).toBeNull();
+});
+
+it.each([
+	10, 40,
+])("retains a missing row alongside a surviving center row at y=%i", (row) => {
+	const before = frame({ rows: [10, 40] }, 875);
+	const after = frame({ rows: [10, 40] }, 1125);
+	const center = frame({ rows: [row] });
+	const moment = { before, center, after };
+	const slots = lineSlots(moment, grid);
+	expect(slots).toHaveLength(2);
+	const survivor = row === 10 ? 0 : 1;
+	expect(slots[survivor]?.index).toBe(0);
+	expect(inspect(moment, grid, survivor, slots)).toMatchObject({
+		count: 1,
+		flags: [],
+		line: { y: row + grid.top },
+		temporal: { before: 210, center: 210, after: 210 },
+	});
+	expect(inspect(moment, grid, 1 - survivor, slots)).toMatchObject({
+		count: 1,
+		flags: ["gap"],
+		line: null,
+		reading: null,
+		temporal: { before: 210, center: null, after: 210 },
+	});
+	expect(
+		difference({ ...before, ptsMs: center.ptsMs }, center, true, survivor, 0)
+			?.score,
+	).toBe(100);
+});
+
+it("matches each visible row once under dropped and reordered horizontal or vertical candidates", () => {
+	const line = frame().detection?.lines[0];
+	if (!line) throw new Error("Expected sample line");
+	const rows = [0, 1, 2, 3];
+	const order = fc.shuffledSubarray(rows, { minLength: 4 });
+	fc.assert(
+		fc.property(
+			order,
+			order,
+			fc.shuffledSubarray(rows),
+			fc.boolean(),
+			(left, right, middle, vertical) => {
+				const view = { width: 240, height: 240, top: 0, bottom: 240, vertical };
+				function sample(ids: number[], ptsMs: number): Sample {
+					if (!line) throw new Error("Expected sample line");
+					const lines = ids.map((i) => ({
+						...line,
+						...(vertical
+							? {
+									x: 160 - 32 * i,
+									y: 12,
+									width: line.height,
+									height: line.width,
+								}
+							: { x: 12, y: 12 + i * 32 }),
+					}));
+					return { ptsMs, detection: { lines, close: false } };
+				}
+				const moment = {
+					before: sample(left, 875),
+					center: sample(middle, 1000),
+					after: sample(right, 1125),
+				};
+				const slots = lineSlots(moment, view);
+				expect(slots).toHaveLength(rows.length);
+				for (const i of rows) {
+					const observed = inspect(moment, view, i, slots);
+					const visible = middle.includes(i);
+					expect(slots[i]?.index).toBe(visible ? middle.indexOf(i) : undefined);
+					expect(observed.flags).toEqual(visible ? [] : ["gap"]);
+					expect(observed.line !== null).toBe(visible);
+					expect(observed.count).toBe(middle.length);
+				}
+			},
+		),
+		{ numRuns: 150, seed: 6102 },
+	);
+});
+
+it("does not infer missing lines from unavailable, ambiguous or replaced center evidence", () => {
+	const before = frame({ rows: [10, 40] }, 875),
+		after = frame({ rows: [10, 40] }, 1125);
+	const center = frame({ rows: [40] });
+	const missing = { ptsMs: 1000, detection: null };
+	expect(lineSlots({ before, center: missing, after }, grid)).toHaveLength(0);
+	expect(inspect({ before, center: missing, after }, grid).flags).toEqual([]);
+	expect(
+		lineSlots({ before, center, after: { ...after, ptsMs: 1000 } }, grid),
+	).toHaveLength(1);
+	expect(
+		lineSlots({ before, center, after: frame({ rows: [40] }, 1125) }, grid),
+	).toHaveLength(1);
+	const changed = frame({ rows: [10, 40], stretch: 1.4 });
+	expect(lineSlots({ before, center: changed, after }, grid)).toHaveLength(2);
+	expect(inspect({ before, center: changed, after }, grid).temporal).toBeNull();
+	const first = after.detection?.lines[0];
+	if (!first || !after.detection) throw new Error("Expected two rows");
+	after.detection.lines.push({ ...first });
+	expect(lineSlots({ before, center, after }, grid)).toHaveLength(1);
 });
 
 it("bounds mask overlap and keeps it symmetric", () => {

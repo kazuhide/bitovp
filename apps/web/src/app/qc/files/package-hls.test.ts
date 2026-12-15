@@ -141,7 +141,7 @@ it("deduplicates repeated rendition paths but rejects contradictory kinds and ma
 	const playlist = parseHls(header + variant + variant);
 	expect(playlist).toEqual({
 		kind: "master",
-		children: [{ uri: "shared.m3u8", kind: "video" }],
+		children: [{ uri: "shared.m3u8", kind: "unspecified" }],
 	});
 	expect(() =>
 		parseHls(

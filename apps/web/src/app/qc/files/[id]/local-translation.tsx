@@ -11,6 +11,7 @@ import {
 	readQcTranslations,
 } from "@/lib/file-qc-translation";
 import { useT } from "@/lib/i18n/context";
+import { requestTranslationWindow } from "./translation-window";
 
 type Props = {
 	children?: ReactNode;
@@ -37,6 +38,7 @@ export function LocalTranslationButton({
 	const canTranslate = useMutationAccess("qc.files.translate");
 	const { locale } = useT();
 	const ja = locale === "ja";
+	const [isWaiting, wait] = useState(false);
 	const inFlight = useRef<AbortController | null>(null);
 	const [progress, setProgress] = useState<number | null>(null);
 	const [error, fail] = useState("");
@@ -67,6 +69,7 @@ export function LocalTranslationButton({
 			return;
 		const controller = new AbortController();
 		inFlight.current = controller;
+		wait(false);
 		setProgress(0);
 		fail("");
 		try {
@@ -76,14 +79,19 @@ export function LocalTranslationButton({
 			for (const batch of batches) {
 				controller.signal.throwIfAborted();
 				const data = responseSchema.parse(
-					await apiFetch<unknown>(
-						`/api/file-qc/jobs/${jobId}/speech-translation`,
-						{
-							method: "POST",
-							body: JSON.stringify(batch),
-							signal: controller.signal,
-							cache: "no-store",
-						},
+					await requestTranslationWindow(
+						() =>
+							apiFetch<unknown>(
+								`/api/file-qc/jobs/${jobId}/speech-translation`,
+								{
+									method: "POST",
+									body: JSON.stringify(batch),
+									signal: controller.signal,
+									cache: "no-store",
+								},
+							),
+						controller.signal,
+						wait,
 					),
 				);
 				if (model !== undefined && data.model !== model)
@@ -135,6 +143,11 @@ export function LocalTranslationButton({
 					<>
 						<span role="status" className="tabular-nums">
 							{progress} / {segments.length}
+							{isWaiting
+								? ja
+									? " · 翻訳の再開待ち"
+									: " · Waiting to resume"
+								: ""}
 						</span>
 						<Button
 							type="button"

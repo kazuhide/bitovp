@@ -24,3 +24,21 @@ export function fileQcStageGateDecision(evidence: FileQcStageEvidence) {
 	return "PASSED";
 }
 export type FileQcReportGate = ReturnType<typeof fileQcStageGateDecision>;
+
+/** Both pinned reports are terminal. A warning can be reviewed after the
+ * worker first wakes. A failed binding or other missing evidence still blocks. */
+export function fileQcPromotionReadiness({
+	input,
+	output,
+	bindingsMatch,
+}: {
+	input: FileQcReportGate;
+	output: FileQcReportGate;
+	bindingsMatch: boolean;
+}) {
+	if (!bindingsMatch) return "BLOCK";
+	if (input === "PASSED" && output === "PASSED") return "READY";
+	const reviewable = (gate: FileQcReportGate) =>
+		gate === "PASSED" || gate === "REVIEW_REQUIRED";
+	return reviewable(input) && reviewable(output) ? "WAIT" : "BLOCK";
+}

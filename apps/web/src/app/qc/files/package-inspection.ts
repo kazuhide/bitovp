@@ -47,6 +47,8 @@ type Folder = ReturnType<typeof packageFolder>;
 type Issue = { code: PackageProblem; path: string; atUs?: number };
 type Sample = { init: MediaSlice | null; media: MediaSlice; atUs: number };
 type TrackReview = {
+	periodIndex?: number;
+	periodStartUs?: number;
 	id: string;
 	count: number;
 	durationUs: number;
@@ -96,36 +98,50 @@ function secondsEnd(t: DashTrack) {
 /** Compare variant boundaries within one switching set. Audio framing need
  * not coincide with video segment cuts. Check overall duration separately. */
 export function compareTracks(tracks: DashTrack[], issue: (x: Issue) => void) {
-	const first = new Map<string, DashTrack>(),
-		periods = new Map<string, number>();
+	const groups = new Map<string, DashTrack[]>(),
+		periods = new Map<string, DashTrack[]>();
+	function add(map: Map<string, DashTrack[]>, key: string, track: DashTrack) {
+		const rows = map.get(key) ?? [];
+		rows.push(track);
+		map.set(key, rows);
+	}
 	for (const t of tracks) {
-		const period = t.group.split("/")[0] ?? "";
-		const total = secondsEnd(t),
-			before = periods.get(period);
-		if (before !== undefined && Math.abs(total - before) > 100_000)
-			issue({ code: "duration", path: t.id });
-		else if (t.kind !== "text") periods.set(period, before ?? total);
-		const key = [t.group, t.kind].join("/");
-		const ref = first.get(key);
-		if (!ref) {
-			first.set(key, t);
-			continue;
-		}
 		if (t.kind === "text") continue;
-		const i = t.segments.findIndex((s, i) => {
-			const other = ref.segments[i];
-			return (
-				!other ||
-				Math.abs(s.startUs - other.startUs) > 50_000 ||
-				!!s.discontinuity !== !!other.discontinuity
-			);
-		});
-		if (i >= 0 || t.segments.length !== ref.segments.length)
-			issue({
-				code: "alignment",
-				path: t.id,
-				atUs: t.segments[i]?.startUs ?? total,
-			});
+		add(periods, t.group.split("/")[0] ?? "", t);
+		add(groups, [t.group, t.kind].join("/"), t);
+	}
+	for (const rows of periods.values()) {
+		const lengths = rows.map(secondsEnd);
+		if (Math.max(...lengths) - Math.min(...lengths) > 100000)
+			for (const t of rows)
+				issue({
+					code: "duration",
+					path: t.id,
+					atUs: (t.periodStartUs ?? 0) + secondsEnd(t),
+				});
+	}
+	for (const rows of groups.values()) {
+		if (rows.length < 2) continue;
+		const count = Math.max(...rows.map((t) => t.segments.length));
+		for (let i = 0; i < count; i++) {
+			const cut = rows.map((t) => t.segments[i]);
+			const starts = cut.map((s) => s?.startUs ?? 0);
+			if (
+				cut.some((s) => !s) ||
+				Math.max(...starts) - Math.min(...starts) > 50000 ||
+				new Set(cut.map((s) => !!s?.discontinuity)).size !== 1
+			) {
+				for (const t of rows)
+					issue({
+						code: "alignment",
+						path: t.id,
+						atUs:
+							(t.periodStartUs ?? 0) +
+							(t.segments[i]?.startUs ?? secondsEnd(t)),
+					});
+				break;
+			}
+		}
 	}
 }
 export async function inspectPackage(
@@ -156,7 +172,7 @@ export async function inspectPackage(
 			for (const track of all) total += track.segments.length;
 		} else {
 			const pending: { uri: string; kind: DashTrack["kind"] }[] = [
-				{ uri: path, kind: "video" },
+				{ uri: path, kind: "unspecified" },
 			];
 			const visited = new Set<string>();
 			for (const entry of pending) {
@@ -213,6 +229,8 @@ export async function inspectPackage(
 		signal.throwIfAborted();
 		const { id, kind, segments } = track;
 		const review: TrackReview = {
+			periodIndex: track.periodIndex,
+			periodStartUs: track.periodStartUs,
 			id,
 			kind,
 			count: segments.length,
@@ -229,10 +247,10 @@ export async function inspectPackage(
 			string,
 			{ start: number; end: number; atUs: number }[]
 		>();
-		let expectedUs = 0;
+		let expectedUs = track.periodStartUs ?? 0;
 		for (const [index, s] of segments.entries()) {
 			signal.throwIfAborted();
-			const atUs = s.startUs;
+			const atUs = (track.periodStartUs ?? 0) + s.startUs;
 			let current = s.init?.uri ?? s.media.uri;
 			try {
 				const init = s.init ? resolveSlice(s.init, folder) : null;
@@ -256,7 +274,7 @@ export async function inspectPackage(
 				mediaBytes +=
 					media.end - media.start + (init ? init.end - init.start : 0);
 				if (mediaBytes > 32 * 1024 ** 3) throw new PackageFault("limit");
-				const status = await inspectSegment(init, media, signal);
+				const status = await inspectSegment(init, media, signal, kind);
 				signal.throwIfAborted();
 				if (status !== "valid")
 					throw new PackageFault(

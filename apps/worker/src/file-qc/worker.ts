@@ -55,6 +55,8 @@ const LEASE_MS = 120_000;
 const HEARTBEAT_MS = 20_000;
 const CLAIM_CANDIDATES = 8;
 export const FILE_QC_SWEEP_INTERVAL_MS = 5_000;
+// Rounded frame-count evidence has its own version in observedVideoTimeline.
+// Exact-clock publication and remediation still require their original v2 evidence.
 export const FILE_QC_ALGORITHM_VERSION = "file-qc-v2";
 
 type FileQcWorkerOptions = {
@@ -362,6 +364,9 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 									ffmpegVersion: ffmpeg,
 									signal,
 									captureTimeline: true,
+									checkIntakeCadence:
+										job.direction === "INTAKE" &&
+										snapshot.rules.standardProfile === "STANDARD_FULL_GUARD",
 									supervisedRunner: options.qualityWork.supervisedRunner,
 									rules: {
 										signalScan,
@@ -441,6 +446,7 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 							const referenceProbe = referenceQcJob?.structuralProbe;
 							const referenceTimeline =
 								referenceQcJob?.direction === "INTAKE" &&
+								referenceQcJob.mode === "FULL" &&
 								referenceQcJob.status === "FINISHED" &&
 								referenceQcJob.targetSha256 &&
 								typeof referenceProbe === "object" &&

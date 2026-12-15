@@ -31,11 +31,13 @@ it("keeps the selected output verdict visible on an empty cohort without a first
 		screen.getByRole("link", { name: "運用画面の条件を解除" }),
 	).toHaveAttribute("href", "/qc/files");
 	expect(
-		screen.queryByRole("link", { name: "動画をストレージから検査" }),
+		screen.queryByRole("link", { name: "ストレージの動画を検査" }),
 	).toBeNull();
 	expect(
 		apiFetch.mock.calls.some(
-			([url]) => url === `/api/file-qc/jobs?${new URLSearchParams(operations)}`,
+			([url]) =>
+				url ===
+				`/api/file-qc/jobs?${new URLSearchParams({ ...operations, includeSummary: "1" })}`,
 		),
 	).toBe(true);
 });

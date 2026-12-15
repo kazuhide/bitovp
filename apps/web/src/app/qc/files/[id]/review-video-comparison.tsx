@@ -200,7 +200,7 @@ export function ReviewVideoComparison({
 	);
 }
 
-function PairedVideo({
+export function PairedVideo({
 	split,
 	start,
 	end,
@@ -208,10 +208,15 @@ function PairedVideo({
 	transport,
 	onPosition,
 	reload,
+	local = false,
 }: Pick<Props, "start" | "end" | "transport" | "onPosition"> & {
 	split: boolean;
-	data: z.infer<typeof descriptor> & { input: string; output: string };
+	data: Pick<z.infer<typeof descriptor>, "range" | "frameGrid"> & {
+		input: string;
+		output: string;
+	};
 	reload: () => void;
+	local?: boolean;
 }) {
 	const { t } = useT();
 	const [wipe, setWipe] = useState(50);
@@ -261,7 +266,14 @@ function PairedVideo({
 		() => ({ seek: (seconds) => controller.current?.seek(seconds) ?? false }),
 		[],
 	);
-	if (failed) return <Unavailable reload={reload} />;
+	if (failed)
+		return local ? (
+			<p role="alert" className="p-4 text-sm text-amber-200">
+				{t("fileQc.pairReview.unsupported")}
+			</p>
+		) : (
+			<Unavailable reload={reload} />
+		);
 	const moving = status === "playing";
 	const waiting = status === "loading" || status === "seeking";
 	const frame = frameGrid ? reviewFrameIndex(frameGrid, seconds) : null;
@@ -391,13 +403,15 @@ function PairedVideo({
 				</div>
 				<div className="relative flex h-5 items-center">
 					<div className="h-1.5 w-full overflow-hidden rounded bg-zinc-700">
-						<div
-							className="h-full bg-amber-400/80"
-							style={{
-								marginLeft: `${(100 * (start - range.startSeconds)) / span}%`,
-								width: `${(100 * (end - start)) / span}%`,
-							}}
-						/>
+						{!local ? (
+							<div
+								className="h-full bg-amber-400/80"
+								style={{
+									marginLeft: `${(100 * (start - range.startSeconds)) / span}%`,
+									width: `${(100 * (end - start)) / span}%`,
+								}}
+							/>
+						) : null}
 					</div>
 					<input
 						type="range"
@@ -458,14 +472,16 @@ function PairedVideo({
 						onClick={() => seek(start)}
 					>
 						<RotateCcw size={13} className="text-amber-300" aria-hidden />
-						{t("fileQc.videoCompare.jump")}
+						{t(local ? "fileQc.pairReview.start" : "fileQc.videoCompare.jump")}
 					</Button>
 				</div>
 				<p className="text-xs text-zinc-400">
 					{t(
-						frameGrid
-							? "fileQc.videoCompare.approx"
-							: "fileQc.videoCompare.noGrid",
+						local
+							? "fileQc.pairReview.elapsed"
+							: frameGrid
+								? "fileQc.videoCompare.approx"
+								: "fileQc.videoCompare.noGrid",
 					)}
 				</p>
 			</div>

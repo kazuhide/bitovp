@@ -1,4 +1,4 @@
-import type { FileQcVideoTimeline } from "@bitovp/core";
+import { type FileQcVideoTimeline, fileQcQuantizedClock } from "@bitovp/core";
 import { createLineReader } from "./parser-lines";
 
 export type { FileQcVideoTimeline } from "@bitovp/core";
@@ -11,8 +11,12 @@ export {
 // The filter clock can have a different epoch from the original file.
 const STATS_ROW = /^(\d{1,16}) (\d{1,10})\/(\d{1,10}) (-?\d{1,16})$/u;
 
-export function createFileQcTimelineCapture(streamIndex: number) {
+export function createFileQcTimelineCapture(
+	streamIndex: number,
+	frameRate?: { num: number; den: number },
+) {
 	let timeline: FileQcVideoTimeline | null = null;
+	let grid: ReturnType<typeof fileQcQuantizedClock> = null;
 	let invalid = false;
 	let endedWithNewline = false;
 	const reader = createLineReader(
@@ -42,6 +46,8 @@ export function createFileQcTimelineCapture(streamIndex: number) {
 					lastPts: pts,
 					cadenceTicks: null,
 				};
+				if (frameRate)
+					grid = fileQcQuantizedClock(timeline.timeBase, frameRate);
 				return;
 			}
 			const step = pts - timeline.lastPts;
@@ -53,6 +59,15 @@ export function createFileQcTimelineCapture(streamIndex: number) {
 			) {
 				invalid = true;
 				return;
+			}
+			// A single departure from the rounded grid permanently disqualifies
+			// this scan, even if a later frame compensates for the drift.
+			if (
+				grid &&
+				BigInt(pts) - BigInt(timeline.firstPts) !==
+					grid.ticksAt(timeline.frameCount)
+			) {
+				grid = null;
 			}
 			if (timeline.frameCount === 1) timeline.cadenceTicks = step;
 			else if (timeline.cadenceTicks !== step) timeline.cadenceTicks = null;
@@ -71,7 +86,23 @@ export function createFileQcTimelineCapture(streamIndex: number) {
 			reader.write(chunk);
 		},
 		finish(completed: boolean): FileQcVideoTimeline | null {
-			return completed && endedWithNewline && !invalid ? timeline : null;
+			if (!completed || !endedWithNewline || invalid || !timeline) return null;
+			if (
+				frameRate &&
+				grid &&
+				timeline.cadenceTicks === null &&
+				BigInt(timeline.frameCount - 1) >= grid.cycle
+			) {
+				return {
+					...timeline,
+					quantizedCadence: {
+						version: 1,
+						frameRate,
+						checkedFrames: timeline.frameCount,
+					},
+				};
+			}
+			return timeline;
 		},
 	};
 }

@@ -1,13 +1,17 @@
 import {
 	deliverySpecMetaSchema,
 	fileQcDirectionSchema,
+	fileQcReferenceRule,
+	fileQcReviewedInterval,
 	pinFileQcRangeSource,
 	qcProfileRulesSchema,
 	standardFileQcProfileSchema,
 	verificationRequestSha256,
 } from "@bitovp/core";
 import {
+	type AppPrismaClient,
 	createFileQcJob,
+	type FileQcFinding,
 	FileQcInvalidRequest,
 	FileQcRequestConflict,
 	fileQcModes,
@@ -19,6 +23,7 @@ import {
 import { UnsupportedBrowseError } from "@bitovp/storage";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import type { FileQcListItem } from "@/app/qc/files/file-qc-shared";
 import {
 	operationsListPath,
 	parseOperationsFilter,
@@ -48,6 +53,7 @@ import {
 const listSchema = z.object({
 	limit: z.coerce.number().int().min(1).max(100).default(30),
 	cursor: z.uuid().optional(),
+	includeSummary: z.literal("1").optional(),
 	direction: fileQcDirectionSchema.optional(),
 	mode: z.enum(fileQcModes).optional(),
 	verdict: z
@@ -158,6 +164,100 @@ const startLimiter = createFixedWindowLimiter({
 	windowMs: 60_000,
 });
 
+const countsSchema = z.object({
+	FATAL: z.int().nonnegative(),
+	ERROR: z.int().nonnegative(),
+	WARN: z.int().nonnegative(),
+});
+type Summary = NonNullable<FileQcListItem["queueSummary"]>;
+type SummaryRow = Prisma.FileQcJobGetPayload<{
+	select: typeof FILE_QC_LIST_SELECT & { findingCounts: true };
+}>;
+
+async function queueSummaries(
+	prisma: AppPrismaClient,
+	organizationId: string,
+	page: SummaryRow[],
+) {
+	const summaries = new Map<string, Summary>();
+	// The worker saves counts excluding ignored regions with the findings.
+	// These are detections, not a count of open reviews.
+	const candidates = new Map<
+		string,
+		{ count: number; intake: boolean; severity: string }
+	>();
+	for (const job of page) {
+		if (
+			job.mode !== "FULL" ||
+			job.status !== "FINISHED" ||
+			!job.finishedAt ||
+			!(job.finishedAt >= job.createdAt) ||
+			!job.verdict ||
+			job.verdict === "PASS"
+		)
+			continue;
+		const counts = countsSchema.safeParse(job.findingCounts).data;
+		if (!counts) continue;
+		const count = counts.FATAL + counts.ERROR + counts.WARN;
+		if (Number.isSafeInteger(count) && count > 0)
+			candidates.set(job.id, {
+				count,
+				intake: job.direction === "INTAKE",
+				severity: counts.FATAL ? "FATAL" : counts.ERROR ? "ERROR" : "WARN",
+			});
+	}
+	if (!candidates.size) return summaries;
+	// One bounded projection per page. Prisma nested take can fetch the entire
+	// findings history. Raw statements must carry the organization explicitly.
+	type Lead = Omit<Summary, "count"> &
+		Pick<FileQcFinding, "qcJobId" | "streamIndex" | "endSec">;
+	const leads = await prisma.$queryRaw<Lead[]>`
+		SELECT lead.* FROM unnest(${[...candidates.keys()]}::uuid[]) AS page(id)
+		CROSS JOIN LATERAL (
+			SELECT f."qcJobId", f."ruleId", f.category, f.severity, f."startSec", f."endSec",
+				f."streamIndex", f."reviewStatus", f."confirmedIntentional",
+				COALESCE(f.category = 'ARTIFACT_SPEC' AND f.measured->>'outcome' = 'unmeasuredFail', false) AS unmeasured
+			FROM "FileQcFinding" f
+			WHERE f."organizationId" = ${organizationId}::uuid AND f."qcJobId" = page.id
+				AND NOT f."ignoredByRegion" AND f.severity IN ('FATAL','ERROR','WARN')
+			ORDER BY f.severity DESC, (f."reviewStatus" = 'OPEN') DESC,
+				f."startSec" ASC NULLS LAST, f.id ASC
+			LIMIT 1
+		) AS lead
+	`;
+	for (const f of leads) {
+		const job = candidates.get(f.qcJobId);
+		if (!job || f.severity !== job.severity) continue;
+		const { ruleId, category, severity, reviewStatus, startSec, unmeasured } =
+			f;
+		summaries.set(f.qcJobId, {
+			count: job.count,
+			ruleId,
+			category,
+			severity,
+			reviewStatus,
+			unmeasured,
+			startSec:
+				!unmeasured &&
+				startSec !== null &&
+				startSec >= 0 &&
+				Number.isSafeInteger(Math.round(startSec * 1000))
+					? startSec
+					: null,
+			confirmedIntentional:
+				job.intake &&
+				f.confirmedIntentional &&
+				reviewStatus === "CONFIRMED" &&
+				(severity === "WARN" || severity === "ERROR") &&
+				f.streamIndex !== null &&
+				f.streamIndex >= 0 &&
+				!!fileQcReferenceRule(ruleId, category) &&
+				!!fileQcReviewedInterval(startSec, f.endSec),
+		});
+	}
+	return summaries;
+}
+
 export async function GET(req: Request) {
 	try {
 		const auth = await authorizeFileQcRequest(req);
@@ -167,7 +267,9 @@ export async function GET(req: Request) {
 			Object.fromEntries(new URL(req.url).searchParams),
 		);
 		if (!parsed.success) return validationError(parsed.error);
-		const { limit, cursor, ...filters } = parsed.data;
+		const { limit, cursor, includeSummary, ...filters } = parsed.data;
+		const showSummary =
+			includeSummary === "1" && auth.canReadPublicationStorage;
 		const scope = parseOperationsFilter(new URL(req.url).searchParams);
 		if (scope === null || (scope && operationsListPath(scope) !== "/qc/files"))
 			return jsonError(400, "Invalid dashboard selection");
@@ -194,11 +296,14 @@ export async function GET(req: Request) {
 		}
 		const rows = await prisma.fileQcJob.findMany({
 			where,
-			select: FILE_QC_LIST_SELECT,
+			select: { ...FILE_QC_LIST_SELECT, findingCounts: showSummary },
 			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
 			take: limit + 1,
 		});
 		const page = rows.slice(0, limit);
+		const summaries = showSummary
+			? await queueSummaries(prisma, auth.tenant.organizationId, page)
+			: undefined;
 		return NextResponse.json(
 			{
 				items: page.map((row) => {
@@ -218,7 +323,8 @@ export async function GET(req: Request) {
 					) {
 						return { ...item, verdict: null };
 					}
-					return item;
+					const queueSummary = summaries?.get(row.id);
+					return queueSummary ? { ...item, queueSummary } : item;
 				}),
 				nextCursor: rows.length > limit ? page.at(-1)?.id : undefined,
 			},

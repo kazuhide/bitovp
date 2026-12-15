@@ -81,7 +81,7 @@ it("presents remediation only once the source QC has finished and keeps read-onl
 	});
 	const user = userEvent.setup();
 	renderWithQuery(<FileQcDetailClient id={id} />, "ja");
-	expect(await screen.findByText("信号検査中")).toBeInTheDocument();
+	expect(await screen.findByText("映像・音声を解析中")).toBeInTheDocument();
 	expect(
 		screen.queryByRole("heading", { name: "自動前処理" }),
 	).not.toBeInTheDocument();
@@ -93,9 +93,9 @@ it("presents remediation only once the source QC has finished and keeps read-onl
 	};
 	await user.click(screen.getByRole("button", { name: "更新" }));
 	expect(await screen.findByText("修正後の QC を実行中")).toBeInTheDocument();
-	expect(screen.getByText("検証合格")).toBeInTheDocument();
+	expect(screen.getByText("修正後の QC は OK")).toBeInTheDocument();
 	expect(
-		screen.getAllByRole("link", { name: "検証 QC を開く" })[0],
+		screen.getAllByRole("link", { name: "修正後の QC 結果を開く" })[0],
 	).toHaveAttribute("href", `/qc/files/${verificationId}`);
 	expect(
 		screen.queryByRole("button", { name: "自動前処理を実行" }),

@@ -193,7 +193,7 @@ describe("VmafContextBanner", () => {
 			"ja",
 		);
 		expect(screen.getByRole("alert").textContent).toMatch(
-			/品質の測定値として成立していません|品質値として成立していません/,
+			/この結果では画質を評価できません/,
 		);
 		expectNoEnglishProse(container);
 	});
@@ -293,7 +293,7 @@ describe("VmafContextBanner", () => {
 			"ja",
 		);
 		expect(screen.getByRole("alert")).toHaveTextContent(
-			"品質値として成立していません",
+			"この結果では画質を評価できません",
 		);
 	});
 

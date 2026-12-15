@@ -662,6 +662,93 @@ it("keeps list cursors tenant-scoped and honors the feature flag", async () => {
 	);
 });
 
+const countedJob = {
+	...fullJob,
+	mode: "FULL",
+	findingCounts: { FATAL: 0, ERROR: 1, WARN: 2, INFO: 4 },
+};
+
+it("summarizes the page in one organization-bound query without exposing evidence or notes", async () => {
+	mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([
+		countedJob,
+		{ ...countedJob, id: referenceQcJobId, direction: "OUTPUT" },
+		{ ...countedJob, id: publicationJobId },
+	]);
+	mocks.prisma.$queryRaw.mockResolvedValueOnce([
+		{
+			...rows.finding,
+			qcJobId: id,
+			ruleId: "AUDIO_SILENCE",
+			reviewStatus: "CONFIRMED",
+			confirmedIntentional: true,
+			unmeasured: false,
+		},
+		{
+			...rows.finding,
+			qcJobId: referenceQcJobId,
+			ruleId: "duration",
+			category: "ARTIFACT_SPEC",
+			unmeasured: true,
+		},
+	]);
+	const response = await list(req("jobs?includeSummary=1&limit=2"));
+	const { items } = await response.json();
+	expect(items).toHaveLength(2);
+	expect(items[0].queueSummary).toEqual({
+		count: 3,
+		ruleId: "AUDIO_SILENCE",
+		category: "AUDIO_DEFECT",
+		severity: "ERROR",
+		startSec: 2,
+		reviewStatus: "CONFIRMED",
+		confirmedIntentional: true,
+		unmeasured: false,
+	});
+	expect(items[1].queueSummary).toMatchObject({
+		startSec: null,
+		unmeasured: true,
+		confirmedIntentional: false,
+	});
+	expect(mocks.prisma.$queryRaw).toHaveBeenCalledTimes(1);
+	const [sql, ids, organization] = mocks.prisma.$queryRaw.mock.calls[0] ?? [];
+	expect(ids).toEqual([id, referenceQcJobId]);
+	expect(organization).toBe(org);
+	expect(sql.join("?")).toContain('f."organizationId" = ?::uuid');
+	expect(sql.join("?")).toContain('NOT f."ignoredByRegion"');
+	expect(sql.join("?")).toContain("ORDER BY f.severity DESC");
+	expect(sql.join("?")).toContain("LIMIT 1");
+});
+
+it("omits summaries for unfinished reports, inspections and incomplete or empty counts", async () => {
+	mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([
+		{ ...countedJob, status: "EVALUATING" },
+		{ ...countedJob, finishedAt: null },
+		{ ...countedJob, mode: "FAST_STRUCTURAL" },
+		{ ...countedJob, findingCounts: { ERROR: 1 } },
+		{ ...countedJob, findingCounts: { FATAL: 0, ERROR: 0, WARN: 0, INFO: 2 } },
+	]);
+	const result = await list(req("jobs?includeSummary=1"));
+	expect(result.status).toBe(200);
+	expect(await result.text()).not.toContain("queueSummary");
+	expect(mocks.prisma.$queryRaw).not.toHaveBeenCalled();
+});
+
+it.each([
+	["VIEWER", false, "jobs?includeSummary=1"],
+	["OPERATOR", true, "jobs?includeSummary=1"],
+	["OPERATOR", false, "jobs"],
+] as const)("never adds findings outside an explicit operator request (%s, impersonation=%s)", async (role, impersonating, url) => {
+	mocks.context.mockResolvedValueOnce(context(role, impersonating));
+	mocks.prisma.fileQcJob.findMany.mockResolvedValueOnce([
+		{ ...countedJob, triggerKey: publicationJob.triggerKey },
+	]);
+	const result = await list(req(url));
+	const { items } = await result.json();
+	expect(items[0]).not.toHaveProperty("queueSummary");
+	if (role === "VIEWER" || impersonating) expect(items[0].objectKey).toBeNull();
+	expect(mocks.prisma.$queryRaw).not.toHaveBeenCalled();
+});
+
 const loudnessPoint = {
 	atMs: 999,
 	momentaryCentiLufs: -2450,
@@ -914,6 +1001,26 @@ it("reads one audio ordinal under the tenant and retains independent clocks, nul
 	});
 	expect(mocks.prisma.fileQcFinding.findMany).not.toHaveBeenCalled();
 	expect(mocks.getCredential).not.toHaveBeenCalled();
+});
+
+it("reflects the full output scan override only for finished remediation validations without exposing its trigger", async () => {
+	for (const [direction, triggerKey, full] of [
+		["INTAKE", "remediation-validation:private", false],
+		["OUTPUT", "ordinary", false],
+		["OUTPUT", "remediation-validation:private", true],
+	] as const) {
+		mocks.prisma.fileQcJob.findUnique.mockResolvedValue({
+			...seriesJob,
+			status: "FINISHED",
+			direction,
+			triggerKey,
+		});
+		const result = await detail(req(`jobs/${id}`), jobParams());
+		expect(result.status).toBe(200);
+		const job = await result.json();
+		expect(job.fullRemediationScan).toBe(full ? true : undefined);
+		expect(job).not.toHaveProperty("triggerKey");
+	}
 });
 
 it("does not fetch series with normal details, invalid parameters, or unavailable reports", async () => {
@@ -1575,6 +1682,9 @@ it("downloads completed JSON, PDF and localized draft formats without releasing 
 	);
 	const text = await notice.text();
 	expect(text).toContain("納品ファイルの QC 結果");
+	expect(text).toContain("以下の点をご確認ください。");
+	expect(text).toContain("[エラー] audio-silent");
+	expect(text).toContain("基準値  Audio signal");
 	expect(text).toContain("00:00:02:00");
 	expect(text).toContain("No signal");
 	expect(text).not.toMatch(/discard-this|private-lease|fixture-bucket/u);
@@ -1590,6 +1700,29 @@ it("downloads completed JSON, PDF and localized draft formats without releasing 
 	expect(
 		(await report(req(`jobs/${id}/report?format=json`), jobParams())).status,
 	).toBe(409);
+});
+
+it("names built-in findings in Japanese drafts and keeps custom rules distinct", async () => {
+	mocks.prisma.fileQcJob.findUnique.mockResolvedValueOnce({
+		...fullJob,
+		findings: [
+			{ ...rows.finding, ruleId: "AUDIO_SILENCE" },
+			{
+				...rows.finding,
+				id: credentialId,
+				category: "ARTIFACT_SPEC",
+				ruleId: "VIDEO_BLACK",
+			},
+		],
+	});
+	const draft = await report(
+		req(`jobs/${id}/report?format=notice-ja`),
+		jobParams(),
+	);
+	const text = await draft.text();
+	expect(text).toContain("[エラー] 無音区間（AUDIO_SILENCE）");
+	expect(text).toContain("[エラー] VIDEO_BLACK");
+	expect(text).not.toContain("黒画面");
 });
 
 it("looks up thumbnails by job and finding and serves only the authorized organization bytes", async () => {

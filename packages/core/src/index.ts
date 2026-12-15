@@ -302,7 +302,9 @@ export {
 export type { FileQcVideoTimeline } from "./file-qc/timeline";
 export {
 	compareFileQcVideoTimelines,
+	fileQcQuantizedClock,
 	fileQcVideoTimelineSchema,
+	isStandardFileQcFrameRate,
 } from "./file-qc/timeline";
 export type { FileQcDirection, FileQcOnFail } from "./file-qc/types";
 export {

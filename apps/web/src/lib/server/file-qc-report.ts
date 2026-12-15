@@ -1,9 +1,11 @@
 import "server-only";
 
+import { findingLabel } from "@/app/qc/files/[id]/review-label";
 import type {
 	FileQcDetail,
 	FileQcFindingItem,
 } from "@/app/qc/files/file-qc-shared";
+import { type Messages, messagesFor } from "@/lib/i18n";
 import type { FileQcThumbnail } from "./file-qc-thumbnail";
 
 function singleLine(value: string) {
@@ -29,11 +31,20 @@ function formatPosition(finding: FileQcFindingItem, prefix: "start" | "end") {
 		.join(" / ");
 }
 
-function findingHeading(finding: FileQcFindingItem) {
+function findingHeading(
+	finding: FileQcFindingItem,
+	labels?: Messages["fileQc"],
+) {
 	const start = formatPosition(finding, "start");
 	const end = formatPosition(finding, "end");
 	const position = [start, end].filter(Boolean).join(" – ");
-	return `[${finding.severity}] ${finding.ruleId}${position ? ` · ${position}` : ""}`;
+	const severity = labels?.severity[finding.severity] ?? finding.severity;
+	const label = labels
+		? findingLabel(finding, labels.studio.rule)
+		: finding.ruleId;
+	const rule =
+		label === finding.ruleId ? label : `${label}（${finding.ruleId}）`;
+	return `[${severity}] ${singleLine(rule)}${position ? ` · ${position}` : ""}`;
 }
 
 export function fileQcNotice(report: FileQcDetail, language: "ja" | "en") {
@@ -63,26 +74,32 @@ export function fileQcNotice(report: FileQcDetail, language: "ja" | "en") {
 	if (!findings.length)
 		lines.push(
 			jp
-				? "お伝えする指摘事項はありません。"
+				? "ご確認いただく項目はありません。"
 				: "There are no findings to address.",
 		);
 	else {
 		lines.push(
 			jp
-				? "下記の箇所をご確認ください。"
+				? "以下の点をご確認ください。"
 				: "Please review the following findings.",
 			"",
 		);
+		const labels = jp ? messagesFor("ja").fileQc : undefined;
 		for (const finding of findings) {
-			lines.push(`${findingHeading(finding)} ${singleLine(finding.message)}`);
+			lines.push(
+				`${findingHeading(finding, labels)} ${singleLine(finding.message)}`,
+			);
 			const measured = printValue(finding.measured);
 			const expected = printValue(finding.expected);
 			if (measured) lines.push(`  ${jp ? "測定値" : "Measured"}  ${measured}`);
-			if (expected) lines.push(`  ${jp ? "期待値" : "Expected"}  ${expected}`);
+			if (expected) lines.push(`  ${jp ? "基準値" : "Expected"}  ${expected}`);
 		}
 		const actions = printValue(report.recommendedActions);
 		if (actions)
-			lines.push("", `${jp ? "推奨対処" : "Recommended actions"}  ${actions}`);
+			lines.push(
+				"",
+				`${jp ? "推奨する対応" : "Recommended actions"}  ${actions}`,
+			);
 	}
 	lines.push("", jp ? "よろしくお願いいたします。" : "Thank you.", "");
 	return lines.join("\n");

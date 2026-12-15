@@ -1,0 +1,248 @@
+import {
+	standardFileQcProfileSchema,
+	standardFileQcStageChecks,
+} from "@bitovp/core";
+import { z } from "zod";
+import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
+
+// Never infer the relationship from matching object names or frame counts.
+const provenance = z.object({
+	target: z.object({
+		orgId: z.uuid(),
+		bucket: z.string().min(1),
+		key: z.string().min(1),
+		sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+	}),
+});
+export function matchReport(
+	job: FileQcDetail,
+	org: string,
+	id: string,
+	direction: FileQcDetail["direction"],
+) {
+	const target = provenance.safeParse(job?.provenance).data?.target;
+	return (
+		!!target &&
+		z.uuid().safeParse(id).success &&
+		target.orgId === org &&
+		job.id === id &&
+		job.direction === direction &&
+		job.status === "FINISHED" &&
+		job.mode !== "FAST_STRUCTURAL" &&
+		job.bucket === target.bucket &&
+		job.objectKey === target.key &&
+		Array.isArray(job.findings)
+	);
+}
+export function fileProof(job: FileQcDetail) {
+	const sha256 = provenance.safeParse(job.provenance).data?.target.sha256;
+	const size = Number(job.targetBytes);
+	return sha256 &&
+		Number.isSafeInteger(size) &&
+		size > 0 &&
+		String(size) === job.targetBytes
+		? { size, sha256 }
+		: null;
+}
+
+// Keep memory bounded for long-form masters. Never create an object URL until
+// the last chunk has been verified against this side of this exact pair.
+export async function verifiedLocalFile(
+	file: Blob,
+	expected: string,
+	size: number,
+	signal: AbortSignal,
+	progress: (n: number) => void,
+) {
+	signal.throwIfAborted();
+	if (file.size !== size || !Number.isSafeInteger(size) || size <= 0)
+		return false;
+	const { sha256 } = await import("@noble/hashes/sha2.js");
+	const hash = sha256.create();
+	try {
+		const chunk = 1024 * 1024;
+		let percent = 0;
+		for (let from = 0; from < size; from += chunk) {
+			signal.throwIfAborted();
+			const bytes = await file.slice(from, from + chunk).arrayBuffer();
+			signal.throwIfAborted();
+			if (bytes.byteLength !== Math.min(chunk, size - from)) return false;
+			hash.update(new Uint8Array(bytes));
+			const n = Math.floor((100 * (from + bytes.byteLength)) / size);
+			if (n > percent) {
+				progress(n);
+				percent = n;
+			}
+		}
+		return (
+			Array.from(hash.digest(), (b) => b.toString(16).padStart(2, "0")).join(
+				"",
+			) === expected
+		);
+	} finally {
+		hash.destroy();
+	}
+}
+
+const profile = z.object({
+	rules: z.object({ standardProfile: standardFileQcProfileSchema }),
+});
+const interval = z
+	.object({ startMs: z.int().nonnegative(), endMs: z.int().positive() })
+	.refine((x) => x.startMs < x.endMs);
+const counts = z.object({
+	completed: z.literal(true),
+	progress: z.object({ ended: z.literal(true) }),
+	processErrors: z.object({ count: z.literal(0) }),
+	decodeErrors: z.object({ count: z.literal(0) }),
+	truncated: z
+		.object({ intervals: z.literal(0), intervalEdges: z.literal(0) })
+		.catchall(z.literal(0)),
+});
+const video = z.object({
+	video: z
+		.array(z.object({ black: z.array(interval), freeze: z.array(interval) }))
+		.min(1),
+});
+const audio = z.object({
+	audio: z
+		.array(
+			z.object({
+				track: z.object({ isDolbyE: z.literal(false) }),
+				silence: z.array(interval),
+			}),
+		)
+		.min(1),
+});
+type Check = number | null | "excluded";
+// "Excluded" describes the configured profile, never a clean measurement.
+// A remediation scan can explicitly extend that policy, even on OUTPUT.
+export function intervalCounts(job: FileQcDetail): [Check, Check, Check] {
+	const standard = profile.safeParse(job.profileSnapshot).data?.rules
+		.standardProfile;
+	if (!standard || !job.signalSummary) return [null, null, null];
+	const scan =
+		job.fullRemediationScan && job.direction === "OUTPUT"
+			? "FULL"
+			: standardFileQcStageChecks(standard, job.direction).signalScan;
+	const summary = job.signalSummary;
+	const videos = video.safeParse(summary).data?.video;
+	const tracks = audio.safeParse(summary).data?.audio;
+	const normal = counts.safeParse(summary).success;
+	const value = (amount?: number): Check => {
+		if (scan !== "FULL" && !amount) return "excluded";
+		return normal && amount !== undefined ? amount : null;
+	};
+	return [
+		value(videos?.reduce((n, v) => n + v.black.length, 0)),
+		value(videos?.reduce((n, v) => n + v.freeze.length, 0)),
+		value(tracks?.reduce((n, a) => n + a.silence.length, 0)),
+	];
+}
+const observed = z.object({
+	observedVideoTimeline: z.object({
+		frameCount: z.int().positive(),
+		timeBase: z.object({ num: z.int().positive(), den: z.int().positive() }),
+	}),
+});
+export function videoObservations(job: FileQcDetail) {
+	return observed.safeParse(job.structuralProbe).data?.observedVideoTimeline;
+}
+
+const localVideo = z.object({
+	container: z.object({ startMs: z.int().nullish() }),
+	video: z
+		.array(
+			z.object({
+				attachedPicture: z.literal(false),
+				index: z.int().nonnegative(),
+				startMs: z.int().nullish(),
+				durationMs: z.int().positive().nullish(),
+			}),
+		)
+		.length(1),
+});
+// Browser playback is relative to the first presented frame. QC findings use
+// the container clock. Only map timed findings when both origins are known.
+export function localTrack(job: FileQcDetail, durationMs: number | null) {
+	const media = localVideo.safeParse(job.structuralProbe).data;
+	const video = media?.video[0];
+	if (!media || !video || !durationMs) return null;
+	return {
+		endMs: Math.min(durationMs, video.durationMs ?? durationMs),
+		index:
+			media.container.startMs === 0 && video.startMs === 0 ? video.index : null,
+	};
+}
+
+type Hint = "edges" | "middle" | "inside" | "still" | "quiet";
+function timed(x: FileQcFindingItem): x is FileQcFindingItem & {
+	startSec: number;
+	endSec: number;
+	streamIndex: number;
+} {
+	return (
+		x.startSec !== null &&
+		x.endSec !== null &&
+		Number.isFinite(x.startSec) &&
+		Number.isFinite(x.endSec) &&
+		x.startSec >= 0 &&
+		x.endSec > x.startSec &&
+		x.streamIndex !== null &&
+		Number.isSafeInteger(x.streamIndex) &&
+		x.streamIndex >= 0
+	);
+}
+/** Context for a human review only. Do not infer a fade, suppress a partial
+ * overlap, or transfer an operator's waiver to the other side. */
+export function blackContext(
+	item: FileQcFindingItem,
+	items: FileQcFindingItem[],
+	durationMs: number | null,
+): Hint[] {
+	if (item.category !== "VIDEO_DEFECT" || !timed(item)) return [];
+	const same = items
+		.filter(timed)
+		.filter(
+			(row) =>
+				row.category === "VIDEO_DEFECT" && row.streamIndex === item.streamIndex,
+		);
+	if (item.ruleId === "VIDEO_FREEZE") {
+		return same.some(
+			(row) =>
+				row.ruleId === "VIDEO_BLACK" &&
+				row.startSec <= item.startSec &&
+				row.endSec >= item.endSec,
+		)
+			? ["inside"]
+			: [];
+	}
+	if (item.ruleId !== "VIDEO_BLACK") return [];
+	const hints: Hint[] = [
+		item.startSec === 0 ||
+		(durationMs !== null && Math.abs(item.endSec * 1000 - durationMs) <= 0.5)
+			? "edges"
+			: "middle",
+	];
+	if (
+		same.some(
+			(row) =>
+				row.ruleId === "VIDEO_FREEZE" &&
+				row.startSec >= item.startSec &&
+				row.endSec <= item.endSec,
+		)
+	)
+		hints.push("still");
+	if (
+		items.some(
+			(row) =>
+				timed(row) &&
+				row.category === "AUDIO_DEFECT" &&
+				row.ruleId === "AUDIO_SILENCE" &&
+				row.startSec < item.endSec &&
+				row.endSec > item.startSec,
+		)
+	)
+		hints.push("quiet");
+	return hints;
+}

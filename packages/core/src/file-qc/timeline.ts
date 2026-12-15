@@ -3,6 +3,58 @@ import { z } from "zod";
 const positive = z.int().positive();
 const timestamp = z.int();
 const timeBaseSchema = z.strictObject({ num: positive, den: positive });
+type Ratio = z.infer<typeof timeBaseSchema>;
+
+const standardVideoRates = new Set([
+	"15/1",
+	"24000/1001",
+	"24/1",
+	"25/1",
+	"30000/1001",
+	"30/1",
+	"48/1",
+	"50/1",
+	"60000/1001",
+	"60/1",
+	"100/1",
+	"120000/1001",
+	"120/1",
+]);
+
+export function isStandardFileQcFrameRate(rate: Ratio) {
+	return standardVideoRates.has(`${rate.num}/${rate.den}`);
+}
+
+function gcd(a: bigint, b: bigint) {
+	while (b) [a, b] = [b, a % b];
+	return a;
+}
+
+/** A frame-count check only. A rounded tick is not a verified edit or playback position. */
+export function fileQcQuantizedClock(timeBase: Ratio, frameRate: Ratio) {
+	// Require a canonical FFmpeg rational. At 1 ms or finer, even the
+	// fastest supported frame occupies more than eight distinct ticks.
+	if (
+		!isStandardFileQcFrameRate(frameRate) ||
+		!Number.isSafeInteger(timeBase.num) ||
+		!Number.isSafeInteger(timeBase.den) ||
+		timeBase.num < 1 ||
+		timeBase.den > 2_147_483_647 ||
+		timeBase.den < 1000 * timeBase.num ||
+		gcd(BigInt(timeBase.den), BigInt(timeBase.num)) !== 1n
+	)
+		return null;
+	const ticks = BigInt(timeBase.den) * BigInt(frameRate.den);
+	const frames = BigInt(timeBase.num) * BigInt(frameRate.num);
+	if (ticks % frames === 0n) return null;
+	return {
+		// Observe at least one complete rounding cycle, e.g. 42, 41, 42 ms at 24 fps.
+		cycle: frames / gcd(ticks, frames),
+		// Round from the first timestamp, never from the preceding rounded tick.
+		ticksAt: (ordinal: number) =>
+			(BigInt(ordinal) * ticks + frames / 2n) / frames,
+	};
+}
 
 export const fileQcVideoTimelineSchema = z
 	.strictObject({
@@ -13,16 +65,43 @@ export const fileQcVideoTimelineSchema = z
 		firstPts: timestamp,
 		lastPts: timestamp,
 		cadenceTicks: positive.nullable(),
+		quantizedCadence: z
+			.strictObject({
+				version: z.literal(1),
+				frameRate: timeBaseSchema,
+				checkedFrames: positive,
+			})
+			.optional(),
 	})
-	.refine(({ frameCount, firstPts, lastPts, cadenceTicks }) => {
-		if (frameCount === 1) return firstPts === lastPts && cadenceTicks === null;
-		if (firstPts >= lastPts) return false;
-		return (
-			cadenceTicks === null ||
-			BigInt(lastPts) - BigInt(firstPts) ===
-				BigInt(frameCount - 1) * BigInt(cadenceTicks)
-		);
-	});
+	.refine(
+		({
+			frameCount,
+			firstPts,
+			lastPts,
+			cadenceTicks,
+			quantizedCadence,
+			timeBase,
+		}) => {
+			if (quantizedCadence) {
+				const grid = fileQcQuantizedClock(timeBase, quantizedCadence.frameRate);
+				return (
+					grid !== null &&
+					cadenceTicks === null &&
+					quantizedCadence.checkedFrames === frameCount &&
+					BigInt(frameCount - 1) >= grid.cycle &&
+					BigInt(lastPts) - BigInt(firstPts) === grid.ticksAt(frameCount - 1)
+				);
+			}
+			if (frameCount === 1)
+				return firstPts === lastPts && cadenceTicks === null;
+			if (firstPts >= lastPts) return false;
+			return (
+				cadenceTicks === null ||
+				BigInt(lastPts) - BigInt(firstPts) ===
+					BigInt(frameCount - 1) * BigInt(cadenceTicks)
+			);
+		},
+	);
 
 export type FileQcVideoTimeline = z.infer<typeof fileQcVideoTimelineSchema>;
 

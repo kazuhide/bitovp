@@ -9,13 +9,49 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatDateTime } from "@/lib/format";
-import { useT } from "@/lib/i18n/context";
+import { useNamespace, useT } from "@/lib/i18n/context";
 import type { OperationsFilter } from "@/lib/operations-filter";
+import { clock } from "./[id]/review-clock";
+import { findingLabel } from "./[id]/review-label";
 import { AdmReview } from "./adm-review";
 import { FileQcState } from "./file-qc-badges";
 import { type FileQcListItem, isActiveFileQcStatus } from "./file-qc-shared";
 
 export type FileQcJobPage = { items: FileQcListItem[]; nextCursor?: string };
+
+function QueueSummary({
+	summary,
+}: {
+	summary: NonNullable<FileQcListItem["queueSummary"]>;
+}) {
+	const { t } = useT();
+	const labels = useNamespace("fileQc").studio.rule;
+	return (
+		<p className="wrap-anywhere mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-zinc-300">
+			<span>{t("fileQc.queueSummary.count", { count: summary.count })}</span>
+			<span
+				className={
+					summary.severity === "WARN" ? "text-amber-300" : "text-red-300"
+				}
+			>
+				{t(`fileQc.severity.${summary.severity}`)} ·{" "}
+				{findingLabel(summary, labels)}
+			</span>
+			{summary.unmeasured ? (
+				<span>{t("fileQc.studio.unmeasured")}</span>
+			) : summary.startSec !== null ? (
+				<span className="font-mono tabular-nums">
+					{clock(summary.startSec * 1000)}
+				</span>
+			) : null}
+			<span>
+				{summary.confirmedIntentional
+					? t("fileQc.queueSummary.intentional")
+					: t(`fileQc.review.${summary.reviewStatus}`)}
+			</span>
+		</p>
+	);
+}
 
 export function FileQcClient({
 	operations,
@@ -29,10 +65,9 @@ export function FileQcClient({
 		queryKey: operations ? ["file-qc-jobs", operations] : ["file-qc-jobs"],
 		queryFn: ({ pageParam }) => {
 			const params = new URLSearchParams(operations);
+			params.set("includeSummary", "1");
 			if (pageParam) params.set("cursor", pageParam);
-			return apiFetch<FileQcJobPage>(
-				params.size ? `/api/file-qc/jobs?${params}` : "/api/file-qc/jobs",
-			);
+			return apiFetch<FileQcJobPage>(`/api/file-qc/jobs?${params}`);
 		},
 		initialPageParam: "",
 		getNextPageParam: (page) => page.nextCursor,
@@ -152,6 +187,9 @@ export function FileQcClient({
 									{t(`fileQc.direction.${job.direction}`)} ·{" "}
 									{formatDateTime(job.createdAt)}
 								</p>
+								{canStart && job.queueSummary ? (
+									<QueueSummary summary={job.queueSummary} />
+								) : null}
 							</div>
 							<FileQcState {...job} />
 						</li>

@@ -102,7 +102,7 @@ describe("PooledTable", () => {
 			),
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/区間の境界や合否基準ではありません/),
+			screen.getByText(/区間の境界や QC の判定基準ではありません/),
 		).toBeInTheDocument();
 
 		const high = container.querySelector('[data-score="93.6"]');

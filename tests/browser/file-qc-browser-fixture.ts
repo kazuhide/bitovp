@@ -1278,21 +1278,21 @@ COMMIT;`);
 		]);
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await expect(
-			page.getByText("必須項目の測定なし", { exact: true }),
+			page.getByText("必須項目が未測定", { exact: true }),
 		).toBeVisible();
 		const japanese = await download(
 			page,
-			page.getByRole("link", { name: "不備連絡の下書きをダウンロード" }),
+			page.getByRole("link", { name: "確認依頼の下書きをダウンロード" }),
 			".txt",
 		);
 		expect(japanese.toString()).toContain(
 			`件名　納品ファイルの QC 結果（${NAME}）`,
 		);
 		expect(japanese.toString()).toContain(START_TIMECODE);
-		await page.getByLabel("レビュー状態").selectOption("WAIVED");
+		await page.getByLabel("確認状況").selectOption("WAIVED");
 		const save = page.getByRole("button", { name: "保存", exact: true });
 		await expect(save).toBeDisabled();
-		await page.getByLabel("レビュー理由").fill(NOTE);
+		await page.getByLabel("判断の理由").fill(NOTE);
 		const [saved] = await Promise.all([
 			page.waitForResponse(
 				(response) =>
@@ -1309,12 +1309,12 @@ COMMIT;`);
 		});
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await expect(page.getByText(NOTE, { exact: true })).toBeVisible();
-		await expect(page.getByLabel("レビュー状態")).toHaveValue("WAIVED");
-		await expect(page.getByText("不合格", { exact: true })).toBeVisible();
+		await expect(page.getByLabel("確認状況")).toHaveValue("WAIVED");
+		await expect(page.getByText("NG", { exact: true })).toBeVisible();
 		await expect
 			.poll(() =>
 				page
-					.getByRole("img", { name: "証拠サムネイル" })
+					.getByRole("img", { name: "指摘箇所の画像" })
 					.evaluate((image) => (image as HTMLImageElement).naturalWidth),
 			)
 			.toBe(160);

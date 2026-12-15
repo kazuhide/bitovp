@@ -1,0 +1,199 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
+import { renderWithQuery } from "@/test/render";
+import type { FileQcDetail } from "../file-qc-shared";
+import { localTrack } from "./pair-review-data";
+import { ReviewStudio } from "./review-studio";
+
+const fetchReport = vi.fn();
+vi.mock("@/lib/api", async (original) => ({
+	...(await original<Record<string, unknown>>()),
+	apiFetch: (...args: unknown[]) => fetchReport(...args),
+}));
+const org = "20000000-0000-4000-8000-000000000011";
+const inputId = "20000000-0000-4000-8000-000000000012";
+const outputId = "20000000-0000-4000-8000-000000000013";
+const sha256 =
+	"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+function report(input: boolean, orgId = org) {
+	const key = input ? "source.mkv" : "delivery.mp4";
+	return {
+		id: input ? inputId : outputId,
+		direction: input ? "INTAKE" : "OUTPUT",
+		referenceQcJobId: input ? null : inputId,
+		verdict: "PASS",
+		status: "FINISHED",
+		objectKey: key,
+		bucket: "qc",
+		targetBytes: "3",
+		findings: [],
+		provenance: { target: { sha256, orgId, bucket: "qc", key } },
+		profileSnapshot: { rules: { standardProfile: "STANDARD_FULL_GUARD" } },
+		structuralProbe: {
+			container: { durationMs: 888032, startMs: 0 },
+			video: [
+				{
+					index: 0,
+					attachedPicture: false,
+					width: 1920,
+					height: 818,
+					codec: "h264",
+					startMs: 0,
+					durationMs: 888000,
+				},
+			],
+			observedVideoTimeline: {
+				frameCount: 21312,
+				timeBase: { num: 1, den: input ? 1000 : 24000 },
+			},
+		},
+		signalSummary: {
+			completed: true,
+			progress: { ended: true },
+			processErrors: { count: 0 },
+			decodeErrors: { count: 0 },
+			truncated: { intervals: 0, intervalEdges: 0 },
+			video: [
+				{ black: input ? [{ startMs: 0, endMs: 3625 }] : [], freeze: [] },
+			],
+			audio: [],
+		},
+	} as unknown as FileQcDetail;
+}
+function show(
+	job = report(false),
+	canPreview = true,
+	locale: "ja" | "en" = "ja",
+) {
+	renderWithQuery(
+		<ReviewStudio
+			job={job}
+			findings={[]}
+			organizationId={org}
+			canPreview={canPreview}
+			failedSaves={[]}
+			renderDetail={() => null}
+		/>,
+		locale,
+	);
+	return userEvent.setup();
+}
+afterEach(() => {
+	fetchReport.mockReset();
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
+it("opens the exact intake on demand even with no timed output finding", async () => {
+	fetchReport.mockResolvedValue(report(true));
+	const user = show();
+	expect(fetchReport).not.toHaveBeenCalled();
+	await user.click(screen.getByRole("button", { name: "入力と出力を比較" }));
+	expect(await screen.findByText("source.mkv")).toBeVisible();
+	expect(fetchReport).toHaveBeenCalledWith(
+		`/api/file-qc/jobs/${inputId}`,
+		expect.objectContaining({ cache: "no-store" }),
+	);
+	expect(screen.getAllByText("21,312")).toHaveLength(2);
+	expect(screen.getAllByText("検査対象外")).toHaveLength(3);
+	expect(screen.getByText("1 区間")).toBeVisible();
+	expect(screen.getByRole("link", { name: "入力 QC を開く" })).toHaveAttribute(
+		"href",
+		`/qc/files/${inputId}`,
+	);
+	await user.click(screen.getByRole("button", { name: "比較を閉じる" }));
+	expect(screen.queryByText("source.mkv")).toBeNull();
+});
+it.each([
+	{ referenceQcJobId: ".." },
+	{ referenceQcJobId: outputId },
+	{ objectKey: null },
+	{ provenance: null },
+	{ mode: "FAST_STRUCTURAL" as const },
+])("refuses a withheld or invalid pair %o", (change) => {
+	show({ ...report(false), ...change });
+	expect(screen.queryByRole("button", { name: "入力と出力を比較" })).toBeNull();
+	expect(fetchReport).not.toHaveBeenCalled();
+});
+it("rejects a mismatched organization before showing the report and respects viewer restrictions after retry", async () => {
+	fetchReport
+		.mockResolvedValueOnce(report(true, outputId))
+		.mockResolvedValueOnce(report(true));
+	const user = show(report(false), false, "en");
+	await user.click(
+		screen.getByRole("button", { name: "Compare input and output" }),
+	);
+	const retry = await screen.findByRole("button", {
+		name: "Retry input report",
+	});
+	expect(screen.queryByText("source.mkv")).toBeNull();
+	await user.click(retry);
+	expect(await screen.findByText("source.mkv")).toBeVisible();
+	expect(screen.queryByText("Compare local video files")).toBeNull();
+});
+it("cancels in-flight work when closed", async () => {
+	fetchReport.mockImplementation(() => new Promise(() => {}));
+	const user = show();
+	await user.click(screen.getByText("入力と出力を比較"));
+	const signal = fetchReport.mock.calls[0]?.[1]?.signal;
+	expect(signal.aborted).toBe(false);
+	await user.click(screen.getByText("比較を閉じる"));
+	expect(signal.aborted).toBe(true);
+});
+it("keeps local bytes off the network and frees verified selections on clear", async () => {
+	fetchReport.mockResolvedValue(report(true));
+	const user = show();
+	const make = vi.fn(() => "blob:source"),
+		revoke = vi.fn();
+	vi.stubGlobal(
+		"URL",
+		class extends URL {
+			static override createObjectURL = make;
+			static override revokeObjectURL = revoke;
+		},
+	);
+	await user.click(screen.getByText("入力と出力を比較"));
+	await user.click(await screen.findByText("手元のファイルで映像を比較"));
+	const picker = screen.getByLabelText("入力映像") as HTMLInputElement;
+	await user.upload(
+		picker,
+		new File(["xyz"], "other.mkv", { type: "video/x-matroska" }),
+	);
+	expect(await screen.findByText(/一致しません/)).toBeVisible();
+	expect(make).not.toHaveBeenCalled();
+	await user.upload(
+		picker,
+		new File(["abc"], "source.mkv", { type: "video/x-matroska" }),
+	);
+	expect(await screen.findByText("検査時のファイルと一致")).toBeVisible();
+	expect(picker.files).toHaveLength(1);
+	expect(make).toHaveBeenCalledTimes(1);
+	expect(document.querySelector("video")).toBeNull();
+	await user.click(screen.getByText("選択を解除"));
+	await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:source"));
+	expect(picker.files).toHaveLength(0);
+	expect(fetchReport).toHaveBeenCalledTimes(1);
+});
+it("bounds playback by the video duration and maps marks only for one zero-origin video", () => {
+	const job = report(true);
+	expect(localTrack(job, 888032)).toEqual({ endMs: 888000, index: 0 });
+	const track = { index: 2, attachedPicture: false, startMs: 20 };
+	expect(
+		localTrack(
+			{
+				...job,
+				structuralProbe: { container: { startMs: 0 }, video: [track] },
+			},
+			100,
+		),
+	).toEqual({ index: null, endMs: 100 });
+	expect(
+		localTrack(
+			{
+				...job,
+				structuralProbe: { container: { startMs: 0 }, video: [track, track] },
+			},
+			100,
+		),
+	).toBeNull();
+});

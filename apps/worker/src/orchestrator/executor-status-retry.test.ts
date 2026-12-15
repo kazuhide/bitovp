@@ -130,6 +130,34 @@ describe("VOD terminal status diagnostics", () => {
 	});
 
 	it.each([
+		"task",
+		"message",
+	])("prefers an available reason to a withheld %s diagnostic", async (source) => {
+		const sensitive = "Read https://fixture.invalid/video?token=private";
+		const cause = "Error transferring folder/output.mp4 to your storage";
+		const ctx = sdkStatus({
+			status: "ERROR",
+			error: {
+				code: -1,
+				text:
+					source === "task"
+						? sensitive
+						: "Unable to determine if the error is retryable.",
+			},
+			messages: [
+				{
+					type: "ERROR",
+					text: source === "message" ? sensitive : "Encoding has failed.",
+				},
+				{ text: cause },
+			],
+		});
+		await expect(executeStep(op, ctx)).rejects.toMatchObject({
+			message: `await:encoding ended ERROR: Bitmovin error code -1; ${cause}`,
+		});
+	});
+
+	it.each([
 		true,
 		undefined,
 	] as const)("respects provider withholding (%s) and storage redaction", async (protectedJob) => {

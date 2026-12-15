@@ -24,15 +24,14 @@ export const aisaCopy = {
 		fit: "Fit to keep sampled subjects",
 		openRegion: "Clear of sampled boxes",
 		noFrames: "No eligible rectangle samples.",
-		sampleHint: "Crop and placement suggestions describe the sampled frame.",
+		sampleHint:
+			"Suggestions show how the sampled boxes fit the preview dimensions.",
 		previewFailed:
-			"Preview unavailable. Check the file’s storage location and access, or select another matching preview.",
+			"Preview unavailable. Check the file’s storage location and access, or select another preview.",
 		noFile:
-			"Rectangle overlays and crops need a matching MP4 or WebM. There is no file preview for this source.",
+			"No MP4 or WebM preview is available for boxes and crop suggestions.",
 		geometryPending:
 			"Play a preview to load its dimensions for crop suggestions.",
-		geometryUnconfirmed:
-			"Confirm framing above the player to see crop suggestions.",
 		filePreviewRequired: "Choose an MP4 or WebM preview for crop suggestions.",
 		review: "Content review",
 		generatedRatings: "AISA rating estimates",
@@ -58,13 +57,10 @@ export const aisaCopy = {
 			DIFFERENT: "Differs",
 			UNAVAILABLE: "AISA unreported",
 		},
-		overlayHint: "Rectangles show the most recent sample.",
-		unconfirmedOverlayHint:
-			"Dots summarize the shot. Confirm framing to show rectangles.",
+		overlayHint:
+			"Boxes show the latest AISA sample in the shot. Cropping, rotation or trimming can shift their position or timing.",
 		adaptiveOverlayHint:
-			"Dots summarize the shot. Choose a matching MP4 or WebM preview for rectangles.",
-		confirmGeometry:
-			"Confirm this preview matches the AISA source’s orientation, framing, and timeline",
+			"Dots show positions within the shot. MP4 and WebM previews can also show boxes.",
 	},
 	ja: {
 		title: "AISA 編集・内容確認",
@@ -89,15 +85,12 @@ export const aisaCopy = {
 		fit: "被写体を残して全体表示",
 		openRegion: "観測矩形と重ならない領域",
 		noFrames: "候補にできる矩形サンプルがありません。",
-		sampleHint: "クロップと配置案はサンプルフレームに対応します。",
+		sampleHint: "AISA の検出位置をプレビューの映像サイズに当てはめた案です。",
 		previewFailed:
-			"映像を取得できません。保存先と読み取り権限を確認するか、同じ画角の別の映像を選んでください。",
-		noFile:
-			"矩形表示とクロップには同じ画角の MP4 または WebM が必要です。この素材に対応するファイルがありません。",
+			"映像を取得できません。保存先と読み取り権限を確認するか、別のプレビューを選んでください。",
+		noFile: "矩形表示とクロップ候補に使える MP4 または WebM がありません。",
 		geometryPending:
 			"再生プレビューで映像サイズを取得するとクロップ候補を表示します。",
-		geometryUnconfirmed:
-			"プレイヤーの上で画角を確認するとクロップ候補を表示します。",
 		filePreviewRequired:
 			"クロップ候補を見るには MP4 または WebM を選んでください。",
 		review: "内容確認",
@@ -124,13 +117,10 @@ export const aisaCopy = {
 			DIFFERENT: "差分あり",
 			UNAVAILABLE: "AISA 未報告",
 		},
-		overlayHint: "矩形は直前の観測位置です。",
-		unconfirmedOverlayHint:
-			"点はショット内の観測位置です。画角を確認すると矩形を表示します。",
+		overlayHint:
+			"枠はショット内で直近に検出した位置を示します。映像の切り抜きや回転、尺の変更で位置や時刻がずれることがあります。",
 		adaptiveOverlayHint:
-			"点はショット内の観測位置です。矩形を見るには、同じ向き・画角の MP4 または WebM を選んでください。",
-		confirmGeometry:
-			"このプレビューの向き・画角・時間軸が AISA の入力と一致することを確認",
+			"点はショット内の検出位置です。MP4 と WebM では枠も表示できます。",
 	},
 } as const;
 

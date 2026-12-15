@@ -93,6 +93,28 @@ export function suggestFixedCrop(
 	return positionCropRect({ ...input, rect: { x: 0, y: 0, w, h } });
 }
 
+/** Pure sample geometry. A box too large for the target cannot be cropped. */
+export function projectSubjectBoxCrop(
+	geometry: FramingGeometry,
+	box2d: unknown,
+): NormalizedCropRect | null {
+	const parsed = subjectBox2dSchema.safeParse(box2d);
+	if (!parsed.success) throw new RangeError("Invalid subject box2d");
+	const [ymin, xmin, ymax, xmax] = parsed.data;
+	const centerX = (xmin + xmax) / 2000;
+	const centerY = (ymin + ymax) / 2000;
+	const width = (xmax - xmin) / 1000;
+	const height = (ymax - ymin) / 1000;
+	const maximum = suggestFixedCrop({ ...geometry, centerX, centerY, zoom: 1 });
+	if (width > maximum.w || height > maximum.h) return null;
+	// Keep subject occupancy at 80% where frame bounds and the 3x cap allow.
+	const zoom = Math.max(
+		1,
+		Math.min(3, (maximum.w * 0.8) / width, (maximum.h * 0.8) / height),
+	);
+	return suggestFixedCrop({ ...geometry, centerX, centerY, zoom });
+}
+
 type ShotFramingReason =
 	| "SINGLE_SUBJECT"
 	| "SUBJECT_SELECTED"
@@ -150,22 +172,9 @@ export function suggestShotFraming(
 		box2d !== null &&
 		!(Array.isArray(box2d) && box2d.length === 0)
 	) {
-		const parsed = subjectBox2dSchema.safeParse(box2d);
-		if (!parsed.success) throw new RangeError("Invalid subject box2d");
-		const [ymin, xmin, ymax, xmax] = parsed.data;
-		const centerX = (xmin + xmax) / 2000;
-		const centerY = (ymin + ymax) / 2000;
-		const width = (xmax - xmin) / 1000;
-		const height = (ymax - ymin) / 1000;
-		const maximum = suggestFixedCrop({ ...input, centerX, centerY, zoom: 1 });
-		if (width > maximum.w || height > maximum.h)
-			return fit("SUBJECT_BOX_TOO_LARGE");
-		// Keep subject occupancy at 80% where frame bounds and the 3x cap allow.
-		const zoom = Math.max(
-			1,
-			Math.min(3, (maximum.w * 0.8) / width, (maximum.h * 0.8) / height),
-		);
-		rect = suggestFixedCrop({ ...input, centerX, centerY, zoom });
+		const projected = projectSubjectBoxCrop(input, box2d);
+		if (!projected) return fit("SUBJECT_BOX_TOO_LARGE");
+		rect = projected;
 	} else {
 		const center = subjectCenterFromPercent(subject?.centerX, subject?.centerY);
 		if (!center) return fit("SUBJECT_POSITION_MISSING");

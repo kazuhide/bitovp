@@ -110,15 +110,15 @@ it("keeps one AISA review disclosure when decoded video dimensions change", () =
 		| undefined;
 	const report = props?.onVideoGeometry;
 	if (!report) throw new Error("Missing video dimension listener");
-	act(() => report({ width: 1920, height: 1080, aisaFramingConfirmed: false }));
-	act(() => report({ width: 1280, height: 720, aisaFramingConfirmed: false }));
+	act(() => report({ width: 1920, height: 1080 }));
+	act(() => report({ width: 1280, height: 720 }));
 	expect(screen.getAllByText(title)).toHaveLength(1);
 });
 
 it.each([
 	"HLS",
 	"DASH",
-] as const)("offers framing only on a confirmed file preview and keeps %s sample jumps at equal dimensions", (kind) => {
+] as const)("offers crops for the current file and keeps %s sample jumps at equal dimensions", (kind) => {
 	const saved = playableSource.analyses[0];
 	const scene = sourceDocument.scenes[0];
 	if (!saved || !scene) throw new Error("Missing analysis fixture");
@@ -172,6 +172,14 @@ it.each([
 							path: "file.mp4",
 							via: "snapshot",
 						},
+						{
+							key: "webm",
+							kind: "WEBM",
+							label: "WebM",
+							url: "https://example.test/file.webm",
+							path: "file.webm",
+							via: "snapshot",
+						},
 					],
 				},
 			}}
@@ -184,17 +192,13 @@ it.each([
 	fireEvent(details, new Event("toggle"));
 	const currentPlayer = () =>
 		playback.mock.calls.at(-1)?.[0] as PlaybackSurfaceProps | undefined;
-	const reportGeometry = (
-		aisaFramingConfirmed = false,
-		analysisRevisionId = saved.id,
-	) => {
+	const reportGeometry = (analysisRevisionId = saved.id) => {
 		const report = currentPlayer()?.onVideoGeometry;
 		if (!report) throw new Error("Missing video dimension listener");
 		act(() =>
 			report({
 				width: 1920,
 				height: 1080,
-				aisaFramingConfirmed,
 				analysisRevisionId,
 			}),
 		);
@@ -212,13 +216,13 @@ it.each([
 	expect(currentPlayer()?.seekRequest?.seconds).toBe(2.75);
 
 	fireEvent.change(preview, { target: { value: "mp4" } });
+	expect(ratio()).not.toBeInTheDocument();
+	expect(candidates().getByText(copy.geometryPending)).toBeInTheDocument();
+	reportGeometry("obsolete-analysis");
+	expect(ratio()).not.toBeInTheDocument();
 	reportGeometry();
-	expect(ratio()).not.toBeInTheDocument();
-	expect(candidates().getByText(copy.geometryUnconfirmed)).toBeInTheDocument();
-	reportGeometry(true, "obsolete-analysis");
-	expect(ratio()).not.toBeInTheDocument();
-	reportGeometry(true);
 	expect(ratio()).toBeInTheDocument();
+	expect(candidates().queryByRole("checkbox")).not.toBeInTheDocument();
 	act(() => currentPlayer()?.onFilePreviewFailed?.(true));
 	expect(ratio()).not.toBeInTheDocument();
 	expect(candidates().getByText(copy.previewFailed)).toBeInTheDocument();
@@ -231,10 +235,21 @@ it.each([
 	act(() => currentPlayer()?.onFilePreviewFailed?.(false));
 	expect(changePreview).not.toBeInTheDocument();
 	reportGeometry();
+	expect(ratio()).toBeInTheDocument();
+
+	const previousFile = currentPlayer()?.onVideoGeometry;
+	if (!previousFile) throw new Error("Missing MP4 geometry listener");
+	fireEvent.change(preview, { target: { value: "webm" } });
 	expect(ratio()).not.toBeInTheDocument();
-	reportGeometry(true);
+	act(() =>
+		previousFile({ width: 1920, height: 1080, analysisRevisionId: saved.id }),
+	);
+	expect(ratio()).not.toBeInTheDocument();
+	reportGeometry();
+	expect(ratio()).toBeInTheDocument();
 
 	fireEvent.change(preview, { target: { value: "adaptive" } });
+	expect(ratio()).not.toBeInTheDocument();
 	reportGeometry();
 	expect(candidates().queryByRole("checkbox")).not.toBeInTheDocument();
 	expect(ratio()).not.toBeInTheDocument();

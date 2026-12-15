@@ -9,6 +9,7 @@ import {
 } from "@bitovp/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { InfoHint } from "@/components/ui/info-hint";
 import { useAisaCopy } from "@/lib/aisa-copy";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
@@ -61,7 +62,6 @@ function isBitmovinMediaAccessDenied(value: unknown): boolean {
 
 type VideoDimensions = { width: number; height: number };
 export type VideoPreviewGeometry = VideoDimensions & {
-	aisaFramingConfirmed: boolean;
 	analysisRevisionId?: string;
 };
 
@@ -279,24 +279,10 @@ function PlaybackAttempt({
 			) ?? false,
 		[sceneAnalysis],
 	);
-	const framingEvidence = useMemo(
-		() => ({
-			dimensions: activeDimensions,
-			analysis: sceneAnalysis,
-			revisionId: sceneAnalysisRevisionId,
-		}),
-		[activeDimensions, sceneAnalysis, sceneAnalysisRevisionId],
-	);
-	const [confirmedFraming, setConfirmedFraming] = useState<
-		typeof framingEvidence | null
-	>(null);
-	const canConfirmFraming =
-		filePreview &&
-		hasSubjectBoxes &&
-		!!activeDimensions &&
-		!!sceneAnalysisRevisionId;
-	const framingConfirmed =
-		canConfirmFraming && confirmedFraming === framingEvidence;
+	// Draw the current analysis in preview coordinates only. Viewing a sample
+	// does not establish a source association for editing or export.
+	const hasFileBoxSamples =
+		filePreview && hasSubjectBoxes && !!sceneAnalysisRevisionId;
 	const latestGeometryListener = useRef(onVideoGeometry);
 	useEffect(() => {
 		latestGeometryListener.current = onVideoGeometry;
@@ -304,19 +290,13 @@ function PlaybackAttempt({
 			activeDimensions
 				? {
 						...activeDimensions,
-						aisaFramingConfirmed: framingConfirmed,
 						...(sceneAnalysisRevisionId && {
 							analysisRevisionId: sceneAnalysisRevisionId,
 						}),
 					}
 				: null,
 		);
-	}, [
-		onVideoGeometry,
-		activeDimensions,
-		framingConfirmed,
-		sceneAnalysisRevisionId,
-	]);
+	}, [onVideoGeometry, activeDimensions, sceneAnalysisRevisionId]);
 	useEffect(() => () => latestGeometryListener.current?.(null), []);
 	const controlPort = useRef<ReturnType<typeof videoPlaybackControl> | null>(
 		null,
@@ -626,18 +606,30 @@ function PlaybackAttempt({
 				void instance.destroy();
 				return;
 			}
-			const unbindSeek = loaded
-				? bindSeek((seconds) => {
-						if (cancelled) return false;
-						return instance.seek(seconds);
-					})
-				: () => {};
+			const decodedVideo = loaded ? instance.getVideoElement() : null;
+			const fileVideo = isLibraryFileKind(kind) ? decodedVideo : null;
 			const onTimeChanged = ({ time }: { time: number }) => {
 				if (!cancelled && sceneClockEnabled.current)
-					setMediaTime(Number.isFinite(time) ? time : null);
+					setMediaTime(
+						Number.isFinite(time) && (!fileVideo || fileVideo.readyState >= 1)
+							? time
+							: null,
+					);
+			};
+			// A paused file seek can finish without a TimeChanged notification.
+			// Read the landed position, including when seeking to an earlier sample.
+			const onSeeked = () => {
+				if (!cancelled && sceneClockEnabled.current)
+					onTimeChanged({ time: instance.getCurrentTime() });
+			};
+			const onEmptied = () => {
+				if (!cancelled) setMediaTime(null);
 			};
 			if (loaded) instance.on(PlayerEvent.TimeChanged, onTimeChanged);
-			const decodedVideo = loaded ? instance.getVideoElement() : null;
+			if (fileVideo) {
+				instance.on(PlayerEvent.Seeked, onSeeked);
+				fileVideo.addEventListener("emptied", onEmptied);
+			}
 			const dimensionObserver = decodedVideo
 				? observeVideoDimensions(
 						decodedVideo,
@@ -647,6 +639,12 @@ function PlaybackAttempt({
 						true,
 					)
 				: null;
+			const unbindSeek = loaded
+				? bindSeek((seconds) => {
+						if (cancelled) return false;
+						return instance.seek(seconds);
+					})
+				: () => {};
 			const port =
 				decodedVideo && onControl
 					? videoPlaybackControl(decodedVideo, {
@@ -688,6 +686,10 @@ function PlaybackAttempt({
 				}
 				dimensionObserver?.stop();
 				unbindSeek();
+				if (fileVideo) {
+					instance.off(PlayerEvent.Seeked, onSeeked);
+					fileVideo.removeEventListener("emptied", onEmptied);
+				}
 				instance.off(PlayerEvent.TimeChanged, onTimeChanged);
 				instance.off(PlayerEvent.Error, onError as never);
 				ui?.release();
@@ -1333,7 +1335,7 @@ function PlaybackAttempt({
 				</label>
 			) : null}
 			{hasSubjects && (
-				<div className="mb-2 text-xs text-zinc-400">
+				<div className="mb-2 flex items-center gap-1 text-xs text-zinc-400">
 					<label className="flex items-center gap-2">
 						<input
 							type="checkbox"
@@ -1344,35 +1346,16 @@ function PlaybackAttempt({
 						/>
 						{t("library.subjectOverlay")}
 					</label>
-					{canConfirmFraming && (
-						<label className="mt-1 flex items-start gap-2">
-							<input
-								type="checkbox"
-								checked={framingConfirmed}
-								onChange={(event) =>
-									setConfirmedFraming(
-										event.currentTarget.checked ? framingEvidence : null,
-									)
-								}
-							/>
-							{aisa.confirmGeometry}
-						</label>
-					)}
-					{showSubjects && (
-						<p className="mt-1">
-							{hasSubjectBoxes
-								? framingConfirmed
-									? aisa.overlayHint
-									: canConfirmFraming
-										? aisa.unconfirmedOverlayHint
-										: !filePreview
-											? aisa.adaptiveOverlayHint
-											: playbackError
-												? aisa.previewFailed
-												: aisa.geometryPending
-								: t("library.subjectOverlayHint")}
-						</p>
-					)}
+					<InfoHint
+						labelFor={t("library.subjectOverlay")}
+						text={
+							hasFileBoxSamples
+								? aisa.overlayHint
+								: hasSubjectBoxes && !filePreview
+									? aisa.adaptiveOverlayHint
+									: t("library.subjectOverlayHint")
+						}
+					/>
 				</div>
 			)}
 			<div className="relative" ref={setOverlayHost}>
@@ -1409,14 +1392,16 @@ function PlaybackAttempt({
 						) : null}
 					</div>
 				) : null}
-				{showSubjects && sceneAnalysis && (
-					<SubjectOverlay
-						host={overlayHost}
-						analysis={sceneAnalysis}
-						time={playbackError ? null : mediaTime}
-						showRectangles={framingConfirmed}
-					/>
-				)}
+				{showSubjects &&
+					sceneAnalysis &&
+					(!hasFileBoxSamples || activeDimensions) && (
+						<SubjectOverlay
+							host={overlayHost}
+							analysis={sceneAnalysis}
+							time={playbackError ? null : mediaTime}
+							showRectangles={hasFileBoxSamples}
+						/>
+					)}
 			</div>
 		</>
 	);

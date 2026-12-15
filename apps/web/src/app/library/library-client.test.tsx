@@ -151,8 +151,8 @@ it("shows current analysis and rectangle prerequisites separately from remote pl
 	});
 	renderWithQuery(<LibraryClient />);
 	expect(await screen.findByText("Analyzed · AISA 1.211.0")).toBeVisible();
-	expect(screen.getByText(/confirm framing in preview/)).toBeVisible();
-	expect(screen.getByText(/matching MP4 or WebM/)).toBeVisible();
+	expect(screen.getByText("Subject boxes")).toBeVisible();
+	expect(screen.getByText("Boxes require MP4 or WebM")).toBeVisible();
 	expect(screen.getByText("No rectangle data")).toBeVisible();
 	expect(
 		screen.getByRole("link", { name: /No playback metadata/ }),

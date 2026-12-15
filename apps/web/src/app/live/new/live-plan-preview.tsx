@@ -202,11 +202,12 @@ function liveDvbIssueMessage(
 			return t("liveDvb.positionConflict");
 		case "destination":
 			return t("liveDvb.destination");
+		case "inputFormat":
+			return t("liveDvb.cmafInput");
 		case "packaging":
-			if (row.inputFormat === "TTML") return t("liveDvb.ttmlManifest");
 			return t(
-				row.packaging === "CMAF"
-					? "liveDvb.cmafInput"
+				row.inputFormat === "TTML"
+					? "liveDvb.ttmlManifest"
 					: "liveDvb.webVttManifest",
 			);
 	}

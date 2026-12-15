@@ -80,6 +80,7 @@ function mockApi(
 		rules?: (typeof RULE)[];
 		objects?: unknown[];
 		reArmError?: Error;
+		templateIssues?: unknown[];
 		credentialProvider?:
 			| "AWS_S3"
 			| "GENERIC_S3"
@@ -91,6 +92,15 @@ function mockApi(
 	let tokenConfigured = over.eventTokenConfigured === true;
 	let tokenVersion = 0;
 	apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+		if (
+			over.templateIssues &&
+			((path === "/api/watch-rules" && init?.method === "POST") ||
+				init?.method === "PATCH")
+		) {
+			throw new ApiError(422, "Preset cannot serve as a watch template", {
+				issues: over.templateIssues,
+			});
+		}
 		if (path.endsWith("/re-arm") && over.reArmError) {
 			throw over.reArmError;
 		}
@@ -457,32 +467,92 @@ describe("WatchFoldersClient", () => {
 		});
 	});
 
-	it("explains retired template settings in Japanese on enable", async () => {
-		mockApi({ rules: [{ ...RULE, enabled: false }] });
-		const read = apiFetch.getMockImplementation();
-		apiFetch.mockImplementation((url: string, options?: RequestInit) =>
-			options?.method === "PATCH"
-				? Promise.reject(
-						new ApiError(422, "Preset cannot serve as a watch template", {
-							issues: [
-								{ code: "PLAN_RETIRED_OUTPUT", message: "Unsupported SFTP" },
-								{
-									code: "PLAN_RETIRED_AUDIO_CODEC",
-									message: "Unsupported AC3",
-								},
-							],
-						}),
-					)
-				: read?.(url, options),
+	it("explains conflicting outputs and credentials in Japanese on create", async () => {
+		mockApi({
+			rules: [],
+			templateIssues: [
+				{ code: "SELF_INTERSECTION", message: "First output" },
+				{ code: "SELF_INTERSECTION", message: "Second output" },
+				{ code: "CREDENTIAL_PROVIDER", message: "Wrong account" },
+			],
+		});
+		renderWithQuery(<WatchFoldersClient />, "ja");
+		await userEvent.type(screen.getByLabelText("ルール名"), RULE.name);
+		await userEvent.click(screen.getByText("バケット / プレフィックスを選択…"));
+		await userEvent.click(screen.getByRole("button", { name: "mock-pick" }));
+		await userEvent.selectOptions(
+			screen.getByLabelText("ジョブテンプレート(FULL_PLAN プリセット)"),
+			RULE.presetId,
 		);
+		await userEvent.click(screen.getByRole("button", { name: "ルールを作成" }));
+		const error = await screen.findByRole("alert");
+		expect(within(error).getByText(/繰り返し課金/)).toHaveTextContent(
+			"監視場所と重ならないバケットまたはプレフィックス",
+		);
+		expect(error).toHaveTextContent("監視場所の認証情報");
+		expect(error).not.toHaveTextContent(/output|Wrong account|Preset cannot/);
+	});
+
+	it("localizes template problems together on re-enable", async () => {
+		mockApi({
+			rules: [{ ...RULE, enabled: false }],
+			templateIssues: [
+				"PLAN_RETIRED_OUTPUT",
+				"PLAN_RETIRED_AUDIO_CODEC",
+				"NOT_A_PLAN",
+				"INPUT_COUNT",
+				"NO_INGEST",
+				"HDR10_PLUS_SIDECAR",
+				"CAPTION_SOURCE",
+				"VERIFIED_AUDIO_SOURCE",
+				"UNSUPPORTED_SOURCE",
+				"OUTPUT_PATH",
+				"INPUT_KIND",
+				"SELF_INTERSECTION",
+				"CREDENTIAL_PROVIDER",
+			].map((code) => ({ code, message: "Unsupported template" })),
+		});
 		renderWithQuery(<WatchFoldersClient />, "ja");
 		await userEvent.click(
 			await screen.findByRole("button", { name: "有効化" }),
 		);
 		const error = await screen.findByRole("alert");
-		expect(error).toHaveTextContent("SFTP 出力を別の出力先に変更してください");
-		expect(error).toHaveTextContent("AC3 は Dolby Digital");
-		expect(error).not.toHaveTextContent("Unsupported");
+		for (const text of [
+			"SFTP 出力を別の出力先に変更してください",
+			"AC3 は Dolby Digital",
+			"廃止されたプリセット",
+			"入力が1つだけ",
+			"入力ストリームを1つ以上",
+			"HDR10+ の映像とメタデータ JSON",
+			"同じファイルに埋め込まれた字幕",
+			"音声をコピーするには",
+			"複数の素材や固定の素材",
+			"重複しない相対パス",
+			"ストレージブラウザーで選べる",
+			"出力ファイルが再検知",
+			"監視場所の認証情報",
+		])
+			expect(error).toHaveTextContent(text);
+		expect(error).not.toHaveTextContent(/Unsupported|Preset cannot/);
+	});
+
+	it.each([
+		["ja", "有効化", "テンプレートの入出力設定を確認"],
+		["en", "Enable", "Check the watched location"],
+	] as const)("uses one localized fallback for unknown template issues (%s)", async (locale, button, guidance) => {
+		mockApi({
+			rules: [{ ...RULE, enabled: false }],
+			templateIssues: [
+				{ code: "FUTURE_CODE", message: "Unknown detail" },
+				{ code: "constructor", message: "Unknown detail" },
+				null,
+			],
+		});
+		renderWithQuery(<WatchFoldersClient />, locale);
+		await userEvent.click(await screen.findByRole("button", { name: button }));
+		const error = await screen.findByRole("alert");
+		expect(within(error).getByText(guidance, { exact: false })).toBeVisible();
+		expect(error).not.toHaveTextContent(/Unknown detail|Preset cannot/);
 	});
 
 	it("renders Japanese throughout", async () => {

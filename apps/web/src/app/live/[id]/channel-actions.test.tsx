@@ -84,6 +84,18 @@ describe("ChannelLifecycleActions — restart is only offered where it can work 
 	it.each([
 		["SFTP", [{ kind: "SFTP" }], [], /SFTP output/],
 		[
+			"AC3",
+			[],
+			[{ codec: "AC3" }],
+			/AC3 and EAC3.*Copy settings and edit.*Edit JSON/,
+		],
+		[
+			"EAC3",
+			[],
+			[{ codec: "EAC3" }],
+			/AC3 and EAC3.*Copy settings and edit.*Edit JSON/,
+		],
+		[
 			"old preset",
 			[],
 			[

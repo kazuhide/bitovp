@@ -4497,7 +4497,9 @@ export const ja = {
 		retiredVideo:
 			"旧映像設定では配信を開始できません。「設定をコピーして編集」でプリセットと H.264 のスライス数（1〜135）を確認してください。",
 		retiredAudio:
-			"旧音声設定では配信を開始できません。「設定をコピーして編集」で Dolby Digital または Dolby Digital Plus を選んでください。",
+			"AC3・EAC3 では配信を開始できません。「設定をコピーして編集」から「JSONを編集」を開き、音声設定を変更してください。",
+		retiredAudioEdit:
+			"音声の codec は AC3 なら DD（Dolby Digital）、EAC3 なら DDPLUS（Dolby Digital Plus）に変更します。音声の cutoffFrequency があれば削除し、channelLayout を確認してから「プランを読み込む」を選んでください。",
 		retiredOutput:
 			"SFTP 出力では配信を開始できません。「設定をコピーして編集」で出力先を変更してください。",
 		setup: {
@@ -9250,6 +9252,26 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
+		templateInputCount: "入力が1つだけのテンプレートを使用してください。",
+		templateNoIngest: "テンプレートに入力ストリームを1つ以上追加してください。",
+		templateHdrSidecar:
+			"HDR10+ の映像とメタデータ JSON は VOD ジョブで一緒に指定してください。",
+		templateCaptionSource:
+			"入力映像と同じファイルに埋め込まれた字幕を指定してください。",
+		templateAudioCopy:
+			"音声をコピーするには VOD ファイルジョブで入力ファイルを解析してください。",
+		templateSource:
+			"監視では1つのファイルだけを処理できます。複数の素材や固定の素材を使う場合は VOD ジョブを作成してください。",
+		templateOutputPath:
+			"出力プレフィックスとファイル名を確認し、各出力に重複しない相対パスを指定してください。",
+		templateOverlap:
+			"出力ファイルが再検知され、繰り返し課金されるおそれがあります。出力先を監視場所と重ならないバケットまたはプレフィックスに変更してください。",
+		templateInputKind:
+			"テンプレートの入力にはストレージブラウザーで選べるバケットまたはコンテナーを指定してください。",
+		templateCredential:
+			"監視場所の認証情報をテンプレートの入力の種類に合わせてください。Azure では入出力のストレージアカウントも確認してください。",
+		templateUnknown:
+			"監視場所とテンプレートの入出力設定を確認してから、もう一度お試しください。",
 		invalidTemplate: "このテンプレートは監視に使用できません。",
 		invalidPlan:
 			"テンプレートを開き、廃止されたプリセットや無効な設定を変更してください。",

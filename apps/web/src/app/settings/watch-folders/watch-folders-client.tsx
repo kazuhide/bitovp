@@ -3,6 +3,7 @@
 import {
 	BROWSABLE_CREDENTIAL_PROVIDERS,
 	type CredentialSummaryWire,
+	type WatchTemplateIssue,
 	watchEventTriggerFor,
 } from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -24,6 +25,7 @@ import { RoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { formatDateTime } from "@/lib/format";
 import { type Translator, useT } from "@/lib/i18n/context";
+import type { MessageKey } from "@/lib/i18n/runtime";
 import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
 import {
 	type WatchRuleCreate,
@@ -89,6 +91,22 @@ const STATE_TONE: Record<ObjectRow["state"], "neutral" | "ok" | "error"> = {
 const SELECT_CLASS =
 	"h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2 text-sm text-zinc-200";
 
+const templateIssueMessages: Record<WatchTemplateIssue["code"], MessageKey> = {
+	NOT_A_PLAN: "watch.invalidPlan",
+	PLAN_RETIRED_AUDIO_CODEC: "watch.retiredCodec",
+	PLAN_RETIRED_OUTPUT: "watch.retiredOutput",
+	INPUT_COUNT: "watch.templateInputCount",
+	NO_INGEST: "watch.templateNoIngest",
+	HDR10_PLUS_SIDECAR: "watch.templateHdrSidecar",
+	CAPTION_SOURCE: "watch.templateCaptionSource",
+	VERIFIED_AUDIO_SOURCE: "watch.templateAudioCopy",
+	UNSUPPORTED_SOURCE: "watch.templateSource",
+	OUTPUT_PATH: "watch.templateOutputPath",
+	SELF_INTERSECTION: "watch.templateOverlap",
+	INPUT_KIND: "watch.templateInputKind",
+	CREDENTIAL_PROVIDER: "watch.templateCredential",
+};
+
 // The API supplies the same template diagnostics for create and re-enable.
 // Consolidate repeated migration instructions from a multi-rendition ladder.
 function templateError(t: Translator, error: unknown) {
@@ -97,28 +115,20 @@ function templateError(t: Translator, error: unknown) {
 		error.status !== 422 ||
 		!error.details ||
 		typeof error.details !== "object" ||
-		!("issues" in error.details) ||
-		!Array.isArray(error.details.issues)
+		!("issues" in error.details)
 	)
 		return null;
 	const messages = new Set<string>();
-	for (const issue of error.details.issues) {
-		if (!issue || typeof issue !== "object") continue;
-		switch (issue.code) {
-			case "PLAN_RETIRED_OUTPUT":
-				messages.add(t("watch.retiredOutput"));
-				break;
-			case "PLAN_RETIRED_AUDIO_CODEC":
-				messages.add(t("watch.retiredCodec"));
-				break;
-			case "NOT_A_PLAN":
-				messages.add(t("watch.invalidPlan"));
-				break;
-			default:
-				if (typeof issue.message === "string") messages.add(issue.message);
-		}
+	const issues = error.details.issues;
+	for (const issue of Array.isArray(issues) ? issues : []) {
+		const code = issue?.code;
+		const key =
+			typeof code === "string" && Object.hasOwn(templateIssueMessages, code)
+				? templateIssueMessages[code as WatchTemplateIssue["code"]]
+				: "watch.templateUnknown";
+		messages.add(t(key));
 	}
-	if (!messages.size) return null;
+	if (!messages.size) messages.add(t("watch.templateUnknown"));
 	return (
 		<>
 			{t("watch.invalidTemplate")}

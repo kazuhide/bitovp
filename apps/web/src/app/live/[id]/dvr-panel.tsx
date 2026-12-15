@@ -1,6 +1,10 @@
 "use client";
 
-import type { LiveChannelPlan, StepLogEntry } from "@bitovp/core";
+import type {
+	LiveChannelPlan,
+	LiveResetTimeshiftParams,
+	StepLogEntry,
+} from "@bitovp/core";
 import {
 	liveEncoderSupports2295,
 	liveManifestSegmentLists,
@@ -28,6 +32,18 @@ import { DetailSummary } from "./detail-typography";
 // Omitting all three cut fields requests a full reset.
 function seconds(value: string) {
 	return /^(?:\d+\.?\d*|\.\d+)$/.test(value) ? Number(value) : Number.NaN;
+}
+
+// Evaluate at submission. The API cuts through the specified UTC second,
+// so the current second can reach the live edge just like a future time.
+function needsResetConfirmation({
+	cutoffDateTime,
+	offsetInSeconds,
+	residualPeriodInSeconds,
+}: LiveResetTimeshiftParams) {
+	if (cutoffDateTime !== undefined)
+		return Date.parse(cutoffDateTime) / 1000 >= Math.floor(Date.now() / 1000);
+	return offsetInSeconds === undefined && (residualPeriodInSeconds ?? 0) === 0;
 }
 
 type DvrPanelProps = {
@@ -161,9 +177,6 @@ function DvrResetForm({
 	const missingManifest = selectedManifests.some(
 		(id) => !selectedResources.some((entry) => entry.resourceId === id),
 	);
-	const fullReset =
-		(residual === "" && offset === "" && cutoffDateTime === "") ||
-		options.residualPeriodInSeconds === 0;
 	const body = JSON.stringify({
 		action: "reset-timeshift",
 		target,
@@ -312,7 +325,11 @@ function DvrResetForm({
 					variant="secondary"
 					size="sm"
 					disabled={blocked}
-					onClick={() => (fullReset ? setConfirmation(body) : submit(body))}
+					onClick={() =>
+						needsResetConfirmation(options)
+							? setConfirmation(body)
+							: submit(body)
+					}
 				>
 					{reset.isPending ? t("dvr.resetting") : t("dvr.reset")}
 				</Button>
@@ -351,6 +368,12 @@ function DvrResetForm({
 							))}
 						</ul>
 					) : null}
+					{cutoffDateTime && (
+						<p>
+							{t("dvr.cutoff")}{" "}
+							<time dateTime={cutoffDateTime}>{cutoffDateTime}</time>
+						</p>
+					)}
 					{options.resetMediaSequence && (
 						<p className="text-amber-400">{t("dvr.resetSequence")}</p>
 					)}

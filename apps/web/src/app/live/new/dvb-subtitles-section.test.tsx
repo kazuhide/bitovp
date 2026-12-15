@@ -514,3 +514,34 @@ it("explains the TTML version and DASH requirements in Japanese", () => {
 	expect(screen.getByText(/2\.295\.0 以降/)).toBeVisible();
 	expect(screen.getByText(/分割 TTML.*DASH/)).toBeVisible();
 });
+
+it.each([
+	["ja", /CMAF 字幕には DVB TTML/, /fMP4 の WebVTT には暗号化なしの DASH/],
+	[
+		"en",
+		/CMAF subtitles require DVB TTML/,
+		/Choose unencrypted DASH for fMP4 WebVTT/,
+	],
+] as const)("shows distinct input and manifest remedies for an imported bitmap CMAF track in %s", (locale, input, manifest) => {
+	const state = normal();
+	state.encoderVersion = "2.295.0";
+	state.manifests.dash.enabled = false;
+	state.dvbSubtitles = [
+		{
+			key: "ja",
+			position: 2,
+			label: "日本語",
+			language: "ja",
+			inputFormat: "BITMAP",
+			packaging: "CMAF",
+		},
+	];
+	const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+	const issues = validateLiveChannel(plan);
+	renderWithQuery(
+		<LivePlanDiagnostics evaluation={{ ok: true, plan, issues, ops: [] }} />,
+		locale,
+	);
+	expect(screen.getByText(input)).toBeVisible();
+	expect(screen.getByText(manifest)).toBeVisible();
+});

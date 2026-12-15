@@ -5,6 +5,7 @@ import {
 	CREDENTIAL_PROVIDER_LABELS,
 	type CredentialProviderId,
 	type CredentialSummaryWire,
+	historicalLiveChannelPlanSchema,
 	isAisaManagedLivePlan,
 	isHeAac,
 	liveChannelPlanSchema,
@@ -167,6 +168,23 @@ function wizardSubmitError(t: Translator, error: unknown): string {
 function hasNewlyEditableAudio(state: LiveWizardState) {
 	return state.audios.some(
 		(audio) => audio.name !== undefined && !isHeAac(audio.codec),
+	);
+}
+
+// Copying opens the original JSON for repair. Creating a channel and saving
+// a template still require the current plan to pass every validation check.
+function canCopyLiveJson({ raw, evaluation }: ImportedLivePlan) {
+	if (!evaluation.ok) {
+		// Only the retired video constraints differ in the historical schema.
+		return historicalLiveChannelPlanSchema.safeParse(raw).success;
+	}
+	return (
+		!evaluation.issues.some((issue) => issue.level === "error") ||
+		evaluation.issues.some(
+			(issue) =>
+				issue.code === "PLAN_RETIRED_AUDIO_CODEC" ||
+				issue.code === "PLAN_RETIRED_OUTPUT",
+		)
 	);
 }
 
@@ -393,13 +411,7 @@ export function LiveWizard({
 		} else {
 			// If the form cannot round-trip the plan, keep the original JSON.
 			const expert = importLivePlanDocument(duplicate.data.plan, t);
-			if (
-				!expert.ok ||
-				!expert.imported.evaluation.ok ||
-				expert.imported.evaluation.issues.some(
-					(issue) => issue.level === "error",
-				)
-			) {
+			if (!expert.ok || !canCopyLiveJson(expert.imported)) {
 				setDuplicateError(t(form.reasonKey, { name }));
 				return;
 			}
@@ -1005,6 +1017,11 @@ export function LiveWizard({
 						<Field
 							label={t("ui.liveChannelPlanJson")}
 							htmlFor="lw-import"
+							hint={
+								imported?.formDetailKey === "live.retiredAudioEdit"
+									? t(imported.formDetailKey)
+									: undefined
+							}
 							help={t("ui.pasteALivechannelplanEGALive")}
 						>
 							<Textarea

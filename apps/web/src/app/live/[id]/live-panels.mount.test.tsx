@@ -430,33 +430,75 @@ describe("DvrPanel (ledger #149 batch 2d)", () => {
 		fireEvent.click(submit);
 		expect(apiFetch).not.toHaveBeenCalled();
 	});
-	it("posts a UTC cut without relative offsets and opts in to HLS sequence restart", async () => {
-		apiFetch.mockResolvedValue({});
-		renderWithQuery(
-			<DvrPanel
-				target={target}
-				channelId="ch-1"
-				status="RUNNING"
-				plan={PLAN}
-				stepEntries={[]}
-			/>,
-		);
-		const field = screen.getByLabelText("Remove segments through (UTC)");
-		const button = screen.getByRole("button", { name: "Reset timeshift" });
-		fireEvent.change(field, { target: { value: "2026-12-15T12:34:56" } });
-		expect(button).toBeDisabled();
-		expect(screen.getByLabelText("Residual period (s)")).toBeDisabled();
-		const cutoffDateTime = "2026-12-15T12:34:56Z";
-		fireEvent.change(field, { target: { value: cutoffDateTime } });
-		fireEvent.click(screen.getByRole("checkbox", { name: /Restart HLS/ }));
-		fireEvent.click(button);
-		await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
-		const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
-		expect(JSON.parse(init.body)).toEqual({
-			action: "reset-timeshift",
-			target,
-			cutoffDateTime,
-			resetMediaSequence: true,
+	describe("UTC cuts", () => {
+		beforeEach(() => {
+			const clock = vi
+				.spyOn(Date, "now")
+				.mockReturnValue(Date.parse("2026-12-15T12:34:56.999Z"));
+			return () => clock.mockRestore();
+		});
+
+		it.each([
+			["2099-01-01T00:00:00Z", false],
+			["2026-12-15T12:34:56Z", true],
+		] as const)("confirms a live-edge cut at %s before sending", async (cutoffDateTime, restartHls) => {
+			apiFetch.mockResolvedValue({});
+			const view = renderWithQuery(runningDvr(target));
+			fireEvent.change(screen.getByLabelText("Remove segments through (UTC)"), {
+				target: { value: cutoffDateTime },
+			});
+			if (restartHls)
+				fireEvent.click(screen.getByRole("checkbox", { name: /Restart HLS/ }));
+			const button = screen.getByRole("button", { name: "Reset timeshift" });
+			fireEvent.click(button);
+			const dialog = screen.getByRole("dialog");
+			expect(dialog).toHaveTextContent(/only the latest segment/);
+			expect(dialog).toHaveTextContent(cutoffDateTime);
+			if (restartHls) expect(dialog).toHaveTextContent(/Restart HLS/);
+			fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+			expect(screen.queryByRole("dialog")).toBeNull();
+			expect(view.client.isMutating()).toBe(0);
+			expect(apiFetch).not.toHaveBeenCalled();
+
+			fireEvent.click(button);
+			fireEvent.click(
+				within(screen.getByRole("dialog")).getByRole("button", {
+					name: "Reset history",
+				}),
+			);
+			await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
+			expect(JSON.parse(apiFetch.mock.calls[0]?.[1].body)).toEqual({
+				action: "reset-timeshift",
+				target,
+				cutoffDateTime,
+				...(restartHls ? { resetMediaSequence: true } : {}),
+			});
+		});
+		it("submits a past UTC cut with HLS restart without clearing all history", async () => {
+			apiFetch.mockResolvedValue({});
+			renderWithQuery(runningDvr(target));
+			const field = screen.getByLabelText("Remove segments through (UTC)");
+			const button = screen.getByRole("button", { name: "Reset timeshift" });
+			fireEvent.change(field, { target: { value: "2026-12-15T12:30:00" } });
+			expect(button).toBeDisabled();
+			fireEvent.change(field, {
+				target: { value: "2099-01-01T00:00:00+09:00" },
+			});
+			expect(button).toBeDisabled();
+			expect(screen.getByLabelText("Residual period (s)")).toBeDisabled();
+			const cutoffDateTime = "2026-12-15T12:30:00Z";
+			fireEvent.change(field, { target: { value: cutoffDateTime } });
+			fireEvent.click(screen.getByRole("checkbox", { name: /Restart HLS/ }));
+			fireEvent.click(button);
+			expect(screen.queryByRole("dialog")).toBeNull();
+			await waitFor(() => expect(apiFetch).toHaveBeenCalledOnce());
+			const [, init] = apiFetch.mock.calls[0] as [string, { body: string }];
+			expect(JSON.parse(init.body)).toEqual({
+				action: "reset-timeshift",
+				target,
+				cutoffDateTime,
+				resetMediaSequence: true,
+			});
 		});
 	});
 	it("RUNNING: posts reset-timeshift with only the fields the operator set", async () => {

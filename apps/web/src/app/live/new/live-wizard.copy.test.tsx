@@ -150,6 +150,7 @@ it("loads a channel into editable fields without creation and keeps edits on cac
 const sourceChannelId = "70c37149-8ccc-4b3d-bc64-0fa06e49e82b";
 const newChannelId = "fb801929-e7a4-450d-876e-69bf643eaaa0";
 const credentialId = "eee3c000-00e3-4aaa-8aaa-000000000aaa";
+const alternateCredentialId = "7edb13e9-c2d2-48c5-b73b-d28d2573c299";
 const fixtureAccountId = "5a6ad9b8-2cae-4485-a0b3-99130b771be5";
 const otherAccountId = "63263825-c16f-48a6-89d3-a896d6d77331";
 const relayFolder =
@@ -251,6 +252,15 @@ function mockChannelCopy(plan: ReturnType<typeof rtmpCopyPlan>) {
 				effectiveUserId: "user",
 				organizationId: "org",
 			};
+		if (url === "/api/credentials" && plan.outputs[0].kind === "SFTP")
+			return [
+				{ id: credentialId, label: "Old output", provider: "SFTP" },
+				{
+					id: alternateCredentialId,
+					label: "New output",
+					provider: "AKAMAI_NETSTORAGE",
+				},
+			];
 		if (url === "/api/credentials")
 			return [
 				{
@@ -272,6 +282,102 @@ function mockChannelCopy(plan: ReturnType<typeof rtmpCopyPlan>) {
 		return [];
 	});
 }
+
+it.each([
+	["AC3", "DD"],
+	["EAC3", "DDPLUS"],
+] as const)("keeps a retired %s copy intact until the operator repairs it in JSON", async (codec, replacement) => {
+	const plan = rtmpCopyPlan();
+	const audio = plan.renditions.find(
+		(r: { codec: string }) => r.codec === "AAC",
+	);
+	Object.assign(audio, { codec, cutoffFrequency: 16000 });
+	const original = structuredClone(plan);
+	await openCopy(plan, sourceChannelId);
+	const edit = await screen.findByRole("button", { name: "Edit JSON" });
+	expect(screen.getByText(/AC3 to DD .*EAC3 to DDPLUS/)).toBeVisible();
+	expect(screen.queryByRole("textbox", { name: "Channel name" })).toBeNull();
+	expect(
+		screen.getByRole("button", { name: "Create channel (imported plan)" }),
+	).toBeDisabled();
+	expect(
+		screen.queryByRole("button", { name: /Save as template/i }),
+	).toBeNull();
+	fireEvent.click(edit);
+	const text = screen.getByLabelText<HTMLTextAreaElement>(
+		"Live channel plan JSON",
+	);
+	expect(text).toHaveAccessibleDescription(
+		/remove cutoffFrequency.*channelLayout/i,
+	);
+	const edited = JSON.parse(text.value);
+	expect(edited).toEqual(original);
+	const track = edited.renditions.find(
+		(r: { codec: string }) => r.codec === codec,
+	);
+	track.codec = replacement;
+	delete track.cutoffFrequency;
+	loadJson(edited);
+	expect(await screen.findByLabelText("Channel name")).toHaveValue(plan.name);
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+		false,
+	);
+	const post = await createChannel("form");
+	expect(JSON.parse(post?.[1].body).plan.renditions).toContainEqual(
+		expect.objectContaining({
+			key: audio.key,
+			codec: replacement,
+			bitrate: audio.bitrate,
+		}),
+	);
+	expect(plan).toEqual(original);
+});
+
+it("keeps a copied retired preset editable and blocks creation until it is replaced", async () => {
+	const plan = rtmpCopyPlan();
+	plan.renditions[0].presetConfiguration = "LIVE_LOWER_LATENCY";
+	await openCopy(plan, sourceChannelId);
+	fireEvent.click(await screen.findByRole("button", { name: "8. Review" }));
+	expect(
+		screen.getByRole("button", { name: "Create live channel" }),
+	).toBeDisabled();
+	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	const [preset] = screen.getAllByLabelText("Preset configuration");
+	if (!preset) throw new Error("Missing preset selector");
+	expect(preset).toHaveValue("LIVE_LOWER_LATENCY");
+	fireEvent.change(preset, { target: { value: "LIVE_STANDARD" } });
+	const post = await createChannel("form");
+	expect(
+		JSON.parse(post?.[1].body).plan.renditions[0].presetConfiguration,
+	).toBe("LIVE_STANDARD");
+});
+
+it("keeps a copied SFTP output editable without creating the retired destination", async () => {
+	const plan = rtmpCopyPlan();
+	plan.outputs[0] = {
+		key: "origin",
+		kind: "SFTP",
+		credentialId,
+		name: "Retired SFTP",
+	};
+	await openCopy(plan, sourceChannelId);
+	fireEvent.click(await screen.findByRole("button", { name: "8. Review" }));
+	expect(
+		screen.getByRole("button", { name: "Create live channel" }),
+	).toBeDisabled();
+	fireEvent.click(screen.getByRole("button", { name: "4. Output" }));
+	const credential = screen.getByRole("combobox", { name: "Credential" });
+	expect(credential).toHaveValue(credentialId);
+	expect(screen.getByRole("option", { name: /Old output/ })).toBeDisabled();
+	fireEvent.change(credential, { target: { value: alternateCredentialId } });
+	const post = await createChannel("form");
+	expect(JSON.parse(post?.[1].body).plan.outputs).toEqual([
+		expect.objectContaining({
+			kind: "AKAMAI_NETSTORAGE",
+			credentialId: alternateCredentialId,
+		}),
+	]);
+});
 
 it("identifies the multiline MoQ namespace component on a valid channel copy", async () => {
 	const plan = moqCopyPlan("FMP4");

@@ -4536,7 +4536,9 @@ export const en = {
 		retiredVideo:
 			"This video configuration can no longer start a broadcast. Use Copy settings and edit to review the preset and H.264 slice count (1–135).",
 		retiredAudio:
-			"This audio configuration can no longer start a broadcast. Use Copy settings and edit to choose Dolby Digital or Dolby Digital Plus.",
+			"AC3 and EAC3 can no longer start a broadcast. Choose Copy settings and edit, then Edit JSON to update the audio settings.",
+		retiredAudioEdit:
+			"Change the audio codec from AC3 to DD (Dolby Digital) or EAC3 to DDPLUS (Dolby Digital Plus). Remove cutoffFrequency from those tracks if present, review channelLayout, then select Load plan.",
 		retiredOutput:
 			"SFTP output can no longer start a broadcast. Use Copy settings and edit to change the output.",
 		setup: {
@@ -9295,6 +9297,26 @@ export const en = {
 		nextFire: "Next: {action} {time}",
 	},
 	watch: {
+		templateInputCount: "Use a template with exactly one input.",
+		templateNoIngest: "Add at least one ingest stream to the template.",
+		templateHdrSidecar:
+			"Submit the HDR10+ video and its metadata JSON together in a VOD job.",
+		templateCaptionSource:
+			"Use captions embedded in the same file as the input video.",
+		templateAudioCopy:
+			"To copy audio, analyze the input file in a VOD file job.",
+		templateSource:
+			"Watch rules process one file at a time. Use a VOD job for multiple or fixed sources.",
+		templateOutputPath:
+			"Check the output prefix and file names. Use a distinct relative path for each output.",
+		templateOverlap:
+			"Detecting output files again can cause repeated charges. Choose an output bucket or prefix that does not overlap the watched location.",
+		templateInputKind:
+			"Use a template input with a bucket or container you can select in the storage browser.",
+		templateCredential:
+			"Match the watch credential to the template’s input type. For Azure, also check the input and output storage accounts.",
+		templateUnknown:
+			"Check the watched location and the template’s input and output settings, then try again.",
 		invalidTemplate: "This template cannot be used with a watch rule.",
 		invalidPlan:
 			"Open the template and replace any retired presets or invalid settings.",

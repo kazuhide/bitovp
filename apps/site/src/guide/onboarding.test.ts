@@ -49,13 +49,29 @@ describe("the first-installation guide path", () => {
 					`class="landing-button guide-start-link" href="${guidePath(locale, "getting-started")}"`,
 				),
 			).toBe(true);
+			const first = renderGuidePage(locale, guides[locale], "getting-started");
+			const navigations = [
+				html.match(/class="guide-directory">([\s\S]*?)<\/div>/)?.[1],
+				first.match(/class="guide-sidebar">([\s\S]*?)<\/aside>/)?.[1],
+				first.match(/class="guide-mobile-chapters">([\s\S]*?)<\/details>/)?.[1],
+			];
 			const sidebar = html.match(
 				/class="guide-sidebar">([\s\S]*?)<\/aside>/,
 			)?.[1];
-			expect(
-				sidebar?.indexOf(guidePath(locale, "getting-started")),
-			).toBeLessThan(sidebar?.indexOf(guidePath(locale, "overview")) ?? -1);
-			const first = renderGuidePage(locale, guides[locale], "getting-started");
+			if (locale === "ja") {
+				expect(sidebar).toBeUndefined();
+				expect(html).not.toContain('class="guide-mobile-chapters"');
+			} else {
+				navigations.push(sidebar);
+			}
+			for (const navigation of navigations) {
+				const setup =
+					navigation?.indexOf(guidePath(locale, "getting-started")) ?? -1;
+				expect(setup).toBeGreaterThanOrEqual(0);
+				expect(setup).toBeLessThan(
+					navigation?.indexOf(guidePath(locale, "overview")) ?? -1,
+				);
+			}
 			const pagination = first.match(
 				/class="guide-pagination"[\s\S]*?<\/nav>/,
 			)?.[0];

@@ -299,6 +299,25 @@ describe("guide public links", () => {
 });
 
 describe("guide HTML rendering", () => {
+	it("keeps Japanese phrases together without changing titles, escaping or inline code", () => {
+		const title = "入力クリップ・連結・ソースの割り当て";
+		const headings: GuideHeading[] = [
+			{ id: "clips", title, level: 2 },
+			{ id: "escaped", title: "A < B & C", level: 2 },
+			{ id: "code", title: "設定とJSON", level: 2 },
+		];
+		const markdown = `### ${title}\n\n### A < B & C\n\n### 設定と\`JSON\``;
+		const html = renderChapter(markdown, SOURCE, "ja", headings);
+		expect(html).toContain(
+			'<h2 id="clips" tabindex="-1"><span>入力クリップ・</span><span>連結・</span><span>ソースの</span><span>割り当て</span></h2>',
+		);
+		expect(html).toContain("<span>A &lt; B &amp; C</span>");
+		expect(html).toContain("設定と<code>JSON</code>");
+		expect(renderChapter(markdown, SOURCE, "en", headings)).toContain(
+			`>${title}</h2>`,
+		);
+	});
+
 	it("escapes raw scripts, frames, images, and event handlers as text", () => {
 		const html = renderChapter(
 			'<script>alert(1)</script>\n\n<iframe src="https://example.com"></iframe>\n\n<img src="x" onerror="alert(1)">',

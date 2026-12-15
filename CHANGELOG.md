@@ -24,6 +24,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Update the public Bitmovin API SDK to [1.292.0](https://developer.bitmovin.com/encoding/docs/rest-api-services-12500-12990). AV1 supports single-pass bitrate encoding, H.264 supports up to 135 slices, and HEVC exposes access unit delimiters and B-pyramid control.
 - Replace retired H.264 and HEVC presets before launching older plans. Choose a supported output for former FTP or SFTP destinations and Dolby Digital or Dolby Digital Plus for former AC3 or EAC3 configurations. Existing records remain available.
+- Improve Japanese line breaks, mobile navigation, and chapter layouts on the public site and clarify instructions throughout the Japanese user guide.
 - Simplify Japanese status messages and Per-Title guidance, standardize terms across the app and demo, and group the Japanese guide into six parts while keeping existing chapter URLs.
 - Refresh Live, MoQ, VOD, VMAF Lab, and clip editing from committed activity updates. Keep the selected view current after reconnecting.
 - Use registered Live Heartbeat Push for monitoring and retain 30-second Pull for runs without Push. Check a registered run when its Push observations stop arriving.

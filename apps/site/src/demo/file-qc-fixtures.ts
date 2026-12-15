@@ -192,7 +192,7 @@ export function fileQcDetail(sample: Sample): FileQcDetail {
 			formatVersion: 1,
 			rules: qcProfileRulesSchema.parse({
 				formatVersion: 1,
-				standardProfile: "STRICT_DUAL_FULL",
+				standardProfile: "FULL_SIGNAL_REVIEW",
 				rules: findings.map((f) => ({
 					id: f.ruleId,
 					severity: f.severity,

@@ -280,6 +280,15 @@ async function tryFileQc(page, localeBase) {
 	).toHaveCount(0);
 	await main.locator('a[href="#/demo/qc/files"]').click();
 	await expect(rows).toHaveCount(3);
+	await rows.nth(1).click();
+	await expectStill(main, "bunny-1-1080");
+	await expect(
+		main.getByRole("heading", { name: /Automatic remediation|自動前処理/ }),
+	).toBeVisible();
+	await expect(
+		main.getByRole("combobox", { name: /Remediation recipe|処理の種類/ }),
+	).toHaveCount(0);
+	await main.locator('a[href="#/demo/qc/files"]').click();
 	await main.locator('a[href="#/demo/qc/profiles"]').click();
 	await expect(
 		main.getByText(/^(Read-only|読み取り専用)$/).first(),

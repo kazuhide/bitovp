@@ -37,6 +37,10 @@ export default defineConfig({
 				replacement: local("./src/shims/scene-timeline.tsx"),
 			},
 			{
+				find: "./file-qc-remediation-panel",
+				replacement: local("./src/shims/file-qc-remediation-panel.tsx"),
+			},
+			{
 				find: /^(?:@\/components\/|\.\/)session-menu$/,
 				replacement: local("./src/shims/session-menu.tsx"),
 			},

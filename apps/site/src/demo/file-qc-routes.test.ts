@@ -1,4 +1,6 @@
+import { qcProfileRulesSchema, standardFileQcStageChecks } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
+import { z } from "zod";
 import { reviewMetadata } from "@/app/qc/files/[id]/review-clock";
 import type {
 	FileQcDetail,
@@ -65,6 +67,33 @@ it("opens the local File QC queue, inspects findings and reviews them until rese
 		{},
 	]);
 	expect(assetFetch).not.toHaveBeenCalled();
+});
+
+it("uses full signal checks without requiring unavailable perceptual scores for passing outputs", async () => {
+	const demo = createDemoTransport();
+	const { items }: { items: FileQcListItem[] } = await (
+		await demo.fetch(jobs)
+	).json();
+	const outputs = items.filter((item) => item.direction === "OUTPUT");
+	expect(outputs.map((item) => item.verdict)).toEqual([
+		"PASS_WITH_WARNINGS",
+		"PASS",
+	]);
+	for (const item of outputs) {
+		const detail: FileQcDetail = await (
+			await demo.fetch(`${jobs}/${item.id}`)
+		).json();
+		const { rules } = z
+			.object({ rules: qcProfileRulesSchema })
+			.parse(detail.profileSnapshot);
+		expect(
+			standardFileQcStageChecks(rules.standardProfile, item.direction),
+		).toMatchObject({
+			signalScan: "FULL",
+			perceptualQuality: "BY_POLICY",
+		});
+		expect(detail.verdict).toBe(item.verdict);
+	}
 });
 
 it("lets a visitor copy a standard profile and edit only their in-memory copy", async () => {

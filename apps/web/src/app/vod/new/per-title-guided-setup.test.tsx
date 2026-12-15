@@ -258,7 +258,7 @@ describe("PerTitleGuidedSetup", () => {
 		);
 		expect(source).toHaveTextContent(
 			locale === "ja"
-				? "出力のビットレート制限ではありません"
+				? "解析値を複雑度で補正した結果が"
 				: "not an output bitrate limit",
 		);
 		expect(source).toHaveTextContent(

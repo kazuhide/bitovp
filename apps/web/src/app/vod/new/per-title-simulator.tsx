@@ -80,8 +80,7 @@ const validSliderBitrate = (value: number) =>
 
 const diagnosticJa: Record<PerTitleDiagnostic["code"], string> = {
 	"invalid-setting": "Per-Title の設定値または調整方法を確認してください。",
-	"model-only":
-		"許容範囲とビットレート間隔から計算した例です。素材の解析や、エンコーダの出力の予測は行いません。",
+	"model-only": "許容範囲とビットレート間隔から計算した配置例です。",
 	"invalid-global-range":
 		"全体の最小・最大ビットレートを10 kbps以上、1 bps単位で、小さい順に指定してください。",
 	"invalid-step":
@@ -107,7 +106,7 @@ const diagnosticJa: Record<PerTitleDiagnostic["code"], string> = {
 	"extra-rungs-possible":
 		"このモデルでは、許容範囲内に追加のビットレートを配置できる余地があります。希望する本数を超える場合は条件の調整が必要です。",
 	"count-not-guaranteed":
-		"希望する本数は要件として扱います。Encoding API の指定項目でも、出力本数の保証でもありません。",
+		"希望する本数はシミュレーター内での判定にだけ使います。",
 	"complexity-analysis-required":
 		"複雑度の境界は設定へ引き継ぎます。この計算例では、未解析の素材に対する効果は推定しません。",
 	"upscale-required":
@@ -124,7 +123,7 @@ const diagnosticJa: Record<PerTitleDiagnostic["code"], string> = {
 		"本数の範囲は、指定した許容範囲全体から求めたものです。このシナリオに示すビットレートの点とは別に計算しています。",
 	"scenario-conflict": perTitleSimulatorCopy.ja.internalCheckDifference,
 	"forced-count-unknown":
-		"追加レンディションのルールを保持しています。このルールを含む出力本数は、素材解析なしには算出できません。",
+		"追加レンディションのルールを保持しています。追加本数の計算には素材の解析が必要です。",
 	"inactive-template-settings":
 		perTitleSimulatorCopy.ja.inactiveTemplateSettings,
 };
@@ -1067,6 +1066,11 @@ export function PerTitleSimulator(props: PerTitleSimulatorProps) {
 					: importOpen
 						? copy.loadFromEncodingId
 						: copy.title
+			}
+			description={
+				locale === "ja" && !setupOpen && !importOpen
+					? copy.countScope
+					: undefined
 			}
 			size={setupOpen || importOpen ? "wide" : "workspace"}
 		>

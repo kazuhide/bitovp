@@ -106,12 +106,14 @@ function InspectionSummary({ job }: { job: FileQcDetail }) {
 			const row = observations.safeParse(track).data;
 			if (!row) return null;
 			const { signal, format, clock } = row.activeArea.unknown;
+			const unknown = signal + format + clock;
 			return (
 				<p key={row.stream} className="text-sm text-zinc-200 tabular-nums">
 					{t("fileQc.workflow.area", {
 						stream: row.stream,
 						count: row.activeArea.observations,
-						unknown: signal + format + clock,
+						breakdown:
+							unknown > 0 ? t("fileQc.workflow.areaUnknown", { unknown }) : "",
 						samples: row.cropSampleCount,
 					})}
 				</p>

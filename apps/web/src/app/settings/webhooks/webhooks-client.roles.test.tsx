@@ -9,7 +9,10 @@ vi.mock("@/lib/api", () => ({
 
 import { type IngressWire, WebhooksClient } from "./webhooks-client";
 
-function stub(role: "VIEWER" | "ADMIN"): void {
+function stub(
+	role: "VIEWER" | "ADMIN",
+	events: { id: string; signatureValid: boolean; receivedAt: string }[] = [],
+): void {
 	apiFetch.mockImplementation(async (url: string) => {
 		if (url === "/api/auth/session") {
 			return {
@@ -21,7 +24,9 @@ function stub(role: "VIEWER" | "ADMIN"): void {
 			};
 		}
 		if (url === "/api/bitmovin-accounts") return [];
-		if (url.startsWith("/api/webhook-events") || url === "/api/audit-logs") {
+		if (url.startsWith("/api/webhook-events"))
+			return { items: events, nextCursor: null };
+		if (url === "/api/audit-logs") {
 			return { items: [], nextCursor: null };
 		}
 		return {};
@@ -123,6 +128,25 @@ describe("WebhooksClient ingress card (WP-G G-1)", () => {
 			screen.getByText("signature key unavailable (MASTER_KEY)"),
 		).toBeVisible();
 	});
+});
+
+it("keeps past delivery signatures separate from current key availability", async () => {
+	const receivedAt = "2026-12-11T00:00:00Z";
+	stub("VIEWER", [
+		{ id: "1", signatureValid: true, receivedAt },
+		{ id: "2", signatureValid: false, receivedAt },
+	]);
+	renderWithQuery(
+		<WebhooksClient
+			ingress={ingress()}
+			receiverEndpoint={RECEIVER}
+			secretSource="unavailable"
+		/>,
+		"ja",
+	);
+	expect(await screen.findByText("署名を確認できず")).toBeVisible();
+	expect(screen.getByText("検証済み")).toBeVisible();
+	expect(screen.getByText(/署名鍵を利用できません/)).toBeVisible();
 });
 
 describe("WebhooksClient mixed-role panels", () => {

@@ -117,7 +117,7 @@ function globalDetail(
 				forcedCount,
 			],
 			"Constrains ratios between ordinary neighbouring rungs and affects feasible counts and gap filling. Forced additions have their own factor; spacing is not a provider count guarantee.",
-			"通常の隣接段の比率を制約し、配置可能本数と隙間の補完に影響します。強制追加には別の倍率があり、段間隔だけではproviderの出力本数を保証しません。",
+			"通常の隣接段の比率を制約し、配置可能本数と隙間の補完に影響します。強制追加には別の倍率を使います。",
 		);
 	if (key === "targetQualityCrf" || key === "targetQualityQp") {
 		const av1Default = goal.codec === "AV1" && value === undefined;

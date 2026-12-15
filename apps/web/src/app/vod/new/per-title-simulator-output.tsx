@@ -8,6 +8,7 @@ import {
 } from "@bitovp/core";
 import { useId } from "react";
 import { useT } from "@/lib/i18n/context";
+import { perTitleSimulationFallback } from "./per-title-simulator-copy";
 import {
 	type PerTitleChartAxis,
 	perTitlePlotAxis,
@@ -85,14 +86,14 @@ const copy = {
 		input: (rate: string) => `解析値を ${rate} kbps と仮定`,
 		cappedInput: (rate: string, requested: string) =>
 			`上限適用後 ${rate} kbps（仮定値 ${requested}）`,
-		inputUnknown: "解析値の上限は未確定",
+		inputUnknown: `解析値の上限 ${perTitleSimulationFallback.ja.unknown}`,
 		candidates: (heights: string) => `${heights} px`,
 		automatic: "解像度未指定",
 		automaticGroup: "PER_TITLE_TEMPLATE",
-		automaticHint: "本数と解像度は素材解析で決まります。",
+		automaticHint: "自動生成する段はまとめて表示します。",
 		countSlot: (ordinal: number) => `${ordinal}段目`,
 		countExact: (count: number) => `指定${count}本のビットレート範囲`,
-		countMaximum: (count: number) => `最大${count}本（本数未確定）`,
+		countMaximum: (count: number) => `最大${count}本（目安）`,
 		countInfeasible:
 			"このビットレート範囲と間隔では、指定本数を配置できません。",
 		countUnavailable: "この設定では、本数別の範囲を計算できません。",
@@ -104,14 +105,14 @@ const copy = {
 		additional: "追加",
 		start: "開始",
 		forced: "固定レンディションが最上位の場合に追加",
-		analysis: "解析値の仮定（本数未確定）",
+		analysis: "解析値の仮定",
 		assumed: (rate: string) => `仮定 ${rate}`,
 		forcedFallback: (range: string, count: number, factor: string) =>
 			`固定段が最上位なら ${range} kbps（${count}段・各段×${factor}）。通常上段の上限ではありません。`,
-		heightUnknown: "解像度未確定",
+		heightUnknown: `解像度 ${perTitleSimulationFallback.ja.unknown}`,
 		example: "計算例",
 		conditional: "条件付き",
-		unknown: "未確定",
+		unknown: perTitleSimulationFallback.ja.unknown,
 		configured: (minimum: string, maximum: string) =>
 			`設定範囲 ${minimum === maximum ? minimum : `${minimum}–${maximum}`}`,
 		point: (rate: string) => `計算点 ${rate}`,
@@ -123,11 +124,12 @@ const copy = {
 			`複雑度の計算値 ${input} → ${complexity} kbps（固定段の下限を適用）。`,
 		overallFloorApplied: (input: string, complexity: string) =>
 			`複雑度の計算値 ${input} → ${complexity} kbps（全体の下限を適用）。`,
-		floorUnknown: "固定段の下限が未確定のため、複雑度に応じた値は未確定です。",
+		floorUnknown:
+			"固定段の下限を算出できないため、複雑度に応じた値を表示できません。",
 		aspectAssumption:
 			"高さのみを指定したテンプレートは、共通のアスペクト比を仮定しています。",
 		target: (rate: string) => `上限の目安 ${rate}`,
-		unresolved: "追加出力は未確定",
+		unresolved: `追加出力 ${perTitleSimulationFallback.ja.unknown}`,
 		unavailable: "想定出力を表示できません",
 		exceedsGlobal: (value: string, maximum: string) =>
 			`追加値 ${value} kbps が全体上限 ${maximum} kbps を超えます。追加倍率か固定段の上限を下げてください。`,
@@ -136,7 +138,7 @@ const copy = {
 		mode: "モード",
 		bitrate: "ビットレート (kbps)",
 		description:
-			"設定から導いた範囲と条件付きの計算点です。素材解析で解像度が変わる場合があります。追加値は固定レンディションが最上位の場合を仮定します。",
+			"設定から導いた範囲と条件付きの計算点です。追加値は固定レンディションが最上位の場合を仮定します。",
 	},
 };
 

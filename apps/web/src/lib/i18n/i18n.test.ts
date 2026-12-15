@@ -180,8 +180,9 @@ describe("catalogue parity", () => {
 		// Includes the S3 output guidance from VOD failure reporting.
 		// Live delivery presets, external relay and PWX measurement help.
 		// Clip format guidance distinguishes preparation and render validation failures.
-		// Recovery instructions when the input review changes during output QC.
-		pinWithDriftAid(long.length, 1911, "long");
+		// Revised guidance and long vowels move three strings below and two above the cutoff.
+		// Includes the measured File QC review and recovery labels after the catalogue update.
+		pinWithDriftAid(long.length, 1910, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -252,7 +253,9 @@ describe("catalogue parity", () => {
 		// Full input and output scan profile.
 		// Includes the VOD failure messages and error code links.
 		// Live delivery preset and relay controls.
-		pinWithDriftAid(short.size, 4474, "short");
+		// Counts normalized labels once, including the conditional active-area breakdown.
+		// Includes the measured File QC review and recovery labels after the catalogue update.
+		pinWithDriftAid(short.size, 4471, "short");
 	});
 
 	/**

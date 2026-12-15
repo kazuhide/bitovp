@@ -16,7 +16,7 @@ tags: [content-library, aisa, composition, evaluation]
 
 品質評価でもこの順序を使う。案の作成だけで RenderRun や派生コンテンツが作られないこと、生成した版と保存した版が一致すること、元のコンテンツと以前の編集を保持することを確認する。
 
-クリップの新規作成・再推論には、設定された Local LLM と実際に利用可能な GPU が必要。利用条件の詳細は [Local LLM Gateway の設定](../tools/local-semantic-gateway/README.md) を参照する。
+クリップの新規作成・再推論には、設定された Local LLM と実際に利用可能な GPU が必要。利用条件の詳細は [Local LLM Gateway の設定](../../tools/local-semantic-gateway/README.md) を参照する。
 
 ## 指定シーンで編集案を作る
 
@@ -50,7 +50,7 @@ tags: [content-library, aisa, composition, evaluation]
 | 素材準備 | 変換条件、ツール、出力ハッシュ、fps、実尺、元映像との時間対応 | 字幕の認識率、構図の良し悪し |
 | 編集 | 選択した区間、目的、モデル・プロンプト・レシピ、版 | 独立した正解に対する重要場面の採用率 |
 | 実出力 | MP4 ハッシュ、全フレーム PTS、音声、表示フレーム | 物語の分かりやすさ、ネタバレの適否 |
-| 人手の注釈 | 評価者、日時、対象 ID、bbox、区間、未確定箇所 | 未評価ジャンルへの一般化 |
+| 人手の注釈 | 評価者、日時、対象 ID、bbox、区間、判断を保留した箇所 | 未評価ジャンルへの一般化 |
 | 性能 | 待ち時間、各工程、キャッシュ、CPU/GPU/メモリ、失敗 | 処理速度から推定した品質 |
 
 同じ作品の解像度・別名・音声版は同一作品としてまとめ、開発用と評価用を作品単位で分ける。未見の評価結果を調整に使った場合は、その後の比較を未見の評価として数えない。未評価の品質値は null のまま保持する。
@@ -69,7 +69,7 @@ tags: [content-library, aisa, composition, evaluation]
 
 これらのシーン説明・境界・seed は手動 fixture であり、provider の AISA 解析や入力 binding を作成しない。`cropObservationCoverage` は crop と追跡器自身の観測 box の幾何学的な包含率であり、独立した正解に対する精度ではない。
 
-開発用 fixture の再現には、必要なフィルタを含む FFmpeg、管理された日本語フォント、元映像、入力 WAV と対応する実 ASR 結果を用意する。実 ASR の `mediaSha256` を入力音声と照合し、語時刻がない segment に便宜的な時刻を追加しない。
+開発用 fixture の再現には、必要なフィルターを含む FFmpeg、管理された日本語フォント、元映像、入力 WAV と対応する実 ASR 結果を用意する。実 ASR の `mediaSha256` を入力音声と照合し、語時刻がない segment に便宜的な時刻を追加しない。
 
 ```sh
 rtk proxy sh -c 'TMPDIR=/absolute/output-root FFMPEG_PATH=/absolute/ffmpeg FFPROBE_PATH=/absolute/ffprobe pnpm --filter @bitovp/worker exec tsx scripts/evaluate-composition.ts /absolute/caminandes2-original.mp4 /absolute/output-root/evaluation /absolute/jfk.wav /absolute/asr-result.json /absolute/NotoSansCJKjp-Regular.otf'
@@ -103,4 +103,4 @@ Caminandes 2: Gran Dillama は Blender Foundation の映像。出典と [CC BY 3
 - 被写体や画面内文字の欠け、話のつながり、発話途中のカット、字幕・訳の誤り、手修正量を採点する。
 - 15／30／60 秒の希望尺に加え、長尺からの抽出を評価する。短い素材での成功を長編の評価へ流用しない。
 
-品質値は注釈と実出力に結び付ける。失敗・取消・途中結果も残し、成功例だけから全コンテンツの品質を結論しない。顧客素材を使う比較の準備・記録方法は [clip-quality ツール](../tools/clip-quality/README.md) を参照する。
+品質値は注釈と実出力に結び付ける。失敗・取消・途中結果も残し、成功例だけから全コンテンツの品質を結論しない。顧客素材を使う比較の準備・記録方法は [clip-quality ツール](../../tools/clip-quality/README.md) を参照する。

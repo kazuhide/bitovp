@@ -142,10 +142,10 @@ describe("AlertPanel", () => {
 		// The manage half also lists the metric in the rule form's <select>, so
 		// the label appears twice; the history row is the one with the message.
 		expect(
-			screen.getAllByText("エンコーダの警告/エラーイベント").length,
+			screen.getAllByText("エンコーダーの警告/エラーイベント").length,
 		).toBeGreaterThanOrEqual(2);
 		expect(screen.getByText(KEYFRAME)).toBeInTheDocument();
-		expect(screen.getByText(/エンコーダのメッセージ/)).toBeInTheDocument();
+		expect(screen.getByText(/エンコーダーのメッセージ/)).toBeInTheDocument();
 	});
 
 	it("an event whose context carries no message renders no message line", () => {

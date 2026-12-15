@@ -209,16 +209,14 @@ describe.each(["en", "ja"] as const)("staged ladder preview (%s)", (locale) => {
 			expect(figure).toHaveTextContent("PER_TITLE_TEMPLATE");
 			expect(
 				within(figure).getByText(
-					ja ? "追加出力は未確定" : "Additional outputs unknown",
+					ja ? "追加出力 —" : "Additional outputs unknown",
 				),
 			).toBeVisible();
 			const automatic = within(figure)
 				.getAllByTestId("per-title-output-row")
 				.find((row) =>
 					within(row).queryByText(
-						ja
-							? "解析値の仮定（本数未確定）"
-							: "Analysis assumption (count unresolved)",
+						ja ? "解析値の仮定" : "Analysis assumption (count unresolved)",
 					),
 				);
 			if (!automatic) throw new Error("Expected an aggregate automatic range.");
@@ -235,13 +233,15 @@ describe.each(["en", "ja"] as const)("staged ladder preview (%s)", (locale) => {
 		expect(getFigure(currentTitle)).toHaveTextContent(
 			ja ? "計算点 1,600" : "Calculated point 1,600",
 		);
-		expect(
-			screen.getByText(
-				ja
-					? "実際の本数・解像度・画質は素材で確認します。"
-					: "Verify actual rendition count, resolutions and quality with media.",
-			),
-		).toBeVisible();
+		if (ja) {
+			expect(screen.queryByText(/素材で確認/)).toBeNull();
+		} else {
+			expect(
+				screen.getByText(
+					"Verify actual rendition count, resolutions and quality with media.",
+				),
+			).toBeVisible();
+		}
 	});
 
 	it("keeps forced upper values in a conditional fallback when no upper template is declared", () => {
@@ -265,7 +265,7 @@ describe.each(["en", "ja"] as const)("staged ladder preview (%s)", (locale) => {
 			);
 			expect(
 				within(figure).getByText(
-					ja ? "追加出力は未確定" : "Additional outputs unknown",
+					ja ? "追加出力 —" : "Additional outputs unknown",
 				),
 			).toBeVisible();
 			const rows = within(figure).getAllByTestId("per-title-output-row");
@@ -303,9 +303,7 @@ describe.each(["en", "ja"] as const)("staged ladder preview (%s)", (locale) => {
 			Number(band.getAttribute("x2")),
 		);
 		expect(
-			within(after).getByText(
-				ja ? "追加出力は未確定" : "Additional outputs unknown",
-			),
+			within(after).getByText(ja ? "追加出力 —" : "Additional outputs unknown"),
 		).toBeVisible();
 		expect(input).toEqual(before);
 	});

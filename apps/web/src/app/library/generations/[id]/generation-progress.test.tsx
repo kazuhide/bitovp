@@ -113,7 +113,7 @@ it.each([
 	[
 		"ja",
 		"ASR_CUDA_CONFIGURATION_CHANGED",
-		"CUDA で文字起こしできません。ワーカーの設定を確認するか、CUDA をオフにして新しいプロジェクトを作成してください。",
+		"CUDA で文字起こしできません。編集サービスの設定を確認するか、CUDA をオフにして新しいプロジェクトを作成してください。",
 	],
 ] as const)("shows the transcript guidance for %s %s", async (locale, error, message) => {
 	mocks.api.mockResolvedValue({ ...task("ERROR"), renderMode: "DRAFT", error });

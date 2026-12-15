@@ -155,7 +155,7 @@ function expectApiConsistentChanges(
 	);
 	const report = analysis(value);
 	const changes = screen.getByRole("table", {
-		name: locale === "en" ? "Parameter changes" : "パラメータの変更",
+		name: locale === "en" ? "Parameter changes" : "パラメーターの変更",
 	});
 	const rows = within(changes).getAllByRole("row").slice(1);
 	const actual = report.changes;
@@ -247,7 +247,7 @@ describe("Per-Title parameter derivation", () => {
 		renderLocalized(<PerTitleConstraints proposal={value} />, locale);
 		fireEvent.click(
 			screen.getByText(
-				locale === "en" ? "Parameter derivation" : "パラメータの導出",
+				locale === "en" ? "Parameter derivation" : "パラメーターの導出",
 			),
 		);
 		const factor = screen.getByText(
@@ -290,7 +290,7 @@ describe("Per-Title parameter derivation", () => {
 		renderLocalized(<PerTitleConstraints proposal={value} />, locale);
 		fireEvent.click(
 			screen.getByText(
-				locale === "en" ? "Parameter derivation" : "パラメータの導出",
+				locale === "en" ? "Parameter derivation" : "パラメーターの導出",
 			),
 		);
 		expect(
@@ -335,7 +335,7 @@ describe("Per-Title parameter derivation", () => {
 		);
 		fireEvent.click(
 			screen.getByText(
-				locale === "en" ? "Parameter derivation" : "パラメータの導出",
+				locale === "en" ? "Parameter derivation" : "パラメーターの導出",
 			),
 		);
 		rerender(<PerTitleConstraints proposal={reevaluated} />);
@@ -365,7 +365,7 @@ describe("Per-Title parameter derivation", () => {
 		expect(explanation).not.toBeVisible();
 		fireEvent.click(
 			screen.getByText(
-				locale === "en" ? "Parameter derivation" : "パラメータの導出",
+				locale === "en" ? "Parameter derivation" : "パラメーターの導出",
 			),
 		);
 		expect(explanation).toBeVisible();
@@ -393,7 +393,7 @@ describe("Per-Title parameter derivation", () => {
 			locale,
 		);
 		const summary = screen.getByText(
-			locale === "en" ? "Parameter derivation" : "パラメータの導出",
+			locale === "en" ? "Parameter derivation" : "パラメーターの導出",
 		);
 		expect(summary.closest("details")).not.toHaveAttribute("open");
 		const calibration = screen.getByText(
@@ -447,7 +447,7 @@ describe("Per-Title parameter derivation", () => {
 			),
 		).toBeVisible();
 		const changes = screen.getByRole("table", {
-			name: locale === "en" ? "Parameter changes" : "パラメータの変更",
+			name: locale === "en" ? "Parameter changes" : "パラメーターの変更",
 		});
 		expect(
 			within(changes).getByRole("row", {
@@ -485,7 +485,7 @@ describe("Per-Title parameter derivation", () => {
 		renderLocalized(<PerTitleConstraints proposal={value} />, locale);
 		fireEvent.click(
 			screen.getByText(
-				locale === "en" ? "Parameter derivation" : "パラメータの導出",
+				locale === "en" ? "Parameter derivation" : "パラメーターの導出",
 			),
 		);
 		expect(
@@ -506,7 +506,7 @@ describe("Per-Title parameter derivation", () => {
 			screen.getByText(
 				locale === "en"
 					? /Automatic templates or unresolved branches make this a conditional calculation/
-					: /自動テンプレートや未確定の分岐を含む条件付きの計算です/,
+					: /自動テンプレートや素材に応じた分岐を含む、条件付きの計算です/,
 			),
 		).toBeVisible();
 		expect(

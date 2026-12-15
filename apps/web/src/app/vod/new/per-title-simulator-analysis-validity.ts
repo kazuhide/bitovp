@@ -337,7 +337,7 @@ function auditGlobal(goal: PerTitleGoal, global: Global, add: Add) {
 			"automatic-count-unresolved",
 			"warning",
 			"Automatic resolution templates can change the output structure. A requested count alone does not certify that the native encoder will produce that count; verify the template and gap-filling rules.",
-			"解像度テンプレートの自動生成は出力構成を変える場合があります。希望本数だけではエンコーダーの出力本数を証明できません。テンプレートと段の補完規則を確認してください。",
+			"解像度テンプレートの自動生成は出力構成を変える場合があります。テンプレートと段の補完規則を確認してください。",
 			globals(
 				"autoRepresentations",
 				"countPolicy",
@@ -451,7 +451,7 @@ function auditStreams(
 				"upscale-required",
 				"warning",
 				"This template dimension exceeds the supplied input dimension. Confirm the intended upscale policy instead of treating it as a guaranteed native output.",
-				"このテンプレートは指定された入力寸法を超えています。出力を保証できると判断する前に、拡大を許可する設定を確認してください。",
+				"このテンプレートは指定された入力寸法を超えています。拡大を許可する設定を確認してください。",
 				ref("width", "height"),
 			);
 		const settings = stream.perTitleSettings;
@@ -698,7 +698,7 @@ function auditIntervals(global: Global, configured: Stream[], add: Add) {
 		"complexity-domain-checked",
 		"info",
 		`Conditional interval bounds were checked over every integer complexity input from ${domain.minimum} to ${domain.maximum}, after applying the analysis floor to the assumed raw input interval ${global.minBitrate} to ${global.maxBitrate}, including clamp and spacing-relaxation branches. This domain is an explicit hypothesis, not a prediction of the media-derived input.`,
-		`解析値の仮定${global.minBitrate}〜${global.maxBitrate}を補正し、${domain.minimum}〜${domain.maximum}の全整数値で上下限と段間隔を確認しました。素材の解析結果を予測するものではありません。`,
+		`解析値の仮定${global.minBitrate}〜${global.maxBitrate}を補正し、${domain.minimum}〜${domain.maximum}の全整数値で上下限と段間隔を確認しました。`,
 		globals("minBitrate", "maxBitrate", "minBitrateStepSize"),
 	);
 	if (checked.maximumWithinRowRatio >= global.minBitrateStepSize)
@@ -706,7 +706,7 @@ function auditIntervals(global: Global, configured: Stream[], add: Add) {
 			"within-row-expansion-risk",
 			"warning",
 			"The full-domain interval bounds cannot exclude multiple ordinary targets inside a fixed row. Increasing the minimum step or tightening the row curve may reduce extra-rendition risk; a native count still needs verification.",
-			"範囲全体の境界からは、固定段内に複数の通常段が入る可能性を除外できません。最小段間隔を広げるか各段の曲線を絞ることで、追加段の可能性を減らせます。実際の本数は別途確認が必要です。",
+			"範囲全体の境界からは、固定段内に複数の通常段が入る可能性を除外できません。最小段間隔を広げるか各段の曲線を絞ることで、追加段の可能性を減らせます。",
 			[
 				...globals("minBitrateStepSize"),
 				...fixed.flatMap(({ rowId }) =>

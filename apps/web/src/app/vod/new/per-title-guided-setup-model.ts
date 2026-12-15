@@ -637,7 +637,7 @@ export function buildPerTitleSetup(
 				field: "count",
 				message: {
 					en: "The requested count is still conditional because some renditions are automatic. Inspect this draft in the simulator, or specify every resolution to close the ladder.",
-					ja: "自動生成する段があるため、指定した本数は未確定です。シミュレーターで確認するか、すべての解像度を指定してください。",
+					ja: "自動生成する段の本数は素材によって変わります。シミュレーターで確認するか、すべての解像度を指定してください。",
 				},
 			});
 		else if (

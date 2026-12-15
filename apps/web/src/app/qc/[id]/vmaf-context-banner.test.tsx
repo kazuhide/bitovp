@@ -117,7 +117,7 @@ describe("VmafContextBanner", () => {
 		// an encoder defect, and an operator who does not read that repeats the whole
 		// investigation this module came from.
 		expect(
-			screen.getByText(/それだけでエンコーダの不具合とは判断できません/),
+			screen.getByText(/それだけでエンコーダーの不具合とは判断できません/),
 		).toBeInTheDocument();
 		// The {model} JUNCTIONS, spanned: 。 is the separator and no ASCII space may
 		// leak around the placeholder. Mutation-proven necessary — reverting ja.ts

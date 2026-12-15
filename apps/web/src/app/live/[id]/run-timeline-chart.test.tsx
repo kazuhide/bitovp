@@ -136,12 +136,12 @@ describe("state history outside the flattened chart (ledger #161)", () => {
 		expect(rows).toHaveLength(2);
 		expect(rows[0]).toHaveTextContent(
 			locale === "ja"
-				? "入力: 正常; エンコーダ: 正常; 出力: 未検出"
+				? "入力: 正常; エンコーダー: 正常; 出力: 未検出"
 				: "Input: Healthy; Encoder: Healthy; Output: Not detected",
 		);
 		expect(rows[1]).toHaveTextContent(
 			locale === "ja"
-				? "入力: 未検出; エンコーダ: 正常; 出力: 正常"
+				? "入力: 未検出; エンコーダー: 正常; 出力: 正常"
 				: "Input: Not detected; Encoder: Healthy; Output: Healthy",
 		);
 		expect(rows[1]?.querySelector("time")).toHaveAttribute(

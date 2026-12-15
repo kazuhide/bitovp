@@ -131,7 +131,7 @@ describe("content-adaptive Per-Title evaluation", () => {
 		});
 		expect(
 			within(output).getByText(
-				ja ? "最大4本（本数未確定）" : "At most 4 renditions; count unresolved",
+				ja ? "最大4本（目安）" : "At most 4 renditions; count unresolved",
 			),
 		).toBeVisible();
 		expect(

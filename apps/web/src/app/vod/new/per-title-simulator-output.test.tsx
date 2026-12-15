@@ -374,7 +374,7 @@ describe("Per-Title output chart", () => {
 		expect(rows[2]).toHaveTextContent(`${width} 1280 px`);
 		expect(rows[2]).toHaveTextContent(`${configured} 1,000`);
 		expect(rows[3]).toHaveTextContent(
-			locale === "en" ? "Resolution unknown" : "解像度未確定",
+			locale === "en" ? "Resolution unknown" : "解像度 —",
 		);
 		const dataRows = within(screen.getByRole("table")).getAllByRole("row");
 		expect(dataRows[1]).toHaveTextContent(`${width} 640 px`);
@@ -435,7 +435,7 @@ describe("Per-Title output chart", () => {
 		);
 		expect(rows[1]).toHaveTextContent("360 px");
 		expect(rows[2]).toHaveTextContent(
-			locale === "en" ? "Resolution unknown" : "解像度未確定",
+			locale === "en" ? "Resolution unknown" : "解像度 —",
 		);
 		expect(screen.queryByTestId("per-title-output-target")).toBeNull();
 		expect(result.rows.map((row) => row.height)).toEqual([
@@ -495,7 +495,7 @@ describe("Per-Title output chart", () => {
 		],
 		[
 			"ja",
-			"解析値の仮定（本数未確定）",
+			"解析値の仮定",
 			"仮定の範囲 100–7,200",
 			"PER_TITLE_TEMPLATE",
 			"固定段が最上位なら 1,000–1,500 kbps（1段・各段×1.25）。通常上段の上限ではありません。",
@@ -531,7 +531,7 @@ describe("Per-Title output chart", () => {
 		);
 		expect(
 			screen.getByText(
-				locale === "en" ? "Additional outputs unknown" : "追加出力は未確定",
+				locale === "en" ? "Additional outputs unknown" : "追加出力 —",
 			),
 		).toBeVisible();
 		expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
@@ -604,7 +604,7 @@ describe("Per-Title output chart", () => {
 		expect(screen.getAllByTestId("per-title-output-row")).toHaveLength(2);
 		expect(
 			screen.getByText(
-				locale === "en" ? "Additional outputs unknown" : "追加出力は未確定",
+				locale === "en" ? "Additional outputs unknown" : "追加出力 —",
 			),
 		).toBeVisible();
 	});
@@ -959,7 +959,7 @@ describe("Per-Title output chart", () => {
 
 	it.each([
 		["en", "PER_TITLE_TEMPLATE", "Analysis assumption (count unresolved)"],
-		["ja", "PER_TITLE_TEMPLATE", "解析値の仮定（本数未確定）"],
+		["ja", "PER_TITLE_TEMPLATE", "解析値の仮定"],
 	] as const)("does not assign candidate resolutions to an aggregate analysis band (%s)", (locale, group, origin) => {
 		const input: PerTitleProposal = {
 			...proposal,
@@ -1048,7 +1048,7 @@ describe("Per-Title output chart", () => {
 			"180 px",
 			"解析値を 2,000 kbps と仮定",
 			"条件付き",
-			"解像度未確定",
+			"解像度 —",
 		],
 	] as const)("distinguishes examples, conditional targets and automatic candidates (%s)", (locale, title, candidate, input, conditional, unknownHeight) => {
 		renderLocalized(<PerTitleOutputChart proposal={proposal} />, locale);
@@ -1130,13 +1130,7 @@ describe("Per-Title output chart", () => {
 			"Conditional",
 			"Unknown",
 		],
-		[
-			"ja",
-			"開始",
-			"固定レンディションが最上位の場合に追加",
-			"条件付き",
-			"未確定",
-		],
+		["ja", "開始", "固定レンディションが最上位の場合に追加", "条件付き", "—"],
 	] as const)("shows conditional automatic starts and additions separately from unknown candidates (%s)", (locale, start, forced, conditional, unknown) => {
 		const rows: PerTitleOutputPreview["rows"] = [
 			{
@@ -1192,7 +1186,7 @@ describe("Per-Title output chart", () => {
 		expect(screen.getByRole("img")).toHaveAccessibleDescription(
 			locale === "en"
 				? /source analysis may change resolutions.*fixed rendition is highest/
-				: /素材解析で解像度が変わる場合があります.*固定レンディションが最上位の場合/,
+				: /設定から導いた範囲と条件付きの計算点.*固定レンディションが最上位の場合/,
 		);
 		expect(within(required(visibleRows[0])).getByText(start)).toBeVisible();
 		expect(visibleRows[0]).toHaveTextContent("100");
@@ -1230,7 +1224,7 @@ describe("Per-Title output chart", () => {
 		}
 		expect(
 			screen.getByText(
-				locale === "en" ? "Additional outputs unknown" : "追加出力は未確定",
+				locale === "en" ? "Additional outputs unknown" : "追加出力 —",
 			),
 		).toBeVisible();
 		expect(screen.queryByRole("status")).toBeNull();
@@ -1255,7 +1249,7 @@ describe("Per-Title output chart", () => {
 		renderLocalized(<PerTitleOutputChart proposal={proposal} />, locale);
 		expect(
 			screen.getByText(
-				locale === "en" ? "Additional outputs unknown" : "追加出力は未確定",
+				locale === "en" ? "Additional outputs unknown" : "追加出力 —",
 			),
 		).toBeVisible();
 		expect(screen.queryByTestId("per-title-output-target")).toBeNull();
@@ -1551,7 +1545,7 @@ describe("Per-Title output chart", () => {
 		expect(screen.queryByTestId("per-title-output-endpoint")).toBeNull();
 		expect(
 			screen.getByText(
-				locale === "en" ? "Additional outputs unknown" : "追加出力は未確定",
+				locale === "en" ? "Additional outputs unknown" : "追加出力 —",
 			),
 		).toBeVisible();
 		expect(candidate).toEqual(before);

@@ -165,7 +165,7 @@ describe("current Per-Title settings analysis", () => {
 		expect(
 			within(suggestion).getByText(
 				ja
-					? "自動（エンコーダの既定値） → 固定"
+					? "自動（エンコーダーの既定値） → 固定"
 					: "Auto (Encoder default) → Fixed",
 			),
 		).toBeVisible();
@@ -586,7 +586,7 @@ describe("current Per-Title settings analysis", () => {
 		const summary = () =>
 			screen.getByText(
 				locale === "ja"
-					? "指定した出力構成: 6本 = 200p + 400p × 2 + 600p + 800p + (1000p または 1200p)。実際の本数は素材で確認します。"
+					? "指定した出力構成 6本 = 200p + 400p × 2 + 600p + 800p + (1000p または 1200p)"
 					: "Declared output structure: 6 = 200p + 400p × 2 + 600p + 800p + (1000p or 1200p). Native count requires media.",
 			);
 		expect(summary()).toBeVisible();
@@ -709,7 +709,7 @@ describe("current Per-Title settings analysis", () => {
 		);
 		expect(
 			template("bottom-auto").getAllByText(
-				locale === "ja" ? "素材解析で決定" : "Determined by media",
+				locale === "ja" ? "素材依存" : "Determined by media",
 			),
 		).toHaveLength(4);
 		const target = proposed.rows.find(
@@ -762,13 +762,17 @@ describe("current Per-Title settings analysis", () => {
 				? currentResponse
 				: `${currentResponse} → ${nextResponse}`,
 		);
-		expect(
-			screen.getByText(
-				locale === "ja"
-					? "配置余地と容量は算術値で、実際の出力本数ではありません。"
-					: "Placement slots and capacity are arithmetic, not the native output count.",
-			),
-		).toBeVisible();
+		if (locale === "ja") {
+			expect(screen.getByText("全体の配置容量（算術）")).toBeVisible();
+			expect(screen.getByText(/設定のシミュレーション結果です/)).toBeVisible();
+			expect(screen.queryByText(/実際の出力本数ではありません/)).toBeNull();
+		} else {
+			expect(
+				screen.getByText(
+					"Placement slots and capacity are arithmetic, not the native output count.",
+				),
+			).toBeVisible();
+		}
 		const select = screen.getAllByRole("combobox", {
 			name: locale === "ja" ? /^選択:/ : /^Decision:/,
 		})[0];

@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-15T16:40:38.283Z",
-		"sourceCommit": "182dd4cd66d3c9ca41a66da824984e92f9bdb2bb",
-		"sourceFingerprint": "312aa874cd021469565e172e9d52e6bada5afd735d665650b34765b057aae9ea",
+		"generatedAt": "2026-12-15T16:45:05.088Z",
+		"sourceCommit": "0a69f3d0c214b04a831345eb4f65088fcd6dc92d",
+		"sourceFingerprint": "429f360f84b82a60ec1d9d4236e514768f4b9abf7e5352a902645a6a3c416045",
 		"sdkVersion": "1.292.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "dabcfc036695e2e4b5714376ab5fec08ccbbed67070852f6d381ded0a611c257",
@@ -2450,7 +2450,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 10
+					"line": 11
 				}
 			]
 		},
@@ -2468,7 +2468,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 8
+					"line": 9
 				}
 			]
 		},
@@ -3380,7 +3380,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 140
+					"line": 141
 				}
 			]
 		},
@@ -3398,7 +3398,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 138
+					"line": 139
 				}
 			]
 		},
@@ -7790,7 +7790,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 34
+					"line": 35
 				}
 			]
 		},
@@ -7808,7 +7808,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 32
+					"line": 33
 				}
 			]
 		},
@@ -7854,7 +7854,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 18
+					"line": 19
 				}
 			]
 		},
@@ -7872,7 +7872,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 16
+					"line": 17
 				}
 			]
 		},
@@ -7932,7 +7932,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 26
+					"line": 27
 				}
 			]
 		},
@@ -7950,7 +7950,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 24
+					"line": 25
 				}
 			]
 		},
@@ -8064,7 +8064,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 46
+					"line": 47
 				}
 			]
 		},
@@ -8078,7 +8078,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 40
+					"line": 41
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/stream-children.ts",
@@ -8146,7 +8146,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 62
+					"line": 63
 				}
 			]
 		},
@@ -8160,7 +8160,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 56
+					"line": 57
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/stream-children.ts",
@@ -8214,7 +8214,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 78
+					"line": 79
 				}
 			]
 		},
@@ -8228,7 +8228,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 72
+					"line": 73
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/stream-children.ts",
@@ -8338,7 +8338,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 94
+					"line": 95
 				}
 			]
 		},
@@ -8352,7 +8352,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 88
+					"line": 89
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/stream-children.ts",
@@ -8420,7 +8420,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 110
+					"line": 111
 				}
 			]
 		},
@@ -8434,7 +8434,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 104
+					"line": 105
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/stream-children.ts",
@@ -8832,7 +8832,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 126
+					"line": 127
 				}
 			]
 		},
@@ -8846,7 +8846,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 120
+					"line": 121
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/stream-children.ts",
@@ -8920,7 +8920,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 150
+					"line": 151
 				}
 			]
 		},
@@ -8938,7 +8938,7 @@
 				},
 				{
 					"file": "apps/web/src/lib/server/encoding-resources/families/encoding-supplements.ts",
-					"line": 148
+					"line": 149
 				}
 			]
 		},

@@ -347,8 +347,8 @@ recovery. Operator-owned old releases are retained for rollback.
 
 ## Retire a public dev installation
 
-On a host that used the [previous dev deployment](../../docs/DEV-DEPLOYMENT.ja.md),
-disable the dev timer and wait for an in-progress update service to exit.
+On a host that ran the previous dev installation, disable the dev timer and
+wait for any in-progress update service to exit.
 
 ```sh
 systemctl --user disable --now bitovp-dev-main-update.timer

@@ -1,4 +1,4 @@
-# 擬似ライブの単発再生
+# 疑似ライブの単発再生
 
 `POST /api/feeder-sessions` の `playbackMode` を `ONCE` にすると、指定素材を先頭から末尾まで一度だけ送る。省略時は従来の `LOOP`。通常の認証、tenant、source seal、provider run、owner lease、publisher claim の制御を使用する。
 

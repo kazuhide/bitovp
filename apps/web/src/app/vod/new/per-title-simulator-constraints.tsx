@@ -2,6 +2,7 @@
 
 import type { PerTitleProposal } from "@bitovp/core";
 import { useT } from "@/lib/i18n/context";
+import { perTitleSimulationFallback } from "./per-title-simulator-copy";
 
 const texts = {
 	en: {
@@ -53,7 +54,7 @@ const texts = {
 		},
 	},
 	ja: {
-		title: "パラメータの導出",
+		title: "パラメーターの導出",
 		checked: "区間・本数の条件を確認",
 		checkedConditional: "素材の条件を前提に設定を確認",
 		unknown: "組み合わせた条件を評価できません",
@@ -77,18 +78,18 @@ const texts = {
 		maximumFactor: "計算上の倍率の上限",
 		forcedRanges: "追加レンディションの範囲 (kbps)",
 		forcedHint:
-			"自動テンプレートがなく総本数をN本ちょうどに指定した場合は、Nから必須行数を引いた数を追加枠にします。LAST_CALCULATED_BITRATEでの上限確認では、最上段の最大値から倍率の適用と整数への四捨五入を繰り返し、Uを超えない倍率の上限を求めます。条件に合う上限内の既存倍率は維持し、調整が必要な場合に上限を提案します。固定した値は維持し、条件が合わなければ診断を示します。実際の追加段は、最後に算出したビットレートが基準です。通常の最小・最大ビットレート間隔は追加段には適用しません。本数と上限を別に確認する計算で、画質の最適化ではありません。",
+			"自動テンプレートがなく総本数をN本ちょうどに指定した場合は、Nから必須行数を引いた数を追加枠にします。LAST_CALCULATED_BITRATEでの上限確認では、最上段の最大値から倍率の適用と整数への四捨五入を繰り返し、Uを超えない倍率の上限を求めます。条件に合う上限内の既存倍率は維持し、調整が必要な場合に上限を提案します。固定した値は維持し、条件が合わなければ診断を示します。実際の追加段は、最後に算出したビットレートが基準です。通常の最小・最大ビットレート間隔は追加段には適用しません。本数と上限は別々に確認します。",
 		conditional:
-			"自動テンプレートや未確定の分岐を含む条件付きの計算です。追加レンディションの設定値は、出力本数を保証しません。",
+			"自動テンプレートや素材に応じた分岐を含む、条件付きの計算です。",
 		conditions:
-			"確認した行順を前提に計算しました。同じ解像度の解析順は素材解析で、出力本数と画質は実際のエンコードで確認してください。",
-		changes: "パラメータの変更",
+			"表示した行順を前提に計算しています。同じ解像度の段の順序は素材解析で確認してください。",
+		changes: "パラメーターの変更",
 		parameter: "項目",
 		before: "変更前",
 		after: "変更後",
 		unset: "未設定",
 		removed: "削除",
-		undetermined: "未確定",
+		undetermined: perTitleSimulationFallback.ja.unknown,
 		checkpoints: "確認点ごとの有効範囲",
 		checkpointInput: "入力 (kbps)",
 		row: "必須の行",
@@ -137,15 +138,14 @@ export function PerTitleSourceConditions({
 		locale === "ja"
 			? {
 					title: "素材で検証する条件",
-					lower: `最も低い解像度のPER_TITLE_TEMPLATEについて、解析値を複雑度で補正した結果が ${interval} に収まる前提です。素材では未測定で、出力のビットレート制限ではありません。`,
-					geometry: `素材の${conditions.geometry.basis === "height" ? "高さ" : "幅"}は ${sourceDimension} px 以上が必要です。${conditions.geometry.commonSourceAspectRatio ? "各段が同じ素材の縦横比を持つ前提です。" : ""}素材の寸法と実際の解像度の順序は未測定です。`,
+					lower: `最も低い解像度のPER_TITLE_TEMPLATEについて、解析値を複雑度で補正した結果が ${interval} に収まる前提です。`,
+					geometry: `素材の${conditions.geometry.basis === "height" ? "高さ" : "幅"}は ${sourceDimension} px 以上が必要です。${conditions.geometry.commonSourceAspectRatio ? "各段が同じ素材の縦横比を持つ前提です。" : ""}`,
 					rounding:
 						"丸め後の幅が指定した解像度順と同じ解像度の組を保つか、素材で検証してください。",
 					order: groups.length
 						? `同じ解像度の段（${groups.join("、")}）の並びは素材解析で確認してください。`
 						: "固定段の並びは素材解析で確認してください。",
-					count:
-						"実際の出力本数と画質は、素材をエンコードして確認してください。",
+					count: null,
 				}
 			: {
 					title: "Unmeasured source conditions",
@@ -176,7 +176,7 @@ export function PerTitleSourceConditions({
 				</li>
 				<li>{copy.order}</li>
 			</ul>
-			<p>{copy.count}</p>
+			{copy.count ? <p>{copy.count}</p> : null}
 		</section>
 	);
 }

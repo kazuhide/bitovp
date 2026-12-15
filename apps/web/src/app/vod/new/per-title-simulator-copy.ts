@@ -1,3 +1,8 @@
+export const perTitleSimulationFallback = {
+	en: { unknown: "Unknown", media: "Determined by media" },
+	ja: { unknown: "—", media: "素材依存" },
+};
+
 const en = {
 	title: "Per-Title simulator",
 	description: "Get recommended settings for your ladder requirements.",
@@ -199,14 +204,13 @@ const ja: typeof en = {
 	recommendationReady:
 		"この値を使って、エンコード設定への変更内容を確認できます。",
 	recommendationConflict: "要調整",
-	recommendationUnknown: "未確定",
+	recommendationUnknown: `推奨値 ${perTitleSimulationFallback.ja.unknown}`,
 	recommendedGlobal: "全体のビットレート範囲 (kbps)",
 	recommendedModelCount: "計算上の本数上限",
-	countCheckScope:
-		"全体の上限ビットレートでの、計算上の配置上限です。出力本数の予測値ではありません。",
+	countCheckScope: "全体の上限ビットレートで配置できる本数の上限です。",
 	requestedRange: "指定した許容範囲 (kbps)",
 	requestedRangeHint:
-		"許容範囲は自動で提案し、手動で変更した端点は固定します。画質を予測した値ではありません。",
+		"許容範囲は自動で提案し、手動で変更した端点は固定します。",
 	chosenWithinGlobal: "全体の範囲内で選択",
 	modeGuidance: {
 		automatic: "解像度とビットレートはPer-Titleが選びます。",
@@ -219,7 +223,7 @@ const ja: typeof en = {
 		"fixed-ranges":
 			"指定した解像度で、各段の範囲内からビットレートを選びます。",
 	},
-	apiParameters: "APIパラメータ",
+	apiParameters: "APIパラメーター",
 	minimumRatio: "最小ビットレート比率",
 	maximumRatio: "最大ビットレート比率",
 	ratioHint: "隣り合う段のビットレートを何倍離すかを表します。",
@@ -228,8 +232,9 @@ const ja: typeof en = {
 		"同じ整数の配置例と最大比率を維持する、計算上の範囲です。境界は概数です。",
 	automaticCount: "PER_TITLE_TEMPLATEの件数",
 	automaticCountHint:
-		"Streamテンプレートの数は出力本数ではありません。実際のレンディションはPer-Titleが選びます。",
-	countScope: "実際の出力は素材解析で決まります。",
+		"1つの Stream テンプレートから複数のレンディションが生成される場合があります。",
+	countScope:
+		"設定のシミュレーション結果です。実際の出力本数・解像度・画質は、入力素材と設定に応じてエンコード時に決まります。",
 	internalCheckDifference:
 		"一部の検算では、本数や間隔が希望どおりになりません。全体の上限での確認は、すべての出力条件を満たすことを示すものではありません。",
 	inactiveTemplateSettings:
@@ -245,7 +250,7 @@ const ja: typeof en = {
 	apiHint:
 		"エンコード設定へ反映するための提案です。この画面では API リクエストを送信しません。",
 	rowReference: "レンディション",
-	unknown: "未確定",
+	unknown: perTitleSimulationFallback.ja.unknown,
 	conflict: "条件が競合しています",
 	diagnostics: "確認が必要な条件",
 	resolution: "高さ (px)",

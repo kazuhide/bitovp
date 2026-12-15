@@ -840,19 +840,21 @@ describe("Per-Title simulator", () => {
 
 	it("uses Japanese labels and keeps the content-analysis limitation concise", () => {
 		show(initialGoal, "ja");
+		const dialog = screen.getByRole("dialog", {
+			name: "Per-Title シミュレーター",
+		});
+		const note =
+			"設定のシミュレーション結果です。実際の出力本数・解像度・画質は、入力素材と設定に応じてエンコード時に決まります。";
+		expect(dialog).toHaveAccessibleDescription(note);
+		expect(screen.getByText(note)).toBeVisible();
 		fireEvent.click(screen.getByText("比較・計算の詳細"));
+		fireEvent.click(screen.getByText("APIパラメーター"));
+		expect(screen.getByText(note)).toBeVisible();
+		expect(dialog).not.toHaveTextContent(
+			/未確定|出力本数を保証|実際の出力は素材解析/,
+		);
 		expect(
-			screen.getByRole("dialog", { name: "Per-Title シミュレーター" }),
-		).toBeVisible();
-		expect(
-			screen.getByText("実際の出力は素材解析で決まります。"),
-		).not.toBeVisible();
-		fireEvent.click(screen.getByText("APIパラメータ"));
-		expect(
-			screen.getByText("実際の出力は素材解析で決まります。"),
-		).toBeVisible();
-		expect(
-			screen.getByText(/素材の解析や、エンコーダの出力の予測は行いません/),
+			screen.getByText("許容範囲とビットレート間隔から計算した配置例です。"),
 		).toBeVisible();
 		expect(screen.getByRole("button", { name: "差分を確認" })).toBeVisible();
 	});

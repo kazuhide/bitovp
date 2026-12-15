@@ -28,7 +28,7 @@
 					"path": "/encoding/watch-folders",
 					"result": {
 						"en": "The app accepted two folders using an Akamai NetStorage input, one with S3 output and one with S3 role-based output. Both were read back as STOPPED.",
-						"ja": "Akamai NetStorage 入力から S3 出力と S3 ロールベース出力のフォルダを1件ずつ作成しました。どちらも STOPPED を読み戻しました。"
+						"ja": "Akamai NetStorage 入力から S3 出力と S3 ロールベース出力のフォルダーを1件ずつ作成しました。どちらも STOPPED を読み戻しました。"
 					}
 				},
 				{

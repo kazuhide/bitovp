@@ -163,7 +163,7 @@ describe("a declared single upper output is an adoption requirement", () => {
 				"does not certify the total native count",
 			);
 			expect(advice.explanation?.ja).toContain(
-				"総出力本数・解像度・画質は素材で確認",
+				"丸めを含めた評価区間で上位2本を作る条件を除外しました。",
 			);
 		}
 	});

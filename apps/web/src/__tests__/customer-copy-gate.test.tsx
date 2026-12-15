@@ -1,3 +1,5 @@
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { DELIVERY_SPECS, type UsageSeries } from "@bitovp/core";
 import { SAMPLE_PRESET_FAMILIES, SAMPLE_PRESETS } from "@bitovp/core/presets";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -71,17 +73,43 @@ import { VmafLabClient } from "@/app/qc/vmaf-lab-client";
 import type { VmafJobListItem } from "@/app/qc/vmaf-shared";
 import { SettingsAreas } from "@/app/settings/settings-areas";
 import { StorageClient } from "@/app/storage/storage-client";
+import { OutputAccess } from "@/app/vod/jobs/[id]/output-access";
 import { type JobListItem, JobsClient } from "@/app/vod/jobs/jobs-client";
 import { ApiError } from "@/lib/api";
+
+it("checks Japanese copy outside the message catalogues, including TSX literals and TS dictionaries", () => {
+	const root = join(import.meta.dirname, "..");
+	const rules = FORBIDDEN_CUSTOMER_TERMS.filter(({ id }) => id.endsWith("-ja"));
+	const hits: string[] = [];
+	for (const path of globSync("**/*.{ts,tsx,json}", {
+		cwd: root,
+		exclude: [
+			"**/*.test.*",
+			"**/__tests__/**",
+			"test/**",
+			"lib/i18n/messages/**",
+		],
+	})) {
+		const source = readFileSync(join(root, path), "utf8");
+		for (const { pattern } of rules) {
+			const match = pattern.exec(source);
+			if (match) {
+				const line = source.slice(0, match.index).split("\n").length;
+				hits.push(`${path}:${line} ${match[0]}`);
+			}
+		}
+	}
+	expect(hits).toEqual([]);
+});
 
 // ---------------------------------------------------------------------------
 // (a) the catalogue arm
 // ---------------------------------------------------------------------------
 
 describe("customer copy gate — catalogue arm", () => {
-	it("uses the agreed Japanese audio and encoder spelling throughout the catalogue", () => {
+	it("uses the agreed Japanese audio label throughout the catalogue", () => {
 		const mixedTerms = [...catalogueLeaves(messagesFor("ja"))]
-			.filter(([, value]) => /エンコーダー|オーディオ/.test(value))
+			.filter(([, value]) => /オーディオ/.test(value))
 			.map(([key]) => key);
 		expect(mixedTerms).toEqual([]);
 	});
@@ -90,7 +118,7 @@ describe("customer copy gate — catalogue arm", () => {
 		const ja = messagesFor("ja");
 		const en = messagesFor("en");
 		expect(ja.liveArchive.audio).toBe("AAC 音声");
-		expect(ja.ingest.encoderIp).toBe("エンコーダ IP");
+		expect(ja.ingest.encoderIp).toBe("エンコーダー IP");
 		expect(ja.wizard.packaging).toBe("パッケージング");
 		expect(en.wizard.packaging).toBe("Packaging");
 		expect(ja.wizard.manifests).toBe("マニフェスト");
@@ -113,6 +141,9 @@ describe("customer copy gate — catalogue arm", () => {
 		const planted: Record<string, string> = {
 			"unretrieved-ja": "データ未取得",
 			"unconfirmed-ja": "停止未確認",
+			"unobserved-ja": "出力未観測",
+			"unresolved-ja": "本数未確定",
+			"spelling-ja": "擬似ライブ",
 			"status-number": "Health is not tracked yet (STATUS #36).",
 			"task-number": "Re-run the census (task #27).",
 			"task-number-ja": "センサスを再走してください(タスク #27)。",
@@ -441,6 +472,31 @@ afterEach(() => {
 });
 
 describe("customer copy gate — render arm", () => {
+	it("distinguishes undetermined ACLs including skipped checks from missing targets and a failed request", async () => {
+		const row = { kind: "S3", publicRead: 0, other: 0, ownerOnly: 0 };
+		apiFetch
+			.mockRejectedValueOnce(new Error("unavailable"))
+			.mockResolvedValueOnce({
+				checkedAt: "2026-12-11T00:00:00Z",
+				outputs: [
+					{ ...row, key: "video", files: 26, ownerOnly: 24, unknown: 2 },
+					{ ...row, key: "segments", files: 0, unknown: 0 },
+				],
+			});
+		renderWithQuery(<OutputAccess id="job" />, "ja");
+		expect(
+			await screen.findByText(
+				"ACL を読み取れませんでした。接続先と読み取り権限を確認してください。",
+			),
+		).toBeVisible();
+		expectClean("ja");
+		await userEvent.click(screen.getByRole("button", { name: "再確認" }));
+		expect(await screen.findByText("判定できず 2")).toBeVisible();
+		expect(screen.getByText("対象ファイルなし")).toBeVisible();
+		expect(screen.getByText("所有者のみ 24")).toBeVisible();
+		expectClean("ja");
+	});
+
 	for (const locale of LOCALES) {
 		describe(locale, () => {
 			const m = messagesFor(locale);

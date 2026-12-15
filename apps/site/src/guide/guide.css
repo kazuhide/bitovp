@@ -26,9 +26,24 @@
 	padding-left: 1.5rem;
 	margin-block: 1rem 0;
 }
+.site-guide .guide-chapter-group {
+	margin-top: 1rem;
+}
+.site-guide .guide-chapter-group p {
+	font-weight: 600;
+}
+.site-guide .guide-chapter-group ol {
+	margin-top: 0.25rem;
+}
+.site-guide .guide-sidebar .guide-chapter-group {
+	margin-top: 0.625rem;
+}
 .site-guide .guide-sidebar li,
 .site-guide .guide-mobile-chapters li {
 	padding-block: 0.3125rem;
+}
+.site-guide :where(.guide-sidebar) .guide-chapter-group li {
+	padding-block: 0.125rem;
 }
 .site-guide .guide-sidebar a,
 .site-guide .guide-mobile-chapters a {

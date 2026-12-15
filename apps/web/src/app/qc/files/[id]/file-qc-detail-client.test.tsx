@@ -280,7 +280,7 @@ it("preserves unresolved evidence during polling and localizes completed report 
 		<FileQcDetailClient id={id} assetOrganizationId={org} />,
 		"ja",
 	);
-	expect((await screen.findAllByText("未確定")).length).toBeGreaterThan(0);
+	expect((await screen.findAllByText("—")).length).toBeGreaterThan(0);
 	expect(screen.getByText("映像・音声を解析中")).toBeInTheDocument();
 	expect(screen.queryByText("Pass")).not.toBeInTheDocument();
 	expect(
@@ -1581,7 +1581,16 @@ it("explains unavailable perceptual evidence and shows measured crop coverage se
 					activeArea: {
 						version: 1,
 						observations: 20,
-						unknown: { signal: 3, clock: 0, format: 0 },
+						unknown: { signal: 1, clock: 1, format: 1 },
+					},
+				},
+				{
+					stream: 1,
+					cropSampleCount: 10,
+					activeArea: {
+						version: 1,
+						observations: 10,
+						unknown: { signal: 0, clock: 0, format: 0 },
 					},
 				},
 			],
@@ -1596,7 +1605,12 @@ it("explains unavailable perceptual evidence and shows measured crop coverage se
 	);
 	expect(
 		await screen.findByText(
-			/有効映像領域 · 映像 0 · 観測20件 · 未確定3件 · クロップのサンプル17件/,
+			"有効映像領域 · 映像 0 · 検出20件（うち判定外3件） · クロップのサンプル17件",
+		),
+	).toBeVisible();
+	expect(
+		screen.getByText(
+			"有効映像領域 · 映像 1 · 検出10件 · クロップのサンプル10件",
 		),
 	).toBeVisible();
 	expect(screen.getByRole("link", { name: "VMAF ラボ" })).toHaveAttribute(

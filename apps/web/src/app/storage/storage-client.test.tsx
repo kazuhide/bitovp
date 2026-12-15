@@ -159,7 +159,7 @@ describe("StorageClient — object search", () => {
 describe("StorageClient — Japanese", () => {
 	it("renders the heading and the empty-state guidance in Japanese", async () => {
 		renderClient("ja");
-		expect(await screen.findByText("ストレージブラウザ")).toBeInTheDocument();
+		expect(await screen.findByText("ストレージブラウザー")).toBeInTheDocument();
 		expect(
 			await screen.findByText(
 				"参照するストレージの認証情報を選択してください。",

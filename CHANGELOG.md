@@ -17,6 +17,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Simplify Japanese status messages and Per-Title guidance, standardize terms across the app and demo, and group the Japanese guide into six parts while keeping existing chapter URLs.
 - Refresh Live, MoQ, VOD, VMAF Lab, and clip editing from committed activity updates. Keep the selected view current after reconnecting.
 - Use registered Live Heartbeat Push for monitoring and retain 30-second Pull for runs without Push. Check a registered run when its Push observations stop arriving.
 - Deliver verified provider notifications from the durable inbox. Use terminal VOD notifications to check the encoding state promptly, with reconciliation when delivery is missed.

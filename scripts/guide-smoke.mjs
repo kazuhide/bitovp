@@ -136,6 +136,32 @@ async function assertGuideNavigation(page, base, locale) {
 
 async function readDirectory(page, base, locale) {
 	const url = guideUrl(base, locale);
+	if (locale === "ja") {
+		const parts = [
+			["導入と基本操作", 1, 3],
+			["VOD エンコード", 4, 3],
+			["Live・疑似ライブ", 7, 4],
+			["品質管理と利用状況", 11, 2],
+			["コンテンツ・自動化", 13, 2],
+			["管理設定・トラブル解決", 15, 4],
+		];
+		for (const selector of [
+			".guide-directory",
+			".guide-sidebar",
+			".guide-mobile-chapters",
+		]) {
+			const groups = await page
+				.locator(`${selector} ol`)
+				.evaluateAll((lists) =>
+					lists.map((list) => [
+						list.previousElementSibling?.textContent?.trim(),
+						list.start,
+						list.children.length,
+					]),
+				);
+			assert.deepEqual(groups, parts, `${url}: ${selector} chapter groups`);
+		}
+	}
 	const entries = await page
 		.locator(".guide-directory li a")
 		.evaluateAll((nodes) =>
@@ -513,6 +539,15 @@ async function assertResponsive(page, entry, locale) {
 				},
 			)
 			.toBe(true);
+		if (locale === "ja" && entry.chapter === "appendix/") {
+			await page.goto(
+				`${entry.href}#public-receivers-and-multiple-installations`,
+			);
+			const receiver = page.locator(".guide-prose h3:target");
+			await expect(receiver).toHaveText("公開受信先と複数環境");
+			await expect(receiver).toBeFocused();
+			await expect(receiver).toBeInViewport();
+		}
 		for (const region of await page
 			.locator(".guide-table, .guide-prose pre")
 			.all()) {
@@ -632,13 +667,25 @@ export async function runGuideSmoke({ createContext, base, unexpected }) {
 	assert.deepEqual(
 		results.en.map((chapter) => ({
 			chapter: chapter.chapter,
-			headings: chapter.headings.map(({ id, level }) => ({ id, level })),
+			// Japanese setup links share one section, and the Japanese
+			// appendix omits the historical verification reports.
+			headings: chapter.headings
+				.filter(
+					({ id, level }) =>
+						chapter.chapter !== "appendix/" ||
+						id === "public-receivers-and-multiple-installations" ||
+						(level === 2 &&
+							!/^(a-short-media-verification-example|provider-encoded-samples-)/.test(
+								id,
+							)),
+				)
+				.map(({ id, level }) => ({ id, level })),
 		})),
 		results.ja.map((chapter) => ({
 			chapter: chapter.chapter,
 			headings: chapter.headings.map(({ id, level }) => ({ id, level })),
 		})),
-		"Both languages must retain the same chapter and section identities",
+		"Both languages must retain the same chapter identities and shared section anchors",
 	);
 	assert.deepEqual(
 		scriptRequests,

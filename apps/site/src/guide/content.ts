@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { dirname, extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import MarkdownIt, { type Token } from "markdown-it";
-import { SITE_BASE, type SiteLocale } from "../site-config";
+import { SITE_BASE, SITE_ORIGIN, type SiteLocale } from "../site-config";
 import { GUIDE_CHAPTERS, type GuideChapterId, guidePath } from "./routes";
 
 const ROOT = realpathSync(
@@ -16,6 +16,28 @@ const sourceFiles = {
 	en: resolve(DOCS, "user-guide/USER-GUIDE.en.md"),
 	ja: resolve(DOCS, "user-guide/USER-GUIDE.ja.md"),
 };
+// The Japanese appendix combines setup notes and omits historical test runs.
+// Retain the original English-derived fragments for its remaining sections.
+const japaneseAppendixSections = new Set([
+	"installation-and-first-sign-in",
+	"public-receivers-and-multiple-installations",
+	"upgrades-backups-and-shutdown",
+	"units-and-unspecified-values",
+	"glossary",
+	"screen-reference",
+	"references",
+]);
+
+// Old installation bookmarks now target the corresponding inline links.
+const installationPath = `${SITE_ORIGIN}${guidePath("ja", "getting-started")}`;
+const appendixBookmarks = new Map(
+	[
+		"getting-the-app",
+		"encryption-keys-and-authentication",
+		"preparing-the-database",
+		"startup-and-first-sign-in",
+	].map((id) => [`${installationPath}#${id}`, id] as const),
+);
 
 export interface GuideHeading {
 	id: string;
@@ -171,6 +193,7 @@ export function renderChapter(
 	source: string,
 	locale: SiteLocale,
 	headings: GuideHeading[],
+	bookmarks?: ReadonlyMap<string, string>,
 ) {
 	const md = parser();
 	const tokens = md.parse(markdown, {});
@@ -225,14 +248,16 @@ export function renderChapter(
 	if (headingIndex !== headings.length)
 		throw new Error("Unused bilingual heading identities");
 	const escapeHtml = md.utils.escapeHtml;
+	const linkIds = new Map(bookmarks);
 	md.renderer.rules.link_open = (items, i, options, _env, renderer) => {
-		required(items[i], "Missing link token").attrSet(
-			"href",
-			guideLink(
-				String(required(items[i], "Missing link token").attrGet("href") ?? ""),
-				source,
-			),
-		);
+		const link = required(items[i], "Missing link token");
+		const href = String(link.attrGet("href") ?? "");
+		link.attrSet("href", guideLink(href, source));
+		const bookmark = linkIds.get(href);
+		if (bookmark) {
+			link.attrSet("id", bookmark);
+			linkIds.delete(href);
+		}
 		return renderer.renderToken(items, i, options);
 	};
 	md.renderer.rules.image = (items, i) => {
@@ -269,17 +294,7 @@ export function renderChapter(
 export function loadGuides(): Record<SiteLocale, GuideChapter[]> {
 	const en = parseChapters(readGuideSource(sourceFiles.en));
 	const ja = parseChapters(readGuideSource(sourceFiles.ja));
-	const identities = en.map((chapter, index) => {
-		const japanese = required(ja[index], "Missing Japanese chapter");
-		if (
-			chapter.headings.length !== japanese.headings.length ||
-			chapter.headings.some(
-				(heading, i) => heading.level !== japanese.headings[i]?.level,
-			)
-		)
-			throw new Error(
-				`Bilingual section structure differs in chapter ${index + 1}`,
-			);
+	const identities = en.map((chapter) => {
 		const used = new Set<string>();
 		return chapter.headings.map((heading) => {
 			const base =
@@ -290,7 +305,7 @@ export function loadGuides(): Record<SiteLocale, GuideChapter[]> {
 			let id = base;
 			for (let suffix = 2; used.has(id); suffix++) id = `${base}-${suffix}`;
 			used.add(id);
-			return id;
+			return { id, level: heading.level };
 		});
 	});
 	const build = (
@@ -298,13 +313,27 @@ export function loadGuides(): Record<SiteLocale, GuideChapter[]> {
 		chapters: ParsedChapter[],
 	): GuideChapter[] =>
 		chapters.map((chapter, i) => {
-			const ids = required(identities[i], "Missing chapter section identities");
+			const id = required(GUIDE_CHAPTERS[i], "Missing chapter identity");
+			const compactAppendix = locale === "ja" && id === "appendix";
+			const all = required(identities[i], "Missing chapter section identities");
+			const sections = compactAppendix
+				? all.filter((section) => japaneseAppendixSections.has(section.id))
+				: all;
+			if (
+				sections.length !== chapter.headings.length ||
+				sections.some(
+					(section, j) => section.level !== chapter.headings[j]?.level,
+				)
+			)
+				throw new Error(
+					`Bilingual section structure differs in chapter ${chapter.number}`,
+				);
 			const headings = chapter.headings.map((heading, j) => ({
 				...heading,
-				id: required(ids[j], "Missing section identity"),
+				id: required(sections[j], "Missing section identity").id,
 			}));
 			return {
-				id: required(GUIDE_CHAPTERS[i], "Missing chapter identity"),
+				id,
 				number: chapter.number,
 				title: chapter.title,
 				headings,
@@ -313,6 +342,7 @@ export function loadGuides(): Record<SiteLocale, GuideChapter[]> {
 					sourceFiles[locale],
 					locale,
 					headings,
+					compactAppendix ? appendixBookmarks : undefined,
 				),
 			};
 		});

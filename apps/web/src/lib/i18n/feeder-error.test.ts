@@ -167,7 +167,7 @@ describe("feederErrorMessage", () => {
 			differences: "frame rate 29.97 → 24/1",
 		});
 		expect(feederErrorMessage(ja, stored)).toBe(
-			"素材がこのチャンネルの入力と一致しません（比較対象: エンコーダの最新ハートビート）。エンコーダが入力の変化を検出して切断するため、プレイリストが更新されても映像が止まる場合があります:\nframe rate 29.97 → 24/1",
+			"素材がこのチャンネルの入力と一致しません（比較対象: エンコーダーの最新ハートビート）。エンコーダーが入力の変化を検出して切断するため、プレイリストが更新されても映像が止まる場合があります:\nframe rate 29.97 → 24/1",
 		);
 	});
 
@@ -180,7 +180,7 @@ describe("feederErrorMessage", () => {
 		);
 		const jaMsg = feederErrorMessage(ja, stored);
 		expect(jaMsg).toContain(
-			"エンコーダが接続を受け付けても、配信の出力は生成されません。",
+			"エンコーダーが接続を受け付けても、配信の出力は生成されません。",
 		);
 		expect(jaMsg).toContain('ingest "audio" needs audio');
 	});

@@ -220,7 +220,7 @@ export const ja = {
 		format: "出力設定: {format}",
 		formatUnknown: "形式の指定なし",
 		displayNotice:
-			"HDR / Dolby Vision の出力設定は、端末での表示モードの確認結果ではありません。再生はブラウザーとディスプレイに依存します。",
+			"HDR / Dolby Vision の表示は、再生するブラウザーとディスプレイの対応状況によって異なります。",
 		syncNotice:
 			"再生時刻を同期します。同じ内容・開始点の出力を選んでください。",
 	},
@@ -295,8 +295,7 @@ export const ja = {
 			"専用runtime、導入モデル、Gatewayの版を確認してください。隔離中は運用手順に従って対象runtimeの停止を確認し、隔離を解除してください。",
 		configurationRecovery:
 			"サーバー側でローカルGateway、token、信頼するCA、GPU profileを設定し、webと編集サービスを再起動してください。",
-		metadataOnly:
-			"モデルの登録情報とGPUの利用能力を確認できました。実際のモデル配置と推論の成功は、実ジョブでの確認が必要です。",
+		metadataOnly: "モデルの登録と GPU の利用準備を確認しました。",
 		states: {
 			DISABLED: "オフ",
 			INVALID: "設定が不足しています",
@@ -752,7 +751,7 @@ export const ja = {
 		analysisPath: "解析結果の保存パス",
 		advanced: "詳細設定",
 		region: "クラウドリージョン",
-		encoderVersion: "エンコーダバージョン",
+		encoderVersion: "エンコーダーバージョン",
 		defaultHint: "空欄ではサービスの既定値を使います。",
 		create: "解析を作成",
 		creating: "作成しています…",
@@ -818,7 +817,7 @@ export const ja = {
 		warn: "警告",
 		fail: "失敗",
 		gateHint:
-			"CAMBI は各レンディションの上限値で判定します。まず警告として設定し、実際の視聴条件で映像を確認してください。5 は検討の開始値であり、どの映像にも共通する可視性の境界ではありません。",
+			"CAMBI はレンディションごとに上限値で判定します。まずは警告の目安を 5 に設定し、映像を見ながら調整してください。",
 		qcOnly: "QC のみ（配信出力を省略）",
 		report: "バンディングレポート",
 		noThreshold: "しきい値未設定 — スコアのみ",
@@ -851,7 +850,7 @@ export const ja = {
 		previewUnavailable:
 			"測定した版の動画を再生できません。スコアと区間は引き続き確認できます。",
 		previewTimingUnavailable:
-			"ブラウザで映像の表示時刻を確認できませんでした。動画フレームの通知に対応したブラウザで開き直してください。",
+			"ブラウザーで映像の表示時刻を確認できませんでした。動画フレームの通知に対応したブラウザーで開き直してください。",
 		previewRangeUnavailable: "選択した区間の全体を動画で確認できません。",
 		previewCaveat:
 			"時刻を使った目視確認です。シークでは隣接フレームが表示される場合があります。再生によって測定スコアは変わりません。",
@@ -883,7 +882,7 @@ export const ja = {
 			"鍵は資格情報に保管します。マニフェストにも同じ暗号化方式を指定してください。HLSのCENCをFairPlayで再生するには、CBCとFairPlay情報が必要です。暗号化を追加すると、下の項目を選ばない限り平文出力は作成しません。",
 		cmafHelp: "これらの暗号化方式にはfMP4を使用してください。",
 		writeClear:
-			"暗号化しない出力も作成する（保存先のフォルダを分けてください）",
+			"暗号化しない出力も作成する（保存先のフォルダーを分けてください）",
 		copyToAll: "暗号化設定を対応するすべてのトラックにコピー",
 		orphan: "削除されたトラックを参照する暗号化設定があります。",
 		fallbackUnsupported:
@@ -1140,12 +1139,12 @@ export const ja = {
 		"solarized-light": "Solarized · ライト",
 		"high-contrast": "高コントラスト · ダーク",
 		system: "システムに合わせる",
-		hint: "このブラウザに保存されます。",
+		hint: "このブラウザーに保存されます。",
 	},
 	vodFlow: {
 		switchTitle: "作成するものを変更しますか？",
 		switchExplanation:
-			"この作成方法の設定は切り替えて戻ったときも残ります。ジョブ名、アカウント、リージョン、エンコーダバージョン、入力ファイルを引き継ぎます。",
+			"この作成方法の設定は切り替えて戻ったときも残ります。ジョブ名、アカウント、リージョン、エンコーダーバージョン、入力ファイルを引き継ぎます。",
 		switchConfirm: "切り替える",
 		audioTemplateUnavailable:
 			"検査済みの入力と音声トラックを保持するには、プラン JSON を書き出してください。",
@@ -1183,7 +1182,7 @@ export const ja = {
 			"編集や納品に使う、音声入りの MP4 などのファイルを書き出します。マニフェストは作成しません。",
 		preferenceLabel: "新規 VOD の作成フロー",
 		preferenceHint:
-			"VOD ジョブの作成画面を開いたときのフローです。このブラウザに保存され、作成画面で切り替えたときにも変わります。",
+			"VOD ジョブの作成画面を開いたときのフローです。このブラウザーに保存され、作成画面で切り替えたときにも変わります。",
 		stepFormat: "出力形式",
 		stepDestination: "保存先",
 		showAll: "すべての設定を表示",
@@ -1195,7 +1194,7 @@ export const ja = {
 		removeFileN: "ファイル {n} を削除",
 		container: "コンテナ",
 		unmeasuredContainer:
-			"このコンテナには未検証のコーデックの組み合わせがあります。初回の出力で確認できます。",
+			"このコンテナとコーデックの組み合わせは、初回の出力で再生を確認してください。",
 		fileName: "ファイル名",
 		fileNameRequired: "ファイル名を入力してください。",
 		sameFileName:
@@ -1248,15 +1247,15 @@ export const ja = {
 		noAudio: "このファイルは音声トラックなしで書き出します。",
 		audioSource: "音声ソース",
 		folderHelp:
-			"ファイルはこのフォルダの直下に書き出されます。ジョブ名のサブフォルダは作成しません。",
+			"ファイルはこのフォルダーの直下に書き出されます。ジョブ名のサブフォルダーは作成しません。",
 		reviewWrites: "このジョブが書き出すもの",
 		reviewAlsoMirrored:
 			"ファイルと測定用のコピーは、追加の保存先（{count} 件）にも書き出されます。",
 		reviewNotMirrored:
 			"AI シーン解析の結果と Kantar のレポートは、この保存先にだけ書き出されます。",
 		reviewAnalysis: "AI シーン解析の結果",
-		reviewQcMirrors: "品質測定用のコピー（フォルダ）",
-		reviewKantarReport: "Kantar のレポート（フォルダ）",
+		reviewQcMirrors: "品質測定用のコピー（フォルダー）",
+		reviewKantarReport: "Kantar のレポート（フォルダー）",
 		reviewMeasureOnly:
 			"「{option}」が有効なため、このジョブは各ファイルの映像を測定するだけで、ファイルは書き出しません。",
 		blockerEncodings: "ソース（複数エンコーディングの分割）",
@@ -1268,14 +1267,14 @@ export const ja = {
 		qcGateHint:
 			"VMAF と PSNR はファイルごと、または対象全体の平均で判定します。バンディングはファイルごとに判定します。Failure の場合は結果をジョブに記録して通知し、書き出しを続けます。",
 		bandingGateHint:
-			"CAMBI は各ファイルの上限値で判定します。まず警告として設定し、実際の視聴条件で映像を確認してください。5 は検討の開始値であり、どの映像にも共通する可視性の境界ではありません。",
+			"CAMBI はファイルごとに上限値で判定します。まずは警告の目安を 5 に設定し、映像を見ながら調整してください。",
 		qcMirrorFolderHelp:
-			"保存先フォルダからの相対パスです。コピーはその中の qc/ に書き込まれます。空欄にすると、保存先フォルダの直下の qc/ に書き込まれます。コピーの名前はジョブ名ではなく、ファイルの映像設定から決まります（例：v1080.mp4）。同じ保存先フォルダに書き出すジョブが複数ある場合は、ジョブごとにフォルダを分けてください。",
-		relativeToDestination: "保存先フォルダからの相対パス",
+			"保存先フォルダーからの相対パスです。コピーはその中の qc/ に書き込まれます。空欄にすると、保存先フォルダーの直下の qc/ に書き込まれます。コピーの名前はジョブ名ではなく、ファイルの映像設定から決まります（例：v1080.mp4）。同じ保存先フォルダーに書き出すジョブが複数ある場合は、ジョブごとにフォルダーを分けてください。",
+		relativeToDestination: "保存先フォルダーからの相対パス",
 		kantarHelp:
 			"聞こえない Kantar ウォーターマークを、ファイルの音声に埋め込みます。ファイルに音声が入っていないジョブには埋め込む対象がないため、拒否されます。設定はジョブ全体に 1 つです。Kantar サービスのログイン情報とパスワードは「設定 → 認証情報」の「Kantar 音声ウォーターマーク」で暗号化して保存します。プランには認証情報の参照先だけが保存され、ログイン情報自体は含まれません。",
 		kantarReportPathHelp:
-			"保存先フォルダからの相対パス：Kantar の処理レポートが書き込まれる場所です",
+			"保存先フォルダーからの相対パス：Kantar の処理レポートが書き込まれる場所です",
 		kantarReportPrivateHelp:
 			"処理レポートは運用データなので、ファイルが公開設定でも通常は PRIVATE で書き込まれます。チェックを外すと、ファイルと同じ公開 / 非公開設定になります。",
 		encodingModeFromFiles: "各ファイルのモード・プリセットを使用",
@@ -1284,11 +1283,11 @@ export const ja = {
 		kantarNeedsAudio:
 			"音声の入ったファイルがありません。「出力形式」で、いずれかのファイルの「音声を入れる」を有効にしてください。音声がないジョブは拒否されます（Kantar は音声にウォーターマークを入れます）。",
 		qcHelp:
-			"ファイルごとに、その映像を測定するためのコピー（MP4。VP9 のファイルは WebM）を、測定用コピーのフォルダの qc/ に作成します。エンコードが FINISHED になった後、libvmaf で元映像と自動的に比較します。レポートは VMAF ラボ (/qc) に表示されます。",
+			"ファイルごとに、その映像を測定するためのコピー（MP4。VP9 のファイルは WebM）を、測定用コピーのフォルダーの qc/ に作成します。エンコードが FINISHED になった後、libvmaf で元映像と自動的に比較します。レポートは VMAF ラボ (/qc) に表示されます。",
 		vmafOnly: "VMAF のみ（ファイルを書き出さない）",
 		qcOnly: "QC のみ（ファイルを書き出さない）",
 		measureOnlyHelp:
-			"測定に使うコピーだけを書き出します。コピーはファイルごとに 1 つ（MP4。VP9 のファイルは WebM）で、測定用コピーのフォルダの qc/ に置かれます。「出力形式」で設定したファイルは書き出されず、音声も入りません。ファイルを残さずに品質を測定するための設定です。",
+			"測定に使うコピーだけを書き出します。コピーはファイルごとに 1 つ（MP4。VP9 のファイルは WebM）で、測定用コピーのフォルダーの qc/ に置かれます。「出力形式」で設定したファイルは書き出されず、音声も入りません。ファイルを残さずに品質を測定するための設定です。",
 		measureOnlyFormatNote:
 			"「{option}」が有効です（エンコーディング → 品質管理）。このジョブが書き出すのは測定用のコピーだけで、書き出し先は「確認」に表示されます。下のファイルは書き出されず、音声も入りません。",
 	},
@@ -1300,7 +1299,7 @@ export const ja = {
 		showNavigation: "メニューを表示",
 	},
 	autoShutdownUpdate: {
-		title: "エンコーダの自動停止",
+		title: "エンコーダーの自動停止",
 		inputLoss: "入力断から停止まで（秒）",
 		runtime: "更新後に停止するまで（分）",
 		firstInput: "最初の入力を待つ時間（分）",
@@ -1309,11 +1308,11 @@ export const ja = {
 		recordedHint:
 			"この配信で最後に記録された設定です。ほかのツールで変更した内容は反映されない場合があります。更新すると3項目すべてを置き換えます。次回の配信を開始するときの設定は変わりません。",
 		timingHint:
-			"停止までの時間は、エンコーダが更新を受け付けた時点から数え直します。入力断の時間は最後にデータを受信した時点から数えます。最初の入力を待つ設定は、すでに入力が接続済みなら働きません。",
+			"停止までの時間は、エンコーダーが更新を受け付けた時点から数え直します。入力断の時間は最後にデータを受信した時点から数えます。最初の入力を待つ設定は、すでに入力が接続済みなら働きません。",
 		limitHint:
 			"組織に設定されたLiveの最大実行時間は引き続き適用されます。自動停止まで残り10秒以内の場合、更新が拒否されることがあります。",
 		replaceHint:
-			"3項目をすべて確認してください。空欄のタイマーは解除されます。すべて空欄にすると、エンコーダの自動停止タイマーをすべて解除します。",
+			"3項目をすべて確認してください。空欄のタイマーは解除されます。すべて空欄にすると、エンコーダーの自動停止タイマーをすべて解除します。",
 		review: "変更内容を確認",
 		reviewDelivery: "内容を確認して再送",
 		unrecorded:
@@ -1324,8 +1323,8 @@ export const ja = {
 		invalid:
 			"整数を入力してください。入力断は30秒以上、ほかの2項目は5分以上です。解除する項目は空欄にします。",
 		queued:
-			"更新を受け付けました。エンコーダへの適用はまだ確認できていません。処理中のまま変わらない場合は、状態を再読み込みしてください。",
-		applied: "エンコーダが更新を受け付けました。",
+			"更新を受け付けました。エンコーダーへの適用はまだ確認できていません。処理中のまま変わらない場合は、状態を再読み込みしてください。",
+		applied: "エンコーダーが更新を受け付けました。",
 		unknown:
 			"更新が適用されたか確認できません。再送すると停止までの時間が数え直されるおそれがあるため、状態の確認が必要です。配信の停止は引き続き操作できます。",
 		resolved:
@@ -1337,7 +1336,7 @@ export const ja = {
 		loadFailed: "自動停止設定を読み込めませんでした。",
 		reload: "設定と状態を再読み込み",
 		scheduled:
-			"エンコーダの停止予定: {at}。入力断により、これより早く停止する場合があります。",
+			"エンコーダーの停止予定: {at}。入力断により、これより早く停止する場合があります。",
 	},
 	rtmpUpdate: {
 		title: "RTMP 取り込みポイント",
@@ -1357,7 +1356,7 @@ export const ja = {
 			"この画面で映像フレームの進行または Canvas の画像変化を観測します。直近 1 秒に更新がなければ未計測となります。{gap} 秒以上の途切れ、一時停止、画面の非表示で連続時間をリセットします。",
 		longestSpan: "今回の最長連続時間",
 		interruptions: "連続観測の中断回数",
-		encoderAlpn: "エンコーダ側の ALPN 交渉結果",
+		encoderAlpn: "エンコーダー側の ALPN 交渉結果",
 		relayObjects: "リレーの転送オブジェクト数",
 		endpointDraft: "リレー URL のドラフト",
 		draftMismatch:
@@ -1428,7 +1427,7 @@ export const ja = {
 			"この再生セッションで配信されている映像トラックを選びます。選択欄には Player Web X が報告する現在のトラックを表示します。",
 		copyHistory: "配信回の履歴リンクをコピー",
 		sessionHelp:
-			"再生開始時刻（UTC）を選ぶと、録画とプレイヤーのグラフが切り替わります。エンコーダの値は配信回全体が対象です。",
+			"再生開始時刻（UTC）を選ぶと、録画とプレイヤーのグラフが切り替わります。エンコーダーの値は配信回全体が対象です。",
 		scope: "保存上限　観測 {minutes} 分・録画 {seconds} 秒",
 		savedSamples: "観測値 {count} 件",
 		captureOnly: "録画開始済み・保存結果は不明",
@@ -1518,7 +1517,7 @@ export const ja = {
 		},
 	},
 	moqEncoder: {
-		title: "エンコーダ",
+		title: "エンコーダー",
 		poll: "Heartbeat · API取得",
 		push: "Heartbeat · Push",
 		lastReport: "Heartbeat · 実行の最終記録",
@@ -1564,7 +1563,7 @@ export const ja = {
 		received: "Analytics 記録 {count} 点",
 	},
 	providerDiagnostics: {
-		title: "エンコーダの診断",
+		title: "エンコーダーの診断",
 		view: "表示",
 		summary: "状態",
 		events: "イベント",
@@ -1587,7 +1586,7 @@ export const ja = {
 		total: "全{count}件",
 		getFinal: "最終Heartbeatを取得",
 		downloadFinal: "最終Heartbeatをダウンロード",
-		status: "エンコーダの状態",
+		status: "エンコーダーの状態",
 		empty: "この条件に対応する診断情報はありません。",
 		received: "受信レート",
 		lost: "損失パケット",
@@ -1801,7 +1800,7 @@ export const ja = {
 		clientSecret: "クライアントシークレット",
 		token: "APIトークン",
 		costHelp:
-			"リージョン・契約に応じ、起動・待機・保存費を含む保守的な上限を入力してください。これは投入制限であり最終請求額の保証ではありません。",
+			"起動・待機・保存の費用を含めた投入上限の目安を入力してください。",
 	},
 	library: {
 		analysisAll: "解析データの全項目",
@@ -1881,7 +1880,7 @@ export const ja = {
 		sceneSortRelevance: "関連度",
 		sceneSortRecent: "更新順",
 		sceneSortHelp:
-			"関連度は0–100点で、同じ検索条件の結果を比較するための値です。一致する語の数を優先し、同数ならタイトル・キーワード・要約・ショット説明の順に重み付けします。確率やAIの確信度ではありません。更新順はコンテンツの更新日時を使います。",
+			"関連度（0〜100点）は、一致した語の数と項目ごとの重みから算出します。",
 		sceneRelevance: "関連度 {score}/100",
 		sceneLanguage: "解析言語",
 		sceneLanguageAll: "すべての言語",
@@ -1918,8 +1917,7 @@ export const ja = {
 		editingDisabled: "編集は現在無効です",
 		sceneCount: "{count} シーン",
 		subjectOverlay: "被写体の観測位置を表示",
-		subjectOverlayHint:
-			"ショット内の観測位置です。被写体の追跡や範囲を示すものではありません。",
+		subjectOverlayHint: "ショット内の検出位置です。",
 		globalMetadata: "メタデータ（全体）",
 		sceneMetadata: "メタデータ（シーンごと）",
 		currentScene: "現在のシーン",
@@ -1941,7 +1939,7 @@ export const ja = {
 			"ショット範囲外の被写体観測点を {count} 件除外しました。元のメタデータは保持されています。",
 		qcSnapshot: "QC・入力スナップショット（読み取り専用）",
 		qcSnapshotNotice:
-			"この入力の登録時に保存した QC レポート（最大20件・各結果100件）です。日時は元の記録のものです。過去の証跡であり、新たな計測や再生確認を示すものではありません。",
+			"登録時に保存した QC レポートです（最大20件、各レポートに最大100件の結果）。",
 		playback: "再生マニフェスト",
 		title: "コンテンツライブラリ",
 		analysis: "AI シーン解析",
@@ -2000,7 +1998,7 @@ export const ja = {
 		reload: "最新の内容を再読み込み",
 		linked: "登録済みコンテンツ",
 		identity:
-			"入力ファイルが同一かは確認していません。参照情報だけでは、同じメディアだと判断できません。",
+			"登録時の参照情報を使います。ファイルを上書きした場合は内容を確認してください。",
 		newContent: "新しいコンテンツを作成",
 		destination: "登録先",
 		registerSuccess: "コンテンツを登録しました",
@@ -2171,7 +2169,7 @@ export const ja = {
 		clear: "クリア",
 		select: "選択…",
 		view: "表示",
-		provider: "プロバイダ",
+		provider: "プロバイダー",
 		requestFailed: "リクエストに失敗しました。もう一度お試しください。",
 	},
 	customerError: {
@@ -2200,7 +2198,7 @@ export const ja = {
 		authCredentialsChanged:
 			"ログインの確認中に認証情報が変更されました。現在のパスワードで再実行してください。",
 		authModeUnsupported:
-			"このログイン方法ではブラウザセッションを作成できません。管理者に認証設定の確認を依頼してください。",
+			"このログイン方法ではブラウザーセッションを作成できません。管理者に認証設定の確認を依頼してください。",
 		authSetupRequired:
 			"管理者の初期設定が必要です。セットアップ画面で最初の管理者アカウントを作成してください。",
 		storageEndpointNotAllowed:
@@ -2258,15 +2256,15 @@ export const ja = {
 		liveCurrentRunMissing:
 			"現在の配信を特定できません。画面を更新し、復旧しない場合は管理者へ連絡してください。",
 		liveProviderEncodingMissing:
-			"現在の配信にはエンコーダがまだ割り当てられていません。チャンネルの起動準備が終わってから再実行してください。",
+			"現在の配信にはエンコーダーがまだ割り当てられていません。チャンネルの起動準備が終わってから再実行してください。",
 		liveProviderTransitional:
-			"エンコーダはまだ RUNNING ではありません。プロバイダーの状態が RUNNING になってから再実行してください。",
+			"エンコーダーはまだ RUNNING ではありません。プロバイダーの状態が RUNNING になってから再実行してください。",
 		liveProviderUnobserved:
-			"エンコーダの状態をまだ確認できていません。次回の状態確認後に再実行してください。",
+			"エンコーダーの状態をまだ確認できていません。次回の状態確認後に再実行してください。",
 		liveProviderUnknown:
-			"現在エンコーダの状態を確認できません。30 秒ごとに再確認します。新しい確認結果を待って再実行するか、チャンネルを停止してください。",
+			"現在エンコーダーの状態を確認できません。30 秒ごとに再確認します。新しい確認結果を待って再実行するか、チャンネルを停止してください。",
 		liveProviderTerminal:
-			"この配信のエンコーダはすでに終了しています。「チャンネルを開始」で新しい配信を開始してください。",
+			"この配信のエンコーダーはすでに終了しています。「チャンネルを開始」で新しい配信を開始してください。",
 		liveDeploymentRestricted:
 			"このチャンネル設定は現在のデプロイ環境では利用できません。開始前にリージョンと出力先を確認してください。",
 		liveTimeshiftRequiresRunning:
@@ -2352,7 +2350,7 @@ export const ja = {
 		contentRequestConflict:
 			"このリクエスト ID は別の差し込みコンテンツ設定に使用されています。新しいリクエスト ID で意図した差し込みを実行してください。",
 		contentStateChanged:
-			"差し込みの受付前に現在の配信またはエンコーダが変わりました。画面を更新し、チャンネルが RUNNING、入力が CONNECTED であることを確認してから再実行してください。",
+			"差し込みの受付前に現在の配信またはエンコーダーが変わりました。画面を更新し、チャンネルが RUNNING、入力が CONNECTED であることを確認してから再実行してください。",
 		contentRequestBlocked:
 			"この差し込み要求はまだ開始できません。スケジュールで現在の差し込み状態を確認し、再実行するか新しいリクエスト ID を使用してください。",
 		contentInsertNotActive:
@@ -2381,18 +2379,18 @@ export const ja = {
 		regionLabel: "次にやること",
 		startEncoderTitle: "チャンネルを開始する",
 		startEncoderBody:
-			"チャンネルはまだ起動していません。開始するとエンコーダが起動し、入力の接続を待ちます。起動にかかる時間はリージョンや構成で異なります。",
+			"チャンネルはまだ起動していません。開始するとエンコーダーが起動し、入力の接続を待ちます。起動にかかる時間はリージョンや構成で異なります。",
 		recoverTitle: "前回の配信の状態を確認してください",
 		recoverBody:
-			"診断と終了理由、エンコーダの状態を確認してから次の操作を選んでください。",
+			"診断と終了理由、エンコーダーの状態を確認してから次の操作を選んでください。",
 		bootTitle: "起動中",
 		bootBody: "起動にかかる時間はリージョンと設定によって異なります。",
 		stoppingTitle: "停止処理中",
 		stoppingBody:
-			"エンコーダを停止しています。下のステップログに停止手順が出ます。完了するとチャンネルは STOPPED になります。",
+			"エンコーダーを停止しています。下のステップログに停止手順が出ます。完了するとチャンネルは STOPPED になります。",
 		connectInputTitle: "入力を接続してください",
 		connectInputBody:
-			"エンコーダは起動済みで、入力の接続を待っています。映像を受信するまではスレートも表示できません。ファイル入力を開始するか、入力先URLへ映像を送信してください。",
+			"エンコーダーは起動済みで、入力の接続を待っています。映像を受信するまではスレートも表示できません。ファイル入力を開始するか、入力先URLへ映像を送信してください。",
 		outputTitle: "最初のセグメントを待っています",
 		outputBody:
 			"入力は接続済みです。出力先の最初のメディアセグメントを待っています。",
@@ -2403,7 +2401,8 @@ export const ja = {
 		alertsUnknownBody:
 			"アラート一覧を読み込めないため、アラートの有無を確認できません。アラートのカードを開き、もう一度取得してください。",
 		/* An unreadable provider state proves neither running nor stopped. */
-		providerUnknownTitle: "Bitmovin の最新のエンコーダ状態を確認できていません",
+		providerUnknownTitle:
+			"Bitmovin の最新のエンコーダー状態を確認できていません",
 		providerUnknownBody:
 			"30 秒ごとに状態を取得し直します。配信の停止は行えます。",
 		onAirTitle: "オンエア中",
@@ -2411,7 +2410,7 @@ export const ja = {
 			"入力の接続と出力の更新を確認しました。発生中のアラートはありません。",
 		startNewRunTitle: "新しい配信を開始",
 		startNewRunBody:
-			"前回の配信は終了しています。FINISHED のエンコードは再起動できないため、新しいエンコーダで配信を開始します。チャンネルの設定、スケジュール、ルールは引き継がれます。",
+			"前回の配信は終了しています。FINISHED のエンコードは再起動できないため、新しいエンコーダーで配信を開始します。チャンネルの設定、スケジュール、ルールは引き継がれます。",
 		scheduledTitle: "予約時刻を待っています",
 		scheduledBody:
 			"予約した操作は指定時刻に自動で実行されます。手動で開始する必要はありません。",
@@ -2433,27 +2432,27 @@ export const ja = {
 			"アラート、再生リンク、スレート予約を確認・操作する領域です。現在値は上の「配信状態」で確認できます。",
 		programme: "番組・スケジュール",
 		programmeLead: "番組の予定・コンテンツ差し込み・緊急停止。",
-		input: "入力・擬似ライブ",
+		input: "入力・疑似ライブ",
 		inputLead: "入力先のアドレスとファイルからの送出状況。",
 		delivery: "出力・配信",
 		deliveryLead: "DVR・DNS・配信終了後の VOD 化・VMAF 品質キャプチャ",
 		deliveryHelp:
 			"出力グループ、マニフェスト、DVR、配信終了後の VOD 化、VMAF 品質レポートを確認できます。",
 		diagnostics: "診断・履歴",
-		diagnosticsLead: "エンコーダの統計、配信履歴、初期設定。",
+		diagnosticsLead: "エンコーダーの統計、配信履歴、初期設定。",
 		danger: "取り消せない操作",
 		dangerLead: "実行後は元に戻せないため、内容を確認してください。",
 	},
 	/* Explain operational differences: input and output are separate observations; slate insertion is distinct from input switching, overlays and input-loss slates; file sources are not provider Input resources; automatic shutdown can precede the scheduled end. */
 	liveHelp: {
 		ingest:
-			"RTMP または SRT で接続する入力先のアドレスとストリームキーです。方向(push / listener / caller)は入力設定で決まります。ここに映像が届くと、入力・エンコーダの状態に受信中と表示されます。",
+			"RTMP または SRT で接続する入力先のアドレスとストリームキーです。方向(push / listener / caller)は入力設定で決まります。ここに映像が届くと、入力・エンコーダーの状態に受信中と表示されます。",
 		heartbeat:
-			"30 秒ごとにエンコーダから入力とエンコードの統計を取得します。出力先の更新は出力モニタリングで、実際の再生はプレビューなどで別途確認してください。",
+			"30 秒ごとにエンコーダーから入力とエンコードの統計を取得します。出力先の更新は出力モニタリングで、実際の再生はプレビューなどで別途確認してください。",
 		origin:
-			"出力先の HLS メディアプレイリストを読み取り、セグメント更新・ENDLIST・ライブエッジ遅延を表示します。チャンネル状態や入力・エンコーダの状態とは別の確認で、視聴者側の再生を保証するものではありません。",
+			"HLS プレイリストのセグメント更新、ENDLIST、ライブエッジの遅延を表示します。",
 		schedule:
-			"指定時刻にチャンネルの開始・停止・スレート挿入を実行する予約です。予約、実行要求、エンコーダによる受付、実際の出力での確認を分けて表示します。停止は予定時刻を過ぎても実行しますが、開始・スレート挿入は遅れすぎると実行しません。",
+			"指定時刻にチャンネルの開始・停止・スレート挿入を実行する予約です。予約、実行要求、エンコーダーによる受付、実際の出力での確認を分けて表示します。停止は予定時刻を過ぎても実行しますが、開始・スレート挿入は遅れすぎると実行しません。",
 		slate:
 			"番組に上書きして差し込むコンテンツ(スレート)の予約です。予約済みは現在挿入中であることを示しません。AWS MediaLive の input switch・static image overlay・input-loss slate とは別の機能で、入力の切り替えや静止画の重ね合わせは行いません。",
 		insertion:
@@ -2495,7 +2494,7 @@ export const ja = {
 		originStorage: "既存の主ストレージ出力",
 		mirrorStorage: "既存のミラーストレージ出力",
 		credential: "接続情報",
-		bucket: "バケット / コンテナー",
+		bucket: "バケット / コンテナ",
 		path: "アーカイブの保存パス",
 		pathHelp:
 			"初回は指定パスに保存し、2回目以降の配信は配信ごとのフォルダーに保存します。チャンネルを複製するときは別の保存パスを選んでください。ストレージの複製先にも保存しますが、同じ保存先には重複して書き込みません。MSL のミラーとは併用できません。",
@@ -2515,7 +2514,7 @@ export const ja = {
 		inputPathHint: "未指定時は入力プロトコルの既定パスを使います。",
 		outputPath: "メディア保存先サブディレクトリ",
 		outputPathHint:
-			"自動生成される保存先全体を置き換えます。コンテナごとに別フォルダを指定してください。/ は出力先のルートです。",
+			"自動生成される保存先全体を置き換えます。コンテナごとに別フォルダーを指定してください。/ は出力先のルートです。",
 		segmentNaming: "セグメントファイル名パターン",
 		segmentNamingHint:
 			"%number%を含む、ディレクトリなしのファイル名です。未指定時は自動命名を使います。メディア形式はコンテナで決まります。",
@@ -2539,7 +2538,7 @@ export const ja = {
 		invalidOutputPath:
 			"親ディレクトリ参照、エンコードされたパス、空白、URLの文字を含まないサブディレクトリを指定してください。",
 		sharedFolder:
-			"Liveのメディアコンテナごとに別の保存先フォルダを指定してください。このパスは別のレンディションと重複しています。",
+			"Liveのメディアコンテナごとに別の保存先フォルダーを指定してください。このパスは別のレンディションと重複しています。",
 	},
 	moqReadiness: {
 		checking: "MoQ プレビュー設定を確認中…",
@@ -2665,7 +2664,7 @@ export const ja = {
 		nextEventIn: "{countdown}後に{action}",
 		nextEventOverdue: "{action}が{countdown}超過",
 		nextEventSlate: "スレート {seconds}秒",
-		runtime: "エンコーダ稼働",
+		runtime: "エンコーダー稼働",
 		runtimeElapsed: "経過 {elapsed}",
 		runtimeRemaining: "経過 {elapsed} · 残り {remaining}",
 		runtimeCapReached: "経過 {elapsed} · 上限に到達",
@@ -2685,7 +2684,7 @@ export const ja = {
 			"アカウントと出力先を登録したら、VOD または Live を作成できます。次に行う操作を強調して表示しています。",
 		setupAccount: "Bitmovin アカウントを登録",
 		setupAccountDescription:
-			"Bitmovin API キーを登録し、既定のリージョンとエンコーダバージョンを選びます。",
+			"Bitmovin API キーを登録し、既定のリージョンとエンコーダーバージョンを選びます。",
 		setupOutput: "出力先を登録",
 		setupOutputDescription:
 			"エンコードした映像やマニフェストの保存先となるストレージの認証情報を登録します。VOD の入力には認証情報なしで公開 HTTPS 動画も使えます。",
@@ -2716,7 +2715,7 @@ export const ja = {
 		heading: "ダッシュボード",
 		panelsButton: "表示パネル",
 		panelsHint:
-			"表示するパネルを選びます。選択内容はこのブラウザに保存されます。",
+			"表示するパネルを選びます。選択内容はこのブラウザーに保存されます。",
 		panelsUsage: "使用量",
 		panelsReset: "すべて表示",
 		trends: "傾向分析",
@@ -2838,25 +2837,25 @@ export const ja = {
 		initialManifestTimeout:
 			"初回の再生準備を時間内に確認できませんでした。入力の送出と公開バッファーを確認し、再生を再試行してください。",
 		waitingForFirstSegment:
-			"チャンネルの最初のセグメントを待っています。エンコーダが 1 つ書き出すまでマニフェストは公開されません(試行 {attempt} 回目)。",
+			"チャンネルの最初のセグメントを待っています。エンコーダーが 1 つ書き出すまでマニフェストは公開されません(試行 {attempt} 回目)。",
 		recovering:
 			"再生が中断しています。Shaka Player が自動的に再試行しています。配信が復旧すると、この表示は自動的に消えます。",
 		recoveryStalled:
 			"60 秒経過しても再生が復旧していません。Shaka Player は再試行を続けています。配信経路と下記の再生前提条件を確認してください。",
 		hlsUnsupported:
-			"このブラウザは HLS 再生に対応していません（hls.js とブラウザ標準 HLS のどちらも利用できません）。",
-		dashUnsupported: "このブラウザは DASH 再生に対応していません。",
+			"このブラウザーは HLS 再生に対応していません（hls.js とブラウザー標準 HLS のどちらも利用できません）。",
+		dashUnsupported: "このブラウザーは DASH 再生に対応していません。",
 		corsCheckTitle: "再生の前提条件",
 		corsOk:
 			"バケットの CORS 設定では、このページからのアクセスと Range 関連のヘッダー公開が許可されています。",
 		corsNoRules:
-			"バケットに CORS 設定がありません。ブラウザからマニフェストとセグメントを取得するには、このページのオリジン（ドメインなど）を許可する必要があります。ファイルの公開設定だけでは再生できません。",
+			"バケットに CORS 設定がありません。ブラウザーからマニフェストとセグメントを取得するには、このページのオリジン（ドメインなど）を許可する必要があります。ファイルの公開設定だけでは再生できません。",
 		corsOriginNotAllowed:
 			"{origin} からの GET を許可する CORS ルールがないため、再生開始前にすべての取得がブロックされます。",
 		corsRangeHeaderNotAllowed:
-			"CORS 設定で Range リクエストヘッダーが許可されていません。ファイルの一部を取得する再生方式では、ブラウザの事前確認リクエストが拒否されます。",
+			"CORS 設定で Range リクエストヘッダーが許可されていません。ファイルの一部を取得する再生方式では、ブラウザーの事前確認リクエストが拒否されます。",
 		corsMissingExposeHeaders:
-			"CORS 設定で {headers} が公開されていません。必要なレスポンスヘッダーはプレイヤーにより異なるため、この結果だけでは影響を否定できません。Access-Control-Expose-Headers に追加し、ブラウザのネットワークログでマニフェストとセグメントの取得を確認してください。",
+			"CORS 設定で {headers} が公開されていません。必要なレスポンスヘッダーはプレイヤーにより異なるため、この結果だけでは影響を否定できません。Access-Control-Expose-Headers に追加し、ブラウザーのネットワークログでマニフェストとセグメントの取得を確認してください。",
 		corsMissingExposeHeadersAdvisory:
 			"CORS 設定で {headers} が公開されていません。ただし、オープンソース版 HLS プレビューの hls.js は、このヘッダーが公開されていない状態でも再生できます。この項目は参考情報であり、今回の再生失敗の原因とは判定していません。",
 		corsDeclaredBase:
@@ -2893,7 +2892,7 @@ export const ja = {
 		reasonBadBaseUrl:
 			"{bucket} に設定された公開ベース URL は使用できません。クエリやフラグメントを含まない絶対 http(s) URL を指定してください。",
 		reasonInsecureEndpoint:
-			"この出力は https ではなく http で配信されています。ブラウザは混在コンテンツとしてブロックします。TLS 付きのオリジンを前段に置き、そのベース URL を認証情報に設定してください。",
+			"この出力は https ではなく http で配信されています。ブラウザーは混在コンテンツとしてブロックします。TLS 付きのオリジンを前段に置き、そのベース URL を認証情報に設定してください。",
 		reasonMslEdgeUrlNotConfigured:
 			"この Akamai MSL 認証情報には配信エッジのベース URL が登録されていないため、再生リンクを組み立てられません。認証情報に Akamai のエッジベース URL を登録してください。",
 		openCredentialSettings: "認証情報を開く",
@@ -2946,7 +2945,7 @@ export const ja = {
 		colMode: "モード",
 		colMuxings: "Muxing 数",
 		/* Per-Title results describe actual encoder output, rather than requested renditions. */
-		ptResults: "Per-Title 結果(エンコーダが実際に生成したもの)",
+		ptResults: "Per-Title 結果(エンコーダーが実際に生成したもの)",
 		ptAbsent:
 			"このジョブの結果は保存されていません。この機能より前のジョブも、Bitmovin にエンコーディングが残っている間（約90日）は結果を取得できます。",
 		ptFailed: "結果を読み取れませんでした: {error}",
@@ -2966,7 +2965,7 @@ export const ja = {
 		ptIncomplete:
 			"一覧の取得を途中で終了したため、すべてのレンディションを表示できていない可能性があります。",
 		ptConfigErrors:
-			"コーデック設定 {count} 件を読み取れなかったため、該当行にパラメータは表示されません。",
+			"コーデック設定 {count} 件を読み取れなかったため、該当行にパラメーターは表示されません。",
 		ptNoResults:
 			"取得は成功しましたが、結果ストリームは 1 件もありませんでした。このエンコーディングでは Per-Title アルゴリズムが何も生成していません。",
 		ptColStream: "ストリーム",
@@ -2983,24 +2982,24 @@ export const ja = {
 			"レンディション {rendition}・{muxing} の出力パスをコピー: {path}",
 		ptCopyDrmPath:
 			"レンディション {rendition}・{muxing} の {drm} 暗号化出力パスをコピー: {path}",
-		ptColParams: "パラメータ",
+		ptColParams: "パラメーター",
 		ptResultParamCount: "設定 {count} 項目",
-		ptResultParamsLabel: "エンコーダが選んだコーデック設定(実測)",
+		ptResultParamsLabel: "エンコーダーが選んだコーデック設定(実測)",
 		ptResultParamsMissing: "記録なし",
 		ptFromTemplate: "テンプレート {rendition} 由来",
 		ptUnattributed: "関連付けなし（{count} 件）",
 		// Keep the four fail-closed witnesses aligned with attributeResult.
 		ptWhyUnattributed:
-			"まずQC用ファイル名の一意な一致で結果を関連付けます。ファイル名がない場合、固定設定の結果はエンコーダが返した固定設定の一致、自動選択の結果はテンプレート固有の出力パスの一意な一致を使います。パスの根拠がない自動選択の結果に限り、同じコーデックの自動選択テンプレートが1つなら関連付けます。対応先を特定できない結果は「関連付けなし」に残します。",
+			"まずQC用ファイル名の一意な一致で結果を関連付けます。ファイル名がない場合、固定設定の結果はエンコーダーが返した固定設定の一致、自動選択の結果はテンプレート固有の出力パスの一意な一致を使います。パスの根拠がない自動選択の結果に限り、同じコーデックの自動選択テンプレートが1つなら関連付けます。対応先を特定できない結果は「関連付けなし」に残します。",
 		perTitle: "Per-Title",
 		perTitleScaled: "アルゴリズムが決定",
 		noMuxings: "muxing なし",
 		muxingDetail: "Muxing の詳細",
 		viaDrmOutputs: "DRM リソースの出力経由で書き込み",
-		filterChain: "フィルタチェーン",
+		filterChain: "フィルターチェーン",
 		streamId: "ストリーム ID",
 		codecConfigId: "コーデック設定 ID",
-		planParameters: "プラン上のパラメータ",
+		planParameters: "プラン上のパラメーター",
 		schemaDefault: "既定値",
 		expandRow: "詳細を表示",
 		expandRowNamed: "{rendition} の詳細を表示",
@@ -3015,12 +3014,12 @@ export const ja = {
 		templatedPath: "テンプレート",
 		playable: "再生可能",
 		region: "リージョン",
-		encoderVersion: "エンコーダバージョン",
+		encoderVersion: "エンコーダーバージョン",
 		encodingMode: "エンコーディングモード",
 		labels: "ラベル",
 		created: "作成日時",
 		encodeDuration: "エンコード時間",
-		encoderStartup: "エンコーダ起動時間",
+		encoderStartup: "エンコーダー起動時間",
 		template: "テンプレート",
 		templateRevBehind: "{name}(rev {launched} → 現在 {current})",
 		templateDeleted: "テンプレート削除済み(rev {rev})",
@@ -3099,7 +3098,7 @@ export const ja = {
 		filterConfigLabel: "フィルター {key} — 設定",
 		keyframeInline: "{time} 秒地点",
 		keyframesHeading: "キーフレーム",
-		paramsCount: "{count} 個のパラメータ",
+		paramsCount: "{count} 個のパラメーター",
 		spriteInline: "ストリーム {stream} · {distance} {unit} ごと",
 		spritesHeading: "スプライト(トリックプレイ)",
 		thumbnailIntervalInline: "ストリーム {stream} · {interval}秒ごと",
@@ -3127,7 +3126,7 @@ export const ja = {
 		encodingMoved: "エンコードを移動しました。",
 	},
 	storage: {
-		title: "ストレージブラウザ",
+		title: "ストレージブラウザー",
 		locationPresets: "保存先プリセット",
 		selectCredential: "認証情報を選択…",
 		//  (UX-02e): the option suffix for a credential this screen
@@ -3288,7 +3287,8 @@ export const ja = {
 			refreshFolder: "一覧を更新",
 			video: "映像 {stream}",
 			audio: "音声 {stream}",
-			area: "有効映像領域 · 映像 {stream} · 観測{count}件 · 未確定{unknown}件 · クロップのサンプル{samples}件",
+			area: "有効映像領域 · 映像 {stream} · 検出{count}件{breakdown} · クロップのサンプル{samples}件",
+			areaUnknown: "（うち判定外{unknown}件）",
 			qualityMissing:
 				"このプロファイルでは画質の測定が必要です。VMAF ラボで元映像と出力映像を比較してください。このレポートの判定は変わりません。",
 			notPassed: "修正後の QC で基準を満たしていません",
@@ -3644,7 +3644,7 @@ export const ja = {
 		defaultProfile:
 			"納品仕様に紐づく QC プロファイル、または標準 QC プロファイル",
 		verdictLabel: "判定",
-		unresolved: "未確定",
+		unresolved: "—",
 		provenance: "検査対象と検査条件",
 		measurements: "ファイル形式とトラック",
 		signals: "映像・音声の測定結果",
@@ -3941,7 +3941,7 @@ export const ja = {
 		executionBudgetInvalid:
 			"0 より大きく、100,000 USD 以下の予算を入力してください。",
 		executionBudgetHint:
-			"クラウド実行は課金されます。予算は全出力の計測に適用され、タスクを開始できるかの判断に使います。最終請求額を保証するものではありません。",
+			"クラウド実行は課金されます。全出力の計測にかかる費用と設定した上限の目安をもとに、実行できるかを判定します。",
 		executionLocalOnly: "クラウド設定がないため、ローカルで計測します。",
 		executionProfilesUnavailable:
 			"クラウド設定を取得できませんでした。ローカルで計測できます。",
@@ -4034,7 +4034,7 @@ export const ja = {
 		hintWorstFrame:
 			"VMAFスコアが最も低いフレームの番号とスコアです。時系列グラフ上にも表示します。",
 		hintAlignmentConfidence:
-			"位置合わせには±1フレーム程度の誤差が残る場合があります。Bフレームの並べ替えやエンコーダ内の処理遅延により、対応するフレームが前後するためです。厳密な一致を保証するものではないため、比較に使う前に同期の信頼度を確認してください。",
+			"位置合わせには±1フレーム程度の誤差が残る場合があります。Bフレームの並べ替えやエンコーダー内の処理遅延により、対応するフレームが前後するためです。厳密な一致を保証するものではないため、比較に使う前に同期の信頼度を確認してください。",
 		hintLoopMap:
 			"収録した区間と、繰り返し送出した元動画の対応表です。各行は1回のループに対応し、そのループが始まる出力フレーム、元動画の開始フレーム、ループ番号を示します。元動画の開始フレームは、最初の途中区間を除いて0になります。",
 		hintFrameOffset:
@@ -4043,7 +4043,7 @@ export const ja = {
 		geometryNative: "{rendition}p → {reference}p(等倍)",
 		summaryModelPart: "モデル {model}。",
 		summaryCrossResolution:
-			"異なる解像度のVMAF比較: {rendition}p のレンディションを {upscale} 倍に拡大し、{reference}p の元動画と比較しました。{model}解像度やビットレートを低くした構成ではスコアが下がることがあり、それだけでエンコーダの不具合とは判断できません。",
+			"異なる解像度のVMAF比較: {rendition}p のレンディションを {upscale} 倍に拡大し、{reference}p の元動画と比較しました。{model}解像度やビットレートを低くした構成ではスコアが下がることがあり、それだけでエンコーダーの不具合とは判断できません。",
 		summaryNative:
 			"VMAF比較: {rendition}p を {reference}p の元動画と比較しました。{model}低いスコアには、画質の低下だけでなく比較条件も影響します。判断する前に、参照動画、フレームの同期、モデルを確認してください。",
 		summaryUnknownWithModel:
@@ -4123,7 +4123,7 @@ export const ja = {
 		eventKinds: "イベント種別",
 		genericWebhook: "汎用 Webhook",
 		kind: "種別",
-		labelFilter: "ラベルフィルタ(任意)",
+		labelFilter: "ラベルフィルター(任意)",
 		labelFilterHint:
 			"ラベルをカンマで区切って入力します。いずれかのラベルを持つジョブが対象です。空欄なら、選択した種別のすべてのイベントを通知します。",
 		needsWebhookCredential:
@@ -4207,9 +4207,9 @@ export const ja = {
 		evidenceMissing: "欠落",
 	},
 	hevcV2: {
-		mctf: "動き補償付き時間方向フィルタ (MCTF)",
+		mctf: "動き補償付き時間方向フィルター (MCTF)",
 		mctfHelp:
-			"未設定はプロバイダー既定値を使用します。OFF は時間方向フィルタを無効化し、AUTO と ON は明示指定です。Per-Title の TargetQualityQP とは別のコーデック設定です。",
+			"未設定はプロバイダー既定値を使用します。OFF は時間方向フィルターを無効化し、AUTO と ON は明示指定です。Per-Title の TargetQualityQP とは別のコーデック設定です。",
 		perceptualConfig: "知覚品質の設定",
 		perceptualHelp:
 			"未設定では設定全体を送信しません。ネイティブ HEVCv2 の SMART_PASS では、未設定は CQP を使用し、PERCEPTUAL_QUALITY_MODE を選ぶと perceptualEncodingMode が OFF でもレート制御は PQP に切り替わります。OFF は知覚エンコードを無効にする明示指定ですが、CQP には戻りません。低品質フレームが減る保証はありません。",
@@ -4242,7 +4242,7 @@ export const ja = {
 		modeLegacy: "従来のアカウント単位",
 		title: "heartbeat webhook の間隔",
 		intro:
-			"Heartbeat はライブ配信ごとに個別登録します。対応を確認できないエンコーダは Poll で状態を取得します。変更は次の配信から適用します。",
+			"Heartbeat はライブ配信ごとに個別登録します。対応を確認できないエンコーダーは Poll で状態を取得します。変更は次の配信から適用します。",
 		intervalLabel: "設定する送信間隔（秒）",
 		intervalHint:
 			"1〜{max}。0 で heartbeat を無効にします。実際の受信間隔とは異なる場合があります。",
@@ -4373,7 +4373,7 @@ export const ja = {
 		features: "機能",
 		reset: "データのリセット",
 		apiTokens: "API トークン",
-		watchFolders: "監視フォルダ",
+		watchFolders: "監視フォルダー",
 		dashboard: "ダッシュボード",
 		notFound: "ページが見つかりません",
 		notifications: "通知",
@@ -4404,13 +4404,13 @@ export const ja = {
 	},
 	lifecycle: {
 		/* Lifecycle durations shown here must be measured and include their sample counts. */
-		aria: "エンコーダの起動から停止まで",
+		aria: "エンコーダーの起動から停止まで",
 		s1: "起動要求",
 		readyToStart: "開始待ち",
 		s1Hint:
-			"エンコーダはまだ起動していません。手動で開始するか、スケジュールの START の時刻を待ってください。",
+			"エンコーダーはまだ起動していません。手動で開始するか、スケジュールの START の時刻を待ってください。",
 		s1ErrorHint:
-			"チャンネルは ERROR 状態です。Bitmovin 側にエンコーダが残っている可能性があるため、解放するには停止してください。ここから開始すると、エンコーダの準備を再開します。",
+			"チャンネルは ERROR 状態です。Bitmovin 側にエンコーダーが残っている可能性があるため、解放するには停止してください。ここから開始すると、エンコーダーの準備を再開します。",
 		/* Provider encoding state stays unknown until confirmed. A finished encoding must not imply that resources may still be running. */
 		providerUnknownHint: "Bitmovin 最終取得 {status}（{at}）{unavailableSince}",
 		providerUnavailableSince: "（{since} から更新なし）",
@@ -4422,16 +4422,16 @@ export const ja = {
 		inputUnobservedHint: "この配信の入力接続状態は取得できていません。",
 		s2: "インスタンス起動中",
 		s2Hint:
-			"Bitmovin がエンコーダインスタンスを起動中です。起動時間はリージョンや構成で異なります。過去の実測は設定の「ライブ」で確認できます。まだ入力は受信できません。",
+			"Bitmovin がエンコーダーインスタンスを起動中です。起動時間はリージョンや構成で異なります。過去の実測は設定の「ライブ」で確認できます。まだ入力は受信できません。",
 		s3: "入力待機",
 		s3Hint:
-			"エンコーダは起動済みで、入力の接続を待っています。スレートの差し込みや出力の生成には入力が必要です。送信元を接続するか、ファイル入力を開始してください。この段階からスレート素材を登録できます。",
+			"エンコーダーは起動済みで、入力の接続を待っています。スレートの差し込みや出力の生成には入力が必要です。送信元を接続するか、ファイル入力を開始してください。この段階からスレート素材を登録できます。",
 		s4: "入力接続",
 		s4Hint:
 			"入力を受信し、エンコードしています。スレートを差し込めます。再生できるかどうかは、出力の生成とプレビューで確認してください。",
 		s7: "停止",
 		s7Hint:
-			"停止中は完了を待ってください。終了したエンコーディングは再起動できません。停止後は「新しい配信を開始」で新しいエンコーダを作成します。差し込み素材は新しい配信で再登録します。",
+			"停止中は完了を待ってください。終了したエンコーディングは再起動できません。停止後は「新しい配信を開始」で新しいエンコーダーを作成します。差し込み素材は新しい配信で再登録します。",
 	},
 	liveDelivery: {
 		filter: "配信方式",
@@ -4459,7 +4459,7 @@ export const ja = {
 				"中継用の Live Media Ingest 認証情報を選びます。映像 2 段と音声 1 本を取り込み先のルートに送り、MediaPackage で HLS と DASH を生成します。",
 			msl5: "Akamai MSL5（CMAF 配信）",
 			msl5Help:
-				"MSL5 ストリームの Akamai MSL 認証情報を選び、出力で配信形式を合わせます。エンコーダは 2.283.0 以降を使います。",
+				"MSL5 ストリームの Akamai MSL 認証情報を選び、出力で配信形式を合わせます。エンコーダーは 2.283.0 以降を使います。",
 			moq: "MoQ（fMP4、200 ms）",
 			moqHelp:
 				"MoQ 認証情報を選び、リレーとプレイヤーのドラフトを合わせます。Custom Live で 720p30 を配信します。200 ms はセグメント長です。視聴までの遅延は別に計測します。",
@@ -4468,7 +4468,7 @@ export const ja = {
 			open: "選択したプリセットを新しいタブで開く",
 			account: "新しいタブで Bitmovin アカウントを管理",
 			region:
-				"送信元に近いリージョンを選びます。AUTO は Bitmovin に任せます。アカウント選択時にリージョンとエンコーダの既定値が反映されます。",
+				"送信元に近いリージョンを選びます。AUTO は Bitmovin に任せます。アカウント選択時にリージョンとエンコーダーの既定値が反映されます。",
 			encoder:
 				"STABLE と BETA は各リリースに追従します。特定のバージョンを使うには固定を選びます。",
 			selectProvider: "{provider} の認証情報を選択",
@@ -4495,8 +4495,8 @@ export const ja = {
 		title: "ライブチャンネル",
 		newChannel: "ライブチャンネルを作成",
 		inventory: {
-			title: "Live エンコーダの照合",
-			hint: "手動確認時点の参考値で、所有者を確定するものではありません。未登録・停止済みチャンネルとの不一致は要確認ですが、他ツールのエンコーダを含む可能性があります。自動停止はしません。",
+			title: "Live エンコーダーの照合",
+			hint: "Bitmovin 上のライブエンコーダー一覧と照合します。他のツールで作成したものも含まれる場合があります。自動停止は行いません。",
 			account: "Bitmovin アカウント",
 			select: "アカウントを選択",
 			check: "今すぐ確認",
@@ -4548,7 +4548,7 @@ export const ja = {
 			outputAdvanced: "進行を確認",
 			outputStalled: "停止",
 			outputEnded: "終了 (ENDLIST)",
-			outputUnobserved: "未観測",
+			outputUnobserved: "—",
 			feederLabel: "フィーダー",
 			feederErrors: "{count} 件失敗",
 		},
@@ -4557,14 +4557,14 @@ export const ja = {
 		/* Primary labels describe input and monitoring; implementation-specific heartbeat terminology stays secondary. */
 		ingestCoordinates: "入力エンドポイント",
 		planUnavailableHints: "プランがないため接続情報を特定できません。",
-		heartbeat: "入力・エンコーダの状態",
+		heartbeat: "入力・エンコーダーの状態",
 		history: "履歴",
 		ladder: "ラダー",
 		lastRun: "直近の配信",
 		push: {
-			pollOnly: "定期的な状態確認のみ（エンコーダ未対応）",
+			pollOnly: "定期的な状態確認のみ（エンコーダー未対応）",
 			perEncoding: "エンコード単位＋customData",
-			pendingVersion: "実際のエンコーダバージョンを確認中（定期取得を継続）",
+			pendingVersion: "実際のエンコーダーバージョンを確認中（定期取得を継続）",
 		},
 		health: {
 			diagnosis: {
@@ -4583,12 +4583,12 @@ export const ja = {
 				PUSH_UNAVAILABLE:
 					"Push 通知の更新を確認できないため、定期取得した状態を表示しています。配信停止を示すものではありません。",
 				HEALTHY:
-					"入力接続・出力更新を確認しました。視聴側の再生を保証するものではありません。",
+					"入力接続と出力更新を確認しました。プレビューが表示されていれば、再生も確認できます。",
 			},
 			source: "状態の根拠: {source}",
 			qualityTitle: "入力品質の注意 {count} 件",
 			qualityHint:
-				"入力の計測値に基づく目安です。平均フレームレートと最大 GOP 間隔は直近 1 分間の値で、出力設定の違反を示すものではありません。",
+				"平均フレームレートと最大 GOP 間隔は直近 1 分間の入力計測値です。",
 			packetStalled:
 				"入力 {streamIndex} ({mediaType}): {ageSeconds} 秒パケットなし。送信元を確認してください。",
 			rateLow:
@@ -4606,17 +4606,17 @@ export const ja = {
 			laneAlertsUnknown: "アラートを取得できません",
 			ended: "終了",
 			starting: "起動待ち",
-			encoderIp: "エンコーダ IP",
+			encoderIp: "エンコーダー IP",
 			region: "リージョン",
 			latestWarning: "最新の警告",
 			noWarning: "警告なし",
-			outputNotObserved: "未観測",
+			outputNotObserved: "—",
 			edgeDelayMax: "エッジ遅延（最大）",
 			seconds: "{s} 秒",
 			toManifests: "再生リンクへ",
 			droppedCounts: "累計 {total}（前回比 +{delta}）",
 			ingest: "入力",
-			encoder: "エンコーダ",
+			encoder: "エンコーダー",
 			output: "出力",
 			ok: "正常",
 			down: "未検出",
@@ -4626,11 +4626,11 @@ export const ja = {
 			timelineTitle: "配信タイムライン",
 			stateHistory: "観測された状態",
 			stateHistoryDescription:
-				"入力・エンコーダ・出力の状態を時系列で表示します。状態に変化がない途中の記録は省略します。記録がない時刻の状態は補いません。",
+				"入力・エンコーダー・出力の状態を時系列で表示します。状態に変化がない途中の記録は省略します。記録がない時刻の状態は補いません。",
 			stateHistoryEmpty: "状態の観測データはありません。",
 			eventStartRequested: "開始要求",
 			eventQueued: "キュー投入",
-			eventRunning: "エンコーダ起動",
+			eventRunning: "エンコーダー起動",
 			eventInputConnected: "入力接続",
 			eventInputDisconnected: "入力切断",
 			eventInputReconnected: "入力再接続",
@@ -4647,7 +4647,7 @@ export const ja = {
 			eventOutputActive: "出力生成開始",
 			eventContentInserted: "コンテンツ挿入予約",
 			eventContentStopped: "挿入停止要求",
-			eventStopped: "エンコーダ停止",
+			eventStopped: "エンコーダー停止",
 			actionsTruncated:
 				"コンテンツ操作イベントは先頭 100 件のみ表示しています。",
 			eventScte35: "SCTE-35 キュー",
@@ -4655,8 +4655,8 @@ export const ja = {
 			eventStopRequested: "停止要求",
 			eventRestartRequested: "再起動要求",
 			eventTimeshiftReset: "タイムシフトリセット",
-			startup: "エンコーダ起動時間: {duration}",
-			startingElapsed: "エンコーダ起動中 — 経過 {duration}",
+			startup: "エンコーダー起動時間: {duration}",
+			startingElapsed: "エンコーダー起動中 — 経過 {duration}",
 			loading: "配信の状態を読み込んでいます…",
 			loadFailed: "配信の状態を読み込めませんでした。",
 			noData: "この配信の Poll 状態サンプルはまだありません。",
@@ -4670,15 +4670,15 @@ export const ja = {
 		ladderCodec: "コーデック",
 		ladderHeight: "解像度",
 		ladderBitrate: "ビットレート",
-		ladderDetail: "パラメータ",
-		ladderParams: "{count} 個のパラメータ",
-		ladderParamsLabel: "レンディション {key} — 全パラメータ",
+		ladderDetail: "パラメーター",
+		ladderParams: "{count} 個のパラメーター",
+		ladderParamsLabel: "レンディション {key} — 全パラメーター",
 		planUnavailableLadder:
 			"保存されたプランを解析できないため、ラダーを表示できません。",
 		dvr: "DVR / タイムシフト",
 		planUnavailableDvr: "保存プランから DVR ウィンドウを表示できません。",
 		/* This upstream operation is not a provider Input resource. */
-		feeders: "ファイル入力（擬似ライブ）",
+		feeders: "ファイル入力（疑似ライブ）",
 		contentInsertion: "コンテンツ差し込み",
 		dnsMappings: "DNS マッピング",
 		liveToVod: "ライブ → VOD",
@@ -4701,8 +4701,8 @@ export const ja = {
 		retryAisaFinalization: "終了処理を再試行",
 		retryAisaFinalizationDescription: "終了した配信の後処理を再試行します。",
 		encoderStopped: "停止済み",
-		encoderActive: "エンコーダ稼働中",
-		encoderStatusUnverified: "エンコーダの最新状態を確認できていません",
+		encoderActive: "エンコーダー稼働中",
+		encoderStatusUnverified: "エンコーダーの最新状態を確認できていません",
 		recordedStatus: "記録 {status}",
 		runOutputGenerated: "出力生成を確認",
 		runErrorRecorded: "エラーあり",
@@ -4730,7 +4730,7 @@ export const ja = {
 			"形式に合うセグメントとマニフェストを設定してください。DASH は fMP4 と DASH、HLS は TS と HLS、CMAF は fMP4 と HLS・DASH の両方が必要です。設定の不一致は、送信前にプラン内容の欄に表示されます。",
 		mslVersion: "MSL プロトコルバージョン",
 		mslVersionHelp:
-			"MSL5 にはエンコーダ 2.283.0 以降が必要です。MSL4 と異なるセグメントの命名規則は、このアプリで自動設定します。MSL4 のサポート終了日（2026-12-31）までは MSL4 が既定です。AKAMAI_MSL 認証情報の Digest publishing は MSL5 専用で、MSL4 の出力に設定すると Bitmovin が拒否します。",
+			"MSL5 にはエンコーダー 2.283.0 以降が必要です。MSL4 と異なるセグメントの命名規則は、このアプリで自動設定します。MSL4 のサポート終了日（2026-12-31）までは MSL4 が既定です。AKAMAI_MSL 認証情報の Digest publishing は MSL5 専用で、MSL4 の出力に設定すると Bitmovin が拒否します。",
 		startResume: "チャンネルを開始(再開)",
 		stop: "チャンネルを停止",
 		restart: "チャンネルを再起動",
@@ -4757,7 +4757,7 @@ export const ja = {
 		stopChannel: "チャンネルを停止",
 		restartChannelTitle: "チャンネルを再起動しますか?",
 		restartChannelBody:
-			"実行中のエンコーディングを再起動します。エンコーダが復帰するまでストリームは中断します。",
+			"実行中のエンコーディングを再起動します。エンコーダーが復帰するまでストリームは中断します。",
 		restartChannel: "チャンネルを再起動",
 		insertCue: "SCTE-35 キューを挿入",
 		cueDuration: "キュー長 (秒)",
@@ -4824,8 +4824,8 @@ export const ja = {
 			"このチャンネルはまだ配信していないため、ハートビートログはありません。",
 		loading: "ハートビートログを読み込んでいます…",
 		empty: "この配信のハートビート計測値は保存されていません。",
-		eventsTitle: "エンコーダのイベント(最新サンプル時点)",
-		noEvents: "この配信でエンコーダはイベントを報告していません。",
+		eventsTitle: "エンコーダーのイベント(最新サンプル時点)",
+		noEvents: "この配信でエンコーダーはイベントを報告していません。",
 		export: "JSON をエクスポート(管理者)",
 		summaryLine:
 			"Heartbeat {samples}件 · 入力接続 {connectedSeconds}秒 · マニフェスト更新 {outputSeconds}秒（観測） · 警告・エラー {warnings}件",
@@ -4858,7 +4858,7 @@ export const ja = {
 	},
 	feeder: {
 		pickChannel: "チャンネル",
-		title: "ファイル入力（擬似ライブ）",
+		title: "ファイル入力（疑似ライブ）",
 		loadFailed: "フィーダーセッションを読み込めませんでした。",
 		session: "セッション",
 		channel: "チャンネル",
@@ -4897,17 +4897,17 @@ export const ja = {
 		newSession: "ファイル入力を開始",
 		/* A pushing feeder without a matching heartbeat is unconfirmed, not healthy; the worker can reconnect unbound sessions. */
 		pushingUnconfirmed:
-			"ファイル送出側は送出中と報告しています。エンコーダでの受信を示す最近のハートビートはありません。",
+			"ファイル送出側は送出中と報告しています。エンコーダーでの受信を示す最近のハートビートはありません。",
 		pushingNotBound:
-			"ファイルを送出していますが、エンコーダはまだ入力として認識していません。新しい接続で自動的に再試行します。長く続く場合は、入力エンドポイントとソースファイルを確認するか、ファイル入力セッションを作り直してください。",
+			"ファイルを送出していますが、エンコーダーはまだ入力として認識していません。新しい接続で自動的に再試行します。長く続く場合は、入力エンドポイントとソースファイルを確認するか、ファイル入力セッションを作り直してください。",
 		inputConfirmed:
-			"入力を確認しました。ライブエンコーダがこのファイル入力を受信しています。",
+			"入力を確認しました。ライブエンコーダーがこのファイル入力を受信しています。",
 		prefilledFromEncoderIp:
-			"チャンネルのエンコーダ IP から自動入力しています。編集できます",
+			"チャンネルのエンコーダー IP から自動入力しています。編集できます",
 		encoderIpUnknownRunning:
-			"エンコーダ IP は RUNNING 後に取得します。今すぐ設定する場合は手入力してください。",
-		prefilledFromEncoderIpShort: "チャンネルのエンコーダ IP から自動入力",
-		encoderIpUnknown: "エンコーダ IP は RUNNING 後に取得します",
+			"エンコーダー IP は RUNNING 後に取得します。今すぐ設定する場合は手入力してください。",
+		prefilledFromEncoderIpShort: "チャンネルのエンコーダー IP から自動入力",
+		encoderIpUnknown: "エンコーダー IP は RUNNING 後に取得します",
 		prefilledFromSrtPort: "チャンネルの SRT listener ポートから自動入力",
 		srtPortRange: "Bitmovin の SRT listener ポートは 2088〜2091 です",
 		creating: "作成しています…",
@@ -4978,9 +4978,9 @@ export const ja = {
 	},
 	feederError: {
 		ingestUnsatisfied:
-			"素材がチャンネルの入力要件を満たしていません: {detail}。エンコーダが接続を受け付けても、配信の出力は生成されません。",
+			"素材がチャンネルの入力要件を満たしていません: {detail}。エンコーダーが接続を受け付けても、配信の出力は生成されません。",
 		sourceMismatch:
-			"素材がこのチャンネルの入力と一致しません（比較対象: {origin}）。エンコーダが入力の変化を検出して切断するため、プレイリストが更新されても映像が止まる場合があります:\n{differences}",
+			"素材がこのチャンネルの入力と一致しません（比較対象: {origin}）。エンコーダーが入力の変化を検出して切断するため、プレイリストが更新されても映像が止まる場合があります:\n{differences}",
 		slatePosition:
 			"スレート素材のストリーム順がライブ入力と一致しません。Bitmovin では先頭（位置 0）に映像ストリームが必要ですが、このファイルでは {found} です。READY として登録されても、差し込み時に失敗します。",
 		slateMismatch:
@@ -4991,7 +4991,7 @@ export const ja = {
 		/* Identify the comparison source substituted into the source-mismatch message. */
 		origin: {
 			runSource: "この配信の開始時の素材",
-			heartbeat: "エンコーダの最新ハートビート",
+			heartbeat: "エンコーダーの最新ハートビート",
 		},
 	},
 	contentInsertion: {
@@ -5226,7 +5226,7 @@ export const ja = {
 		liveChannels:
 			"ライブチャンネルの開始、入力・出力の監視、スケジュール、停止を管理します。",
 		feeders:
-			"保存済みのMP4を繰り返し送出し、ライブチャンネルの入力として使用します。AWS Elemental MediaLiveのInputリソースそのものではありません。",
+			"保存済みの MP4 を繰り返し送出し、ライブチャンネルの入力として配信します。",
 		vmafLab:
 			"VMAFとPSNRによる品質レポート。レンディションごとに平均・下位1%・パーセンタイル・フレームごとの時系列を表示します。",
 	},
@@ -5269,7 +5269,7 @@ export const ja = {
 			"ステップログにプロビジョニング済みのマニフェスト ID がありません。キューは全マニフェストに送られます。",
 		dnsLoadFailed: "DNS マッピングを読み込めませんでした",
 		dnsNoMapping:
-			"このエンコーディングには DNS マッピングがありません。送信側のエンコーダに上の入力エンドポイントを設定するか、設定 → ライブ でマッピングを作成してください。",
+			"このエンコーディングには DNS マッピングがありません。送信側のエンコーダーに上の入力エンドポイントを設定するか、設定 → ライブ でマッピングを作成してください。",
 		noLoopBoundaries:
 			"ループの切り替わりはまだ記録されていません。素材の最初の再生が終わり、先頭に戻ると記録されます。",
 		vmafRunning:
@@ -5322,7 +5322,7 @@ export const ja = {
 			"詳細設定(レガシー):静的アクセスキー(Bitmovin では非推奨)",
 		apiKey: "API キー",
 		apiKeyWriteOnlyOrgId:
-			"API キー、組織 ID、エンコーダバージョン、既定リージョンを設定し、接続を確認できます。保存した API キーは読み出せません。",
+			"API キー、組織 ID、エンコーダーバージョン、既定リージョンを設定し、接続を確認できます。保存した API キーは読み出せません。",
 		apiKeysAreEncryptedAtRest:
 			"API キーは保存時に暗号化され、サーバー側でのみ使用されます。",
 		apiToken: "API トークン",
@@ -5343,22 +5343,22 @@ export const ja = {
 		cloudConnectAccountsCannotBeEdited:
 			"Cloud Connect アカウントは編集できません。Bitmovin API に更新呼び出しがないためです。変更するには削除して作り直してください。",
 		cloudConnectAwsGceAzureAkamai:
-			"Cloud Connect (AWS / GCE / Azure / Akamai / OCI) とリージョン設定、ライブ Ingest 用の静的 IP、開始・停止スケジュール付きの事前起動エンコーダプール。",
+			"Cloud Connect (AWS / GCE / Azure / Akamai / OCI) とリージョン設定、ライブ Ingest 用の静的 IP、開始・停止スケジュール付きの事前起動エンコーダープール。",
 		cloudConnectBringYourOwnCloud:
-			"自社のクラウド環境を使う Cloud Connect、ライブ入力用の静的 IP、事前起動エンコーダプールを管理します。操作はサーバー経由で行います。クラウドの秘密情報は Bitmovin に送信し、このアプリには保存しません。",
+			"自社のクラウド環境を使う Cloud Connect、ライブ入力用の静的 IP、事前起動エンコーダープールを管理します。操作はサーバー経由で行います。クラウドの秘密情報は Bitmovin に送信し、このアプリには保存しません。",
 		cloudRegion: "クラウドリージョン",
 		compartmentOcid: "コンパートメント OCID",
 		copyTheseIntoYourContributionEncoder:
-			"送信側のエンコーダに、この接続情報を設定してください。このエンコーディングをアプリの管理対象チャンネルに追加することはできません。",
+			"送信側のエンコーダーに、この接続情報を設定してください。このエンコーディングをアプリの管理対象チャンネルに追加することはできません。",
 		couldNotListPools: "プールを一覧できませんでした",
 		createAPoolOfPreStarted:
-			"事前に起動したライブエンコーダのプールを作成し、配信開始時の起動待ち時間を減らします。",
+			"事前に起動したライブエンコーダーのプールを作成し、配信開始時の起動待ち時間を減らします。",
 		createAPoolOfStandingEncoders:
-			"常時起動エンコーダのプールを作成すると、エンコード開始の待ち時間を削減できます。",
+			"常時起動エンコーダーのプールを作成すると、エンコード開始の待ち時間を削減できます。",
 		createAccount: "アカウントを作成",
 		createCredential: "認証情報を作成",
 		createPool: "プールを作成",
-		createPrewarmedEncoderPool: "事前起動エンコーダプールを作成",
+		createPrewarmedEncoderPool: "事前起動エンコーダープールを作成",
 		createStandbyPool: "スタンバイプールを作成",
 		creating: "作成しています…",
 		credentialsMode: "認証方法",
@@ -5374,12 +5374,12 @@ export const ja = {
 		editBitmovinAccount: "Bitmovin アカウントを編集",
 		editCredential: "認証情報を編集",
 		emailPrivateKeyProject: "メールアドレス + 秘密鍵 + プロジェクト",
-		encoderVersion: "エンコーダバージョン",
+		encoderVersion: "エンコーダーバージョン",
 		encodingId: "エンコーディング ID",
 		encodingTemplate: "エンコーディングテンプレート",
 		encodingsEventLogAndAcquire: "エンコーディング、イベントログ、取得操作。",
 		encodingsKeptPreStartedSoA:
-			"配信開始時の待ち時間を減らすため、事前に起動しておくエンコーダです。",
+			"配信開始時の待ち時間を減らすため、事前に起動しておくエンコーダーです。",
 		encryptedAtRestAes256Gcm:
 			"ストレージ・DRM・ライブ入力・外部連携に使う認証情報を管理します。秘密情報は AES-256-GCM で暗号化して保存します。保存後は置き換えのみ可能で、読み出せません。アクセス確認とバケットの参照は「ライブラリ → ストレージ」で行えます。",
 		failedToLoadAccounts: "アカウントを読み込めませんでした",
@@ -5400,7 +5400,7 @@ export const ja = {
 		freesEveryKeyHeldByOne:
 			"1 つのエンコーディングが保持する全キーを解放します。解放はキー単位ではなくエンコーディング単位で行われます。",
 		giveALiveEncoderAStable:
-			"ライブエンコーダに固定のホスト名を割り当て、送信側のエンコーダが",
+			"ライブエンコーダーに固定のホスト名を割り当て、送信側のエンコーダーが",
 		gpuInstances: "GPU インスタンス",
 		iamRoleName: "IAM ロール名",
 		invalidDate: "日付が不正です",
@@ -5446,7 +5446,7 @@ export const ja = {
 		noStaticIpsYet: "静的 IP がまだありません",
 		noStreamKeysYet: "ストリームキーがまだありません",
 		notificationsCaption:
-			"イベント種別ごとの Slack / 汎用 Webhook 通知(ラベルフィルタ対応)",
+			"イベント種別ごとの Slack / 汎用 Webhook 通知(ラベルフィルター対応)",
 		ocid1CompartmentOc1: "ocid1.compartment.oc1..",
 		ocid1TenancyOc1: "ocid1.tenancy.oc1..",
 		poolsBillWhileStartedScheduleStops:
@@ -5461,13 +5461,13 @@ export const ja = {
 			"リージョン設定に更新 API はありません。変更するには削除して作り直してください。",
 		replaceSecretMaterial: "秘密情報を差し替え",
 		requestAFixedIngestAddressFor:
-			"ライブエンコーダへの入力に使う固定 IP アドレスを取得します。",
+			"ライブエンコーダーへの入力に使う固定 IP アドレスを取得します。",
 		requestFailed: "リクエストに失敗しました",
 		requestIp: "IP を要求",
 		requestStaticIp: "静的 IP を要求",
 		requesting: "要求しています…",
 		reserveAKeyToGiveA:
-			"ストリームキーを予約すると、送信側のエンコーダで同じキーを使い続けられます。",
+			"ストリームキーを予約すると、送信側のエンコーダーで同じキーを使い続けられます。",
 		reserveKey: "キーを予約",
 		ingestPointWord: "Ingest ポイント",
 		reserveStreamKey: "ストリームキーを予約",
@@ -5503,9 +5503,9 @@ export const ja = {
 		standbyPools: "スタンバイプール",
 		standbyPoolsMoreInformation: "「スタンバイプール」の説明",
 		standingEncoderInstancesThatSkipStartup:
-			"起動待ちを回避する常時起動エンコーダインスタンスです。プールは 設定 → Bitmovin アカウント(既定の事前起動プール ID)またはエンコーディングごとに参照します。",
+			"起動待ちを回避する常時起動エンコーダーインスタンスです。プールは 設定 → Bitmovin アカウント(既定の事前起動プール ID)またはエンコーディングごとに参照します。",
 		standingEncodersBillWhileThePool:
-			"常時起動エンコーダはプールが存在する間課金されます。実際の同時ライブ数に合わせてサイズを決めてください。",
+			"常時起動エンコーダーはプールが存在する間課金されます。実際の同時ライブ数に合わせてサイズを決めてください。",
 		starting: "開始しています…",
 		staticIpUsageMoreInformation: "「静的 IP の使い方」の説明",
 		staticIps: "静的 IP",
@@ -5547,7 +5547,7 @@ export const ja = {
 	},
 	errorDefinitions: {
 		caption: "コード・説明・再試行の目安",
-		help: "Bitmovinの一般的なエラー定義です。ジョブの失敗履歴ではありません。\n再試行の目安は参考情報です。原因を確認してから再実行してください。",
+		help: "Bitmovin のエラーコードと再試行の目安を検索できます。再実行前に原因を確認してください。",
 		lookup: "エラーコード一覧を見る",
 		lookupCode: "エラーコード {code} を調べる",
 		account: "Bitmovin アカウント",
@@ -5702,9 +5702,9 @@ export const ja = {
 		sidecarHelp:
 			"WebVTT サイドカーでは字幕を分割できます。互換用は汎用 Sidecar API でファイルを分割せずにコピーします。",
 		webvtt: "WebVTT サイドカー",
-		folder: "出力フォルダ",
+		folder: "出力フォルダー",
 		folderHelp:
-			"ストレージのルートからのパスです。空欄の場合は選択済みの出力フォルダを使います。",
+			"ストレージのルートからのパスです。空欄の場合は選択済みの出力フォルダーを使います。",
 		inherit: "出力先の設定に従う",
 		access: "出力のアクセス権",
 		publicRead: "公開読み取り",
@@ -5788,8 +5788,8 @@ export const ja = {
 			details: "実機試験の記録（{n} 件）",
 			notice: "実機試験は記録日時点の結果です。",
 			revision: "試験時のアプリのリビジョン",
-			encoderRequested: "指定エンコーダ",
-			encoderObserved: "実行時エンコーダ",
+			encoderRequested: "指定エンコーダー",
+			encoderObserved: "実行時エンコーダー",
 			runId: "試験 ID",
 		},
 		postParameters: {
@@ -5803,7 +5803,7 @@ export const ja = {
 			audited: "GUI / 自動 / 集計対象",
 			exclusions:
 				"name、description、Smooth Streaming、Marlin、Primetime、PIFF 互換、CMAF DASH の Content Protection、VOD 開始時のトリミング、Progressive TS AES の IV は集計対象外です。SFTP 入出力、HLS 字幕の drmId、Progressive WebM の DRM、Stream.outputs も除外します。customData はエンコード作成時のみ集計します。",
-			sdkMismatch: "このバージョンの POST パラメータは監査待ちです。",
+			sdkMismatch: "このバージョンの POST パラメーターは監査待ちです。",
 		},
 		currentNotice:
 			"SDK の Encoding API 操作と、現行ソースから読み取れる呼び出しを照合した集計です。動的な呼び出しや実行時・課金時の挙動には別途検証が必要です。",
@@ -5813,8 +5813,7 @@ export const ja = {
 		confirmedCreates: "呼び出しを確認した SDK create メソッド",
 		currentProvenance:
 			"生成: {date} · ソースコミット: {repo} · ソース指紋: {source} · SDK: {sdk} · SDK 指紋: {sdkFingerprint} · 対象: Encoding API",
-		sdkMatches:
-			"SDK バージョンは一致しています。実行成功を保証するものではありません。",
+		sdkMatches: "SDK バージョンは一致しています。",
 		sourceEvidence: "ソースの根拠",
 		sdkMethod: "SDK メソッド",
 		noMatches: "条件に一致するエンドポイントはありません。",
@@ -5859,7 +5858,7 @@ export const ja = {
 		accountsCaption: "API キー・リージョン・Encoder バージョン",
 		credentialsCaption: "保存先・DRM・外部サービスのキー",
 		infrastructure: "エンコード基盤",
-		infrastructureCaption: "Cloud Connect・静的 IP・エンコーダプール",
+		infrastructureCaption: "Cloud Connect・静的 IP・エンコーダープール",
 		live: "Live リソース",
 		liveCaption: "ストリームキー・Ingest・待機プール",
 		playerCaption: "プレビューと視聴解析の設定",
@@ -5882,7 +5881,7 @@ export const ja = {
 	settingsBuild: {
 		title: "この画面のアプリバージョン",
 		scope:
-			"この画面を表示している Web アプリの情報です。バックグラウンド処理、別の Web アプリ、Bitmovin エンコーダのバージョンは含みません。",
+			"この画面を表示している Web アプリの情報です。バックグラウンド処理、別の Web アプリ、Bitmovin エンコーダーのバージョンは含みません。",
 		version: "アプリバージョン",
 		commit: "コミット",
 	},
@@ -5895,7 +5894,7 @@ export const ja = {
 		player: "プレイヤーと Analytics",
 		apiCoverage: "API カバレッジ",
 		apiCoverageCaption:
-			"API 操作の最新ソース集計と根拠を確認します。過去のパラメータ調査は別欄に表示します。",
+			"API 操作の最新ソース集計と根拠を確認します。過去のパラメーター調査は別欄に表示します。",
 		/* Separate workspace, authentication and access, and administrator-only diagnostics. */
 		groupAccess: "認証とアクセス",
 		groupDiagnostics: "運用管理",
@@ -5914,7 +5913,7 @@ export const ja = {
 			"hls.js / Shaka Player のプレビューでは Bitmovin Analytics へデータを送信しません。",
 		playerLicenseKey: "Player ライセンスキー",
 		publicClientKeyHint:
-			"ブラウザで使用する公開キーです。Bitmovin 側で利用できるドメインを制限してください。",
+			"ブラウザーで使用する公開キーです。Bitmovin 側で利用できるドメインを制限してください。",
 		analyticsLicenseKey: "Analytics ライセンスキー",
 		analyticsKeyHint:
 			"Bitmovin Player でのみ使用します。本番とは別のキーを使うと、確認用の再生が本番の視聴データに混ざるのを防げます。",
@@ -5944,7 +5943,7 @@ export const ja = {
 		resetSelectionKept:
 			"未選択の種類、保存済みメディア、環境設定ファイル（.env）は保持します。配信の停止に必要な情報は後処理の完了まで一時的に保持します。",
 		resetLiveOwnershipPending:
-			"対象のライブ配信のエンコーダと解析の終了、または送信プロセスの停止を確認してからデータを削除してください。",
+			"対象のライブ配信のエンコーダーと解析の終了、または送信プロセスの停止を確認してからデータを削除してください。",
 		resetEditingDataProtected:
 			"{count} 件の編集用メディアと履歴を保護しています。これらがある間は、コンテンツライブラリと関連する認証情報をリセットできません。ほかのデータをリセットする場合は、コンテンツライブラリの選択を外してください。",
 		resetDependenciesAdded: "関連する種類も選択しました：{categories}。",
@@ -6076,7 +6075,7 @@ export const ja = {
 		deleteStreamKeyAssignedTail:
 			" このキーは現在 ASSIGNED です。割り当てを解除するまで Bitmovin は削除を拒否します。",
 		dnsIntro:
-			"ライブエンコーダに固定のホスト名を割り当てます。再起動で IP が変わっても、送信側のエンコーダの接続先を変更する必要はありません。",
+			"ライブエンコーダーに固定のホスト名を割り当てます。再起動で IP が変わっても、送信側のエンコーダーの接続先を変更する必要はありません。",
 		encodingIdCopyLabel: "エンコーディング ID",
 		encodingIdLine: "エンコーディング {id}",
 		encodingWord: "エンコーディング",
@@ -6102,21 +6101,21 @@ export const ja = {
 		releaseStaticIpUsedTail:
 			" このアドレスは現在エンコーディングに USED として使われています。",
 		reservedKeyIntro:
-			"予約済みキーは複数のライブエンコーディングで再利用できるため、送信側のエンコーダでキーを変更する手間を省けます。Bitmovin は単一エンコーディング用の",
+			"予約済みキーは複数のライブエンコーディングで再利用できるため、送信側のエンコーダーでキーを変更する手間を省けます。Bitmovin は単一エンコーディング用の",
 		reservedKeyIntroTail: "キーも発行し、それもここに表示されます。",
 		roleArn: "ロール ARN:",
 		showingAccounts: "アカウント:{shown}",
 		showingMappings: "マッピング:{shown}",
 		showingPools: "プール:{shown}",
 		showingPoolsNoPaging:
-			"プール:{shown}。Bitmovin のプール一覧はページングパラメータを取りません。",
+			"プール:{shown}。Bitmovin のプール一覧はページングパラメーターを取りません。",
 		showingRecentChannels:
 			"直近 {count} 件のチャンネルを表示しています。一覧にない場合は ID を貼り付けてください。",
 		showingStaticIps: "静的 IP:{shown}",
 		showingStreamKeys: "ストリームキー:{shown}",
 		shownOfTotal: "{total} 件中 {shown} 件",
 		standbyIntro:
-			"配信開始時の待ち時間を減らすため、事前に起動しておくエンコーダです。待機インスタンスは、プールが存在する間は課金されます。",
+			"配信開始時の待ち時間を減らすため、事前に起動しておくエンコーダーです。待機インスタンスは、プールが存在する間は課金されます。",
 		standbyPoolCounts:
 			"準備完了 {ready} · 準備中 {preparing} · エラー {error} · 目標 {target}",
 		staticIpIntro:
@@ -6158,7 +6157,7 @@ export const ja = {
 		call: "呼び出し",
 		cloudConnectInfrastructureIdOptional: "Cloud Connect インフラ ID(任意)",
 		cloudConnectRunsBitmovinEncodersInsideYour:
-			"Cloud Connect は Bitmovin のエンコーダを自社のクラウドアカウント内で実行します",
+			"Cloud Connect は Bitmovin のエンコーダーを自社のクラウドアカウント内で実行します",
 		created: "作成日時",
 		defaultsAppliedToNewEncodingsPickFrom:
 			"新しいエンコーディングに適用される既定値です。このアカウントのプールから選ぶか、他組織の ID を貼り付けてください",
@@ -6170,7 +6169,7 @@ export const ja = {
 		eachIpServesOneEncodingAtA:
 			"1 つの IP は同時に 1 つのエンコーディングにしか使えません:すでに USED の IP でエンコーディングを開始すると、そのエンコーディングは ERROR になります。何も参照していないときだけ解放(削除)してください。",
 		eachPoolStartsItsEncodingsFromAn:
-			"各プールはテンプレートに従ってエンコーダを起動し、targetPoolSize の台数を保つよう自動で補充します。不調なインスタンスを削除すると、代わりのインスタンスを準備します。取得すると入力エンドポイントとマニフェスト URL が表示されます。このアプリの管理対象チャンネルには追加できないため、接続情報をコピーして使用してください。",
+			"各プールはテンプレートに従ってエンコーダーを起動し、targetPoolSize の台数を保つよう自動で補充します。不調なインスタンスを削除すると、代わりのインスタンスを準備します。取得すると入力エンドポイントとマニフェスト URL が表示されます。このアプリの管理対象チャンネルには追加できないため、接続情報をコピーして使用してください。",
 		edit: "編集",
 		eitherTheWholeServiceAccountJsonOr:
 			"サービスアカウント JSON 全体、またはメール / キー / プロジェクトに分けて指定します",
@@ -6213,7 +6212,7 @@ export const ja = {
 		poolIdOtherOrg: "プール ID(他組織)",
 		processed: "処理時刻",
 		processingPending: "未処理",
-		provider: "プロバイダ",
+		provider: "プロバイダー",
 		received: "受信時刻",
 		region: "リージョン",
 		reservedKeysPersistTemporaryOnesAreTied:
@@ -6226,7 +6225,7 @@ export const ja = {
 			"すべての API 呼び出しで X-Tenant-Org-Id として送信されます",
 		serviceAccountCredentialsJson: "サービスアカウントの認証情報（JSON）",
 		signature: "署名",
-		signatureUnverified: "未検証",
+		signatureUnverified: "署名を確認できず",
 		signatureVerified: "検証済み",
 		stableBetaOrAPinnedVersion: "STABLE / BETA、またはバージョン固定",
 		standingInstancesKeptWarmWhileStarted:
@@ -6332,7 +6331,7 @@ export const ja = {
 			"MSL5 専用: MSL4 出力にこれらを設定すると Bitmovin が拒否するため、MSL4 チャンネルでは無視されます。書き込み専用 — 保存後は読み取れません。",
 		mslEdgeBaseUrlOptional: "配信エッジのベース URL(任意)",
 		mslEdgeBaseUrlHint:
-			"視聴者向けの Akamai 配信 URL です。https のみ使えます。クエリや末尾のスラッシュは含めないでください。MSL4 は https://<ホスト名>/hls/live/<ストリーム ID>/<イベント名>、MSL5 は Akamai Control Center の表示値を指定します。アプリが /<マニフェスト名> を追加します。URL が設定されていても、実際に配信中とは限りません。",
+			"視聴者向けの Akamai 配信 URL です。https のみ使えます。クエリや末尾のスラッシュは含めないでください。MSL4 は https://<ホスト名>/hls/live/<ストリーム ID>/<イベント名>、MSL5 は Akamai Control Center の表示値を指定します。アプリが /<マニフェスト名> を追加します。",
 		kantarServicePassword: "Kantar サービスパスワード",
 		kantarServiceUserEncryptedAlongsideThe:
 			"Kantar のサービスユーザー。パスワードと共に暗号化され、保存後は読み出せません",
@@ -6343,7 +6342,7 @@ export const ja = {
 		networkName: "ネットワーク名",
 		nexguardLicense: "NexGuard ライセンス",
 		numericAkamaiIdsAreNumbersUnlike:
-			"数値で入力します。Akamai の ID は他のプロバイダと違って数値です",
+			"数値で入力します。Akamai の ID は他のプロバイダーと違って数値です",
 		ociUserSettingsCustomerSecretKeys:
 			"OCI → ユーザー設定 → カスタマーシークレットキー",
 		passphrase16Or32Chars: "パスフレーズ(16 文字または 32 文字)",
@@ -6515,10 +6514,10 @@ export const ja = {
 			"Bitmovinアカウントを読み込めませんでした。再試行してアカウントを選択してください。",
 		skippedWhileMeasureOnly:
 			"「{option}」が有効なため、{feature}は実行されません。ここに保存された設定を使うには、このオプションを無効にしてください。",
-		qcMirrorOwnFolder: "測定用コピーを 1 つのフォルダにまとめる",
+		qcMirrorOwnFolder: "測定用コピーを 1 つのフォルダーにまとめる",
 		qcMirrorOwnFolderHelp:
-			"チェックを外すと、コピーは各レンディションの出力フォルダにある qc/ に書き込まれます。チェックを入れると、すべてのコピーが下で指定したフォルダの qc/ に書き込まれます。コピーの名前はレンディションのキーだけで決まるため、レンディションの出力フォルダが同じジョブが複数ある場合は、ジョブごとにフォルダを指定してください。指定しないと、先のジョブの測定に使うコピーを、後のジョブが上書きします。",
-		qcMirrorFolder: "測定用コピーのフォルダ",
+			"チェックを外すと、コピーは各レンディションの出力フォルダーにある qc/ に書き込まれます。チェックを入れると、すべてのコピーが下で指定したフォルダーの qc/ に書き込まれます。コピーの名前はレンディションのキーだけで決まるため、レンディションの出力フォルダーが同じジョブが複数ある場合は、ジョブごとにフォルダーを指定してください。指定しないと、先のジョブの測定に使うコピーを、後のジョブが上書きします。",
+		qcMirrorFolder: "測定用コピーのフォルダー",
 		qcMirrorFolderHelp:
 			"ベース出力パスからの相対パスです。コピーはその中の qc/ に書き込まれます。空欄はベース出力パスそのものを指します。",
 		qcMeasurementMethodHelp:
@@ -6612,7 +6611,7 @@ export const ja = {
 		aspectMode: "アスペクトモード",
 		assetDescriptionFilename: "アセット記述ファイル名",
 		attachDolbyVisionMetadata: "Dolby Vision メタデータを添付",
-		attachFilter: "フィルタを適用",
+		attachFilter: "フィルターを適用",
 		attachmentOrderMattersPositionIsTheCreate:
 			"フィルターを適用する順序によって結果が変わります。位置はストリーム上での作成順を示します。フィルターは「ラダー」のフィルター一覧で定義します。",
 		audioGroupId: "音声グループ ID",
@@ -6808,13 +6807,13 @@ export const ja = {
 		defaultOutputTs: "既定 output.ts",
 		defaultOutputWebm: "既定 output.webm",
 		encoderDefaultWhenEmpty:
-			"任意です。空欄の場合はエンコーダの既定値を使います。",
+			"任意です。空欄の場合はエンコーダーの既定値を使います。",
 		subtitleMuxingDetails: "WebVTT の詳細設定",
 		subtitleStartOffsetHint:
 			"同じプレイリストにある TS 映像・音声のタイムスタンプオフセットと揃えます。",
 		startOffsetS: "開始オフセット (秒)",
 		startOffsetHint:
-			"MPEG-TS のタイムスタンプを、指定した秒数(整数)だけずらします。空欄の場合はエンコーダの既定値を使います。",
+			"MPEG-TS のタイムスタンプを、指定した秒数(整数)だけずらします。空欄の場合はエンコーダーの既定値を使います。",
 		defaultSegNumberChk: "既定 seg_%number%.chk",
 		defaultSegNumberTs: "既定 seg_%number%.ts",
 		addDeliveryMirror: "配信先を追加",
@@ -6868,7 +6867,7 @@ export const ja = {
 		standaloneVodAnalysisTargetRequired:
 			"クリップ API を使うには、S3 または GCS サービスアカウントの元映像を 1 件と、対応する保存先を選択してください。",
 		enableKantarAudioWatermarking: "Kantar 音声ウォーターマークを有効にする",
-		encoderVersion: "エンコーダバージョン",
+		encoderVersion: "エンコーダーバージョン",
 		encoding: "エンコーディング",
 		encodingLevelKeyframesCutSegmentsAtAd:
 			"エンコーディングレベルのキーフレームは、広告挿入時刻(秒)でセグメントを分割します。",
@@ -6892,8 +6891,8 @@ export const ja = {
 		fileStream: "ファイルストリーム",
 		filename: "ファイル名",
 		filenamePattern: "ファイル名パターン",
-		filter: "フィルタ",
-		filterKey: "フィルタキー",
+		filter: "フィルター",
+		filterKey: "フィルターキー",
 		filtersDeinterlace: "フィルター（適用順）",
 		defineAndAttachDeinterlace: "インターレース解除を定義して適用",
 		fixTheValidationIssuesAboveBeforeSaving:
@@ -7083,7 +7082,7 @@ export const ja = {
 		perTitleTemplatesLeaveBitrateToThe:
 			"per-title のテンプレートはビットレートをアルゴリズムに任せます(マニフェストはエンコード完了後に生成)",
 		perTitleVariantUri: "per-title バリアント URI",
-		pinnedEncoderVersion: "固定するエンコーダバージョン",
+		pinnedEncoderVersion: "固定するエンコーダーバージョン",
 		pinnedVersion: "バージョンを固定…",
 		pinnedVersionEG22660: "固定バージョン(例: 2.266.0)",
 		pixelFormat: "ピクセルフォーマット",
@@ -7191,7 +7190,7 @@ export const ja = {
 		selectAccount: "アカウントを選択…",
 		selectCredential: "認証情報を選択…",
 		selectFileStream: "ファイルストリームを選択…",
-		selectFilter: "フィルタを選択…",
+		selectFilter: "フィルターを選択…",
 		selectInputFile: "入力ファイルを選択…",
 		selectSourceStream: "ソースストリームを選択…",
 		selectStream: "ストリームを選択…",
@@ -7234,7 +7233,7 @@ export const ja = {
 		startencodingrequestHandlevariableinputfpsDr:
 			"可変フレームレートの入力:フレームを間引くか複製して、映像と音声の同期を保ちます。",
 		startencodingrequestTweaksFailsWithDolbyDigi:
-			"エンコーダの詳細調整は Dolby Digital、Dolby Digital Plus、Dolby Atmos の音声と併用できません。送信前にプランを検証します。",
+			"エンコーダーの詳細調整は Dolby Digital、Dolby Digital Plus、Dolby Atmos の音声と併用できません。送信前にプランを検証します。",
 		starting: "開始しています…",
 		stream: "ストリーム",
 		streamMode: "ストリームモード",
@@ -7431,7 +7430,7 @@ export const ja = {
 		derivedPathHint:
 			"ベース出力パスからの相対パス:空欄 = 自動で決まるパス「{path}」。per-title の出力には {uuidToken}/{bitrateToken} のプレースホルダーが必要です。",
 		destinationBasePathHint:
-			"ベース出力パスからの相対パス:空欄 = ベース出力パスの直下(サブフォルダなし)。",
+			"ベース出力パスからの相対パス:空欄 = ベース出力パスの直下(サブフォルダーなし)。",
 		enableCodecPerTitle: "{codec} の per-title 設定を有効にする",
 		encryptionDrmCount: "暗号化 / DRM({count})",
 		extraContainerOf: "{key} の追加コンテナ",
@@ -7477,8 +7476,8 @@ export const ja = {
 		removeAudioN: "音声 {n} を削除",
 		removeConcatenationStreamN: "連結ストリーム {n} を削除",
 		removeEncodingN: "エンコーディング {n} を削除",
-		removeFilterAttachmentN: "フィルタ適用 {n} を削除",
-		removeFilterN: "フィルタ {n} を削除",
+		removeFilterAttachmentN: "フィルター適用 {n} を削除",
+		removeFilterN: "フィルター {n} を削除",
 		removeInputFileN: "入力ファイル {n} を削除",
 		removeKeyframeN: "キーフレーム {n} を削除",
 		removeManifestN: "マニフェスト {n} を削除",
@@ -7656,7 +7655,7 @@ export const ja = {
 		available: "保存済みの下書きがあります",
 		restore: "復元",
 		discard: "破棄",
-		help: "このブラウザに7日間保存します。VOD のフィルター設定（画像のオブジェクトパスや音声ゲインなど）も保存します。秘密値・URL・DRM・テキストオーバーレイの内容・読み込んだ JSON は除外します。",
+		help: "このブラウザーに7日間保存します。VOD のフィルター設定（画像のオブジェクトパスや音声ゲインなど）も保存します。秘密値・URL・DRM・テキストオーバーレイの内容・読み込んだ JSON は除外します。",
 	},
 	templates: {
 		protectedInputHint:
@@ -7775,7 +7774,7 @@ export const ja = {
 		bitmovinAposS: "Bitmovin’s",
 		bitmovinDialsYourSourceHost: "Bitmovin から送信元ホストへ接続します",
 		bitmovinListensYourEncoderCallsTheEncoder:
-			"Bitmovin が接続を待ち受けます。送出側から Bitmovin のエンコーダ IP へ接続します",
+			"Bitmovin が接続を待ち受けます。送出側から Bitmovin のエンコーダー IP へ接続します",
 		bitmovinOvp: "bitovp",
 		bitmovinPullsAnHlsSourceUrl: "Bitmovin が HLS のソース URL を取得します",
 		bitrateBps: "ビットレート (bps)",
@@ -7829,7 +7828,7 @@ export const ja = {
 		curlRoleFieldsOmitted:
 			"このコマンドの実行に必要な認証情報は、リクエスト履歴に含まれていません。",
 		curlUnresolvedPathParams:
-			"{kind} の URL パスパラメータをすべて解決できませんでした",
+			"{kind} の URL パスパラメーターをすべて解決できませんでした",
 		curlNoStepEntry: "ステップの記録がありません",
 		dagaaaaaaaaapWdwaa: "/DAgAAAAAAAAAP/wDwAA…",
 		dashDvrBudgetC8: "DASH DVR の要素数",
@@ -7869,7 +7868,7 @@ export const ja = {
 		enableEsamMediaPointInsertionInThe:
 			"チャンネルを開始する「前」に、ライブウィザードの開始オプションで ESAM メディアポイント挿入を有効にしてください。すでに稼働中のエンコーディングでは有効にできません。マッチ時刻は、シグナルをストリームに合わせ込む時刻です(空欄なら可能な限り早く挿入します)。各シグナルのオフセットは、その時刻に対する相対量を PT10S や -PT1.5S のような ISO 8601 期間で指定します。",
 		enableScte35AdMarkers: "SCTE-35 広告マーカーを有効にする",
-		encoderVersion: "エンコーダバージョン",
+		encoderVersion: "エンコーダーバージョン",
 		encodingPlacementAdvanced: "エンコーディングの配置(詳細設定)",
 		endpointTakesOnlyAnInfrastructureIdIt:
 			"エンドポイントはインフラ ID のみを受け取ります。このエンコーディングを別の Cloud Connect (BYOC) インフラへ移します。これは時刻指定の再スケジュールでは",
@@ -7881,7 +7880,7 @@ export const ja = {
 			"既定の映像・音声トラック以外のソースをまとめた一覧です。追加の入力トラック、WebVTT 字幕サイドカー、Dolby Atmos / Vision / メタデータ入力を設定します。各ストリームは登録済みの入力ファイルを読み込みます。レンディションや字幕トラックからは、「配置と追加設定」でラベルを指定して参照します。",
 		/* Explain restart conditions and their effect on delivery before listing API minimum values. */
 		everyTimeoutHasAnApiMinimumOf:
-			"入力が途切れた・出力が止まった・エンコーダが応答しないなどの条件を検知すると、エンコーダを自動で再起動します。再起動中は配信が中断し、視聴者にはストリームの途切れとして見えます。各タイムアウトの最小値は 30 秒で、それより短い値は切り上げではなく拒否されます。",
+			"入力が途切れた・出力が止まった・エンコーダーが応答しないなどの条件を検知すると、エンコーダーを自動で再起動します。再起動中は配信が中断し、視聴者にはストリームの途切れとして見えます。各タイムアウトの最小値は 30 秒で、それより短い値は切り上げではなく拒否されます。",
 		extXDaterange: "#EXT-X-DATERANGE",
 		failedToListObjects: "オブジェクト一覧の取得に失敗しました",
 		failedToLoadCredentials: "認証情報を読み込めませんでした。",
@@ -7898,7 +7897,7 @@ export const ja = {
 			"fMP4 の init.mp4:チャンネルの存続期間中は不変です",
 		framesWrittenTimeoutS: "フレーム書き込みのタイムアウト (秒)",
 		gateForInsertingEsamMediaPointsWhile:
-			"チャンネル稼働中に ESAM メディアポイントを挿入するための設定です。エンコーダが SCTE-35 データストリームを少なくとも 1 つ保持し、POIS からの指示によるメディアポイントを適用できるようにします。無効の場合、上の ESAM 設定ではシグナルの報告だけを行います。",
+			"チャンネル稼働中に ESAM メディアポイントを挿入するための設定です。エンコーダーが SCTE-35 データストリームを少なくとも 1 つ保持し、POIS からの指示によるメディアポイントを適用できるようにします。無効の場合、上の ESAM 設定ではシグナルの報告だけを行います。",
 		generateCreatesOneAssignUsesAnAccount:
 			"GENERATE は新規に生成し、ASSIGN はアカウントの StreamKey ID を使います",
 		generatesDefaultVodManifestsOverThisChannel:
@@ -7926,7 +7925,7 @@ export const ja = {
 			"既存の DVR ウィンドウのうち、リセット後に残す量",
 		howOftenTheTagRepeats: "タグを繰り返す間隔",
 		identifiesThisEncoderToThePoisScte:
-			"このエンコーダを POIS に識別させます (SCTE-250 AcquisitionPointIdentity)",
+			"このエンコーダーを POIS に識別させます (SCTE-250 AcquisitionPointIdentity)",
 		importPlanJson: "プラン JSON をインポート…",
 		importedPlanActiveTheFormIsBypassed:
 			"インポートしたプランが有効です。フォームは使われず、JSON がそのまま送信されます。",
@@ -8043,9 +8042,9 @@ export const ja = {
 			"すべてのシグナルに付与するゾーン / リージョンのタグ(任意)",
 		orTypeBucket: "またはバケットを入力",
 		outOfBandAdSignalingTheEncoder:
-			"メディアとは別の通信で広告情報を通知します。エンコーダは検出したすべての SCTE-35 メッセージを POIS に報告し、その応答を適用します。POIS の Basic 認証には、POIS_ENDPOINT 認証情報の ID を指定します。「設定 → 認証情報」で管理してください。ユーザー名とパスワードはプランに含まれず、開始時に取得されます。稼働中にメディアポイントを挿入するには、下の広告挿入設定も有効にしてください。",
+			"メディアとは別の通信で広告情報を通知します。エンコーダーは検出したすべての SCTE-35 メッセージを POIS に報告し、その応答を適用します。POIS の Basic 認証には、POIS_ENDPOINT 認証情報の ID を指定します。「設定 → 認証情報」で管理してください。ユーザー名とパスワードはプランに含まれず、開始時に取得されます。稼働中にメディアポイントを挿入するには、下の広告挿入設定も有効にしてください。",
 		outputCredential: "出力の認証情報",
-		outputFolder: "出力フォルダ",
+		outputFolder: "出力フォルダー",
 		outputsScte35MarkersSoAnInserted:
 			"挿入したキューが下流で見えるように SCTE-35 マーカーを出力します。HLS は fMP4 と TS の両方で動作します。",
 		overview: "概要",
@@ -8064,7 +8063,7 @@ export const ja = {
 		pickAnInputObject: "入力オブジェクトを選択",
 		pickAnOutputPrefix: "出力プレフィックスを選択",
 		pickOneOfThisProviderSInfrastructures:
-			"このプロバイダのインフラから選ぶか、他組織の ID を貼り付けてください。",
+			"このプロバイダーのインフラから選ぶか、他組織の ID を貼り付けてください。",
 		pickOrTypeABucket: "バケットを選択するか入力してください。",
 		pinOneFamilyWhenRenditionsCarryFmp4:
 			"レンディションが FMP4 と TS の両方で出力される場合に、参照する形式を指定します",
@@ -8072,7 +8071,7 @@ export const ja = {
 			"このエンコーディングを Cloud Connect (BYOC) のインフラに固定します。Cloud Connect アカウントは 設定 → インフラ で管理します。2 つのフィールドは必ず両方指定してください。ここでのリージョンはインフラ「内部」のリージョンで、エンコーディング自身のクラウドリージョンは自動的に EXTERNAL に切り替わります(Cloud Connect では Bitmovin が要求します)。",
 		pinThisEncodingOntoACloudConnect2:
 			"このエンコーディングを Cloud Connect (BYOC) のインフラに固定します。Cloud Connect アカウントは 設定 → インフラ で管理します。2 つのフィールドは必ず両方指定してください。ここでのリージョンはインフラ「内部」のリージョンで、チャンネル自身のクラウドリージョンは自動的に EXTERNAL に切り替わります(Cloud Connect では Bitmovin が要求します)。",
-		pinnedEncoderVersion: "固定するエンコーダバージョン",
+		pinnedEncoderVersion: "固定するエンコーダーバージョン",
 		pinnedVersion: "バージョンを固定…",
 		pinnedVersionEG22660: "固定バージョン(例: 2.266.0)",
 		placementMode: "配置モード",
@@ -8103,7 +8102,7 @@ export const ja = {
 		redundantRtmp: "冗長 RTMP",
 		refs: "参照",
 		relativeToTheChannelSOutputEmpty:
-			"チャンネルの出力からの相対パス。空欄 = 収録先のフォルダそのもの。Bitmovin は default マニフェストが列挙する全 muxing の上位に置かれることを要求するため、指定できるのはそのフォルダかその親だけです。",
+			"チャンネルの出力からの相対パス。空欄 = 収録先のフォルダーそのもの。Bitmovin は default マニフェストが列挙する全 muxing の上位に置かれることを要求するため、指定できるのはそのフォルダーかその親だけです。",
 		remove: "削除",
 		representationType: "Representation 種別",
 		reprioritizeFailed: "優先度の変更に失敗しました",
@@ -8127,9 +8126,9 @@ export const ja = {
 			"フレームがこの時間エンコードされなかったら再起動します（最小 30 秒）。コンテナ出力より前のデコードやエンコード処理の停止を検知します。",
 		restartIfNoSegmentsAreWrittenFor:
 			"セグメントがこの時間だけ書き込まれなかったら再起動します(最小 30 秒)。セグメント出力に対する最も直接的な「出力停止」監視です。",
-		restartOnEncoderError: "エンコーダエラー時に再起動する",
+		restartOnEncoderError: "エンコーダーエラー時に再起動する",
 		restartOnEncoderErrorMoreInformation:
-			"「エンコーダエラー時に再起動する」の説明",
+			"「エンコーダーエラー時に再起動する」の説明",
 		review: "確認",
 		reviewThePlanOnTheRightThe:
 			"プランのプレビューを確認してください。操作一覧には、起動準備で作成するリソースが処理順に表示されます。チャンネルを作成すると起動準備が始まり、その後はチャンネルの開始・停止操作を使います。",
@@ -8172,9 +8171,9 @@ export const ja = {
 		shutDownAfterNoInputBytesFor:
 			"入力バイトがこの時間途絶えたらシャットダウンします",
 		shutDownIfNoEncoderEverConnects:
-			"エンコーダが一度も接続しない場合はシャットダウンします",
+			"エンコーダーが一度も接続しない場合はシャットダウンします",
 		signalProcessingUrlTheEncoderPostsA:
-			"シグナル処理の URL:エンコーダが SCTE-35 メッセージを検出するたびに SignalProcessingEvent を POST します",
+			"シグナル処理の URL:エンコーダーが SCTE-35 メッセージを検出するたびに SignalProcessingEvent を POST します",
 		signalingDeliveryAdvanced: "シグナリングと配信(詳細設定)",
 		singlePeriodKeepsOneContinuousPeriodMulti:
 			"SINGLE_PERIOD は連続した 1 つの period を保ち、MULTI_PERIOD はキューごとに新しい period を分けます(一部の広告サーバーが必要としますが、プレイヤーには負担です)",
@@ -8202,11 +8201,11 @@ export const ja = {
 			"チャンネルから推測した値です(編集できます)",
 		suggestedPresentationDelayMs: "推奨提示遅延 (ms)",
 		systemClockTheEncoderClockEmbeddedTimestamps:
-			"SYSTEM_CLOCK = エンコーダのクロック、EMBEDDED = Ingest に含まれるタイムスタンプ",
+			"SYSTEM_CLOCK = エンコーダーのクロック、EMBEDDED = Ingest に含まれるタイムスタンプ",
 		theBitmovinInputResourceHoldingTheFile:
 			"そのファイルを保持している Bitmovin の入力リソースです。選択するか、ID を貼り付けてください",
 		theChannelNameIsAppendedAutomaticallyOutputs:
-			"チャンネル名から URL 向けのフォルダ名を生成します。その直下にマニフェストを配置し、映像は video/{heightToken}p、音声は audio/{bitrateToken} に保存します。",
+			"チャンネル名から URL 向けのフォルダー名を生成します。その直下にマニフェストを配置し、映像は video/{heightToken}p、音声は audio/{bitrateToken} に保存します。",
 		theMasterM3u8UsuallyShortLivedRendition:
 			"マスター .m3u8:通常は短命です(レンディション一覧が変わりうるため)",
 		thisReportFinishedWithNoRenditionResults:
@@ -8283,7 +8282,7 @@ export const ja = {
 		/* Name the output-side observation directly instead of exposing internal observer terminology. */
 		title: "出力モニタリング",
 		explainer:
-			"出力先のメディアプレイリストを直接読み取った結果です。エンコーダからの状態報告とは別に確認しています。",
+			"出力先のメディアプレイリストを直接読み取った結果です。エンコーダーからの状態報告とは別に確認しています。",
 		lastFetch: "取得 {at}",
 		noneYet:
 			"出力モニタリングはまだ始まっていません — チャンネルが稼働中になってから数秒以内に始まります。",
@@ -8307,7 +8306,7 @@ export const ja = {
 		pickAccount: "アカウントを選択…",
 		title: "起動時間",
 		explainer:
-			"各リージョンで、開始から RUNNING までにかかった時間です。この環境で実行したチャンネルの起動時間を計測しています。キュー時間は、Bitmovin がエンコーダを割り当てるまでの時間で、エンコード設定の作成にかかった時間とは分けて表示します。",
+			"各リージョンで、開始から RUNNING までにかかった時間です。この環境で実行したチャンネルの起動時間を計測しています。キュー時間は、Bitmovin がエンコーダーを割り当てるまでの時間で、エンコード設定の作成にかかった時間とは分けて表示します。",
 		window: "期間",
 		windowDays: "直近 {days} 日",
 		loadFailed: "起動プロファイルを読み込めませんでした。",
@@ -8338,10 +8337,10 @@ export const ja = {
 		deleteVerified: "削除権限を検証し保存しました。",
 		runProbes: "起動プローブを実行",
 		runProbesExplainer:
-			"各プローブは対象リージョンで実際に最小構成のライブエンコーダを起動し、RUNNING までの時間を測って停止し、出力を削除します。プローブは課金されます。直列に実行され、結果は 1 レンディション構成での計測値です。",
+			"各プローブは対象リージョンで実際に最小構成のライブエンコーダーを起動し、RUNNING までの時間を測って停止し、出力を削除します。プローブは課金されます。直列に実行され、結果は 1 レンディション構成での計測値です。",
 		probeCount: "本数",
 		worstCaseLine:
-			"最悪ケース: 全プローブが打ち切り期限まで達した場合、{count} 本 × 最大 {perProbe} 分(打ち切り期限+停止待ち)= 計 {minutes} 分のエンコーダ時間が課金されます。",
+			"最悪ケース: 全プローブが打ち切り期限まで達した場合、{count} 本 × 最大 {perProbe} 分(打ち切り期限+停止待ち)= 計 {minutes} 分のエンコーダー時間が課金されます。",
 		acknowledgeWorstCase: "上記の最悪ケースの費用を了承します。",
 		launchProbes: "プローブを開始",
 		destinationFirst: "先に出力先を指定してください。",
@@ -8375,7 +8374,7 @@ export const ja = {
 		perFrameVmaf: "フレームごとの VMAF",
 		addOrCheckCredentials: "設定 → 認証情報で追加または確認してください。",
 		cacheControlHint:
-			"ヘッダーをアップロード時に書き込みます。S3 / GCS / Azure の出力でのみ有効で、他のプロバイダは無視します(プラン検証が警告します)。空欄 = プロバイダの既定値。",
+			"ヘッダーをアップロード時に書き込みます。S3 / GCS / Azure の出力でのみ有効で、他のプロバイダーは無視します(プラン検証が警告します)。空欄 = プロバイダーの既定値。",
 		couldNotStartNewRun: "新しい実行を開始できませんでした",
 		enterTheBucketName: "— バケット名を入力してください:",
 		failedToLoadDnsMappings: "DNS マッピングを読み込めませんでした",
@@ -8407,11 +8406,11 @@ export const ja = {
 		inputIdNoun: "入力 ID",
 		inputsInThisAccount: "このアカウントの入力",
 		jobOutputPathHint:
-			"ジョブ名は自動的に付加されます。出力は <フォルダ>/<ジョブ名> の下に置かれます(映像は video/{heightToken}p、音声は audio/{bitrateToken})。",
+			"ジョブ名は自動的に付加されます。出力は <フォルダー>/<ジョブ名> の下に置かれます(映像は video/{heightToken}p、音声は audio/{bitrateToken})。",
 		noInputsInAccount:
 			"この Bitmovin アカウントには入力がありません。まず作成する(またはエンコーディングを実行する)か、下に ID を貼り付けてください。",
 		objectPath: "オブジェクトパス",
-		outputFolderLabel: "出力フォルダ",
+		outputFolderLabel: "出力フォルダー",
 		outputStep: "出力",
 		restartOnFixedSchedule:
 			"決まったスケジュール(Unix crontab)で再起動します。24/7 チャンネルの計画メンテナンス用で、障害とは連動しません。",
@@ -8452,9 +8451,9 @@ export const ja = {
 		cancelSelected: "選択したものをキャンセル",
 		cancelSelectedCount: "選択したものをキャンセル({count})",
 		driftDetectedFullOne:
-			"ドリフトを検出しました: ウィンドウ全体でオフセットが {count} フレーム分ばらついています(セグメント別オフセット {offsets})。取得中にエンコーダ / クロックのずれで位置合わせが動いたため、ウィンドウ端付近のスコアは信頼度が下がります。",
+			"ドリフトを検出しました: ウィンドウ全体でオフセットが {count} フレーム分ばらついています(セグメント別オフセット {offsets})。取得中にエンコーダー / クロックのずれで位置合わせが動いたため、ウィンドウ端付近のスコアは信頼度が下がります。",
 		driftDetectedFullOther:
-			"ドリフトを検出しました: ウィンドウ全体でオフセットが {count} フレーム分ばらついています(セグメント別オフセット {offsets})。取得中にエンコーダ / クロックのずれで位置合わせが動いたため、ウィンドウ端付近のスコアは信頼度が下がります。",
+			"ドリフトを検出しました: ウィンドウ全体でオフセットが {count} フレーム分ばらついています(セグメント別オフセット {offsets})。取得中にエンコーダー / クロックのずれで位置合わせが動いたため、ウィンドウ端付近のスコアは信頼度が下がります。",
 		esamRejectsTail: "これがないと Bitmovin は挿入を拒否します。",
 		ffprobeNoData:
 			"ffprobe が認識可能なフォーマット / ストリーム情報を返しませんでした。生の出力を下に示します。",
@@ -8492,7 +8491,7 @@ export const ja = {
 			"{min}〜{max}(既定 {dflt})。数値が大きいほど、組織のキュー内で先に実行されます。そのため、実行が空きを待っている間にしか効果はありません。",
 		readBytes: "読み取り {bytes}",
 		scanTruncated:
-			"{matches}(先頭のみ)。{scanned} 件で走査を打ち切ったため、さらに存在する可能性があります。「さらに読み込む」で走査を続けるか、より狭いフォルダを開いてください。",
+			"{matches}(先頭のみ)。{scanned} 件で走査を打ち切ったため、さらに存在する可能性があります。「さらに読み込む」で走査を続けるか、より狭いフォルダーを開いてください。",
 		scanWholePrefix:
 			"{matches}。{scanned} 件のオブジェクトを走査し、プレフィックス全体を確認しました。",
 		selectCredentialToBrowse: "参照を始めるには認証情報を選択してください。",
@@ -8570,7 +8569,7 @@ export const ja = {
 		insertionUnverified: "反映の記録なし",
 		insertionProtocol: "受付記録（詳細）",
 		insertionAcceptedHelp:
-			"挿入要求の受付記録です。映像・音声への反映や成功を示しません。現在の配信では提供元の予約一覧で状態を確認し、実際の出力も確認してください。予約が提供元から消えた後の結果は、この履歴には保存されません。",
+			"スレート挿入の受付履歴です。配信中の反映状況は提供元の予約一覧とプレビューで確認できます。",
 		resourceCreatedByStep: "{id}({step} が作成)",
 		runningOn: "実行環境: {parts}",
 		savedCount: "保存済み {count} 件",
@@ -8655,23 +8654,23 @@ export const ja = {
 		bitmovinCallsHost: "Bitmovin が {host}:{port} に接続します",
 		dynamicIngestPointHint:
 			"動的な Ingest ポイント:フェイルオーバーは自動で切り替わります",
-		encoderIp: "エンコーダ IP",
+		encoderIp: "エンコーダー IP",
 		fullRtmpTarget: "RTMP 送信先(完全形)",
 		fullRtmpTargetHint:
-			"URL とストリームキーを結合したもの(1 つの文字列で指定するプレイヤー / エンコーダ向け)",
+			"URL とストリームキーを結合したもの(1 つの文字列で指定するプレイヤー / エンコーダー向け)",
 		hlsSourceHint: "Bitmovin がこの HLS ソースを取得します",
 		hlsSourceUrl: "HLS ソース URL",
 		ingestPointNamed: "Ingest ポイント {name}",
 		rtmpPushUrl: "RTMP 送信先 URL",
 		rtmpPushUrlHint:
-			"エンコーダの送信先をここに設定してください。下のストリームキーがストリーム名になります",
-		srtCallerHint: "エンコーダはコーラーモードで動作します",
+			"エンコーダーの送信先をここに設定してください。下のストリームキーがストリーム名になります",
+		srtCallerHint: "エンコーダーはコーラーモードで動作します",
 		srtCallerHintWithPassphrase:
-			"エンコーダはコーラーモードで動作します。保存済みの認証情報と同じパスフレーズを指定してください",
+			"エンコーダーはコーラーモードで動作します。保存済みの認証情報と同じパスフレーズを指定してください",
 		srtCallerTarget: "SRT コーラーの接続先(Bitmovin が待ち受け)",
 		srtSourceBitmovinCalls: "SRT ソース(Bitmovin が接続)",
 		srtSourceHint:
-			"このアドレスでエンコーダをリスナーモードで動かしてください。Bitmovin から接続します",
+			"このアドレスでエンコーダーをリスナーモードで動かしてください。Bitmovin から接続します",
 		startRequestStreamKeyHint:
 			"開始リクエストのストリームキーです(SRT のパスフレーズではありません)",
 		staticIngestPointHint:
@@ -8693,7 +8692,7 @@ export const ja = {
 			"dash-timeline": "DASH セグメントタイムライン",
 			dolby: "Dolby Vision & Atmos",
 			drm: "DRM",
-			filters: "フィルタ",
+			filters: "フィルター",
 			"fixed-bitrate": "固定ビットレート",
 			"forensic-watermark": "フォレンジック・ウォーターマーク",
 			hdr10: "HDR10",
@@ -8714,7 +8713,7 @@ export const ja = {
 		"ai-scene-analysis-passthrough": {
 			title: "AI Scene Analysis — MP4 パススルー",
 			description:
-				"映像のみの最小 H264 MP4 に、ja/ko 出力付きの AI Scene Analysis アセット記述を添えた構成(エンコーダ BETA)。",
+				"映像のみの最小 H264 MP4 に、ja/ko 出力付きの AI Scene Analysis アセット記述を添えた構成(エンコーダー BETA)。",
 		},
 		"ai-scene-analysis-passthrough-test": {
 			title: "AI シーン解析パススルー（検証用）",
@@ -8757,9 +8756,9 @@ export const ja = {
 				"1つのエンコーディングで、同じ fMP4 出力を参照する2つの DASH マニフェストを作成します。ファイル名は template.mpd（TEMPLATE）と timeline.mpd（TIMELINE）です。",
 		},
 		"deinterlace-filter": {
-			title: "デインターレース・フィルタチェーン",
+			title: "デインターレース・フィルターチェーン",
 			description:
-				"映像ストリームのエンコード前に DEINTERLACE フィルタ(自動判定 META_DATA_AND_CONTENT_BASED)を適用。",
+				"映像ストリームのエンコード前に DEINTERLACE フィルター(自動判定 META_DATA_AND_CONTENT_BASED)を適用。",
 		},
 		"dolby-atmos-progressive-mp4": {
 			title: "Dolby Atmos → プログレッシブ MP4",
@@ -9066,7 +9065,7 @@ export const ja = {
 			"スレートは受信中の入力に挿入します。入力がないチャンネルには表示できません。入力送出予定時刻までに外部入力またはファイル入力を接続してください。未接続のまま挿入可能な時間帯が終わると、未実行（MISSED）になります。",
 		/* File-fed programs have a dedicated pseudo-live screen; this text directs operators there. */
 		feederPointer:
-			"外部の入力を接続する代わりに、自分のバケットにあるクリップを番組として流す場合は、ファイル入力(擬似ライブ)の画面から作成します。このステップは外部入力の送出予定とそのスレートを設定する場所です。",
+			"外部の入力を接続する代わりに、自分のバケットにあるクリップを番組として流す場合は、ファイル入力(疑似ライブ)の画面から作成します。このステップは外部入力の送出予定とそのスレートを設定する場所です。",
 		/* Keep reachable action labels only. Upstream switching has two phases and is distinct from provider input preparation and switching. */
 		actionFeederStart: "ファイル入力を開始 — スレートループ (FEEDER_START)",
 		actionFeederSwitch: "入力素材を切り替え — 番組 (FEEDER_SWITCH)",
@@ -9119,7 +9118,7 @@ export const ja = {
 		outcomePending: "実行を要求済み・結果待ち",
 		outcomePushing: "送出中・受信状況の取得待ち",
 		outcomeIngestConnected:
-			"入力接続を確認 — プロバイダがフィードを受信しています",
+			"入力接続を確認 — プロバイダーがフィードを受信しています",
 		outcomeSlateArmed: "スレート受付済み・放映はプレビューで確認",
 		outcomeDelivered: "実行されました",
 		outcomeLegacyUnverified: "従来データ — 配信確認なし",
@@ -9171,7 +9170,7 @@ export const ja = {
 		deleteConfirm:
 			"監視フォルダー「{name}」と検知履歴を削除しますか？ 関連ジョブの再試行、QC 失敗後の配信承認、元の映像を使う VMAF 計測に必要な記録が失われます。",
 
-		title: "監視フォルダ",
+		title: "監視フォルダー",
 		explainer:
 			"指定したバケットとプレフィックスを監視し、FULL_PLAN プリセットからエンコードジョブを自動で登録します。定期確認または S3、GCS、Azure Blob Storage のアップロード完了通知を起点にできます。",
 		noWritesPromise:
@@ -9274,12 +9273,12 @@ export const ja = {
 		metricOriginManifestStale: "出力マニフェストの停滞",
 		metricOriginEndlistPresent: "ライブプレイリストに ENDLIST",
 		metricOriginEdgeDelayAbove: "出力遅延がしきい値を超過",
-		metricProviderWarning: "エンコーダの警告/エラーイベント",
-		providerMessage: "エンコーダのメッセージ",
+		metricProviderWarning: "エンコーダーの警告/エラーイベント",
+		providerMessage: "エンコーダーのメッセージ",
 		subjectIngest: "入力",
 		subjectDelivery: "出力",
 		provenanceHelp:
-			"エンコーダ由来のアラートは、エンコーダの報告に基づきます。出力由来のアラートは、出力先のプレイリストを直接確認した結果です。別々に確認しているため、両者の状態が異なる場合があります。",
+			"エンコーダー由来のアラートは、エンコーダーの報告に基づきます。出力由来のアラートは、出力先のプレイリストを直接確認した結果です。別々に確認しているため、両者の状態が異なる場合があります。",
 		threshold: "しきい値",
 		severity: "重大度",
 		windowPolls: "判定期間（ポーリング回数）",
@@ -9352,7 +9351,7 @@ export const ja = {
 		apiTokenRequired: "API トークンは必須です",
 		awsAccountNumberRequired: "AWS アカウント番号は必須です",
 		compartmentOcidRequired: "Compartment OCID は必須です",
-		encoderVersionRequired: "エンコーダバージョンは必須です",
+		encoderVersionRequired: "エンコーダーバージョンは必須です",
 		networkRequired: "ネットワークは必須です",
 		networkNameRequired: "ネットワーク名は必須です",
 		resourceGroupIdRequired: "リソースグループ ID は必須です",

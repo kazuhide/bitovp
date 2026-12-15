@@ -343,7 +343,7 @@ describe("Per-Title recommendation flow", () => {
 			within(panel).getByText(
 				locale === "en"
 					? "Final outputs depend on content analysis."
-					: "実際の出力は素材解析で決まります。",
+					: "隣り合う段のビットレートを何倍離すかを表します。",
 			),
 		).not.toBeVisible();
 		expect(
@@ -355,14 +355,14 @@ describe("Per-Title recommendation flow", () => {
 		).toBeNull();
 		fireEvent.click(
 			within(panel).getByText(
-				locale === "en" ? "API parameters" : "APIパラメータ",
+				locale === "en" ? "API parameters" : "APIパラメーター",
 			),
 		);
 		expect(
 			within(panel).getByText(
 				locale === "en"
 					? "Final outputs depend on content analysis."
-					: "実際の出力は素材解析で決まります。",
+					: "隣り合う段のビットレートを何倍離すかを表します。",
 			),
 		).toBeVisible();
 	});
@@ -678,7 +678,7 @@ describe("Per-Title recommendation flow", () => {
 		).toBeVisible();
 		expect(within(panel).getByText("最小ビットレート比率")).not.toBeVisible();
 		expect(
-			within(panel).getByText(/画質を予測した値ではありません/),
+			within(panel).getByText(/手動で変更した端点は固定します/),
 		).not.toBeVisible();
 		expect(screen.getByText("比較・計算の詳細")).toBeVisible();
 		expect(

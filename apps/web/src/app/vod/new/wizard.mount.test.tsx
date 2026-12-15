@@ -180,7 +180,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		expect(
 			screen.getByLabelText(
 				locale === "ja"
-					? "固定するエンコーダバージョン"
+					? "固定するエンコーダーバージョン"
 					: "Pinned encoder version",
 			),
 		).toHaveValue("2.294.0");
@@ -188,7 +188,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			screen.getByRole("button", {
 				name:
 					locale === "ja"
-						? "「エンコーダバージョン」の説明"
+						? "「エンコーダーバージョン」の説明"
 						: /Encoder version.*more information/i,
 			}),
 		);

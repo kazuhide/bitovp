@@ -31,7 +31,7 @@ it.each([
 		"ja",
 	);
 	expect(screen.getByText(label)).toBeVisible();
-	expect(screen.getByText("未確定")).toBeVisible();
+	expect(screen.getByText("—")).toBeVisible();
 	expect(screen.queryByText(/Pass|Failure/)).toBeNull();
 });
 
@@ -46,5 +46,5 @@ it("labels a structural probe as limited in scope without implying a verdict", (
 		"ja",
 	);
 	expect(screen.getByText("ファイル形式とトラックのみ")).toBeVisible();
-	expect(screen.queryByText(/Pass|Failure|未確定/)).toBeNull();
+	expect(screen.queryByText(/Pass|Failure|—/)).toBeNull();
 });

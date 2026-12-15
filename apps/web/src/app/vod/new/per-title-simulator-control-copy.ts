@@ -42,8 +42,8 @@ export const perTitleControlCopy = {
 		invalid: "設定値を確認してください。",
 		inactive: "このモードでは使用しません",
 		stream: "Per-Title 設定",
-		global: "Per-Title パラメータ",
-		defaults: "エンコーダの既定値",
+		global: "Per-Title パラメーター",
+		defaults: "エンコーダーの既定値",
 		groups: {
 			spacing: "ビットレート間隔",
 			analysis: "解析とコーデック係数",
@@ -54,7 +54,7 @@ export const perTitleControlCopy = {
 			constraints: "要件から計算",
 			proportional: "比例",
 			logarithmic: "対数",
-			default: "エンコーダの既定値",
+			default: "エンコーダーの既定値",
 		},
 		hints: {
 			constraints:
@@ -64,7 +64,7 @@ export const perTitleControlCopy = {
 			logarithmic:
 				"読み込み時の値が、対数のビットレート目盛り上で占める位置を保ちます。",
 			default:
-				"省略できる項目はエンコーダに任せます。必須のビットレート比率には公開された既定値を使います。",
+				"省略できる項目はエンコーダーに任せます。必須のビットレート比率には公開された既定値を使います。",
 		},
 	},
 };

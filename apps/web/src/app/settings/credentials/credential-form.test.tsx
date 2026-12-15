@@ -807,7 +807,7 @@ describe("CredentialForm — Japanese", () => {
 		const user = userEvent.setup();
 		renderL(<CredentialForm submitting={false} onSubmit={vi.fn()} />, "ja");
 		await user.selectOptions(
-			await screen.findByLabelText("プロバイダ"),
+			await screen.findByLabelText("プロバイダー"),
 			"OCI_OBJECT_STORAGE",
 		);
 		// The hint is the interesting one: `hintKey` is optional, so a table entry
@@ -824,7 +824,7 @@ describe("CredentialForm — Japanese", () => {
 		const user = userEvent.setup();
 		renderL(<CredentialForm submitting={false} onSubmit={vi.fn()} />, "ja");
 		await user.selectOptions(
-			await screen.findByLabelText("プロバイダ"),
+			await screen.findByLabelText("プロバイダー"),
 			"AKAMAI_MSL",
 		);
 		expect(
@@ -832,7 +832,7 @@ describe("CredentialForm — Japanese", () => {
 		).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"視聴者向けの Akamai 配信 URL です。https のみ使えます。クエリや末尾のスラッシュは含めないでください。MSL4 は https://<ホスト名>/hls/live/<ストリーム ID>/<イベント名>、MSL5 は Akamai Control Center の表示値を指定します。アプリが /<マニフェスト名> を追加します。URL が設定されていても、実際に配信中とは限りません。",
+				"視聴者向けの Akamai 配信 URL です。https のみ使えます。クエリや末尾のスラッシュは含めないでください。MSL4 は https://<ホスト名>/hls/live/<ストリーム ID>/<イベント名>、MSL5 は Akamai Control Center の表示値を指定します。アプリが /<マニフェスト名> を追加します。",
 			),
 		).toBeInTheDocument();
 		expect(screen.getByLabelText("Akamai ホスト名")).toBeInTheDocument();
@@ -853,7 +853,7 @@ describe("CredentialForm — Japanese", () => {
 		const onSubmit = vi.fn();
 		renderL(<CredentialForm submitting={false} onSubmit={onSubmit} />, "ja");
 		await user.selectOptions(
-			await screen.findByLabelText("プロバイダ"),
+			await screen.findByLabelText("プロバイダー"),
 			"AKAMAI_MSL",
 		);
 		await user.type(screen.getByLabelText("ラベル"), "msl4");

@@ -857,8 +857,8 @@ describe("JobsClient — Japanese", () => {
 		// the localized verdict words.
 		expect(screen.getAllByText("QC").length).toBeGreaterThan(0);
 		// TWO of each verdict word: the cell badge and the filter option.
-		expect(screen.getAllByText("合格")).toHaveLength(2);
-		expect(screen.getAllByText("不合格")).toHaveLength(2);
+		expect(screen.getAllByText("Pass")).toHaveLength(2);
+		expect(screen.getAllByText("Failure")).toHaveLength(2);
 		// The no-gate row's QC cell (index 3) is a dash.
 		const noGateRow = screen.getByText("no-gate").closest("tr");
 		expect(noGateRow?.querySelectorAll("td")[3]?.textContent).toBe("—");

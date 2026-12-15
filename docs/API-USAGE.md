@@ -881,6 +881,73 @@ do not establish content alignment after edits.
 An ADMIN can add an organization profile with `POST` and edit it with
 `PATCH /api/file-qc/profiles/<id>`. Include `expectedRevision` when editing.
 
+#### Require input QC before a VOD encode
+
+This is optional. An OPERATOR acting as themselves can check the latest full
+intake report with `POST /api/file-qc/encoding-input`. This read-only check
+starts neither a scan nor an encode. Send the exact object key without a
+leading slash. Keep the original spelling and case.
+
+```json
+{
+  "credentialId": "00000000-0000-4000-8000-00000000000a",
+  "kind": "GENERIC_S3",
+  "bucket": "incoming",
+  "objectKey": "episode-04/master.mov"
+}
+```
+
+Choose `S3` for AWS S3 or `GENERIC_S3` for a Generic S3 connection. The file
+must have a version ID and ETag, be at most 4 GiB, and contain one video
+stream. All selected video and audio streams must come from that file. Use
+a single encoding without auxiliary files, audio passthrough or
+timeline preparation. Enable QC and configure the same encoder-accessible
+HTTPS `BITOVP_CAPTURE_INPUT_BASE_URL` and `BITOVP_CAPTURE_INPUT_SECRET`
+(at least 32 characters) on web and worker.
+
+- On `PASSED`, copy the entire returned `selection` object
+  (`reportId` and `targetDigest`) into `plan.intakeQc` when you explicitly
+  submit `POST /api/encoding-jobs`. Omission keeps ordinary submission behavior.
+- For `INCOMPLETE`, wait. For `REVIEW_REQUIRED`, review every active warning
+  and record a reason for a waiver or false positive. A review cannot clear
+  an active error or fatal finding.
+- For a missing, failed, incomplete-evidence or outdated report, resolve the
+  cause and run a full intake check. A structural inspection cannot qualify.
+  A newer full check supersedes older results, including while it is running.
+  For a changed file or profile, obtain a fresh selection. For unavailable
+  access or a gateway issue, restore the connection and retry.
+
+The service rechecks the selection on submission and before starting the
+encoder. A changed or unqualified selection blocks submission with HTTP 422
+and `details.code` of `INTAKE_QC_REQUIRED`. The worker requires a version-pinned
+HTTPS input for each stream and stops on a mismatch. The check does not
+authorize delivery. Dedicated staged publication applies its own input and
+output checks separately. Other submission paths without an intake validator
+reject plans that require this check.
+
+#### Translate a timed transcript for local review
+
+An OPERATOR acting as themselves can send a short transcript batch to
+`POST /api/file-qc/jobs/{id}/speech-translation` for a finished full report
+in their organization. This explicit action uses the existing local
+`BITOVP_AISA_TRANSLATION_BASE_URL` (loopback, path `/v1`) and
+`BITOVP_AISA_TRANSLATION_MODEL`. It never accepts a client-supplied model
+or endpoint. Do not include audio, images or storage credentials.
+
+```json
+{"targetLanguage":"ja","segments":[{"number":1,"text":"Good morning."}]}
+```
+
+Send 1–16 consecutive segment numbers per request and at most 1,600 text
+characters in total (500 per segment). The endpoint accepts up to 16 KiB
+and limits requests to 60 per minute per actor and organization. The
+response contains `model` and ordered `translations` with `number` and
+`translation`. A missing or incomplete model response returns HTTP 503.
+The browser keeps the original timings and requires the full translation
+before using it for review. Machine translation does not approve a report.
+
+#### File QC remediation
+
 For a finished File QC report, an OPERATOR can submit a correction to
 `POST /api/file-qc/jobs/<id>/remediations`. For example,
 `{"recipe":{"kind":"LOUDNESS_2PASS_NORMALIZE","audioStreamIndex":1,"targetLufs":-24}}`

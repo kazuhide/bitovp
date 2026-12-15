@@ -44,6 +44,8 @@ export async function executeMediaStep(
 				operation: op,
 				encodingId,
 			});
+			if (p.requireIntakeQcCapture === true && !captured)
+				throw new Error("INPUT_QC_CAPTURE_REQUIRED");
 			if (p.requireAudioCapture === true && !captured)
 				throw new Error("AUDIO_COPY_INPUT_UNVERIFIED");
 			const resourceId = await ctx.sdk.createIngestInputStream(encodingId, {
@@ -55,7 +57,7 @@ export async function executeMediaStep(
 			return {
 				resourceId,
 				request:
-					p.requireAudioCapture && captured
+					(p.requireAudioCapture || p.requireIntakeQcCapture) && captured
 						? {
 								inputPath: captured.inputPath,
 								inputId: captured.inputId,

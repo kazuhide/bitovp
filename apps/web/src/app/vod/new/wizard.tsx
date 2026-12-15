@@ -98,6 +98,7 @@ import {
 	type TimelinePreparation,
 	timelinePreparationKey,
 } from "./input-timeline/timeline-preparation";
+import { IntakeQcControl, pendingIntakeQc } from "./intake-qc";
 import { MuxingsSection, revealMuxingIssue } from "./muxings-section";
 import { PlaceholderRefsList } from "./placeholder-refs-list";
 import {
@@ -321,6 +322,15 @@ function patchWizardState(
 	) {
 		next.startOptions = { ...next.startOptions, encodingMode: undefined };
 	}
+	if (
+		next.intakeQc &&
+		!partial.intakeQc &&
+		(partial.inputFiles || partial.inputTimeline || partial.audioFile)
+	) {
+		// Keep the requirement, discard the selection. A stale report may not
+		// silently follow a replacement file or disable the gate.
+		next.intakeQc = pendingIntakeQc;
+	}
 	if (partial.inputFiles && next.audioFile?.mode === "COPY") {
 		const before = prev.inputFiles[0],
 			after = next.inputFiles[0];
@@ -362,6 +372,7 @@ function carryFlowInputs(
 			cloudRegion: source.cloudRegion,
 			encoderVersion: source.encoderVersion,
 			inputFiles: source.inputFiles,
+			...(source.intakeQc ? { intakeQc: source.intakeQc } : {}),
 		},
 		simpleFile,
 	);
@@ -2111,6 +2122,21 @@ export function VodWizard({
 								</>
 							)}
 						</>
+					) : null}
+
+					{step === 1 || (step === 7 && state.intakeQc) ? (
+						<IntakeQcControl
+							key={timelineSourcesSignature}
+							state={state}
+							onChange={(intakeQc) =>
+								setState((prev) =>
+									prev.inputFiles === state.inputFiles &&
+									prev.inputTimeline === state.inputTimeline
+										? { ...prev, intakeQc }
+										: prev,
+								)
+							}
+						/>
 					) : null}
 
 					{step === 2 && (simple || state.audioFile) ? (

@@ -10,14 +10,18 @@ import {
 	encodingPlanSchema,
 	hashEditingEvidence,
 	inputCaptureContentPath,
+	intakeQcCaptureMatchesPlan,
+	intakeQcSource,
 	parseInputCaptureGatewayUrl,
 	pinnedAudioInputSchema,
 	pinnedInputCaptureSchema,
+	pinnedIntakeQcInputSchema,
 	providerInputCaptureSchema,
 } from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	type Prisma,
+	readIntakeQc,
 	resolveInspectedAudioSource,
 } from "@bitovp/db";
 import type { ObjectStorageBrowser } from "@bitovp/storage";
@@ -77,31 +81,44 @@ export function createEncodingInputCapture(deps: {
 		if (!parsed.success) return null;
 		const plan = parsed.data;
 		const copy = audioCopyRendition(plan);
+		const qc = plan.intakeQc;
+		if (
+			Boolean(qc) !==
+			(input.operation.payload.requireIntakeQcCapture === true)
+		)
+			return null;
 		if (
 			Boolean(copy) !==
 			(input.operation.payload.requireAudioCapture === true)
 		)
 			return null;
 		if (
-			(!copy && !plan.aiSceneAnalysis) ||
-			plan.ingest.length !== 1 ||
-			(plan.encodings?.length ?? 1) !== 1 ||
-			plan.trimmingStreams.length ||
-			plan.concatenationStreams.length ||
-			plan.audioMixStreams.length ||
-			plan.dolbyStreams.length ||
-			plan.hdr10PlusStreams.length ||
-			plan.fileStreams.length ||
-			plan.filters.length
+			!qc &&
+			((!copy && !plan.aiSceneAnalysis) ||
+				plan.ingest.length !== 1 ||
+				(plan.encodings?.length ?? 1) !== 1 ||
+				plan.trimmingStreams.length ||
+				plan.concatenationStreams.length ||
+				plan.audioMixStreams.length ||
+				plan.dolbyStreams.length ||
+				plan.hdr10PlusStreams.length ||
+				plan.fileStreams.length ||
+				plan.filters.length)
 		)
 			return null;
-		const ingest = plan.ingest[0];
+		const ingest = qc
+			? plan.ingest.find(
+					(item) => input.operation.step === `ingest:${item.key}`,
+				)
+			: plan.ingest[0];
 		if (
 			!ingest ||
-			(copy
-				? ingest.selectionMode !== "AUDIO_RELATIVE" ||
-					ingest.key !== copy.ingestKey
-				: ingest.selectionMode !== "VIDEO_RELATIVE" || ingest.position !== 0) ||
+			(!qc &&
+				(copy
+					? ingest.selectionMode !== "AUDIO_RELATIVE" ||
+						ingest.key !== copy.ingestKey
+					: ingest.selectionMode !== "VIDEO_RELATIVE" ||
+						ingest.position !== 0)) ||
 			input.operation.step !== `ingest:${ingest.key}` ||
 			input.operation.payload.inputPath !== ingest.inputPath ||
 			input.operation.payload.selectionMode !== ingest.selectionMode ||
@@ -125,7 +142,13 @@ export function createEncodingInputCapture(deps: {
 		if (receipts.length > 100) throw new Error("INPUT_CAPTURE_LIMIT");
 		let receiptId: string;
 		let proof: ReturnType<typeof providerInputCaptureSchema.parse>;
-		const prior = receipts[0];
+		const prior = qc
+			? receipts.find(
+					(row) =>
+						pinnedIntakeQcInputSchema.safeParse(row.proof).data?.ingestKey ===
+						ingest.key,
+				)
+			: receipts[0];
 		if (prior) {
 			proof = providerInputCaptureSchema.parse(prior.proof);
 			if (
@@ -138,24 +161,32 @@ export function createEncodingInputCapture(deps: {
 				proof.encodingId !== input.encodingId ||
 				proof.planHash !== planHash ||
 				proof.ingestKey !== ingest.key ||
-				(copy
-					? proof.profile !== "PINNED_AUDIO_INPUT_V1" ||
-						!audioInputCaptureMatchesPlan(plan, proof)
-					: proof.profile !== "PINNED_HTTP_INPUT_V1")
+				(qc
+					? proof.profile !== "PINNED_QC_INPUT_V1" ||
+						!intakeQcCaptureMatchesPlan(plan, proof)
+					: copy
+						? proof.profile !== "PINNED_AUDIO_INPUT_V1" ||
+							!audioInputCaptureMatchesPlan(plan, proof)
+						: proof.profile !== "PINNED_HTTP_INPUT_V1")
 			)
 				throw new Error("INPUT_CAPTURE_WAS_CHANGED");
 			receiptId = prior.id;
-		} else if (copy) {
-			const selected = await resolveInspectedAudioSource(
-				deps.prisma,
-				input.organizationId,
-				plan,
-			);
+		} else if (qc || copy) {
+			const source = qc && intakeQcSource(plan);
+			const checked = source && (await readIntakeQc(deps.prisma, source, plan));
+			if (qc && checked?.status !== "PASSED")
+				throw new Error("INPUT_QC_REQUIRED");
+			const selected = qc
+				? undefined
+				: await resolveInspectedAudioSource(
+						deps.prisma,
+						input.organizationId,
+						plan,
+					);
 			await input.checkpoint();
 			receiptId = (deps.uuid ?? randomUUID)();
-			proof = pinnedAudioInputSchema.parse({
+			const shared = {
 				schemaVersion: 1,
-				profile: "PINNED_AUDIO_INPUT_V1",
 				organizationId: input.organizationId,
 				jobId: job.id,
 				encodingId: input.encodingId,
@@ -163,8 +194,25 @@ export function createEncodingInputCapture(deps: {
 					Math.floor((deps.now?.() ?? new Date()).getTime() / 1000) + 7 * 86400,
 				ingestKey: ingest.key,
 				planHash,
-				...selected,
-			});
+			};
+			proof =
+				checked?.status === "PASSED"
+					? pinnedIntakeQcInputSchema.parse({
+							...shared,
+							profile: "PINNED_QC_INPUT_V1",
+							selection: checked.selection,
+							...checked.binding,
+						})
+					: pinnedAudioInputSchema.parse({
+							...shared,
+							profile: "PINNED_AUDIO_INPUT_V1",
+							...selected,
+						});
+			if (
+				proof.profile === "PINNED_QC_INPUT_V1" &&
+				!intakeQcCaptureMatchesPlan(plan, proof)
+			)
+				throw new Error("INPUT_QC_CAPTURE_MISMATCH");
 			const stored = await deps.prisma.libraryEvidenceReceipt.create({
 				data: {
 					id: receiptId,

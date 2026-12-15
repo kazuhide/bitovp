@@ -709,7 +709,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 		audioCopy && plan.ingest.find((i) => i.key === audioCopy.ingestKey);
 	for (const input of plan.inputs) {
 		// The signed HTTPS input is created once the encoding ID exists.
-		if (capturedIngest?.inputKey === input.key) continue;
+		if (plan.intakeQc || capturedIngest?.inputKey === input.key) continue;
 		if (input.kind === "S3" || input.kind === "S3_ROLE_BASED") {
 			ops.push({
 				step: `input:${input.key}`,
@@ -1001,6 +1001,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				kind: "CREATE_INGEST_INPUT_STREAM",
 				payload: {
 					inputPath: ingest.inputPath,
+					...(plan.intakeQc && { requireIntakeQcCapture: true }),
 					...(capturedIngest?.key === ingest.key && {
 						requireAudioCapture: true,
 					}),
@@ -1009,9 +1010,10 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				},
 				refs: {
 					encodingId: enc.step,
-					...(capturedIngest?.key !== ingest.key && {
-						inputId: `input:${ingest.inputKey}`,
-					}),
+					...(!plan.intakeQc &&
+						capturedIngest?.key !== ingest.key && {
+							inputId: `input:${ingest.inputKey}`,
+						}),
 				},
 			});
 		}

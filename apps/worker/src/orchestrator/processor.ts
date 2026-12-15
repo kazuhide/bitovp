@@ -78,6 +78,7 @@ import type {
 	QualifiedFileQcStaging,
 } from "./file-qc-stage-driver";
 import { verifyFileQcStagingStepLog } from "./file-qc-staging";
+import { verifyEncodingIntake, verifyIntakeQcJournal } from "./intake-qc";
 import {
 	assertInternalHevcV2Access,
 	type InternalHevcV2,
@@ -992,6 +993,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		let resolveCredential = deps.resolveCredential;
 		let checkOutputs: ReturnType<typeof vodOutputCheck>;
 		let outputProvisioningChecked = false;
+		let checkIntake: ((beforeStart: boolean) => Promise<void>) | undefined;
 		let stagedPublication:
 			| { io: QualifiedFileQcStaging; ownerAccountId: string }
 			| undefined;
@@ -1146,19 +1148,34 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				} else if (!cleanupOnly && planRequestsFileQc(plan.qc))
 					throw new Error(FILE_QC_UNAVAILABLE_MESSAGE);
 				if (!cleanupOnly && !stagedPublication) {
+					if (plan.intakeQc) {
+						verifyIntakeQcJournal(plan, entries);
+						checkIntake = (beforeStart) =>
+							verifyEncodingIntake({
+								prisma: deps.prisma,
+								resolveCredential: deps.resolveCredential,
+								organizationId: row.organizationId,
+								jobId: encodingJobId,
+								plan,
+								entries,
+								beforeStart,
+							});
+					}
 					// A crashed START can already be running. Reconcile its remote
 					// status first. Validate fresh work before provisioning and again
 					// immediately before a real START, including SDK retries.
 					if (
-						checkWatchSource &&
+						(checkWatchSource || checkIntake) &&
 						entries.some(
 							(entry) =>
 								entry.kind === "START_ENCODING" &&
 								entry.status === "PENDING" &&
 								!entry.startedAt,
 						)
-					)
-						await checkWatchSource();
+					) {
+						await checkWatchSource?.();
+						await checkIntake?.(false);
+					}
 					checkOutputs = vodOutputCheck(plan, entries, deps.resolveCredential);
 					if (checkOutputs && needsVodOutputSetupCheck(entries)) {
 						resolveCredential = await checkOutputs();
@@ -1304,7 +1321,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							if (await checkCancel())
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
-						...((checkOutputs || checkWatchSource) && {
+						...((checkOutputs || checkWatchSource || checkIntake) && {
 							// The executor checks the first send. An SDK retry may follow
 							// a long backoff and its own CREATED status reconciliation.
 							beforeSend: async (attempted: boolean) => {
@@ -1323,6 +1340,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 										return;
 									case "CANCELED":
 										throw new CancelRequested(stampStep ?? "start", !attempted);
+									case "QC_FAILED":
+										throw new Error(
+											"File QC input evidence no longer passes. Check the input again.",
+										);
 									case "INACTIVE":
 										throw new Error(
 											"Organization is inactive; starting File QC staging was suppressed.",
@@ -1540,7 +1561,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		};
 		const beforeOutputDispatch = async (attempted: boolean) => {
 			await checkOutputs?.();
-			if (activeEntry?.kind === "START_ENCODING") await checkWatchSource?.();
+			if (activeEntry?.kind === "START_ENCODING") {
+				await checkWatchSource?.();
+				await checkIntake?.(true);
+			}
 			if (!(await renewLease())) throw new AttemptLeaseLostError(encodingJobId);
 			if (await checkCancel())
 				throw new CancelRequested(stampStep ?? "start", !attempted);
@@ -1747,7 +1771,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			),
 			resolveCredential,
 			beforeVodStart:
-				checkOutputs || checkWatchSource
+				checkOutputs || checkWatchSource || checkIntake
 					? () => beforeOutputDispatch(false)
 					: undefined,
 			captureIngestInput: captureIngestInput
@@ -2274,7 +2298,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 								wasRunning: inspectStartOnResume,
 							});
 						} catch (stepErr) {
-							const outcome = planJitFallback(stepErr, entry, plan, entries);
+							// A fallback rewrites the plan hash bound to the signed input receipt.
+							const outcome = plan.intakeQc
+								? undefined
+								: planJitFallback(stepErr, entry, plan, entries);
 							if (!outcome?.ok) {
 								if (outcome && !outcome.ok) {
 									console.warn(

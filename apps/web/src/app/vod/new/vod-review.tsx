@@ -35,6 +35,7 @@ function fieldLocation(
 	state: WizardState,
 ): [step: number, label?: MessageKey] {
 	const [root, , field] = path;
+	if (root === "intakeQc") return [1];
 	if (root === "name") return [0, "wizard.jobName"];
 	if (root === "bitmovin") {
 		if (path[1] === "accountId") return [0, "wizard.bitmovinAccount"];

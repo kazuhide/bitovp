@@ -33,6 +33,7 @@ import {
 	isActiveFileQcStatus,
 	reportLocation,
 } from "../file-qc-shared";
+import { GateStatus } from "../stage-review";
 import { FileQcRemediationPanel } from "./file-qc-remediation-panel";
 import { findingLabel } from "./review-label";
 import { ReviewStudio, reviewAudioKey } from "./review-studio";
@@ -605,6 +606,16 @@ export function FileQcDetailClient({
 								</p>
 								<div aria-live="polite">
 									<FileQcState {...job} />
+									{canStart &&
+									job.stageGate &&
+									!detail.isRefetchError &&
+									!detail.isFetching &&
+									!summaryPending ? (
+										<GateStatus
+											gate={job.stageGate}
+											direction={job.direction}
+										/>
+									) : null}
 								</div>
 							</div>
 						</div>

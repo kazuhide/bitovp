@@ -93,8 +93,8 @@ describe("QcGatePanel", () => {
 		});
 		expect(screen.getByText("≤ 5")).toBeInTheDocument();
 		expect(screen.getAllByText("警告")).toHaveLength(2);
-		expect(screen.queryByText("不合格")).not.toBeInTheDocument();
-		expect(screen.queryByText("合格")).not.toBeInTheDocument();
+		expect(screen.queryByText("Failure")).not.toBeInTheDocument();
+		expect(screen.queryByText("Pass")).not.toBeInTheDocument();
 	});
 
 	it("keeps unmeasured CAMBI warning targets failed closed", () => {
@@ -117,7 +117,7 @@ describe("QcGatePanel", () => {
 				],
 			},
 		});
-		expect(screen.getAllByText("不合格")).toHaveLength(2);
+		expect(screen.getAllByText("Failure")).toHaveLength(2);
 		expect(screen.getByText("未測定")).toBeInTheDocument();
 	});
 	it("renders one row PER ACTUAL — rungs and unmeasured targets included", () => {
@@ -131,7 +131,7 @@ describe("QcGatePanel", () => {
 		// Unmeasured = the word, not an empty cell.
 		expect(rows[2]).toHaveTextContent("未測定");
 		// The section verdict is FAIL (the ja word).
-		expect(screen.getAllByText("不合格").length).toBeGreaterThan(0);
+		expect(screen.getAllByText("Failure").length).toBeGreaterThan(0);
 	});
 
 	it("AWAITING_QC explains the park instead of claiming a verdict", () => {
@@ -139,13 +139,13 @@ describe("QcGatePanel", () => {
 		expect(screen.getByText("測定待ち")).toBeTruthy();
 		expect(screen.getByText(/マニフェスト生成を保留しています/)).toBeTruthy();
 		// The spec rows render with no actuals — dashes, not zeros or PASS.
-		expect(screen.queryByText("合格")).toBeNull();
+		expect(screen.queryByText("Pass")).toBeNull();
 	});
 
 	it("QC_FAILED with NO verdict reads MEASUREMENT FAILED, never FAIL", () => {
 		renderPanel({ status: "QC_FAILED", verdict: null });
 		expect(screen.getByText("測定失敗")).toBeTruthy();
-		expect(screen.queryByText("不合格")).toBeNull();
+		expect(screen.queryByText("Failure")).toBeNull();
 	});
 
 	it("MARK_ONLY + errored measurement: FINISHED job, no verdict → 測定失敗, not 判定なし (review-202 I2)", () => {
@@ -206,7 +206,7 @@ describe("QcGatePanel", () => {
 		// First click ARMS — no POST yet.
 		expect(apiFetch).not.toHaveBeenCalled();
 		const confirm = screen.getByRole("button", {
-			name: "確認: 不合格のまま配信",
+			name: "Failure のまま配信する",
 		});
 		await user.click(confirm);
 		await waitFor(() => {
@@ -232,7 +232,9 @@ describe("QcGatePanel", () => {
 			screen.queryByRole("button", { name: "それでも配信する" }),
 		).toBeNull();
 		// A forced delivery is never silent (design §4).
-		expect(screen.getByText(/に不合格のまま配信を強制しました。/)).toBeTruthy();
+		expect(
+			screen.getByText(/に Failure のまま配信を開始しました。/),
+		).toBeTruthy();
 		unmount();
 		renderPanel({ status: "FINISHED", verdict: failingVerdict });
 		expect(screen.queryByText(/配信を強制しました/)).toBeNull();
@@ -240,10 +242,12 @@ describe("QcGatePanel", () => {
 
 	it("names the onFail mode — blocking vs mark-only read differently", () => {
 		const { unmount } = renderPanel();
-		expect(screen.getByText("不合格時はマニフェスト生成を保留")).toBeTruthy();
+		expect(
+			screen.getByText("Failure の場合はマニフェストの生成を保留"),
+		).toBeTruthy();
 		unmount();
 		renderPanel({ gate: gate({ onFail: "MARK_ONLY" }) });
-		expect(screen.getByText("不合格でも記録のみ(配信は継続)")).toBeTruthy();
+		expect(screen.getByText("Failure を記録して配信を続ける")).toBeTruthy();
 	});
 });
 

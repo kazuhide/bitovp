@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { FileQcPublicationAdmission } from "../file-qc/publication-fence";
+import fixture from "./__fixtures__/fixed-bitrate-hls-on-aws.plan.json";
 import {
 	AUDIO_CODECS,
 	type EncodingPlanInput,
@@ -58,6 +59,125 @@ function makeDeps(over: Partial<SubmitEncodingJobDeps> = {}) {
 	};
 	return { deps, created, enqueued, failed };
 }
+
+describe("submitEncodingJob input QC", () => {
+	const intakeQc = {
+		reportId: ACCOUNT_ID.toUpperCase(),
+		targetDigest: "a".repeat(64),
+	};
+	const source = { ...fixture, bitmovin: PLAN.bitmovin, intakeQc };
+	it("requires a server check for every opted-in submitter before egress, persistence and queueing", async () => {
+		for (const options of [
+			{},
+			{ qcVmafEnabled: async () => true },
+			{ validateIntakeQc: async () => true },
+			{ qcVmafEnabled: async () => true, validateIntakeQc: async () => false },
+			{
+				qcVmafEnabled: async () => true,
+				validateIntakeQc: async () => {
+					throw new Error("not available");
+				},
+			},
+		]) {
+			const t = makeDeps(options);
+			expect(await submitEncodingJob(source, t.deps)).toMatchObject({
+				ok: false,
+				code: "INTAKE_QC_REQUIRED",
+			});
+			expect(t.deps.recordEgress).not.toHaveBeenCalled();
+			expect(t.created).toEqual([]);
+			expect(t.enqueued).toEqual([]);
+		}
+	});
+	it("pins canonical identity, removes all direct reads and requires a capture for each selected stream", async () => {
+		const validateIntakeQc = vi.fn(async () => true);
+		const t = makeDeps({ qcVmafEnabled: async () => true, validateIntakeQc });
+		expect(await submitEncodingJob(source, t.deps)).toMatchObject({ ok: true });
+		expect(validateIntakeQc).toHaveBeenCalledOnce();
+		expect(t.created[0]?.plan.intakeQc).toEqual({
+			...intakeQc,
+			reportId: ACCOUNT_ID,
+		});
+		const entries = t.created[0]?.stepLog ?? [];
+		expect(entries.some((op) => op.kind.startsWith("CREATE_INPUT_"))).toBe(
+			false,
+		);
+		const ingest = entries.filter(
+			(op) => op.kind === "CREATE_INGEST_INPUT_STREAM",
+		);
+		expect(ingest).toHaveLength(2);
+		for (const op of ingest) {
+			expect(op.payload.requireIntakeQcCapture).toBe(true);
+			expect(op.refs.inputId).toBeUndefined();
+		}
+		expect(t.enqueued).toHaveLength(1);
+	});
+	it("keeps AISA on the start request without adding another source of media", async () => {
+		const t = makeDeps({
+			qcVmafEnabled: async () => true,
+			validateIntakeQc: async () => true,
+		});
+		expect(
+			await submitEncodingJob(
+				{
+					...source,
+					aiSceneAnalysis: {
+						assetDescription: {
+							filename: "description.json",
+							destination: {
+								outputKey: "origin",
+								path: "private/analysis",
+								acl: "PRIVATE",
+							},
+						},
+					},
+				},
+				t.deps,
+			),
+		).toMatchObject({ ok: true });
+		const entries = t.created[0]?.stepLog ?? [];
+		expect(
+			entries.filter((e) => e.kind.startsWith("CREATE_INPUT_")),
+		).toHaveLength(0);
+		expect(
+			entries.find((e) => e.kind === "START_ENCODING")?.refs
+				.aiAssetDescriptionOutputId,
+		).toBe("output:origin");
+		expect(
+			entries
+				.filter((e) => e.kind === "CREATE_INGEST_INPUT_STREAM")
+				.map((e) => e.payload.requireIntakeQcCapture),
+		).toEqual([true, true]);
+	});
+	it("refuses disabled QC, unresolved selections, a second origin and different audio paths", async () => {
+		const validateIntakeQc = vi.fn(async () => true);
+		const t = makeDeps({ qcVmafEnabled: async () => false, validateIntakeQc });
+		expect(await submitEncodingJob(source, t.deps)).toMatchObject({
+			code: "QC_DISABLED",
+		});
+		t.deps.qcVmafEnabled = async () => true;
+		for (const patch of [
+			{ intakeQc: { reportId: "", targetDigest: "" } },
+			{ inputs: [...fixture.inputs, { ...fixture.inputs[0], key: "extra" }] },
+			{
+				ingest: fixture.ingest.map((i, index) =>
+					index === 1 ? { ...i, inputPath: "other.mov" } : i,
+				),
+			},
+			{
+				ingest: fixture.ingest.map((i) => ({
+					...i,
+					inputPath: "../ambiguous.mp4",
+				})),
+			},
+		])
+			expect(
+				(await submitEncodingJob({ ...source, ...patch }, t.deps)).ok,
+			).toBe(false);
+		expect(validateIntakeQc).not.toHaveBeenCalled();
+		expect(t.created).toEqual([]);
+	});
+});
 
 describe("submitEncodingJob", () => {
 	it("refuses a prepared-input plan when this submitter has no server receipt validator", async () => {

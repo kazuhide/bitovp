@@ -65,6 +65,7 @@ export type SubmitRefusal = {
 		| "FILE_QC_UNAVAILABLE"
 		| "QC_CLOUD_UNAVAILABLE"
 		| "QC_CLOUD_PROFILE_INVALID"
+		| "INTAKE_QC_REQUIRED"
 		| "INPUT_PREPARATION_INVALID";
 	message: string;
 	details?: unknown;
@@ -129,6 +130,8 @@ const fileQcUnavailable: SubmitRefusal = {
 
 export type SubmitEncodingJobDeps = {
 	/** Prepared inputs are admitted only after an owned, current storage receipt is checked. */
+	/** Missing verifier refuses gated plans on any submission path. */
+	validateIntakeQc?: (plan: EncodingPlan) => Promise<boolean>;
 	validateInputPreparation?: (plan: EncodingPlan) => Promise<void>;
 	validationOptions: PlanValidationOptions;
 	/** Absent means disabled, including replay/watch/copy submission paths. */
@@ -443,6 +446,7 @@ async function submitEncodingJobWithPersistence(
 			rawPlan.qc?.psnr ||
 			rawPlan.qc?.banding ||
 			rawPlan.qc?.gate ||
+			rawPlan.intakeQc ||
 			persistence.kind === "fileQc") &&
 		!(await deps.qcVmafEnabled())
 	) {
@@ -532,6 +536,25 @@ async function submitEncodingJobWithPersistence(
 	// WARN deviations ride the same observability channel as every other
 	// non-blocking issue (review-210 I2): a WARN commitment must not be
 	// byte-identical to no commitment.
+	if (plan.intakeQc) {
+		const unavailable: SubmitRefusal = {
+			ok: false,
+			code: "INTAKE_QC_REQUIRED",
+			message:
+				"Input QC has not passed for the current file version. Check the full report and select it again.",
+		};
+		if (
+			!deps.qcVmafEnabled ||
+			!deps.validateIntakeQc ||
+			persistence.kind !== "ordinary"
+		)
+			return unavailable;
+		try {
+			if ((await deps.validateIntakeQc(plan)) !== true) return unavailable;
+		} catch {
+			return unavailable;
+		}
+	}
 	const submissionIssues = [...issues, ...deliveryWarnings];
 	let stagingLog: StepLogEntry[] | undefined;
 	if (persistence.kind === "fileQc") {

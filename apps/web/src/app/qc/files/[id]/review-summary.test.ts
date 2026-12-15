@@ -2,12 +2,17 @@ import { expect, it, vi } from "vitest";
 import { messagesFor } from "@/lib/i18n";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 import { downloadReviewSummary, reviewSummary } from "./review-summary";
+import { alignTranscript } from "./subtitle-alignment";
+import { subtitleCopy } from "./subtitle-copy";
+import { textDefaults, timingSummary } from "./subtitle-diagnostics";
 import {
 	applyReading,
 	measureReading,
 	readingExample,
 } from "./subtitle-reading";
 import type { SubtitleTrack } from "./subtitle-track";
+import { compareVoice } from "./subtitle-voice";
+import type { SpeechReport } from "./use-subtitle-speech";
 
 const privateData = 'PRIVATE-SENTINEL</td><img src="https://invalid.example/">';
 
@@ -172,7 +177,7 @@ it("separates Japanese local timing checks, omits unflagged cues and never expos
 	const text = doc.body.textContent;
 	const m = messagesFor("ja").fileQc;
 	for (const label of [
-		"NG",
+		"Failure",
 		"入力",
 		"黒画面",
 		"WebVTT",
@@ -275,6 +280,94 @@ it("shows the track count and zero flags without inventing a digest or listing c
 		),
 	).toEqual(["SRT", "1", "0"]);
 	expect(doc.querySelector("table")).toBeNull();
+});
+
+it("exports numeric speech and audio evidence separately from the verdict, keeping all local text and identifiers private", () => {
+	const limits = { startMs: 100, endMs: 100 };
+	const alignment = alignTranscript(
+		cues.slice(0, 1),
+		[
+			{
+				number: 1,
+				from: 100,
+				to: 800,
+				text: privateData,
+				translation: privateData,
+				confidence: 0.73,
+			},
+		],
+		"translation",
+		limits,
+	);
+	const audio = {
+		durationMs: 2000,
+		levels: new Float32Array(),
+		regions: [{ from: 100, to: 900 }],
+		thresholdDb: -40,
+		channels: 2,
+		decoder: "pcm" as const,
+		sampleRate: 16000,
+		digest: "7b".repeat(32),
+	};
+	const activity = compareVoice(cues, audio, limits);
+	const speech: SpeechReport = {
+		status: { speech: "ready", audio: "ready", reference: "ready" },
+		model: privateData,
+		mode: "translation",
+		limits,
+		alignment,
+		activity,
+		audio,
+		transcriptDigest: "91".repeat(32),
+		referenceDigest: privateData,
+		timing: timingSummary(
+			alignment.flatMap((item) =>
+				item.delta ? [{ at: 100, delta: item.delta }] : [],
+			),
+		),
+		acousticTiming: timingSummary([]),
+	};
+	for (const lang of ["en", "ja"] as const) {
+		const m = subtitleCopy(lang);
+		const html = reviewSummary(lang, messagesFor(lang).fileQc, job, [], {
+			...track,
+			format: "TTML",
+			textLimits: textDefaults,
+			cues: cues.map((cue) => ({ ...cue, textIssues: ["brackets"] })),
+			speech,
+		});
+		const text = read(html).body.textContent;
+		for (const value of [
+			"TTML",
+			m.speech,
+			m.transcript,
+			m.audio,
+			m.brackets,
+			m.exact,
+			"73%",
+			"-300 ms",
+			m.unobserved,
+			audio.digest,
+			speech.transcriptDigest,
+		])
+			expect(text).toContain(value);
+		expect(text).toContain(m.referenceOnly);
+		const pending = read(
+			reviewSummary(lang, messagesFor(lang).fileQc, job, [], {
+				...track,
+				format: "ASS",
+				speech: {
+					...speech,
+					model: undefined,
+					alignment: [],
+					timing: timingSummary([]),
+					status: { speech: "ready", audio: "ready", reference: "mismatch" },
+				},
+			}),
+		).body.textContent;
+		expect(pending).toContain(m.mismatch);
+		expect(pending).not.toContain("-300 ms");
+	}
 });
 
 it("downloads HTML with a fixed filename and releases the blob URL", () => {

@@ -207,6 +207,7 @@ def remediation_capacity_cases():
 def profile_cases():
     stages = {
         "STANDARD_FULL_GUARD": (("FULL", "REQUIRED", "OFF"), ("TARGETED", "IF_AUDIO_CHANGED", "BY_POLICY")),
+        "FULL_SIGNAL_REVIEW": (("FULL", "REQUIRED", "OFF"), ("FULL", "REQUIRED", "BY_POLICY")),
         "OUTPUT_FOCUSED": (("STRUCTURE_ONLY", "OFF", "OFF"), ("TARGETED", "REQUIRED", "REQUIRED")),
         "STRICT_DUAL_FULL": (("FULL", "REQUIRED", "OFF"), ("FULL", "REQUIRED", "REQUIRED")),
     }

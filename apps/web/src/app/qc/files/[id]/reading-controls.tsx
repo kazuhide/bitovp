@@ -1,6 +1,7 @@
 "use client";
 
 import { useId } from "react";
+import { InfoHint } from "@/components/ui/info-hint";
 import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import { checks, readingLimits } from "./subtitle-reading";
@@ -45,13 +46,21 @@ export function ReadingControls({
 							const { field, values } = readingLimits[key];
 							const count = summary.counts[key];
 							return (
-								<label
-									htmlFor={`${id}-${key}`}
-									key={key}
-									className="min-w-0 text-xs text-zinc-200"
-								>
+								<div key={key} className="min-w-0 text-xs text-zinc-200">
 									<span className="flex flex-wrap items-center justify-between gap-x-1 gap-y-1">
-										<span>{t(`fileQc.reading.${field}`)}</span>
+										<span className="inline-flex items-center gap-1">
+											<label htmlFor={`${id}-${key}`}>
+												{t(`fileQc.reading.${field}`)}
+											</label>
+											<InfoHint
+												labelFor={t(`fileQc.reading.${field}`)}
+												text={
+													t("fileQc.reading.hint") +
+													" " +
+													t("fileQc.reading.basis")
+												}
+											/>
+										</span>
 										<span
 											className={
 												count
@@ -79,13 +88,10 @@ export function ReadingControls({
 											</option>
 										))}
 									</SelectNative>
-								</label>
+								</div>
 							);
 						})}
 					</div>
-					<p className="mt-2 text-xs text-zinc-400">
-						{t("fileQc.reading.hint")} {t("fileQc.reading.basis")}
-					</p>
 				</div>
 			) : null}
 		</fieldset>

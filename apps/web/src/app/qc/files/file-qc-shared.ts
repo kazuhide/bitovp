@@ -82,6 +82,7 @@ export type FileQcFindingItem = Pick<
 };
 
 export type FileQcDetail = FileQcListItem & {
+	stageGate?: import("@bitovp/core").FileQcReportGate;
 	fullRemediationScan?: true;
 	profileSnapshot: Prisma.JsonValue;
 	provenance: Prisma.JsonValue;

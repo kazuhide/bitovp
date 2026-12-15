@@ -44,6 +44,7 @@ import {
 	inputStreamDependencies,
 	inputStreamLeaves,
 } from "./input-stream-graph";
+import { intakeQcSource } from "./intake-qc";
 import { checkInternalHevcV2Plan } from "./internal-hevc-v2";
 import { validateManifestDetails } from "./manifest-detail-validation";
 import {
@@ -240,6 +241,14 @@ export function validatePlan(
 	options: PlanValidationOptions = {},
 ): PlanIssue[] {
 	const issues: PlanIssue[] = checkInternalHevcV2Plan(plan);
+	if (plan.intakeQc && !intakeQcSource(plan))
+		issues.push({
+			code: "PLAN_INTAKE_QC_SOURCE",
+			level: "error",
+			path: "intakeQc",
+			message:
+				"Input QC requires video and audio from one versioned S3 or Generic S3 file. Remove additional inputs and sidecars.",
+		});
 	if (
 		plan.manifests.length > 0 &&
 		(plan.drm.some(

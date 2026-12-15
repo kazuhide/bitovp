@@ -1,8 +1,11 @@
 import type { Locale, Messages } from "@/lib/i18n";
 import type { FileQcDetail, FileQcFindingItem } from "../file-qc-shared";
 import { clock, reviewMetadata } from "./review-clock";
+import { type SubtitleCopy, subtitleCopy } from "./subtitle-copy";
+import { signedMs } from "./subtitle-diagnostics";
 import { checks, readingIssue, readingLimits } from "./subtitle-reading";
 import type { SubtitleTrack } from "./subtitle-track";
+import type { SpeechReport } from "./use-subtitle-speech";
 
 const style = `
 *{box-sizing:border-box}
@@ -146,7 +149,12 @@ function savedFindings(m: Copy, findings: readonly FileQcFindingItem[]) {
 	);
 }
 
-function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
+function localTiming(
+	m: Copy,
+	track: SubtitleTrack,
+	known: boolean,
+	labels: SubtitleCopy,
+) {
 	const h = m.handoff;
 	const canCheck = known && track.durationMs !== null;
 	const reading = track.reading;
@@ -164,7 +172,8 @@ function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 			(cue) =>
 				cue.overlap ||
 				(canCheck && cue.overrun) ||
-				(policy && cue.reading?.issues.length),
+				(policy && cue.reading?.issues.length) ||
+				(track.textLimits && cue.textIssues?.length),
 		)
 		.map((cue) => {
 			const measured = cue.reading;
@@ -182,20 +191,22 @@ function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 					cue.overlap && m.captions.overlap,
 					canCheck && cue.overrun && m.captions.overrun,
 					...extra,
+					...(track.textLimits
+						? (cue.textIssues?.map((item) => labels[item]) ?? [])
+						: []),
 				]
 					.filter(Boolean)
 					.join(" · "),
 			];
 		});
-	const format =
-		track.format === "WebVTT" || track.format === "SRT"
-			? track.format
-			: h.unknown;
+	const format = ["WebVTT", "SRT", "ASS", "TTML"].includes(track.format)
+		? track.format
+		: h.unknown;
 	const digest =
 		track.digest && /^[a-f0-9]{64}$/iu.test(track.digest)
 			? `<p>SHA-256 · <code>${escapeHtml(track.digest)}</code></p>`
 			: "";
-	return `<section><h2>${escapeHtml(reading ? m.reading.summary : h.local)}</h2>
+	return `<section><h2>${escapeHtml(track.textLimits ? labels.checks : reading ? m.reading.summary : h.local)}</h2>
 	<p>${escapeHtml(h.scope)}</p>
 	${canCheck ? "" : `<p>${escapeHtml(m.captions.unknown)}</p>`}
 	${fields([
@@ -205,8 +216,167 @@ function localTiming(m: Copy, track: SubtitleTrack, known: boolean) {
 	])}
 	${digest}
 	${limits}
-	${rows.length ? table([h.cue, m.from, m.to, reading ? `${m.reading.title} / ${h.issue}` : h.issue], rows) : `<p>${escapeHtml(reading ? m.reading.none : m.captions.empty)}</p>`}
+	${
+		track.textLimits
+			? fields([
+					[labels.minGapMs, track.textLimits.minGapMs],
+					[labels.maxHoldMs, track.textLimits.maxHoldMs],
+				])
+			: ""
+	}
+	${rows.length ? table([h.cue, m.from, m.to, track.textLimits ? labels.trigger : reading ? `${m.reading.title} / ${h.issue}` : h.issue], rows) : `<p>${escapeHtml(reading || track.textLimits ? m.reading.none : m.captions.empty)}</p>`}
 	</section>`;
+}
+
+function speechMetrics(copy: SubtitleCopy, summary: SpeechReport["timing"]) {
+	const rows: Cell[][] = [];
+	for (const edge of ["start", "end"] as const) {
+		const metric = summary[edge];
+		if (!metric) continue;
+		rows.push([
+			copy[edge],
+			signedMs(metric.offset),
+			`${metric.absMedian} ms`,
+			`${metric.p95} ms`,
+			metric.outside,
+			copy[metric.pattern] +
+				(metric.driftMs === null ? "" : ` ${signedMs(metric.driftMs)}`),
+		]);
+	}
+	return (
+		fields([[copy.matchCount, summary.count]]) +
+		(rows.length
+			? table(
+					[
+						copy.speech,
+						copy.median,
+						copy.absolute,
+						copy.percentile,
+						copy.outside,
+						copy.trend,
+					],
+					rows,
+				)
+			: "")
+	);
+}
+
+function timeSpan(items: readonly { from: number; to: number }[]) {
+	const first = items[0];
+	return first
+		? clock(first.from) +
+				" – " +
+				clock(items.reduce((v, item) => Math.max(v, item.to), first.to))
+		: "—";
+}
+
+// Never copy filenames, input text, model identifiers or raw samples into
+// a shareable report. File digests, source ordinals and times identify rows.
+function localSpeech(copy: SubtitleCopy, data: SpeechReport) {
+	const { status, limits } = data;
+	const info: [string, Cell][] = [
+		[copy.transcript, copy[status.speech]],
+		[copy.audio, copy[status.audio]],
+		[copy.startMs, limits.startMs],
+		[copy.endMs, limits.endMs],
+	];
+	if (status.speech === "ready") {
+		info.push([
+			copy.comparison,
+			copy[data.mode === "same" ? "same" : "translation"],
+		]);
+		if (data.mode !== "same") {
+			const embedded =
+				status.reference === "none" &&
+				data.alignment.some((row) => row.speech.some((s) => s.translation));
+			info.push([
+				copy.reference,
+				data.model
+					? copy.modelUsed
+					: embedded
+						? copy.embedded
+						: copy[status.reference],
+			]);
+		}
+	}
+	if (data.audio)
+		info.push(
+			[copy.audioLength, clock(data.audio.durationMs)],
+			[copy.audioTrack, data.audio.channels],
+		);
+	for (const [title, digest] of [
+		[copy.transcript, data.transcriptDigest],
+		[copy.reference, data.referenceDigest],
+		[copy.audio, data.audio?.digest],
+	] as const)
+		if (digest && /^[a-f0-9]{64}$/u.test(digest))
+			info.push([`${title} SHA-256`, digest]);
+	let content = fields(info);
+	for (const key of ["transcript", "audio"] as const) {
+		const observations = key === "transcript" ? data.alignment : data.activity;
+		if (!observations.length && !(key === "audio" && data.audio)) continue;
+		const rows = observations.map((item) => {
+			const speech = "speech" in item ? item.speech : item.voice;
+			const first = item.cues[0];
+			const id = first
+				? "#" +
+					first.number +
+					(item.cues.length > 1 ? `–${item.cues.at(-1)?.number}` : "") +
+					" "
+				: "";
+			const row: Cell[] = [
+				timeSpan(speech),
+				id + timeSpan(item.cues),
+				copy[item.relation],
+				item.delta
+					? signedMs(item.delta.startMs) +
+						(item.delta.startOutside ? ` ${copy.outside}` : "")
+					: "—",
+				item.delta
+					? signedMs(item.delta.endMs) +
+						(item.delta.endOutside ? ` ${copy.outside}` : "")
+					: "—",
+			];
+			if ("speech" in item)
+				row.push(
+					item.confidence === null
+						? copy.noConfidence
+						: `${Number((item.confidence * 100).toFixed(2))}%`,
+				);
+			return row;
+		});
+		content +=
+			"<h3>" +
+			escapeHtml(copy[key]) +
+			"</h3>" +
+			speechMetrics(
+				copy,
+				key === "transcript" ? data.timing : data.acousticTiming,
+			);
+		if (rows.length)
+			content += table(
+				[
+					copy.voice,
+					copy.caption,
+					copy.relation,
+					copy.start,
+					copy.end,
+					...(key === "transcript" ? [copy.confidenceLabel] : []),
+				],
+				rows,
+			);
+	}
+	return (
+		"<section><h2>" +
+		escapeHtml(copy.speech) +
+		"</h2><p>" +
+		escapeHtml(copy.limitsHint) +
+		" " +
+		escapeHtml(copy.referenceOnly) +
+		"</p>" +
+		content +
+		"</section>"
+	);
 }
 
 export function reviewSummary(
@@ -259,7 +429,8 @@ export function reviewSummary(
 </header>
 ${fields(facts)}
 <section><h2>${escapeHtml(h.saved)}</h2>${savedFindings(m, findings)}</section>
-${track ? localTiming(m, track, durationMs !== null) : ""}
+${track ? localTiming(m, track, durationMs !== null, subtitleCopy(locale)) : ""}
+${track?.speech ? localSpeech(subtitleCopy(locale), track.speech) : ""}
 </main></body></html>`;
 }
 

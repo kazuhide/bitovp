@@ -1,5 +1,8 @@
 import {
+	FILE_QC_GATE_FINDING_SELECT,
+	FILE_QC_GATE_SELECT,
 	FILE_QC_INTAKE_REFERENCE_SELECT,
+	fileQcReportGate,
 	verifiedFileQcIntakeReference,
 } from "@bitovp/db";
 import { NextResponse } from "next/server";
@@ -104,6 +107,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			where: { id },
 			select: {
 				...FILE_QC_DETAIL_SELECT,
+				...FILE_QC_GATE_SELECT,
 				...FILE_QC_PLAYBACK_SOURCE_SELECT,
 				...FILE_QC_INTAKE_REFERENCE_SELECT,
 			},
@@ -119,7 +123,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			return jsonError(404, "File QC finding cursor not found");
 		const findings = await prisma.fileQcFinding.findMany({
 			where: { qcJobId: id },
-			select: FILE_QC_FINDING_SELECT,
+			select: { ...FILE_QC_FINDING_SELECT, ...FILE_QC_GATE_FINDING_SELECT },
 			orderBy: [{ severity: "desc" }, { startSec: "asc" }, { id: "asc" }],
 			take: FINDINGS_PER_PAGE + 1,
 			...(cursor.data ? { cursor: { id: cursor.data }, skip: 1 } : {}),
@@ -143,11 +147,36 @@ export async function GET(req: Request, { params }: RouteParams) {
 					),
 				}
 			: undefined;
+		// The first page carries the gate decision only. Never expose reviewer
+		// identifiers or treat the first page of a longer report as complete.
+		let stageGate: ReturnType<typeof fileQcReportGate> | undefined;
+		if (
+			!cursor.data &&
+			auth.canReadPublicationStorage &&
+			row.organizationId === auth.tenant.organizationId
+		) {
+			const evidence =
+				findings.length <= FINDINGS_PER_PAGE
+					? findings
+					: await prisma.fileQcFinding.findMany({
+							where: {
+								qcJobId: id,
+								organizationId: auth.tenant.organizationId,
+							},
+							select: FILE_QC_GATE_FINDING_SELECT,
+							take: 4002,
+						});
+			stageGate =
+				evidence.length > 4001
+					? "EVIDENCE_MISSING"
+					: fileQcReportGate(row, evidence);
+		}
 		const canPreviewFindings = await canPreviewFileQcFindings(auth.ctx, row);
 		return NextResponse.json(
 			{
 				...publicFileQcDetail(row, page, auth.canReadPublicationStorage),
 				intentionalIntake,
+				...(stageGate ? { stageGate } : {}),
 				...(canPreviewFindings ? { canPreviewFindings: true } : {}),
 				nextFindingCursor:
 					findings.length > FINDINGS_PER_PAGE ? page.at(-1)?.id : undefined,

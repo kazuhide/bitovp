@@ -4,10 +4,10 @@ import { renderLocalized } from "@/test/render";
 import { FileQcState } from "./file-qc-badges";
 
 it.each([
-	["PASS", "OK"],
-	["PASS_WITH_WARNINGS", "OK（警告あり）"],
+	["PASS", "Pass"],
+	["PASS_WITH_WARNINGS", "Pass with warnings"],
 	["NEEDS_REMEDIATION", "要修正"],
-	["FAIL", "NG"],
+	["FAIL", "Failure"],
 ] as const)("distinguishes a finished run from its %s verdict in Japanese", (verdict, label) => {
 	renderLocalized(
 		<FileQcState
@@ -32,7 +32,7 @@ it.each([
 	);
 	expect(screen.getByText(label)).toBeVisible();
 	expect(screen.getByText("未確定")).toBeVisible();
-	expect(screen.queryByText(/OK|NG/)).toBeNull();
+	expect(screen.queryByText(/Pass|Failure/)).toBeNull();
 });
 
 it("labels a structural probe as limited in scope without implying a verdict", () => {
@@ -46,5 +46,5 @@ it("labels a structural probe as limited in scope without implying a verdict", (
 		"ja",
 	);
 	expect(screen.getByText("ファイル形式とトラックのみ")).toBeVisible();
-	expect(screen.queryByText(/OK|NG|未確定/)).toBeNull();
+	expect(screen.queryByText(/Pass|Failure|未確定/)).toBeNull();
 });

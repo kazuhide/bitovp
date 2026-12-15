@@ -282,7 +282,7 @@ it("preserves unresolved evidence during polling and localizes completed report 
 	);
 	expect((await screen.findAllByText("未確定")).length).toBeGreaterThan(0);
 	expect(screen.getByText("映像・音声を解析中")).toBeInTheDocument();
-	expect(screen.queryByText("OK")).not.toBeInTheDocument();
+	expect(screen.queryByText("Pass")).not.toBeInTheDocument();
 	expect(
 		screen.queryByRole("link", { name: "JSON レポートをダウンロード" }),
 	).not.toBeInTheDocument();
@@ -310,7 +310,7 @@ it("preserves unresolved evidence during polling and localizes completed report 
 		findings: [finding],
 	};
 	await user.click(screen.getByRole("button", { name: "更新" }));
-	expect(await screen.findByText("NG")).toBeInTheDocument();
+	expect(await screen.findByText("Failure")).toBeInTheDocument();
 	expect(screen.getByText("ファイル形式とトラック")).toBeInTheDocument();
 	expect(screen.getByText("映像・音声の測定結果")).toBeInTheDocument();
 	expect(screen.getByText("必須項目が未測定")).toBeInTheDocument();
@@ -382,13 +382,13 @@ it("requires a waiver reason and submits the review against the displayed revisi
 	expect(
 		await screen.findByText("Approved delivery exception"),
 	).toBeInTheDocument();
-	expect(screen.getByText("Fail")).toBeInTheDocument();
+	expect(screen.getByText("Failure")).toBeInTheDocument();
 	await user.click(screen.getByRole("button", { name: "Open only" }));
 	expect(
 		await screen.findByText("Saved · audio-silent · Waived"),
 	).toBeVisible();
 	expect(screen.getByText("0 still open")).toBeVisible();
-	expect(screen.getByText("Verdict · Fail")).toBeVisible();
+	expect(screen.getByText("Verdict · Failure")).toBeVisible();
 });
 
 it("does not report a previous save while an edited reason is unsaved or its retry failed", async () => {
@@ -1555,7 +1555,7 @@ it("exposes overlapping findings by keyboard and keeps the total independent of 
 	await user.keyboard("{Enter}");
 	expect(screen.getByText("Frozen picture · Confirmed")).toBeVisible();
 	expect(screen.getByText("2 still open")).toBeVisible();
-	expect(screen.getByText("Verdict · Fail")).toBeVisible();
+	expect(screen.getByText("Verdict · Failure")).toBeVisible();
 	await user.click(screen.getByRole("button", { name: "Open only" }));
 	expect(screen.queryByRole("button", { name: /2 overlapping/ })).toBeNull();
 	expect(screen.getByText("All 3 findings · 1 reviewed")).toBeVisible();

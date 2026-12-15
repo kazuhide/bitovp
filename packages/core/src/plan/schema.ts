@@ -24,6 +24,7 @@ import {
 	isHlsIframeFilenamePattern,
 	isHlsVideoUriPattern,
 } from "./hls-video-uri";
+import { intakeQcSchema } from "./intake-qc";
 import { internalHevcV2Schema } from "./internal-hevc-v2";
 import {
 	dashAdaptationOptionsSchema,
@@ -2674,6 +2675,7 @@ export const encodingPlanSchema = z.strictObject({
 			.optional(),
 	}),
 	inputs: z.array(planInputSchema).min(1),
+	intakeQc: intakeQcSchema.optional(),
 	inputTimelinePreparation: z
 		.strictObject({
 			taskId: z.uuid(),

@@ -89,6 +89,7 @@ export function compileFileQcStagingOperations(
 		planHasPerTitle(plan) ||
 		plan.perTitle ||
 		plan.internal ||
+		plan.intakeQc ||
 		plan.inputTimelinePreparation ||
 		plan.aiSceneAnalysis ||
 		plan.kantar ||

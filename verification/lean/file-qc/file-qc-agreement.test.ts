@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { compareLine, sampleCue } from "../../../apps/web/src/app/qc/files/[id]/burnin-analysis";
 import { evidenceDurationMs } from "../../../apps/web/src/app/qc/files/[id]/review-coverage";
 import {
 	type FrameGrid,
@@ -15,6 +16,7 @@ import {
 } from "../../../apps/web/src/app/qc/files/[id]/review-measures";
 import {
 	subtitleActive,
+	subtitleSpeechDelta,
 	subtitleTiming,
 } from "../../../apps/web/src/app/qc/files/[id]/subtitle-timing";
 import {
@@ -98,6 +100,10 @@ import {
 	type SampledFieldOrderInput,
 } from "./sampled-field-order";
 
+import { inspectWindow } from "../../../apps/web/src/app/qc/files/package-window";
+import { sceneOverlap } from "../../../packages/core/src/file-qc/scene-review";
+import { fileQcStageGateDecision } from "../../../packages/core/src/file-qc/stage-gates";
+
 type Fraction = { num: number; den: number };
 type WireValue =
 	| "null"
@@ -133,6 +139,9 @@ type CompletedReport = {
 type WireInterval = { startMs: number; endMs: number };
 
 type InputByOperation = {
+	window: Parameters<typeof inspectWindow>[0];
+	sceneOverlap: Parameters<typeof sceneOverlap>[0];
+	stageGate: Parameters<typeof fileQcStageGateDecision>[0];
 	readingFlags: {
 		metrics: Parameters<typeof readingFlags>[0];
 		policy: Parameters<typeof readingFlags>[1];
@@ -142,6 +151,12 @@ type InputByOperation = {
 	evidenceDurationMs: WireInterval[];
 	subtitleTiming: { cues: WireInterval[]; durationMs: number | null };
 	subtitleActive: { cue: WireInterval; ms: number };
+	subtitleSpeechDelta: {
+		cue: WireInterval;
+		speech: WireInterval | null;
+		startToleranceMs: number;
+		endToleranceMs: number;
+	};
 	reviewFrameStep: {
 		grid: FrameGrid;
 		startUs: number;
@@ -156,6 +171,8 @@ type InputByOperation = {
 	pcmExtrema: number[];
 	pcmPeak: number[];
 	admCoverage: AdmCoverage;
+	burninSample: Parameters<typeof sampleCue>[0];
+	burninShape: Parameters<typeof compareLine>[0];
 	pinRangeSource: { size: number; etag: string | null; versionId: string | null };
 	chooseAcquisition: FileQcAcquisitionPolicy;
 	acquisitionEvidence: FileQcAcquisitionEvidence;
@@ -257,6 +274,10 @@ function interval({ startMs, endMs }: WireInterval) {
 
 function evaluateInTypeScript(entry: Request): unknown {
 	switch (entry.operation) {
+		case "window": return inspectWindow(entry.input);
+		case "sceneOverlap": return sceneOverlap(entry.input);
+		case "stageGate":
+			return fileQcStageGateDecision(entry.input);
 		case "readingFlags":
 			return readingFlags(entry.input.metrics, entry.input.policy);
 		case "avDelta":
@@ -269,6 +290,12 @@ function evaluateInTypeScript(entry: Request): unknown {
 			return subtitleTiming(entry.input.cues.map(interval), entry.input.durationMs);
 		case "subtitleActive":
 			return subtitleActive(interval(entry.input.cue), entry.input.ms);
+		case "subtitleSpeechDelta":
+			return subtitleSpeechDelta(
+				interval(entry.input.cue),
+				entry.input.speech ? interval(entry.input.speech) : null,
+				{ startMs: entry.input.startToleranceMs, endMs: entry.input.endToleranceMs },
+			);
 		case "reviewFrameStep": {
 			const { grid, startUs, endUs, currentUs, direction } = entry.input;
 			const step = stepReviewFrame(
@@ -293,6 +320,10 @@ function evaluateInTypeScript(entry: Request): unknown {
 			for (const sample of entry.input) bin = includeSample(bin, sample);
 			return bin ?? null;
 		}
+		case "burninSample":
+			return sampleCue(entry.input);
+		case "burninShape":
+			return compareLine(entry.input);
 		case "admCoverage":
 			return checkAdmCoverage(entry.input).issues.length === 0;
 		case "artifactConstraint":
@@ -407,6 +438,31 @@ function evaluateInLean(
 	);
 	return result;
 }
+
+test("black and freeze interval intersections agree including equality, touching and invalid bounds", () => {
+ const cases: Request[]=[];
+ for (let aStart=0;aStart<=5;aStart++)for(let aEnd=0;aEnd<=5;aEnd++)
+ for (let bStart=0;bStart<=5;bStart++)for(let bEnd=0;bEnd<=5;bEnd++)
+ cases.push(request("sceneOverlap",{aStart,aEnd,bStart,bEnd}));
+ checkMeasures(cases);
+});
+
+test("every combination of the seven delivery and intake gate conditions agrees with Lean", () => {
+	checkMeasures(Array.from({ length: 128 }, (_, mask) => request("stageGate", {
+		full: Boolean(mask & 1), finished: Boolean(mask & 2), failed: Boolean(mask & 4),
+		versioned: Boolean(mask & 8), current: Boolean(mask & 16), complete: Boolean(mask & 32),
+		openWarning: Boolean(mask & 64),
+	})));
+});
+
+test("manifest timing and exclusive byte ranges agree with Lean", () => {
+ const cases: Request[]=[];
+ for(let expectedUs=0;expectedUs<=2;expectedUs++)for(let startUs=0;startUs<=2;startUs++)
+ for(let durationUs=0;durationUs<=2;durationUs++)for(let available=0;available<=3;available++)
+ for(let from=0;from<=3;from++)for(let until=0;until<=3;until++)
+ cases.push(request("window",{expectedUs,startUs,durationUs,available,from,until}));
+ checkMeasures(cases);
+});
 
 function checkMeasures(cases: Request[]) {
 	const answers = evaluateInLean(cases);
@@ -611,6 +667,25 @@ test("active subtitles agree with the set of covered integer milliseconds", () =
 	assert.deepEqual(cases.map(evaluateInTypeScript), expected);
 });
 
+test("signed subtitle offsets agree for independent tolerances and unknown speech", () => {
+	const cases: Request[] = [];
+	const rows = [...orderedIntervals(4)].flatMap((list) => list.length === 1 ? list : []);
+	rows.push({ startMs: -1, endMs: 1 }, { startMs: 1, endMs: 1 },
+		{ startMs: 1, endMs: Number.MAX_SAFE_INTEGER });
+	for (const cue of rows) {
+		for (const speech of [null, ...rows]) {
+			for (const startToleranceMs of [-1, 0, 1, 2, 10000, 10001]) {
+				for (const endToleranceMs of [0, 1, 2]) {
+					cases.push(request("subtitleSpeechDelta", {
+						cue, speech, startToleranceMs, endToleranceMs,
+					}));
+				}
+			}
+		}
+	}
+	checkMeasures(cases);
+});
+
 test("evidence duration matches the distinct covered milliseconds", () => {
 	type Intervals = InputByOperation["evidenceDurationMs"];
 	const cases: Request[] = [];
@@ -786,6 +861,40 @@ test("PCM display bins preserve signed extrema without inserting zero", () => {
 		assert.deepEqual(answers[i], expected, JSON.stringify(entry));
 		assert.deepEqual(evaluateInTypeScript(entry), answers[i], JSON.stringify(entry));
 	}
+});
+
+test("burn-in seeks agree for short cues, clipping and the safe clock boundary", () => {
+	const max = Number.MAX_SAFE_INTEGER;
+	const cases: Request[] = [];
+	for (const from of [-1, 0, 10, max - 502]) {
+		for (const span of [-1, 0, 1, 2, 4, 5, 6, 499, 500, 501, 502]) {
+			const to = from + span;
+			for (const endMs of [to - 1, to, max]) {
+				cases.push(request("burninSample", { from, to, endMs }));
+			}
+		}
+	}
+	assert.equal(cases.length, 132);
+	checkMeasures(cases);
+});
+
+test("burn-in geometry agrees across inclusive limits and missing correspondence", () => {
+	const cases: Request[] = [];
+	for (const matched of [false, true]) {
+		for (const aligned of [false, true]) {
+			for (const cropped of [false, true]) {
+				for (const widthB of [-1, 0, 87, 88, 100, 112, 113, 4096, 4097]) {
+					for (const heightA of [0, 1, 20, 40, 4096, 4097]) {
+						cases.push(request("burninShape", {
+							widthA: 200, heightA, widthB, heightB: 20, matched, aligned, cropped,
+						}));
+					}
+				}
+			}
+		}
+	}
+	assert.equal(cases.length, 432);
+	checkMeasures(cases);
 });
 
 test("ADM physical coverage and track UID bindings agree with the oracle", () => {
@@ -1169,9 +1278,9 @@ test("Lean and TypeScript agree on every DeliverySpec outcome and configured sev
 	assert.deepEqual(requests.map(evaluateInTypeScript), expected);
 });
 
-test("Lean and TypeScript agree on 1,000 deterministic artifact, delivery, verdict, publish and profile requests", () => {
+test("Lean and TypeScript agree on 1,002 deterministic artifact, delivery, verdict, publish and profile requests", () => {
 	const requests = deterministicRequests();
-	assert.equal(requests.length, 1_000);
+	assert.equal(requests.length, 1_002);
 	const expected = evaluateInLean(requests);
 	for (const [index, entry] of requests.entries()) {
 		assert.deepEqual(

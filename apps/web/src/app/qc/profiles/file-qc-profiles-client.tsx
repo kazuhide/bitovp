@@ -261,7 +261,11 @@ function ProfileEditor({
 						</SelectNative>
 					</Field>
 				</div>
-				<Field htmlFor={`${id}-standard`} label={t("fileQc.profiles.base")}>
+				<Field
+					htmlFor={`${id}-standard`}
+					label={t("fileQc.profiles.base")}
+					tooltip={t("fileQc.profileHelp")}
+				>
 					<SelectNative
 						id={`${id}-standard`}
 						value={draft.standardProfile}

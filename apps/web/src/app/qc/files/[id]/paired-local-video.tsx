@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { IntervalTransport } from "@/app/qc/[id]/banding-interval-player";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/context";
+import { BurninReview } from "./burnin-review";
 import { type fileProof, verifiedLocalFile } from "./pair-review-data";
 import { clock } from "./review-clock";
 import { PairedVideo } from "./review-video-comparison";
+import type { SubtitleTrack } from "./subtitle-track";
 
 type Proof = NonNullable<ReturnType<typeof fileProof>>;
 type Selection = {
@@ -15,7 +17,7 @@ type Selection = {
 	progress: number;
 	url?: string;
 };
-function useLocalFile({ sha256, size }: Proof) {
+export function useLocalFile({ sha256, size }: Proof) {
 	const control = useRef<HTMLInputElement>(null);
 	const [file, choose] = useState<File>();
 	const [selection, set] = useState<Selection>();
@@ -54,7 +56,7 @@ function useLocalFile({ sha256, size }: Proof) {
 		selection: file && selection?.file === file ? selection : undefined,
 	};
 }
-function FileControl({
+export function FileControl({
 	label,
 	field,
 }: {
@@ -101,11 +103,15 @@ export function PairedLocalVideo({
 	output,
 	endMs,
 	marks,
+	subtitles,
+	timed,
 }: {
 	input: Proof;
 	output: Proof;
 	endMs: number;
 	marks: number[];
+	subtitles?: SubtitleTrack | null;
+	timed: boolean;
 }) {
 	const { t } = useT();
 	const [split, setSplit] = useState(true);
@@ -127,6 +133,10 @@ export function PairedLocalVideo({
 		[left, right, endMs],
 	);
 	const [visible, show] = useState(24);
+	const spot = useRef(0);
+	const remember = useCallback((s: number) => {
+		spot.current = Math.floor(s * 1000);
+	}, []);
 	return (
 		<div className="space-y-3 border-zinc-700 border-t bg-zinc-950 px-3 py-3">
 			<p className="text-xs text-zinc-300">
@@ -180,8 +190,22 @@ export function PairedLocalVideo({
 						end={endMs / 1000}
 						data={pair}
 						transport={transport}
-						onPosition={noop}
+						onPosition={remember}
 						reload={noop}
+					/>
+					<BurninReview
+						key={JSON.stringify([pair.input, pair.output, endMs, timed])}
+						scope={{
+							timed,
+							endMs,
+							videos: [
+								{ side: "input", url: pair.input, sha256: input.sha256 },
+								{ side: "output", url: pair.output, sha256: output.sha256 },
+							],
+						}}
+						subtitles={subtitles}
+						current={() => spot.current}
+						seek={(ms) => transport.current?.seek(ms / 1000) ?? false}
 					/>
 					{marks.length ? (
 						<div className="flex flex-wrap items-center gap-1 text-xs text-zinc-300">

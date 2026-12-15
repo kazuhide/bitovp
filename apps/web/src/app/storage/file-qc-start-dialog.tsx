@@ -344,7 +344,11 @@ function StartForm({
 				</>
 			) : null}
 			{!structureOnly ? (
-				<Field label={t("fileQc.profile")} htmlFor={`${fieldId}-profile`}>
+				<Field
+					label={t("fileQc.profile")}
+					tooltip={t("fileQc.profileHelp")}
+					htmlFor={`${fieldId}-profile`}
+				>
 					<SelectNative
 						id={`${fieldId}-profile`}
 						value={requiredProfileId ? "" : profileChoice}

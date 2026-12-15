@@ -22,6 +22,7 @@ import {
 	fileQcPlaybackVideo,
 } from "../file-qc-shared";
 import { AudioSync } from "./audio-sync";
+import { BurninLocal } from "./burnin-local";
 import { PairReview } from "./pair-review";
 import { blackContext } from "./pair-review-data";
 import {
@@ -37,6 +38,7 @@ import { reviewAudioKey } from "./review-reference";
 import { ReviewScreen } from "./review-screen";
 import { downloadReviewSummary } from "./review-summary";
 import { ReviewTimeline, useReviewWindow } from "./review-timeline";
+import { ScenePanel } from "./scene-panel";
 import { SubtitleReadout } from "./subtitle-lane";
 import { SubtitleReview } from "./subtitle-review";
 import { useSubtitleTrack } from "./subtitle-track";
@@ -102,7 +104,7 @@ export function ReviewStudio({
 		job.objectKey
 			? JSON.stringify([organizationId, job.id])
 			: null;
-	const subtitles = useSubtitleTrack(scope, meta.durationMs);
+	const subtitles = useSubtitleTrack(scope, meta.durationMs, job.id);
 	let summaryBlocked: string | null = null;
 	if (summaryPending) summaryBlocked = t(`fileQc.captions.${summaryPending}`);
 	else if (failedSaves.length) summaryBlocked = t("fileQc.captions.pending");
@@ -195,6 +197,14 @@ export function ReviewStudio({
 		setPosition(undefined);
 		choose(undefined);
 	}, []);
+	const openFinding = (finding: FileQcFindingItem) => {
+		filter("");
+		setOpen(false);
+		setShowPair(false);
+		select(finding);
+		monitor.current?.scrollIntoView?.({ block: "start" });
+		monitor.current?.focus({ preventScroll: true });
+	};
 	// A tag may end before the last measured media event. Extending this
 	// display domain does not extend the version-bound playback window.
 	const duration = useMemo(() => {
@@ -269,6 +279,8 @@ export function ReviewStudio({
 					inputId={inputId}
 					org={organizationId}
 					canPreview={canPreview}
+					subtitles={subtitles.track}
+					onInspect={openFinding}
 					open={showPair}
 					toggle={() => {
 						setPreview(undefined);
@@ -276,7 +288,11 @@ export function ReviewStudio({
 					}}
 				/>
 			) : null}
+			{scope && (
+				<ScenePanel items={findings} more={!!more} select={openFinding} />
+			)}
 			<div
+				tabIndex={-1}
 				ref={monitor}
 				className="grid min-w-0 divide-y divide-zinc-700 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)] lg:divide-x lg:divide-y-0"
 			>
@@ -455,6 +471,20 @@ export function ReviewStudio({
 					) : null}
 				</>
 			)}
+			{scope && canPreview && organizationId ? (
+				<BurninLocal
+					key={scope}
+					job={job}
+					org={organizationId}
+					subtitles={subtitles.track}
+					cursor={cursor}
+					seek={(at) => {
+						if (at < view.domain.from || at >= view.domain.to)
+							view.setZoom(false);
+						seek(at);
+					}}
+				/>
+			) : null}
 			{scope ? (
 				<div className="flex flex-wrap items-center justify-between gap-2 border-zinc-700 border-t bg-zinc-900 px-3 py-2 sm:px-4">
 					<span

@@ -4,7 +4,7 @@ import {
 	parseStorageEndpointAllowlist,
 	type SourceIdentity,
 } from "@bitovp/core";
-import type { CredentialSummary } from "@bitovp/db";
+import { type CredentialSummary, tenantOrganizationId } from "@bitovp/db";
 import {
 	assertGenericS3ObjectEndpointAllowed,
 	type BrowserCredential,
@@ -21,6 +21,7 @@ import type { getServerContext } from "./context";
 import { jsonError } from "./http";
 
 export type FileQcPlaybackBinding = FileQcPlaybackStorage & {
+	captureOrganizationId?: string;
 	bucket: string;
 	key: string;
 };
@@ -136,7 +137,12 @@ async function resolveStorageBrowser(
 		playbackStorage &&
 		!(await permitsFileQcPlayback(
 			credential,
-			ctx.tenant?.organizationId,
+			ctx.tenant?.organizationId ??
+				(playbackStorage.captureOrganizationId &&
+				playbackStorage.captureOrganizationId ===
+					tenantOrganizationId(ctx.prisma)
+					? playbackStorage.captureOrganizationId
+					: undefined),
 			playbackStorage,
 		))
 	)

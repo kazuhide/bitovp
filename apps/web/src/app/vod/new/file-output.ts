@@ -1230,6 +1230,7 @@ export const FILE_OUTPUT_FIELD_HOME: Record<
 	// the full one.
 	inputTimeline: "shown",
 	inputTimelinePreparation: "shown",
+	intakeQc: "shown",
 	audioInputFile: "shown",
 	// Shown but for the setting judged apart (`HELD_BACK`).
 	sources: "shown",

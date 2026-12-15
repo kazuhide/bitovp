@@ -74,6 +74,47 @@ function evaluate(overrides: Partial<Evaluation>) {
 }
 
 describe("File QC measured report", () => {
+	it.each([
+		["FULL_SIGNAL_REVIEW", "INTAKE", false, 6000, "WARN", "WARN"],
+		["FULL_SIGNAL_REVIEW", "INTAKE", false, 6001, "WARN", "ERROR"],
+		["FULL_SIGNAL_REVIEW", "INTAKE", true, 6000, "ERROR", "ERROR"],
+		["FULL_SIGNAL_REVIEW", "OUTPUT", false, 6000, "ERROR", "ERROR"],
+		["STANDARD_FULL_GUARD", "INTAKE", false, 6000, "ERROR", "ERROR"],
+	] as const)("keeps every detection and reviews only sounded intake scenes (%s %s silence=%s end=%i)", async (standardProfile, direction, silent, endMs, black, freeze) => {
+		const parser = measuredParser({
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+		});
+		parser.writeProgress("out_time_us=12000000\nprogress=end\n");
+		const analysis = parser.finish();
+		const a = analysis.audio[0],
+			v = analysis.video[0];
+		if (!a || !v) throw new Error("Expected video and audio");
+		a.observedEndMs = 12000;
+		a.loudnessSamples = [3500, 4500, 5500].map((atMs) => ({
+			atMs,
+			momentaryCentiLufs: -2050,
+			shortTermCentiLufs: -2100,
+			integratedCentiLufs: -2300,
+		}));
+		if (silent) a.silence.push({ startMs: 4000, endMs: 5000 });
+		v.black.push({ startMs: 3000, endMs: 6000 });
+		v.freeze.push({ startMs: 3200, endMs });
+		const report = await evaluate({
+			structure: audioStructure("pcm_s24le", "PCM"),
+			analysis,
+			profile: qcProfileRulesSchema.parse({
+				formatVersion: 1,
+				standardProfile,
+			}),
+			direction,
+		});
+		expect(
+			report.findings.filter((f) => f.category === "VIDEO_DEFECT"),
+		).toMatchObject([
+			{ ruleId: "VIDEO_BLACK", severity: black },
+			{ ruleId: "VIDEO_FREEZE", severity: freeze },
+		]);
+	});
 	it("binds normalized CROP samples to the summary before compression", async () => {
 		const parser = measuredParser({ requireActiveArea: true });
 		parser.writeStderr(

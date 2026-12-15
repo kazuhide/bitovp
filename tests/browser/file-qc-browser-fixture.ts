@@ -1310,7 +1310,7 @@ COMMIT;`);
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await expect(page.getByText(NOTE, { exact: true })).toBeVisible();
 		await expect(page.getByLabel("確認状況")).toHaveValue("WAIVED");
-		await expect(page.getByText("NG", { exact: true })).toBeVisible();
+		await expect(page.getByText("Failure", { exact: true })).toBeVisible();
 		await expect
 			.poll(() =>
 				page

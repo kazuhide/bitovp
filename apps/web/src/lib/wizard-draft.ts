@@ -1053,6 +1053,12 @@ const vod = fields(
 		audios: rows(vodRendition),
 		filters: vodFilterDrafts,
 		inputTimeline: vodInputTimelineDocumentSchema.optional(),
+		intakeQc: z
+			.object({
+				reportId: z.union([z.uuid(), z.literal("")]),
+				targetDigest: z.string().regex(/^(?:[0-9a-f]{64})?$/u),
+			})
+			.optional(),
 		inputTimelinePreparation:
 			vodInputTimelinePreparationReferenceSchema.optional(),
 		standaloneVodAnalysis: group(

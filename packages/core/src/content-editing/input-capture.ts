@@ -5,7 +5,9 @@ import {
 	audioCopySourceBinding,
 	audioCopyTrackSchema,
 } from "../plan/audio-file-source";
+import { intakeQcSchema, intakeQcSource } from "../plan/intake-qc";
 import type { EncodingPlan } from "../plan/schema";
+import { verificationRequestSha256 } from "../verify/resource-intent";
 import { canonicalEditingJson } from "./automatic-binding";
 import { parseInputCaptureGatewayUrl } from "./input-capture-url";
 import { editingNormalizationSourceSchema } from "./normalization-evidence";
@@ -59,7 +61,61 @@ export function audioInputCaptureMatchesPlan(
 	);
 }
 
+export const pinnedIntakeQcInputSchema = pinnedInputCaptureSchema
+	.omit({ sourceFacts: true })
+	.extend({
+		profile: z.literal("PINNED_QC_INPUT_V1"),
+		selection: intakeQcSchema,
+		profileDigest: sha,
+		algorithmVersion: z.string().min(1),
+		measurements: sha,
+		provider: z.enum(["AWS_S3", "GENERIC_S3"]),
+		namespaceId: z.string().min(1),
+	});
+
+export function intakeQcCaptureMatchesPlan(
+	plan: EncodingPlan,
+	proof: z.infer<typeof pinnedIntakeQcInputSchema>,
+) {
+	const source = intakeQcSource(plan);
+	const expect = proof.storage.expect;
+	return (
+		!!source &&
+		!!plan.intakeQc &&
+		plan.intakeQc.reportId === proof.selection.reportId &&
+		plan.intakeQc.targetDigest === proof.selection.targetDigest &&
+		(source.kind === "S3" ? "AWS_S3" : "GENERIC_S3") === proof.provider &&
+		source.credentialId === proof.storage.credentialId &&
+		source.bucket === proof.storage.bucket &&
+		source.objectKey === proof.storage.key &&
+		!!expect?.etag &&
+		!!expect.versionId &&
+		expect.versionId.trim() !== "null" &&
+		!expect.generation &&
+		plan.ingest.some((i) => i.key === proof.ingestKey) &&
+		proof.selection.targetDigest ===
+			verificationRequestSha256({
+				target: {
+					orgId: proof.organizationId,
+					credentialId: proof.storage.credentialId,
+					namespaceId: proof.namespaceId,
+					bucket: proof.storage.bucket,
+					key: proof.storage.key,
+					objectVersion: verificationRequestSha256({
+						...expect,
+						size: proof.storage.size,
+					}),
+					sha256: proof.sha256,
+					profileDigest: proof.profileDigest,
+					algorithmVersion: proof.algorithmVersion,
+				},
+				measurements: proof.measurements,
+			})
+	);
+}
+
 export const providerInputCaptureSchema = z.discriminatedUnion("profile", [
+	pinnedIntakeQcInputSchema,
 	pinnedInputCaptureSchema,
 	pinnedAudioInputSchema,
 ]);

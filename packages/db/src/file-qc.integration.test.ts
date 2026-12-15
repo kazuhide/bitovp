@@ -5,9 +5,11 @@ import {
 	compilePlan,
 	type EncodingJobCreateData,
 	type EncodingPlanInput,
+	encodingPlanSchema,
 	type FileQcPublicationAdmission,
 	type FileQcTargetIdentity,
 	initStepLog,
+	intakeQcSource,
 	type StandardFileQcProfile,
 	submitFileQcEncodingJob,
 	verificationRequestSha256,
@@ -30,6 +32,7 @@ import {
 	parseFileQcSourceIdentity,
 	prepareFileQcJobData,
 } from "./file-qc-admission";
+import { assertIntakeQcForSubmission, readIntakeQc } from "./file-qc-intake";
 import {
 	authorizeFileQcSpoolReclaim,
 	claimFileQcJob,
@@ -347,7 +350,11 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		async function finishPublicationReport(
 			report: FileQcJob,
 			sha256: string,
-			options: { missingConstraint?: boolean; missingTimeline?: boolean } = {},
+			options: {
+				missingConstraint?: boolean;
+				missingTimeline?: boolean;
+				missingAudio?: boolean;
+			} = {},
 		) {
 			const identity = parseFileQcSourceIdentity(report.sourceIdentity);
 			const { profileDigest, artifactConstraints } = parseFileQcProfileSnapshot(
@@ -362,8 +369,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				objectVersion: verificationRequestSha256(identity),
 				sha256,
 				profileDigest,
-				algorithmVersion: "file-qc-v1",
+				algorithmVersion: "file-qc-v2",
 			};
+			const staged = !!report.encodingJobId;
 			const lease = await claimFileQcJob(a, { id: report.id, leaseMs: 30_000 });
 			if (!lease) throw new Error("Missing fixture QC lease");
 			expect(
@@ -380,22 +388,47 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 							mediaInfoAvailable: true,
 						},
 					},
+					findingCounts: { INFO: 0, WARN: 0, ERROR: 0, FATAL: 0 },
 					structuralProbe: options.missingTimeline
 						? {}
 						: {
 								observedVideoTimeline: timelineFixture,
+								audio: options.missingAudio
+									? []
+									: [{ index: 1, codec: "aac", sampleRate: 48000 }],
 								video: [
 									{
 										index: 0,
 										attachedPicture: false,
 										codec: "h264",
 										width: 320,
-										height: 180,
+										height: staged ? 720 : 180,
 									},
 								],
 							},
 					signalSummary: {
 						...publicationScan,
+						video: [{ stream: 0 }],
+						audio: options.missingAudio
+							? []
+							: [
+									{
+										track: { stream: 1 },
+										loudness: {
+											integratedCentiLufs: -2300,
+											truePeakCentiDbTp: -350,
+										},
+									},
+								],
+						truncated: {
+							stderrLines: 0,
+							progressLines: 0,
+							phaseLines: 0,
+							intervals: 0,
+							intervalEdges: 0,
+							samples: 0,
+							filterInstances: 0,
+						},
 						...(options.missingConstraint
 							? {}
 							: {
@@ -416,7 +449,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		}
 
 		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
-			async function evidence(staged?: "source" | "output") {
+			async function evidence(staged?: "source" | "output" | "duplicate") {
 				const { job: source } = await createFileQcJob(a, {
 					...runtimeJobData(credentialA),
 					...(staged === "source"
@@ -437,7 +470,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						objectKey:
 							staged === "output" && n === 0
 								? "bitovp-file-qc-staging/reserved-output.mp4"
-								: `output-${n}.mp4`,
+								: staged === "duplicate"
+									? "same-key.mp4"
+									: `output-${n}.mp4`,
 						sourceIdentity: identity,
 					});
 					const sha256 = String(n + 1).repeat(64);
@@ -457,18 +492,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				return { source, renditions };
 			}
 			const { source, renditions } = await evidence();
-			for (const staged of ["source", "output"] as const) {
+			for (const staged of ["source", "output", "duplicate"] as const) {
 				const reserved = await evidence(staged);
 				await expect(
 					assertFileQcPackageReady(
 						a,
 						reserved.source.id,
 						reserved.renditions,
-						"file-qc-v1",
+						"file-qc-v2",
 					),
 				).rejects.toThrow();
 			}
-			const algorithm = "file-qc-v1";
+			const algorithm = "file-qc-v2";
 			await expect(
 				assertFileQcPackageReady(a, source.id, renditions, algorithm),
 			).resolves.toBeUndefined();
@@ -664,7 +699,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				outputToReferenceOffsetSeconds: { num: 0, den: 1 },
 				profileSnapshot: publicationProfile,
 				presetRevision: null,
-				algorithmVersion: "file-qc-v1",
+				algorithmVersion: "file-qc-v2",
 			} satisfies FileQcPublicationAdmission;
 			expect(await admitFileQcPublication(a, id, admission)).toBe(true);
 			await beforeOutput?.(source.id);
@@ -5190,6 +5225,40 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				}
 				return { decision: await authorization, waited };
 			}
+
+			// Even complete measurements cannot qualify a rendition missing planned audio.
+			const silent = await publicationFixture();
+			expect(
+				await pinFileQcPublicationReport(a, silent.lease, silent.staged),
+			).toBe(true);
+			await finishPublicationReport(silent.output, publicationDigest, {
+				missingAudio: true,
+			});
+			await expect(prepareFileQcPublication(a, silent.lease)).resolves.toEqual({
+				decision: "DENIED",
+			});
+
+			const gated = await publicationFixture();
+			const plan = encodingPlanSchema.parse({ ...gated.plan, qc: undefined });
+			const source = intakeQcSource(plan);
+			if (!source) throw new Error("Invalid intake fixture");
+			const inspected = await readIntakeQc(a, source);
+			if (inspected.status !== "PASSED") throw new Error(inspected.status);
+			expect(inspected.reportId).toBe(gated.admission.referenceReportId);
+			expect(await readIntakeQc(b, source)).toEqual({ status: "NOT_FOUND" });
+			const recheck = () =>
+				a.$transaction((tx) =>
+					assertIntakeQcForSubmission(tx, orgA, {
+						...plan,
+						intakeQc: inspected.selection,
+					}),
+				);
+			expect(await recheck()).toBe(true);
+			await a.fileQcFinding.create({ data: findingData(inspected.reportId) });
+			expect(await recheck()).toBe(false);
+			await expect(authorizeFileQcStageStart(a, gated.lease)).resolves.toBe(
+				"QC_FAILED",
+			);
 
 			const canceled = await publicationFixture();
 			const paused = await publicationFixture();

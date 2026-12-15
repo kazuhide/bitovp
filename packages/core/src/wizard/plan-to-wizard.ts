@@ -2508,6 +2508,9 @@ export function planToWizardState(
 			encodingPlanSchema.shape.bitmovin.shape.decodingErrorMode.safeParse(
 				bitmovin.decodingErrorMode,
 			).data,
+		...(raw.intakeQc
+			? { intakeQc: encodingPlanSchema.shape.intakeQc.parse(raw.intakeQc) }
+			: {}),
 		...(raw.inputTimelinePreparation
 			? {
 					inputTimelinePreparation:

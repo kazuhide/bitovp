@@ -1646,7 +1646,12 @@ it("forwards an explicit intentional confirmation with the authenticated reviewe
 it("allows selecting built-in/custom profiles and reserves CAS edits for the organization administrator", async () => {
 	mocks.prisma.qcProfile.findMany.mockResolvedValue([]);
 	expect(await (await listProfiles(req("profiles"))).json()).toEqual({
-		standards: ["STANDARD_FULL_GUARD", "OUTPUT_FOCUSED", "STRICT_DUAL_FULL"],
+		standards: [
+			"STANDARD_FULL_GUARD",
+			"OUTPUT_FOCUSED",
+			"STRICT_DUAL_FULL",
+			"FULL_SIGNAL_REVIEW",
+		],
 		items: [],
 	});
 	const path = `profiles/${id}`;

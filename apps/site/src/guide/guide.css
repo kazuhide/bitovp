@@ -320,6 +320,90 @@
 		font-size: 1.25rem;
 	}
 }
+
+.site-guide:lang(ja)
+	:is(.guide-sidebar li, .guide-pagination a, th, td:first-child) {
+	text-wrap: balance;
+}
+
+.site-guide:lang(ja)
+	:is(
+		.guide-title h1,
+		.guide-prose h2,
+		.guide-page-toc li,
+		.guide-inline-toc li
+	) {
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+}
+
+/* A short phrase moves as a unit. Longer ones can still wrap on narrow screens. */
+.site-guide:lang(ja) :is(
+		.guide-prose h2,
+		.guide-page-toc a,
+		.guide-inline-toc a
+	)
+	> span {
+	display: inline-block;
+	max-width: 100%;
+}
+
+@supports (word-break: auto-phrase) {
+	.site-guide:lang(ja) :is(th, td) {
+		word-break: auto-phrase;
+		/* Long phrases must not increase a column's minimum width. */
+		overflow-wrap: anywhere;
+	}
+}
+
+.site-guide:lang(ja) .guide-directory {
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+}
+
+.site-guide:lang(ja) .guide-index {
+	display: block;
+	max-width: 68rem;
+}
+.site-guide:lang(ja) .guide-index .guide-title {
+	max-width: 44rem;
+}
+.site-guide:lang(ja) .guide-directory section {
+	border-top: 1px solid var(--landing-border);
+	padding-top: 1.25rem;
+}
+.site-guide:lang(ja) .guide-directory ol {
+	margin-bottom: 0;
+}
+
+@media (min-width: 60rem) {
+	.site-guide:lang(ja) .guide-layout {
+		grid-template-columns: 15rem minmax(0, 1fr);
+		column-gap: 1.5rem;
+	}
+}
+@media (min-width: 72rem) {
+	.site-guide:lang(ja) .guide-layout {
+		grid-template-columns: 15rem minmax(0, 1fr) 14rem;
+	}
+}
+
+@media (max-width: 35.99rem) {
+	.site-guide:lang(ja) :is(td, th) {
+		padding: 0.625rem 0.5rem;
+	}
+	.site-guide:lang(ja) .guide-pagination {
+		flex-direction: column;
+		gap: 1rem;
+	}
+	.site-guide:lang(ja) .guide-pagination a {
+		max-width: 100%;
+	}
+	.site-guide:lang(ja) .guide-pagination > span {
+		display: none;
+	}
+}
+
 @media print {
 	.site-guide .guide-layout {
 		display: block;

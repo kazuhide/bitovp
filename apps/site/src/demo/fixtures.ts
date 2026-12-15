@@ -329,10 +329,10 @@ export function liveRecord(
 	status = "RUNNING",
 	run?: { id: string; seq: number; createdAt: number; runningSince: number },
 ): DemoRecord {
-	const plan = liveChannelPlanSchema.parse(rawPlan);
 	const start = run?.createdAt ?? now - 18 * 60_000;
 	const runId = run?.id ?? initialDemoRunId(id);
 	const seq = run?.seq ?? 1;
+	const plan = liveChannelPlanSchema.parse(rawPlan);
 	const { entries, outputPrefix } = compileLiveRunStepLog(plan, { seq, runId });
 	const stepLog = completedSteps(entries, now, start);
 	const running = status === "RUNNING";

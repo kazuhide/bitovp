@@ -3630,6 +3630,8 @@ export const ja = {
 		cancelFailed: "キャンセルを要求できませんでした。",
 		reviewFailed:
 			"レビューを保存できませんでした。レポートを更新して再試行してください。",
+		approvalChanged:
+			"入力 QC のレビュー結果が変わりました。入力の指摘を確認してから、出力 QC を再実行してください。",
 		processingFailed: "ファイル QC を完了できませんでした。",
 		cancelPending: "キャンセル要求済み",
 		cancelJob: "ファイル QC をキャンセル",

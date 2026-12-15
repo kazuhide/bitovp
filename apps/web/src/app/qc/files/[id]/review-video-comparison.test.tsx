@@ -29,6 +29,8 @@ const props = {
 };
 const descriptor = {
 	inputGrant: "a",
+	inputAudio: 1,
+	outputAudio: 1,
 	outputGrant: "b",
 	range: { startSeconds: 0, endSeconds: 5 },
 	frameGrid: null,
@@ -146,4 +148,39 @@ it("starts a full comparison without findings, changing both rates but auditioni
 	expect([input.muted, output.muted]).toEqual([false, true]);
 	await user.click(screen.getByRole("button", { name: "Output audio" }));
 	expect([input.muted, output.muted]).toEqual([true, false]);
+});
+
+it("retires the active speaker when switching tracks and hides a missing input match", async () => {
+	const user = userEvent.setup();
+	apiFetch
+		.mockResolvedValueOnce(descriptor)
+		.mockResolvedValueOnce({ ...descriptor, inputAudio: null, outputAudio: 2 });
+	const dispose = vi.fn();
+	connect.mockReturnValue({ setLoop: vi.fn(), dispose, seek: vi.fn() });
+	const view = renderWithQuery(
+		<ReviewVideoComparison {...props} audioStream={1} />,
+	);
+	await user.click(await screen.findByRole("button", { name: "Output audio" }));
+	expect(screen.getByRole("button", { name: "Output audio" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	view.rerender(<ReviewVideoComparison {...props} audioStream={2} />);
+	await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+	expect(dispose).toHaveBeenCalledOnce();
+	expect(screen.queryByRole("button", { name: "Input audio" })).toBeNull();
+	expect(screen.getByRole("button", { name: "Output audio" })).toHaveAttribute(
+		"aria-pressed",
+		"false",
+	);
+	expect(
+		(screen.getByLabelText("Output video") as HTMLVideoElement).muted,
+	).toBe(true);
+	expect(apiFetch.mock.calls[1]?.[0]).toContain("&audioStream=2&");
+	expect(connect.mock.calls[1]?.[2].input).toContain(
+		"&audioStream=2&side=input",
+	);
+	expect(connect.mock.calls[1]?.[2].output).toContain(
+		"&audioStream=2&side=output",
+	);
 });

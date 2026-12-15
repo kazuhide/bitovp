@@ -145,6 +145,11 @@ export function ReviewScreen({
 			: null;
 	const preview = canPlay && organizationId;
 	const timed = fullProgram ? undefined : finding;
+	const audioStream =
+		track?.stream ??
+		(finding?.category.startsWith("AUDIO")
+			? (finding.streamIndex ?? undefined)
+			: undefined);
 	return (
 		<div className="flex min-w-0 flex-col bg-zinc-950">
 			<div className="flex min-h-52 flex-1 items-center justify-center overflow-hidden">
@@ -154,6 +159,7 @@ export function ReviewScreen({
 						jobId={id}
 						inputId={inputId}
 						findingId={timed?.id}
+						audioStream={audioStream}
 						start={timed?.startSec ?? initialSeconds ?? 0}
 						end={timed?.endSec ?? undefined}
 						onPosition={onPosition}
@@ -168,6 +174,7 @@ export function ReviewScreen({
 						<FileQcFindingPlayback
 							jobId={id}
 							findingId={timed?.id}
+							audioStream={audioStream}
 							initialSeconds={initialSeconds}
 							organizationId={organizationId}
 							label={

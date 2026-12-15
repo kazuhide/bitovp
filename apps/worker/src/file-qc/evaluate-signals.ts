@@ -70,6 +70,7 @@ export function fileQcDetectionLength(
 function serializeSeries(
 	analysis: FileQcAnalysis | null,
 	scenes: ReturnType<typeof classifyFileQcScenes>,
+	clock?: FileQcVideoTimeline | null,
 ): {
 	summary: Prisma.InputJsonObject | undefined;
 	timeSeries: Series[];
@@ -97,7 +98,7 @@ function serializeSeries(
 		});
 		return text;
 	};
-	const sceneSignature = fileQcSceneSignature(analysis, scenes);
+	const sceneSignature = fileQcSceneSignature(analysis, scenes, clock);
 	return {
 		summary: {
 			...analysis,
@@ -385,7 +386,19 @@ export async function evaluateFileQcSignals(options: {
 		options.direction === "OUTPUT" &&
 		options.referenceRequested &&
 		(options.referenceAudioTracks ?? 0) > 0 &&
-		structure.audio.length === 0
+		structure.audio.length === 0 &&
+		!(
+			structure.tools.mediaInfoAvailable &&
+			structure.video.some((v) => !v.attachedPicture) &&
+			options.artifactConstraints.some(
+				(rule) =>
+					rule.path === "container.audioStreamCount" &&
+					rule.requireMeasured &&
+					(rule.severity === "ERROR" || rule.severity === "FATAL") &&
+					rule.expect.eq === 0 &&
+					Object.keys(rule.expect).length === 1,
+			)
+		)
 	) {
 		emit(
 			"OUTPUT_AUDIO_MISSING",
@@ -844,7 +857,10 @@ export async function evaluateFileQcSignals(options: {
 	}
 
 	const facts = {
-		container: { ...structure.container },
+		container: {
+			...structure.container,
+			audioStreamCount: structure.audio.length,
+		},
 		video: structure.video
 			.filter((video) => !video.attachedPicture)
 			.map((video) => ({
@@ -1025,7 +1041,11 @@ export async function evaluateFileQcSignals(options: {
 	for (const finding of findings) {
 		if (!finding.ignoredByRegion) count[finding.severity]++;
 	}
-	const { summary, timeSeries } = serializeSeries(analysis, observations);
+	const { summary, timeSeries } = serializeSeries(
+		analysis,
+		observations,
+		options.observedVideoTimeline,
+	);
 	return {
 		verdict,
 		findings,

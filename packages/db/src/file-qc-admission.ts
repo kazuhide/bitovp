@@ -450,6 +450,52 @@ export function buildFileQcIntakeSnapshot(
 		: null;
 }
 
+type MeasuredReference = Parameters<typeof buildFileQcIntakeSnapshot>[0];
+/** Recheck the evidence retained at submission before every manual handoff.
+ * Both download and package authorization use this exact approval set. */
+export function currentFileQcReference(
+	input: Omit<MeasuredReference, "findings"> & {
+		finishedAt: Date | null;
+		findings: readonly (MeasuredReference["findings"][number] &
+			Pick<FileQcFinding, "reviewStatus" | "confirmedIntentional">)[];
+	},
+	output: {
+		createdAt: Date;
+		referenceSnapshot: unknown;
+		referenceQcJobId: string | null;
+	},
+	organizationId: string,
+) {
+	if (output.referenceSnapshot === null) return true;
+	if (
+		!input.finishedAt ||
+		input.finishedAt > output.createdAt ||
+		input.id !== output.referenceQcJobId
+	)
+		return false;
+	const findings = input.findings
+		.filter((f) => f.confirmedIntentional)
+		.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	if (
+		findings.some(
+			(f) =>
+				f.reviewStatus !== "CONFIRMED" ||
+				!f.reviewedAt ||
+				f.reviewedAt > output.createdAt,
+		)
+	)
+		return false;
+	const current = buildFileQcIntakeSnapshot(
+		{ ...input, findings },
+		organizationId,
+	);
+	return (
+		!!current &&
+		verificationRequestSha256(current) ===
+			verificationRequestSha256(output.referenceSnapshot)
+	);
+}
+
 async function persistFileQcJobRequest(
 	tx: AppTransactionClient,
 	data: ReturnType<typeof prepareFileQcJobData>,

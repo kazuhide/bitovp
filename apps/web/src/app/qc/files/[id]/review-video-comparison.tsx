@@ -50,6 +50,8 @@ const comparisonSchema = z.object({
 const descriptor = comparisonSchema.extend({
 	inputGrant: grant,
 	proxy: z.boolean().optional(),
+	inputAudio: z.int().nonnegative().nullish(),
+	outputAudio: z.int().nonnegative().nullish(),
 	outputGrant: grant,
 	context: comparisonSchema.optional(),
 });
@@ -58,6 +60,7 @@ type Props = {
 	organizationId: string;
 	jobId: string;
 	findingId?: string;
+	audioStream?: number;
 	inputId: string;
 	start: number;
 	end?: number;
@@ -84,6 +87,7 @@ export function ReviewVideoComparison({
 	organizationId,
 	jobId,
 	findingId,
+	audioStream,
 	inputId,
 	start,
 	end,
@@ -95,13 +99,14 @@ export function ReviewVideoComparison({
 	const region = useRef<HTMLElement>(null);
 	const [split, setSplit] = useState(false);
 	const [attempt, retry] = useState(0);
-	const path = `${reviewMediaPath(jobId, findingId)}?compare=${encodeURIComponent(inputId)}`;
+	const path = reviewMediaPath(jobId, findingId, audioStream, inputId);
 	const preview = useQuery({
 		queryKey: [
 			"file-qc-video-comparison",
 			organizationId,
 			jobId,
 			findingId,
+			audioStream,
 			inputId,
 			start,
 			end,
@@ -134,6 +139,9 @@ export function ReviewVideoComparison({
 				);
 			return {
 				...data,
+				...(audioStream !== undefined && data.outputAudio !== audioStream
+					? { inputAudio: null, outputAudio: null }
+					: {}),
 				input: source("input", data.inputGrant),
 				output: source("output", data.outputGrant),
 			};
@@ -199,7 +207,7 @@ export function ReviewVideoComparison({
 				</p>
 			) : preview.data ? (
 				<PairedVideo
-					key={attempt}
+					key={`${path}:${attempt}`}
 					split={split}
 					start={
 						start >= preview.data.range.startSeconds &&
@@ -231,7 +239,10 @@ export function PairedVideo({
 	local = false,
 }: Pick<Props, "start" | "end" | "transport" | "onPosition"> & {
 	split: boolean;
-	data: Pick<z.infer<typeof descriptor>, "range" | "frameGrid"> & {
+	data: Pick<
+		z.infer<typeof descriptor>,
+		"range" | "frameGrid" | "inputAudio" | "outputAudio"
+	> & {
 		input: string;
 		output: string;
 	};
@@ -484,7 +495,12 @@ export function PairedVideo({
 					>
 						<Repeat size={15} aria-hidden />
 					</Button>
-					<ReviewControls input={input} output={output} />
+					<ReviewControls
+						input={input}
+						output={output}
+						inputAudio={data.inputAudio}
+						outputAudio={data.outputAudio}
+					/>
 					<Button
 						variant="ghost"
 						size="sm"

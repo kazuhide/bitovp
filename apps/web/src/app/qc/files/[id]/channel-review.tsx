@@ -191,6 +191,10 @@ function Channels({
 	const wave = peaks && first != null ? undefined : signedWave;
 	const from = wave?.startMs ?? first,
 		to = wave?.endMs ?? last;
+	// FTPK covers complete 100 ms blocks. The last partial block may still
+	// contain signed PCM even if another channel owns the overall maximum.
+	const partial = first !== (signedWave?.startMs ?? 0) || last !== data.end;
+	const qualifier = partial ? (ja ? "区間最大 " : "Window peak ") : "";
 	const loudest = rows.find(
 		(r) =>
 			r.levels?.peakEndMs != null &&
@@ -220,8 +224,8 @@ function Channels({
 					labelFor={title}
 					text={
 						ja
-							? "Sample Peak は音声サンプルの最大値、True Peak はサンプル間も含めた推定最大値です。グラフは −60 ～ +6 dBTP の範囲で、ピークの位置を 0.1 秒単位で示します。静音は −50 dBTP 以下が最も長く続いた区間です。"
-							: "Sample peak uses the original samples. True peak includes estimates between samples. The graph spans the full recording (−60 to +6 dBTP). Times show the 100 ms peak block. Quiet marks the longest run at or below −50 dBTP."
+							? "サンプルピークは全サンプルの最大値です。チャンネル別のトゥルーピークは、サンプル間も含めて 0.1 秒ごとに測定します。末尾の 0.1 秒に満たない端数は対象外です。静音は測定範囲内で −50 dBTP 以下が最も長く続いた区間です。"
+							: "Sample peak includes all samples. Channel true peaks include estimates between samples in complete 100 ms blocks. Any shorter tail is outside the measured range. Quiet marks the longest run at or below −50 dBTP within that range."
 					}
 				/>
 				{loudest && peak != null ? (
@@ -233,9 +237,18 @@ function Channels({
 						onClick={() => seek(peak - 50)}
 					>
 						<LocateFixed aria-hidden size={14} />
-						{loudest.label} · {db(loudness.truePeakCentiDbTp)} dBTP ·{" "}
-						{interval(peak, 100)}
+						{loudest.label} · {qualifier}
+						{db(loudness.truePeakCentiDbTp)} dBTP · {interval(peak, 100)}
 					</Button>
+				) : null}
+				{first != null && last != null && (open || partial) ? (
+					<span className="ml-auto text-zinc-400">
+						{ja ? "トゥルーピーク測定範囲" : "True peak coverage"}{" "}
+						{clock(first)} – {clock(last)}
+						{last < data.end
+							? ` · ${ja ? `末尾 ${data.end - last} ms は範囲外` : `last ${data.end - last} ms not covered`}`
+							: null}
+					</span>
 				) : null}
 			</div>
 			{open ? (
@@ -259,7 +272,7 @@ function Channels({
 									aria-pressed={!wave}
 									onClick={() => showPeaks(true)}
 								>
-									True Peak
+									{ja ? "トゥルーピーク" : "True Peak"}
 								</Button>
 							) : null}
 							<InfoHint
@@ -270,9 +283,12 @@ function Channels({
 										: "All channels share the same scale. The waveform shows signed sample extrema per interval. Audition a channel to inspect the samples within five seconds of the cursor."
 								}
 							/>
-							<span className="ml-auto text-zinc-400">
-								{clock(signedWave.startMs)} – {clock(signedWave.endMs)}
-							</span>
+							{wave ? (
+								<span className="ml-auto text-zinc-400">
+									{ja ? "波形" : "Waveform"} {clock(wave.startMs)} –{" "}
+									{clock(wave.endMs)}
+								</span>
+							) : null}
 						</div>
 					) : null}
 					{first === undefined ? (
@@ -298,7 +314,7 @@ function Channels({
 									</span>
 									<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 										<span>
-											Sample Peak{" "}
+											{ja ? "サンプルピーク" : "Sample Peak"}{" "}
 											{db(stats?.peakCentiDb, stats?.peakIsNegativeInfinity)}{" "}
 											dBFS
 										</span>
@@ -315,10 +331,19 @@ function Channels({
 												onClick={() => seek(end - 50)}
 											>
 												<LocateFixed size={14} aria-hidden />
+												{qualifier}
 												{db(levels.peakCentiDbTp)} dBTP · {interval(end, 100)}
 											</Button>
 										) : levels ? (
-											<span>−∞ dBTP</span>
+											<span>
+												{!partial &&
+												stats?.peakIsNegativeInfinity &&
+												stats.peakCentiDb === null
+													? "−∞ dBTP"
+													: ja
+														? "トゥルーピークを特定できません"
+														: "True Peak unavailable"}
+											</span>
 										) : null}
 										{levels && quiet != null ? (
 											<Button

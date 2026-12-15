@@ -382,6 +382,7 @@ it("starts a full file review at its cursor, steps, loops and controls audio ind
 			label="Review video"
 			range={{ startSeconds: 0, endSeconds: 8 }}
 			fileReview
+			audioStream={1}
 			initialSeconds={4}
 			frameInterval={1 / 25}
 			onClose={() => {}}

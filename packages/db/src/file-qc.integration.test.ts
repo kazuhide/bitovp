@@ -353,6 +353,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			sha256: string,
 			options: {
 				warning?: boolean;
+				sceneWarning?: boolean;
 				missingConstraint?: boolean;
 				missingTimeline?: boolean;
 				missingAudio?: boolean;
@@ -382,7 +383,17 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			expect(
 				await finalizeFileQcJob(a, lease, {
 					verdict: options.warning ? "PASS_WITH_WARNINGS" : "PASS",
-					findings: options.warning ? [{ ...issue, severity: "WARN" }] : [],
+					findings: options.warning
+						? [
+								{
+									...issue,
+									severity: "WARN",
+									...(options.sceneWarning
+										? { streamIndex: 1, startSec: 0.1, endSec: 0.6 }
+										: {}),
+								},
+							]
+						: [],
 					sourceIdentity: identity,
 					targetBytes: BigInt(identity.size),
 					targetSha256: sha256,
@@ -590,7 +601,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		});
 
 		it("requires exact, complete, versioned evidence for every rendition in one tenant", async () => {
-			async function evidence(staged?: "source" | "output" | "duplicate") {
+			async function evidence(
+				staged?: "source" | "output" | "duplicate" | "intent",
+			) {
 				const { job: source } = await createFileQcJob(a, {
 					...runtimeJobData(credentialA),
 					...(staged === "source"
@@ -598,7 +611,24 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						: {}),
 					sourceIdentity: publicationSourceVersion,
 				});
-				await finishPublicationReport(source, digest);
+				await finishPublicationReport(source, digest, {
+					warning: staged === "intent",
+					sceneWarning: staged === "intent",
+				});
+				if (staged === "intent") {
+					const issue = await a.fileQcFinding.findFirstOrThrow({
+						where: { qcJobId: source.id },
+					});
+					expect(
+						await reviewFileQcFinding(a, source.id, issue.id, {
+							actor: "user:quality",
+							reviewStatus: "CONFIRMED",
+							reason: "The opening silence is intentional",
+							confirmedIntentional: true,
+							expectedReviewedAt: null,
+						}),
+					).toMatchObject({ confirmedIntentional: true });
+				}
 				const renditions = [];
 				for (const [n, identity] of [
 					publicationStagedVersion,
@@ -608,6 +638,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						...runtimeJobData(credentialA),
 						direction: "OUTPUT",
 						referenceQcJobId: source.id,
+						...(staged === "intent"
+							? {
+									profileSnapshot: {
+										formatVersion: 1,
+										rules: {
+											formatVersion: 1,
+											standardProfile: "FULL_SIGNAL_REVIEW",
+										},
+									},
+									compareKnownIntakeFindings: true,
+								}
+							: {}),
 						objectKey:
 							staged === "output" && n === 0
 								? "bitovp-file-qc-staging/reserved-output.mp4"
@@ -645,6 +687,29 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				).rejects.toThrow();
 			}
 			const algorithm = "file-qc-v2";
+			const bound = await evidence("intent");
+			const verify = () =>
+				assertFileQcPackageReady(
+					a,
+					bound.source.id,
+					bound.renditions,
+					algorithm,
+				);
+			await expect(verify()).resolves.toBeUndefined();
+			const decision = await a.fileQcFinding.findFirstOrThrow({
+				where: { qcJobId: bound.source.id },
+			});
+			expect(
+				await reviewFileQcFinding(a, bound.source.id, decision.id, {
+					actor: "user:quality",
+					reviewStatus: "WAIVED",
+					reason: "Waive this input only",
+					expectedReviewedAt: decision.reviewedAt,
+				}),
+			).toMatchObject({ confirmedIntentional: false });
+			await expect(verify()).rejects.toThrow(
+				"Incomplete or mismatched package QC evidence",
+			);
 			await expect(
 				assertFileQcPackageReady(a, source.id, renditions, algorithm),
 			).resolves.toBeUndefined();
@@ -2969,6 +3034,32 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				},
 			});
 			expect(reviewBound.referenceSnapshot).toEqual(bound.referenceSnapshot);
+			const matchedResult = (output: FileQcJob) => ({
+				...reportEvidence(output, sourceIdentity, publicationDigest),
+				findings: [
+					{
+						...finding,
+						streamIndex: 0,
+						severity: "INFO" as const,
+						measured: {
+							referenceComparison: {
+								status: "MATCHED",
+								matchedIntakeReportId: job.id,
+								originalSeverity: "ERROR",
+								effectiveSeverity: "INFO",
+							},
+						},
+					},
+				],
+			});
+			const validLease = await claimFileQcJob(a, {
+				id: reviewBound.id,
+				leaseMs: 30_000,
+			});
+			if (!validLease) throw new Error("Expected an output lease");
+			expect(
+				await finalizeFileQcJob(a, validLease, matchedResult(reviewBound)),
+			).toBe(true);
 			const select = {
 				provenance: true,
 				structuralProbe: true,
@@ -3033,21 +3124,53 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				replayed: true,
 				job: { id: bound.id, referenceSnapshot: { measurementSha256 } },
 			});
-			await expect(
-				createFileQcJob(a, { ...request, compareKnownIntakeFindings: true }),
-			).resolves.toMatchObject({
-				job: { referenceSnapshot: { measurementSha256: updatedSha256 } },
+			const { job: running } = await createFileQcJob(a, {
+				...request,
+				compareKnownIntakeFindings: true,
 			});
+			expect(running.referenceSnapshot).toMatchObject({
+				measurementSha256: updatedSha256,
+			});
+			const runningLease = await claimFileQcJob(a, {
+				id: running.id,
+				leaseMs: 30_000,
+			});
+			if (!runningLease) throw new Error("Expected a running output lease");
+			const pendingResult = matchedResult(running);
 
 			await expect(
 				reviewFileQcFinding(a, job.id, reportFinding.id, {
 					actor,
-					reviewStatus: "CONFIRMED",
+					reviewStatus: "OPEN",
 					expectedReviewedAt: approved.reviewedAt,
 					reason: "Intent could not be confirmed",
 					confirmedIntentional: false,
 				}),
 			).resolves.toMatchObject({ confirmedIntentional: false });
+			// The immutable admission snapshot is unchanged. A report prepared
+			// from it must not persist an approval revoked while the scan ran.
+			expect(await finalizeFileQcJob(a, runningLease, pendingResult)).toBe(
+				false,
+			);
+			expect(
+				await failFileQcJob(a, runningLease, { error: "retry", retry: true }),
+			).toBe(false);
+			await expect(
+				a.fileQcJob.findUniqueOrThrow({
+					where: { id: running.id },
+					include: { findings: true, timeSeries: true },
+				}),
+			).resolves.toMatchObject({
+				status: "ERROR",
+				error: "FILE_QC_INTAKE_APPROVAL_CHANGED",
+				verdict: null,
+				finishedAt: expect.any(Date),
+				leaseToken: null,
+				leaseUntil: null,
+				findings: [],
+				timeSeries: [],
+				referenceSnapshot: running.referenceSnapshot,
+			});
 			await expect(
 				createFileQcJob(a, { ...request, compareKnownIntakeFindings: true }),
 			).resolves.toMatchObject({

@@ -18,6 +18,7 @@ import type { FileQcAnalysis, FileQcInterval } from "./parser";
 import {
 	comparableSceneSignatures,
 	fileQcSceneSignature,
+	matchingSilencePicture,
 	sceneSignatureSchema,
 } from "./scene-signature";
 import {
@@ -215,7 +216,7 @@ export function createObservedFileQcIntakeComparison(input: {
 	const source = intake.sceneSignature;
 	const destination =
 		review && input.outputAnalysis
-			? fileQcSceneSignature(input.outputAnalysis)
+			? fileQcSceneSignature(input.outputAnalysis, undefined, outputTimeline)
 			: undefined;
 	const signalsMatch =
 		review &&
@@ -325,23 +326,28 @@ export function createObservedFileQcIntakeComparison(input: {
 			);
 		// Require positive agreement on the audio heard *during* black, even
 		// when the global sample happens to miss this part of a long program.
+		const outputIndex = ranges.findIndex(
+			(w) => w.startMs === event.startMs && w.endMs === event.endMs,
+		);
+		const samePicture =
+			black ||
+			matchingSilencePicture(
+				source?.silencePicture?.[originalIndex],
+				destination?.silencePicture?.[outputIndex],
+			);
 		const sound = source?.blackSound[originalIndex];
 		const sameSound =
 			!black ||
 			(!!sound &&
 				sound !== "?" &&
-				sound ===
-					destination?.blackSound[
-						ranges.findIndex(
-							(w) => w.startMs === event.startMs && w.endMs === event.endMs,
-						)
-					]);
+				sound === destination?.blackSound[outputIndex]);
 		// An independently measured cinematic observation is reported
 		// separately from an explicit operator approval. Neither an old
 		// source without the per-event proof nor an output-only fade qualifies.
 		const code = source?.fades[originalIndex];
 		const matchingFade =
 			black &&
+			sameSound &&
 			signalsMatch &&
 			((code === "C" &&
 				(sceneReview === "CINEMATIC_FADE" ||
@@ -354,7 +360,7 @@ export function createObservedFileQcIntakeComparison(input: {
 			),
 			contained: original.some((w) => coversFileQcScene(w, event)),
 			exact: originalIndex >= 0,
-			comparable: sameBytes || (signalsMatch && sameSound) || matchingFade,
+			comparable: sameBytes || (signalsMatch && sameSound && samePicture),
 			approved: eligible,
 			matchingFade,
 		});

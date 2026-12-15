@@ -859,6 +859,9 @@ An OPERATOR signed in to the browser can request
 `GET /api/file-qc/jobs/<id>/findings/<findingId>/preview?expectedOrganizationId=<org-id>`
 for an eligible timed finding. For the full program use
 `GET /api/file-qc/jobs/<id>/preview?expectedOrganizationId=<org-id>`.
+For a specific audio track include `&audioStream=<stream-index>` on the initial
+request and all subsequent media requests. The selected stream must agree with
+an audio finding. A comparison never guesses between ambiguous input tracks.
 Send `X-QC-Review: 1` on the initial request. Follow HTTP 202 with the same
 request after the indicated `Retry-After` delay. A successful response includes
 a short-lived `grant` and the playback `range` in seconds. Append `&grant=<grant>`
@@ -1001,7 +1004,13 @@ and keep the applicable profile and delivery preset current. Reports
 created for private staging or remediation validation do not qualify.
 If `compareKnownIntakeFindings` was requested with `FULL_SIGNAL_REVIEW`, the
 intake approvals captured before the output scan must still match the saved
-snapshot. Changed, missing or late approvals block delivery.
+snapshot. Changed, missing or late approvals block delivery. On finalization
+a stale approval behind a match ends the output run with
+`FILE_QC_INTAKE_APPROVAL_CHANGED`. Review the input again before a new run.
+Re-encoded transitions require matching sound during the blackout. Silence
+needs local luminance and motion measurements for every affected frame.
+If the bounded 32 KiB of local evidence cannot cover a complete interval,
+that interval cannot inherit the input review.
 A new `CINEMATIC_MATCH` represents a verified transition measured on both
 files and carries no operator approval. `MATCHED` identifies an explicitly
 approved scene. New and extended intervals keep their independent assessment.

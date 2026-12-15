@@ -148,6 +148,7 @@ const Markers = memo(function Markers({
 export function useReviewWindow(
 	selected: FileQcFindingItem | undefined,
 	durationMs: number,
+	playing = false,
 ) {
 	const [zoom, setZoom] = useState(false);
 	const interval = useMemo(
@@ -155,8 +156,8 @@ export function useReviewWindow(
 		[selected, durationMs],
 	);
 	const domain = useMemo(
-		() => timeWindow(interval, durationMs, zoom),
-		[interval, durationMs, zoom],
+		() => timeWindow(interval, durationMs, zoom, playing),
+		[interval, durationMs, zoom, playing],
 	);
 	return { interval, domain, zoom, setZoom };
 }

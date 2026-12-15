@@ -41,6 +41,10 @@ it("uses measured millisecond intervals and clamps zoom to the file", () => {
 		from: 0,
 		to: 4002,
 	});
+	expect(timeWindow({ from: 10000, to: 11000 }, 20000, true, true)).toEqual({
+		from: 5000,
+		to: 16000,
+	});
 	expect(timeWindow({ from: 1001, to: 2002 }, 9000, false)).toEqual({
 		from: 0,
 		to: 9000,

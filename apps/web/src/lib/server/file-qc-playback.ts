@@ -75,7 +75,64 @@ export function fileQcPlaybackViewer(tenant: AuthenticatedContext | undefined) {
 	};
 }
 
-function fileQcPlaybackSource(job: PlaybackSourceRow, organizationId: string) {
+type PlaybackVideo = NonNullable<ReturnType<typeof fileQcPlaybackVideo>>;
+
+function selectStream(
+	video: PlaybackVideo,
+	requested?: number | null,
+	finding?: number | null,
+) {
+	if (requested === null) return null;
+	const target =
+		requested ??
+		(finding != null && finding !== video.index ? finding : undefined);
+	if (target !== undefined)
+		return video.tracks.find((t) => t.index === target)?.index ?? null;
+	return video.audioCount === 1 ? (video.tracks[0]?.index ?? null) : null;
+}
+
+// Stream numbers are local to each file. Multiple programmes can share a
+// language, so require unique language evidence in both complete inventories.
+function inputStream(
+	input: PlaybackVideo,
+	output: PlaybackVideo & { audioStream: number | null },
+) {
+	const selected = output.tracks.find((t) => t.index === output.audioStream);
+	if (
+		!selected ||
+		input.tracks.length !== input.audioCount ||
+		output.tracks.length !== output.audioCount
+	)
+		return null;
+	if (input.audioCount === 1 && output.audioCount === 1) {
+		const source = input.tracks[0];
+		return source &&
+			(!source.language ||
+				!selected.language ||
+				source.language === selected.language)
+			? source.index
+			: null;
+	}
+	const lang = selected.language;
+	if (
+		!lang ||
+		!/^[a-z]{2,3}(-[a-z0-9]+)*$/u.test(lang) ||
+		/^(und|mul|zxx|mis)(-|$)/u.test(lang)
+	)
+		return null;
+	const matched = input.tracks.filter((t) => t.language === lang);
+	return matched.length === 1 &&
+		output.tracks.filter((t) => t.language === lang).length === 1
+		? (matched[0]?.index ?? null)
+		: null;
+}
+
+function fileQcPlaybackSource(
+	job: PlaybackSourceRow,
+	organizationId: string,
+	requested?: number | null,
+	finding?: number | null,
+) {
 	const video = fileQcPlaybackVideo(job.objectKey, job.structuralProbe);
 	const proof = proofSchema.safeParse(job.provenance).data?.target;
 	const storage = fileQcPlaybackStorage(job.namespaceId);
@@ -86,8 +143,12 @@ function fileQcPlaybackSource(job: PlaybackSourceRow, organizationId: string) {
 		const { profileDigest } = parseFileQcProfileSnapshot(job.profileSnapshot);
 		// A version-pinned browser-ready AVC file can use direct range requests.
 		// Every other preview must verify the complete source before playing.
+		const audioStream = selectStream(video, requested, finding);
 		const proxy =
-			!video.direct || !identity.versionId || identity.versionId === "null";
+			(video.audioCount > 0 && audioStream === null) ||
+			!video.direct ||
+			!identity.versionId ||
+			identity.versionId === "null";
 		if (
 			(proxy && identity.size > FILE_QC_DOWNLOAD_MAX_BYTES) ||
 			identity.generation !== undefined ||
@@ -105,7 +166,7 @@ function fileQcPlaybackSource(job: PlaybackSourceRow, organizationId: string) {
 			return null;
 		const object = { bucket: job.bucket, key: job.objectKey };
 		return {
-			video,
+			video: { ...video, audioStream },
 			proxy,
 			proof,
 			storage: { ...storage, ...object },
@@ -151,6 +212,7 @@ export async function readFileQcPlayback(
 	organizationId: string,
 	jobId: string,
 	findingId: string,
+	audioStream?: number,
 ) {
 	const finding = await prisma.fileQcFinding.findFirst({
 		where: {
@@ -162,7 +224,12 @@ export async function readFileQcPlayback(
 		select: selection,
 	});
 	if (!finding) return null;
-	const source = fileQcPlaybackSource(finding.qcJob, organizationId);
+	const source = fileQcPlaybackSource(
+		finding.qcJob,
+		organizationId,
+		audioStream,
+		finding.streamIndex,
+	);
 	if (!source) return null;
 	const { video, proof, target } = source;
 	const range = fileQcPlaybackRange(video, finding);
@@ -196,6 +263,7 @@ export async function readFileQcFullPlayback(
 	organizationId: string,
 	jobId: string,
 	canReadPublicationStorage: boolean,
+	audioStream?: number,
 ) {
 	const row = await prisma.fileQcJob.findFirst({
 		where: { id: jobId, organizationId, status: "FINISHED", mode: "FULL" },
@@ -210,7 +278,7 @@ export async function readFileQcFullPlayback(
 		publicationStorageWithheld(row, canReadPublicationStorage)
 	)
 		return null;
-	const source = fileQcPlaybackSource(row, organizationId);
+	const source = fileQcPlaybackSource(row, organizationId, audioStream);
 	if (!source) return null;
 	const range = { startSeconds: 0, endSeconds: source.video.durationSec };
 	return {
@@ -292,6 +360,7 @@ export async function readFileQcComparison(
 	findingId: string | null,
 	referenceQcJobId: string,
 	canReadPublicationStorage: boolean,
+	audioStream?: number,
 ) {
 	const select = {
 		...comparisonReport,
@@ -342,9 +411,23 @@ export async function readFileQcComparison(
 		)
 	)
 		return null;
-	const input = fileQcPlaybackSource(intake, organizationId);
-	const output = fileQcPlaybackSource(outputReport, organizationId);
-	if (!input || !output) return null;
+	const output = fileQcPlaybackSource(
+		outputReport,
+		organizationId,
+		audioStream,
+		finding?.streamIndex,
+	);
+	const inputVideo = fileQcPlaybackVideo(
+		intake.objectKey,
+		intake.structuralProbe,
+	);
+	if (!output || !inputVideo) return null;
+	const input = fileQcPlaybackSource(
+		intake,
+		organizationId,
+		inputStream(inputVideo, output.video),
+	);
+	if (!input) return null;
 	const duration = Math.min(input.video.durationSec, output.video.durationSec);
 	const interval = finding
 		? fileQcPlaybackRange(output.video, finding)

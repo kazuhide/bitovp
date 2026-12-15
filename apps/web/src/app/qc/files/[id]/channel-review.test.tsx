@@ -187,7 +187,7 @@ it("uses only a recognized profile and honors disabled and custom thresholds", (
 it("keeps true peak blocks separate from sample peaks and links quiet and phase windows", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<ChannelReview {...props} />, "ja");
-	expect(screen.getByText("Sample Peak -0.1 dBFS")).toBeVisible();
+	expect(screen.getByText("サンプルピーク -0.1 dBFS")).toBeVisible();
 	await user.click(button(/L · \+0.6 dBTP · 00:00:00.500 – 00:00:00.600/u));
 	expect(props.seek).toHaveBeenLastCalledWith(550);
 	await user.click(button(/静音 0.3 s/u));
@@ -196,6 +196,105 @@ it("keeps true peak blocks separate from sample peaks and links quiet and phase 
 	await user.click(button(/最小 -0.800/u));
 	expect(props.seek).toHaveBeenLastCalledWith(1000);
 	expect(screen.getByText("補正予測 (-5.5 dB)")).toBeVisible();
+});
+
+it("keeps the partial FTPK range visible beside the full waveform when only the tail has sound in one channel", async () => {
+	const user = userEvent.setup();
+	const length = 2250;
+	const sample = [-900000, 900000];
+	const measured = {
+		...signal,
+		observedEndMs: length,
+		signedWave: {
+			startMs: 0,
+			endMs: length,
+			stepMs: 1000,
+			columns: [
+				[sample, sample, sample],
+				[
+					[0, 0],
+					[0, 0],
+					[-100000, 100000],
+				],
+			],
+		},
+		channels: signal.channels.map((c) =>
+			c.channel === 2 ? { ...c, stats: { ...c.stats, peakCentiDb: -2000 } } : c,
+		),
+		channelReview: {
+			firstEndMs: 100,
+			lastEndMs: 2200,
+			windows: 22,
+			stride: 1,
+			phase: [],
+			channels: [
+				{
+					peakCentiDbTp: 60,
+					peakEndMs: 600,
+					quietMs: 0,
+					quietEndMs: null,
+					envelope: Array.from({ length: 22 }, (_, i) => (i === 5 ? 60 : -120)),
+				},
+				{
+					peakCentiDbTp: null,
+					peakEndMs: null,
+					quietMs: 2200,
+					quietEndMs: 2200,
+					envelope: Array.from({ length: 22 }, () => null),
+				},
+			],
+		},
+	};
+	const report = { ...job, signalSummary: { ...summary, audio: [measured] } };
+	renderLocalized(<ChannelReview {...props} job={report} />);
+	const coverage =
+		"True peak coverage 00:00:00.000 – 00:00:02.200 · last 50 ms not covered";
+	const waveform = "Waveform 00:00:00.000 – 00:00:02.250";
+	expect(screen.getByText(coverage)).toBeVisible();
+	expect(screen.getByText(waveform)).toBeVisible();
+	expect(screen.getByText("Sample Peak -20 dBFS")).toBeVisible();
+	expect(screen.getByText("True Peak unavailable")).toBeVisible();
+	expect(screen.queryByText(/−∞ dBTP/u)).toBeNull();
+	expect(button(/L · Window peak \+0.6 dBTP/u)).toBeVisible();
+	await user.click(button("True Peak"));
+	expect(screen.getByText(coverage)).toBeVisible();
+	expect(screen.queryByText(waveform)).toBeNull();
+	expect(screen.queryByText(/−∞ dBTP/u)).toBeNull();
+	expect(button(/Quiet 2.2 s · 00:00:00.000 – 00:00:02.200/u)).toBeVisible();
+	await user.click(button("Audio channels · stereo"));
+	expect(screen.getByText(coverage)).toBeVisible();
+});
+
+it("uses the measured block edges for offset tracks without a stored waveform", () => {
+	const review = signal.channelReview;
+	const shift = 140;
+	const measured = {
+		...signal,
+		observedEndMs: 2150,
+		channelReview: {
+			...review,
+			firstEndMs: 100 + shift,
+			lastEndMs: 2000 + shift,
+			channels: review.channels.map((c) => ({
+				...c,
+				peakEndMs: c.peakEndMs + shift,
+				quietEndMs: c.quietEndMs == null ? null : c.quietEndMs + shift,
+			})),
+		},
+	};
+	renderLocalized(
+		<ChannelReview
+			{...props}
+			job={{ ...job, signalSummary: { ...summary, audio: [measured] } }}
+		/>,
+		"ja",
+	);
+	expect(
+		screen.getByText(
+			"トゥルーピーク測定範囲 00:00:00.140 – 00:00:02.140 · 末尾 10 ms は範囲外",
+		),
+	).toBeVisible();
+	expect(button(/L · 区間最大 \+0.6 dBTP/u)).toBeVisible();
 });
 
 it("keeps historical stats without claiming a peak timestamp and hides incomplete streams", () => {

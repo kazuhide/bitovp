@@ -7,8 +7,52 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { evaluateFileQcSignals } from "./evaluate-signals";
 import { createFileQcParser } from "./parser";
+import { gradualEdge } from "./scene-context";
 import { createLumaMeter, createSoundMeter } from "./scene-meter";
 import { normalizeFileQcStructure } from "./structure";
+
+it.each([
+	50, 60,
+])("does not count flat shoulders as a fade at %i fps", (rate) => {
+	const ramp = (before: number, after: number) =>
+		Uint8Array.from([
+			...Array(before).fill(35),
+			35,
+			43,
+			49,
+			56,
+			63,
+			...Array(after).fill(63),
+		]);
+	fc.assert(
+		fc.property(
+			fc.integer({ min: 0, max: 22 }),
+			fc.integer({ min: 5, max: 28 }),
+			(before, after) => {
+				const frames = ramp(before, after);
+				const period = 1000 / rate;
+				expect(gradualEdge({ frames, period }, 0, 1)).toBe(false);
+				expect(
+					gradualEdge(
+						{ frames: frames.reverse(), period },
+						frames.length - 1,
+						-1,
+					),
+				).toBe(false);
+			},
+		),
+	);
+	expect(
+		gradualEdge(
+			{
+				frames: Uint8Array.from([35, 38, 42, 44, 47, 49, 52, 57, 61, 65]),
+				period: 1000 / rate,
+			},
+			0,
+			1,
+		),
+	).toBe(true);
+});
 
 const video = {
 	index: 0,
@@ -183,7 +227,14 @@ describe("measured scene context", () => {
 		// Keep the recovery below the threshold until this silence ends.
 		expect(decisions(await evaluate())).toEqual(["INFO", "INFO", "WARN"]);
 		sound.fill(0, 38, 58);
-		expect(decisions(await evaluate())).toEqual(["WARN", "WARN", "WARN"]);
+		const result = await evaluate();
+		expect(decisions(result)).toEqual(["WARN", "WARN", "WARN"]);
+		expect(
+			result.findings.find((f) => f.ruleId === "VIDEO_FREEZE"),
+		).toMatchObject({
+			durationSec: 2.8,
+			measured: { sceneEvidence: { overlapMs: 2800 } },
+		});
 	});
 	it("retains review for a moving, low-level sound bed followed by resolved sound", async () => {
 		const { a, motion, sound, evaluate } = scene();
@@ -353,6 +404,38 @@ describe("measured scene context", () => {
 				await scene("FULL_SIGNAL_REVIEW").evaluate({ direction: "OUTPUT" }),
 			),
 		).toEqual(["ERROR", "ERROR"]);
+	});
+	it.each([
+		[true, "ERROR", 0, false],
+		[true, "FATAL", 0, false],
+		[false, "ERROR", 0, true],
+		[true, "WARN", 0, true],
+		[true, "ERROR", 1, true],
+	] as const)("requires an explicit, measured, binding video-only specification (%s, %s, %s)", async (requireMeasured, severity, eq, missing) => {
+		const { evaluate } = scene("FULL_SIGNAL_REVIEW");
+		const result = await evaluate({
+			direction: "OUTPUT",
+			structure: probe(false),
+			referenceRequested: true,
+			referenceAudioTracks: 1,
+			artifactConstraints: [
+				{
+					id: "VIDEO_ONLY",
+					requirement: "Video-only rendition",
+					path: "container.audioStreamCount",
+					expect: { eq },
+					severity,
+					requireMeasured,
+				},
+			],
+		});
+		expect(
+			result.findings.some((f) => f.ruleId === "OUTPUT_AUDIO_MISSING"),
+		).toBe(missing);
+		if (!missing)
+			expect(result.findings.some((f) => f.category === "ARTIFACT_SPEC")).toBe(
+				false,
+			);
 	});
 	it("reports an output missing the source audio stream even when manually disabled", async () => {
 		const { evaluate, profile } = scene("FULL_SIGNAL_REVIEW");

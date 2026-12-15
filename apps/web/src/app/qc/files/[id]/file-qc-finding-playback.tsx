@@ -26,6 +26,7 @@ const descriptor = z
 		range: windowSchema,
 		context: windowSchema.optional(),
 		proxy: z.boolean().optional(),
+		outputAudio: z.int().nonnegative().nullish(),
 	})
 	.refine(
 		({ context, range }) =>
@@ -39,6 +40,7 @@ const descriptor = z
 export function FileQcFindingPlayback({
 	jobId,
 	findingId,
+	audioStream,
 	initialSeconds,
 	organizationId,
 	label,
@@ -49,6 +51,7 @@ export function FileQcFindingPlayback({
 }: {
 	jobId: string;
 	findingId?: string;
+	audioStream?: number;
 	initialSeconds?: number;
 	organizationId: string;
 	label: string;
@@ -59,9 +62,15 @@ export function FileQcFindingPlayback({
 }) {
 	const { t, locale } = useT();
 	const [context, expand] = useState<boolean>();
-	const path = reviewMediaPath(jobId, findingId);
+	const path = reviewMediaPath(jobId, findingId, audioStream);
 	const preview = useQuery({
-		queryKey: ["file-qc-finding-preview", organizationId, jobId, findingId],
+		queryKey: [
+			"file-qc-finding-preview",
+			organizationId,
+			jobId,
+			findingId,
+			audioStream,
+		],
 		queryFn: async ({ signal }) =>
 			descriptor.parse(
 				await readReviewDescriptor(path, organizationId, signal),
@@ -133,11 +142,16 @@ export function FileQcFindingPlayback({
 				</div>
 			) : null}
 			<BandingIntervalPlayer
-				key={String(scoped)}
+				key={`${path}:${scoped}`}
+				audioStream={
+					audioStream === undefined || audioStream === data.outputAudio
+						? data.outputAudio
+						: null
+				}
 				fileReview
 				initialSeconds={findingId ? undefined : initialSeconds}
 				url={bindPassiveRequestUrl(
-					`${path}?grant=${encodeURIComponent(preview.data.grant)}`,
+					`${path}${path.includes("?") ? "&" : "?"}grant=${encodeURIComponent(preview.data.grant)}`,
 					organizationId,
 				)}
 				label={label}

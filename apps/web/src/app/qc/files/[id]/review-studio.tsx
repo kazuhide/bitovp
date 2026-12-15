@@ -236,7 +236,7 @@ export function ReviewStudio({
 			data?.phase.at(-1)?.atMs ?? 0,
 		);
 	}, [meta.durationMs, findings, series.data]);
-	const view = useReviewWindow(selected, duration);
+	const view = useReviewWindow(selected, duration, play);
 	const requested =
 		(clockAt?.finding === selected?.id ? clockAt?.ms : undefined) ??
 		view.interval?.from ??

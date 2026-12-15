@@ -474,7 +474,7 @@ function transformed() {
 		audio: [
 			{ ...scan.audio[0], observedClock: a.observedClock, silence: a.silence },
 		],
-		sceneSignature: fileQcSceneSignature(original),
+		sceneSignature: fileQcSceneSignature(original, undefined, timeline),
 	};
 	const retained = { ...reference, signalSummary };
 	const options = {
@@ -514,6 +514,96 @@ function transformed() {
 		compare: () => createObservedFileQcIntakeComparison(options),
 	};
 }
+
+it("requires local picture and sound even when global samples miss an edit in a two-hour film", () => {
+	const t = transformed();
+	const video = t.original.video[0],
+		audio = t.original.audio[0];
+	if (
+		!video?.lumaMeter ||
+		!video.motionMeter ||
+		!audio?.soundMeter ||
+		!audio.observedClock
+	)
+		throw new Error("Missing full source");
+	const frameCount = 180000;
+	const long = { ...timeline, frameCount, lastPts: frameCount - 1 };
+	const first = video.lumaMeter.values,
+		motion = video.motionMeter.values;
+	video.lumaMeter.values = Uint8Array.from(
+		{ length: frameCount },
+		(_, i) => first[i % 100] ?? 0,
+	);
+	video.motionMeter.values = Uint8Array.from(
+		{ length: frameCount },
+		(_, i) => motion[i % 100] ?? 0,
+	);
+	audio.soundMeter.values = new Uint8Array(72000).fill(106);
+	audio.soundMeter.values.fill(0, 19, 36);
+	audio.observedClock.endPts = 7200 * 48000;
+	t.clock.endPts = audio.observedClock.endPts;
+	t.y.values = video.lumaMeter.values.slice();
+	t.motion.values = video.motionMeter.values.slice();
+	t.sound.values = audio.soundMeter.values.slice();
+	const signature = fileQcSceneSignature(
+		t.original,
+		new Map([[sourceBlack, { sceneReview: "CINEMATIC_FADE" }]]),
+		long,
+	);
+	const { provenance, signalSummary: summary } = t.options.reference;
+	const signalSummary = { ...summary, sceneSignature: signature };
+	const structuralProbe = { observedVideoTimeline: long };
+	const measurementSha256 = verificationRequestSha256({
+		provenance,
+		structuralProbe,
+		signalSummary,
+	});
+	const compare = (approve: boolean) =>
+		createObservedFileQcIntakeComparison({
+			...t.options,
+			reference: { ...t.options.reference, signalSummary, structuralProbe },
+			expected: {
+				...t.options.expected,
+				measurementSha256,
+				findings: approve ? t.options.expected.findings : [],
+			},
+			outputTimeline: {
+				...t.options.outputTimeline,
+				frameCount,
+				lastPts: (frameCount - 1) * 512,
+			},
+		});
+	const quiet = () =>
+		compare(true)?.("AUDIO_SILENCE", "AUDIO_DEFECT", 1, sourceSilence, "ERROR");
+	const fade = () =>
+		compare(false)?.(
+			"VIDEO_BLACK",
+			"VIDEO_DEFECT",
+			0,
+			sourceBlack,
+			"ERROR",
+			"CINEMATIC_FADE",
+		);
+	expect(quiet()?.status).toBe("MATCHED");
+	expect(fade()?.status).toBe("CINEMATIC_MATCH");
+	t.y.values.fill(190, 40, 86);
+	expect(quiet()).toMatchObject({
+		status: "UNVERIFIED",
+		effectiveSeverity: "ERROR",
+	});
+	t.y.values = video.lumaMeter.values.slice();
+	t.motion.values.fill(35, 40, 86);
+	expect(quiet()).toMatchObject({
+		status: "UNVERIFIED",
+		effectiveSeverity: "ERROR",
+	});
+	t.motion.values = video.motionMeter.values.slice();
+	t.sound.values.fill(0, 9, 12);
+	expect(fade()).toMatchObject({
+		status: "UNVERIFIED",
+		effectiveSeverity: "ERROR",
+	});
+});
 
 it("matches verified re-encodes across time bases only for exact approved intervals", () => {
 	const t = transformed();

@@ -69,6 +69,83 @@ function renew(id: string, entry: Entry, ms = ttl) {
 	entry.expiry.unref();
 }
 
+// The S3 transport accepts AbortSignal, but it can still be resolving headers
+// or return a readable after cancellation. Release late resources as well.
+async function waitForStorage<T>(
+	pending: Promise<T>,
+	signal: AbortSignal,
+	discard?: (value: T) => void,
+) {
+	const canceled = Promise.withResolvers<never>();
+	const abort = () => canceled.reject(signal.reason);
+	if (signal.aborted) abort();
+	else signal.addEventListener("abort", abort, { once: true });
+	try {
+		return await Promise.race([canceled.promise, pending]);
+	} catch (error) {
+		if (signal.aborted && discard) void pending.then(discard).catch(() => {});
+		throw error;
+	} finally {
+		signal.removeEventListener("abort", abort);
+	}
+}
+
+function openBrowser(
+	ctx: ServerContext,
+	source: PlaybackSource,
+	signal: AbortSignal,
+) {
+	signal.throwIfAborted();
+	return waitForStorage(
+		fileQcBrowserForCredentialId(
+			ctx,
+			source.target.credentialId,
+			source.storage,
+		),
+		signal,
+		(result) => result?.browser.dispose?.(),
+	);
+}
+
+function destroyBody(stream: NodeJS.ReadableStream) {
+	if ("destroy" in stream && typeof stream.destroy === "function")
+		stream.destroy();
+}
+
+async function copyVerified(
+	stream: NodeJS.ReadableStream,
+	file: FileHandle,
+	size: number,
+	sha256: string,
+	signal: AbortSignal,
+) {
+	signal.throwIfAborted();
+	const hash = createHash("sha256");
+	let written = 0;
+	for await (const chunk of stream) {
+		signal.throwIfAborted();
+		if (!isUint8Array(chunk) || written + chunk.byteLength > size)
+			throw new Error("Invalid review bytes");
+		hash.update(chunk);
+		let offset = 0;
+		while (offset < chunk.byteLength) {
+			signal.throwIfAborted();
+			const { bytesWritten } = await file.write(
+				chunk,
+				offset,
+				chunk.byteLength - offset,
+				written,
+			);
+			if (!bytesWritten) throw new Error("Review write failed");
+			written += bytesWritten;
+			offset += bytesWritten;
+		}
+	}
+	if (written !== size || hash.digest("hex") !== sha256)
+		throw new Error("Measured object changed");
+	signal.throwIfAborted();
+}
+
 async function acquire(
 	ctx: ServerContext,
 	source: PlaybackSource,
@@ -83,11 +160,7 @@ async function acquire(
 	);
 	if (usage.bavail * usage.bsize < reserved + 512 * MiB)
 		throw new Error("Insufficient review space");
-	const resolved = await fileQcBrowserForCredentialId(
-		ctx,
-		target.credentialId,
-		storage,
-	);
+	const resolved = await openBrowser(ctx, source, signal);
 	if (!resolved) throw new Error("Review unavailable");
 	const { browser } = resolved;
 	let file: FileHandle | undefined;
@@ -99,40 +172,31 @@ async function acquire(
 		)
 			throw new Error("Review unavailable");
 		file = await anonymousReviewFile();
-		const hash = createHash("sha256");
-		let written = 0;
 		signal.throwIfAborted();
-		const stream = await browser.getObject({
-			bucket,
-			key,
-			expect: {
-				...expect,
-				versionId: expect.versionId === "null" ? undefined : expect.versionId,
-			},
-			expectSize: size,
+		const stream = await waitForStorage(
+			browser.getObject({
+				bucket,
+				key,
+				expect: {
+					...expect,
+					versionId: expect.versionId === "null" ? undefined : expect.versionId,
+				},
+				expectSize: size,
+				signal,
+			}),
 			signal,
-		});
-		for await (const chunk of stream) {
-			signal.throwIfAborted();
-			if (!isUint8Array(chunk) || written + chunk.byteLength > size)
-				throw new Error("Invalid review bytes");
-			hash.update(chunk);
-			let offset = 0;
-			while (offset < chunk.byteLength) {
-				const { bytesWritten } = await file.write(
-					chunk,
-					offset,
-					chunk.byteLength - offset,
-					written,
-				);
-				if (!bytesWritten) throw new Error("Review write failed");
-				written += bytesWritten;
-				offset += bytesWritten;
-			}
+			destroyBody,
+		);
+		try {
+			await waitForStorage(
+				copyVerified(stream, file, size, proof.sha256, signal),
+				signal,
+			);
+		} finally {
+			// S3 can finish the GET before its body delivers the next chunk.
+			// Stop the transport even when its iterator ignores cancellation.
+			if (signal.aborted) destroyBody(stream);
 		}
-		if (written !== size || hash.digest("hex") !== proof.sha256)
-			throw new Error("Measured object changed");
-		signal.throwIfAborted();
 		return file;
 	} catch (error) {
 		await file?.close();
@@ -142,7 +206,12 @@ async function acquire(
 	}
 }
 
-function reserve(ctx: ServerContext, source: PlaybackSource) {
+function reserve(
+	ctx: ServerContext,
+	source: PlaybackSource,
+	owner?: AbortSignal,
+) {
+	owner?.throwIfAborted();
 	const id = identity(ctx, source);
 	let entry = files.get(id);
 	if (entry?.failed) throw new Error("Preview unavailable");
@@ -164,6 +233,15 @@ function reserve(ctx: ServerContext, source: PlaybackSource) {
 		};
 		files.set(id, current);
 		entry = current;
+		// Only the first listener owns a new acquisition. The shared cursor
+		// remains exclusively busy until the download finishes. A second
+		// request must never cancel an existing preview or a verified handle.
+		if (owner) {
+			const abandon = () => expire(id, current);
+			const detach = () => owner.removeEventListener("abort", abandon);
+			owner.addEventListener("abort", abandon, { once: true });
+			void current.source.then(detach, detach);
+		}
 		void current.source.catch(() => markFailed(id, current));
 	}
 	return { entry, id };
@@ -245,18 +323,19 @@ async function checkAccess(
 	signal: AbortSignal,
 ) {
 	const { target, storage } = source;
-	const result = await fileQcBrowserForCredentialId(
-		ctx,
-		target.credentialId,
-		storage,
-	);
+	const result = await openBrowser(ctx, source, signal);
 	if (!result) return false;
 	try {
-		const live = await result.browser.headObject?.({
-			bucket: target.bucket,
-			key: target.key,
+		if (!result.browser.headObject) return false;
+		signal.throwIfAborted();
+		const live = await waitForStorage(
+			result.browser.headObject({
+				bucket: target.bucket,
+				key: target.key,
+				signal,
+			}),
 			signal,
-		});
+		);
 		const { etag, versionId } = target.expect;
 		return (
 			live &&
@@ -328,11 +407,12 @@ export async function serveReviewAudition(
 ) {
 	if (!auditionWindow(source.video, choice))
 		return jsonError(400, "Invalid channel or position");
+	const signal = AbortSignal.any([req.signal, AbortSignal.timeout(90_000)]);
 	try {
-		const signal = AbortSignal.any([req.signal, AbortSignal.timeout(90_000)]);
 		if (!(await checkAccess(ctx, source, signal)))
 			return jsonError(409, "Review unavailable");
-		const { id, entry } = reserve(ctx, source);
+		const { id, entry } = reserve(ctx, source, signal);
+		if (entry.busy) return jsonError(409, "Review in use");
 		renew(id, entry);
 		const media = await render(
 			entry,
@@ -355,6 +435,8 @@ export async function serveReviewAudition(
 			await media.file.close();
 		}
 	} catch {
+		if (signal.aborted)
+			return jsonError(408, "Channel audition canceled or timed out");
 		return jsonError(503, "Channel audition unavailable");
 	}
 }

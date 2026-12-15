@@ -4,8 +4,9 @@ import type { SceneMeter } from "./scene-meter";
 import type { FileQcVideoTimeline } from "./timeline";
 
 /** Three ordered 8-bit signals. Bound the persisted comparison evidence to
- * about 8 KiB of base64 plus two characters per detected blackout, independent of
- * program length. The scan itself retains full-rate evidence for decisions. */
+ * about 8 KiB of base64 plus two characters per detected blackout and a
+ * separate 32 KiB budget for frame-by-frame evidence inside silence. */
+const localBudget = 32_768;
 const samples = 2048;
 const encoded = z
 	.string()
@@ -27,6 +28,14 @@ export const sceneSignatureSchema = z.strictObject({
 		.string()
 		.max(3200)
 		.regex(/^[CO-]*$/u),
+	silencePicture: z
+		.array(z.string().max(localBudget))
+		.max(3200)
+		.refine(
+			(proof) =>
+				proof.reduce((size, value) => size + value.length, 0) <= localBudget,
+		)
+		.optional(),
 	blackSound: z
 		.string()
 		.max(3200)
@@ -55,9 +64,79 @@ function blackSound(meter: SceneMeter, w: FileQcInterval) {
 			: "?";
 }
 
+// Each silence needs independent picture evidence, including frames between
+// the program-wide samples. Never truncate a window to fit the report budget.
+function silencePicture(
+	luma: SceneMeter,
+	motion: SceneMeter,
+	windows: FileQcInterval[],
+	clock: FileQcVideoTimeline | null | undefined,
+) {
+	if (
+		!clock ||
+		luma.first !== clock.firstPts ||
+		luma.step !== clock.cadenceTicks ||
+		luma.values.length !== clock.frameCount
+	)
+		return undefined;
+	const origin =
+		(clock.firstPts * clock.timeBase.num * 1000) / clock.timeBase.den;
+	const period = (luma.step * clock.timeBase.num * 1000) / clock.timeBase.den;
+	if (!Number.isFinite(origin) || !Number.isFinite(period) || period <= 0)
+		return undefined;
+	let budget = localBudget;
+	return windows.map(({ startMs, endMs }) => {
+		const first = Math.max(0, Math.floor((startMs - origin) / period));
+		const end = Math.min(
+			clock.frameCount,
+			Math.ceil((endMs - origin) / period),
+		);
+		const length = end - first;
+		const cost = 4 * Math.ceil((2 * length) / 3);
+		if (
+			startMs < origin - 1 ||
+			endMs > origin + period * clock.frameCount + 1 ||
+			length < 1 ||
+			cost > budget
+		)
+			return "";
+		budget -= cost;
+		return Buffer.concat([
+			luma.values.subarray(first, end),
+			motion.values.subarray(first, end),
+		]).toString("base64");
+	});
+}
+
+export function matchingSilencePicture(
+	a: string | undefined,
+	b: string | undefined,
+) {
+	if (!a || !b) return false;
+	const source = Buffer.from(a, "base64"),
+		output = Buffer.from(b, "base64");
+	if (
+		!source.length ||
+		source.length % 2 ||
+		source.length !== output.length ||
+		source.toString("base64") !== a ||
+		output.toString("base64") !== b
+	)
+		return false;
+	let total = 0;
+	for (let i = 0; i < source.length; i++) {
+		const x = source[i],
+			y = output[i];
+		if (x === undefined || y === undefined || Math.abs(x - y) > 5) return false;
+		total += Math.abs(x - y);
+	}
+	return total <= source.length * 2;
+}
+
 export function fileQcSceneSignature(
 	analysis: FileQcAnalysis,
 	scenes?: ReadonlyMap<FileQcInterval, { sceneReview?: string }>,
+	clock?: FileQcVideoTimeline | null,
 ) {
 	const v = analysis.video[0],
 		a = analysis.audio[0];
@@ -113,6 +192,7 @@ export function fileQcSceneSignature(
 						: "-";
 			})
 			.join(""),
+		silencePicture: silencePicture(y, m, a.silence, clock),
 		blackSound: v.black.map((w) => blackSound(s, w)).join(""),
 	}).data;
 }

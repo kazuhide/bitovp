@@ -3670,6 +3670,8 @@ export const en = {
 		cancelFailed: "Cancellation could not be requested.",
 		reviewFailed:
 			"The review could not be saved. Refresh the report and try again.",
+		approvalChanged:
+			"The input QC review changed. Check the input findings and run output QC again.",
 		processingFailed: "File QC could not finish.",
 		cancelPending: "Cancellation requested",
 		cancelJob: "Cancel File QC",

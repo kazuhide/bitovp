@@ -12,13 +12,18 @@ type Video = RefObject<HTMLVideoElement | null>;
 export function ReviewControls({
 	output,
 	input,
+	inputAudio,
+	outputAudio,
 }: {
+	inputAudio?: number | null;
+	outputAudio?: number | null;
 	output: Video;
 	input?: Video;
 }) {
 	const ja = useT().locale === "ja";
 	const [rate, setRate] = useState(1);
 	const [audio, hear] = useState<"input" | "output" | undefined>();
+	const partial = outputAudio == null || (input && inputAudio == null);
 	const speed = ja ? "再生速度" : "Playback speed";
 	function changeRate(value: number) {
 		if (![0.25, 0.5, 1].includes(value)) return;
@@ -51,13 +56,18 @@ export function ReviewControls({
 			<InfoHint
 				labelFor={speed}
 				text={
-					ja
-						? "音声はスピーカーのボタンで切り替えます。低速再生時はブラウザーによって音が出ないことがあります。"
-						: "Use the speaker to switch audio. Some browsers mute audio at low speeds."
+					partial
+						? ja
+							? "再生する音声トラックを特定できない場合は、スピーカーを表示しません。「チャンネル別の音声」で試聴できるトラックを確認してください。"
+							: "Speakers are hidden for unverified tracks. Check Audio channels for per-channel audition."
+						: ja
+							? "音声はスピーカーのボタンで切り替えます。低速再生時はブラウザーによって音が出ないことがあります。"
+							: "Use the speaker to switch audio. Some browsers mute audio at low speeds."
 				}
 			/>
 			{(["input", "output"] as const).map((side) => {
-				if (side === "input" && !input) return null;
+				const stream = side === "input" ? inputAudio : outputAudio;
+				if (stream == null || (side === "input" && !input)) return null;
 				const active = audio === side;
 				const Icon = active ? Volume2 : VolumeX;
 				const label = !input
@@ -75,7 +85,7 @@ export function ReviewControls({
 					<Button
 						key={side}
 						aria-label={label}
-						title={label}
+						title={`${label} · ${ja ? "トラック" : "Stream"} ${stream}`}
 						aria-pressed={active}
 						size="sm"
 						variant="ghost"

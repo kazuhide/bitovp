@@ -17,6 +17,8 @@ import {
 	parseFileQcFastStructuralAcquisition,
 } from "./file-qc-acquisition";
 import {
+	currentFileQcReference,
+	FILE_QC_INTAKE_REFERENCE_SELECT,
 	FileQcInvalidRequest,
 	type FileQcSourceIdentity,
 	isRecord,
@@ -373,6 +375,7 @@ export type FinalizeFileQcJobInput = {
 };
 
 class LeaseExpiredDuringFinalization extends Error {}
+const staleIntake = "FILE_QC_INTAKE_APPROVAL_CHANGED";
 
 async function finalizeFileQcLease(
 	prisma: AppPrismaClient,
@@ -382,7 +385,7 @@ async function finalizeFileQcLease(
 		tx: AppTransactionClient,
 		job: LockedJob,
 		organizationId: string,
-	) => Promise<Prisma.FileQcJobUncheckedUpdateInput>,
+	) => Promise<Prisma.FileQcJobUncheckedUpdateInput | typeof staleIntake>,
 ): Promise<boolean> {
 	const organizationId = requireFileQcOrganization(prisma);
 	try {
@@ -396,6 +399,21 @@ async function finalizeFileQcLease(
 			const finishedAt = await fileQcDatabaseTime(tx);
 			if (job.leaseUntil <= finishedAt)
 				throw new LeaseExpiredDuringFinalization();
+			if (result === staleIntake) {
+				// A retry of this job would use the same immutable admission
+				// snapshot. Keep the error, and release its unpublished thumbnails.
+				await tx.fileQcJob.update({
+					where: { id: lease.id, organizationId },
+					data: {
+						...clearedLease,
+						status: "ERROR",
+						verdict: null,
+						error: staleIntake,
+						finishedAt,
+					},
+				});
+				return false;
+			}
 			await tx.fileQcJob.update({
 				where: { id: lease.id, organizationId },
 				data: {
@@ -428,6 +446,79 @@ function boundSourceIdentity(job: LockedJob, value: FileQcSourceIdentity) {
 	return identity;
 }
 
+/** The output lease is locked. Only MATCHED used an operator approval.
+ * CINEMATIC_MATCH is independent evidence from the two signal scans. */
+async function approvalsStillCurrent(
+	tx: AppTransactionClient,
+	organizationId: string,
+	id: string,
+	findings: readonly FileQcFindingData[],
+) {
+	const matches = new Set<string>();
+	for (const { measured } of findings) {
+		if (!isRecord(measured) || !("referenceComparison" in measured)) continue;
+		const comparison: unknown = measured.referenceComparison;
+		if (!isRecord(comparison) || comparison.status !== "MATCHED") continue;
+		if (typeof comparison.matchedIntakeReportId !== "string") return false;
+		matches.add(comparison.matchedIntakeReportId);
+	}
+	if (!matches.size) return true;
+	const output = await tx.fileQcJob.findUnique({
+		where: { id, organizationId, direction: "OUTPUT" },
+		select: {
+			referenceQcJobId: true,
+			referenceSnapshot: true,
+			createdAt: true,
+		},
+	});
+	const intakeId = output?.referenceQcJobId;
+	if (
+		!intakeId ||
+		matches.size !== 1 ||
+		!matches.has(intakeId) ||
+		!isRecord(output.referenceSnapshot) ||
+		!Array.isArray(output.referenceSnapshot.findings) ||
+		!output.referenceSnapshot.findings.length
+	)
+		return false;
+
+	// Lock the source before reading its measurements, plus all finding rows
+	// (including currently unapproved ones). Review updates lock the finding,
+	// not its parent job. Hold both through the output's terminal transition.
+	const [locked] = await tx.$queryRaw<{ id: string }[]>`
+		SELECT id FROM "FileQcJob"
+		WHERE "organizationId" = ${organizationId}::uuid AND id = ${intakeId}::uuid
+			AND direction = 'INTAKE'
+		FOR UPDATE
+	`;
+	if (!locked) return false;
+	const intake = await tx.fileQcJob.findUnique({
+		where: { id: intakeId, organizationId },
+		select: {
+			...FILE_QC_INTAKE_REFERENCE_SELECT,
+			id: true,
+			finishedAt: true,
+			structuralProbe: true,
+			signalSummary: true,
+		},
+	});
+	if (!intake) return false;
+	const current = await tx.$queryRaw<
+		Parameters<typeof currentFileQcReference>[0]["findings"]
+	>`
+		SELECT id, "ruleId", category, "streamIndex", "startSec", "endSec",
+			"reviewStatus", "reviewedAt", "confirmedIntentional"
+		FROM "FileQcFinding"
+		WHERE "organizationId" = ${organizationId}::uuid AND "qcJobId" = ${intakeId}::uuid
+		ORDER BY id FOR SHARE
+	`;
+	return currentFileQcReference(
+		{ ...intake, findings: current },
+		output,
+		organizationId,
+	);
+}
+
 /** Findings and time series only become visible with the terminal full report. */
 export function finalizeFileQcJob(
 	prisma: AppPrismaClient,
@@ -442,6 +533,16 @@ export function finalizeFileQcJob(
 			const sourceIdentity = boundSourceIdentity(job, input.sourceIdentity);
 			if (input.targetBytes !== BigInt(sourceIdentity.size))
 				throw new Error("File QC evidence does not match the pinned source");
+			if (
+				input.findings &&
+				!(await approvalsStillCurrent(
+					tx,
+					organizationId,
+					job.id,
+					input.findings,
+				))
+			)
+				return staleIntake;
 
 			const resultScope = { organizationId, qcJobId: lease.id };
 			await tx.fileQcFinding.deleteMany({ where: resultScope });

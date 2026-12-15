@@ -103,17 +103,28 @@ export function gradualEdge(
 	let last = first,
 		steepest = 0,
 		reversals = 0,
-		steps = 0;
+		steps = 0,
+		firstStep = 0;
 	for (let i = 1; i * p.period <= 1200; i++) {
 		const value = p.frames[edge + dir * i];
 		if (value === undefined) break;
 		const delta = value - last;
 		if (delta < 0) reversals -= delta;
-		if (delta > 0) steps++;
+		if (delta > 0) {
+			if (!steps) firstStep = i;
+			steps++;
+		}
 		steepest = Math.max(steepest, delta);
 		if (reversals > 4 || steepest > 32) return false;
 		const rise = value - first;
-		if (steps >= 4 && i * p.period >= 120 && rise >= 18 && steepest * 3 <= rise)
+		// Both endpoints are changing frames. Flat shoulders cannot lengthen a short ramp.
+		if (
+			delta > 0 &&
+			steps >= 4 &&
+			(i - firstStep + 1) * p.period >= 120 &&
+			rise >= 18 &&
+			steepest * 3 <= rise
+		)
 			return true;
 		last = value;
 	}
@@ -465,12 +476,18 @@ export function classifyFileQcScenes(input: {
 			if (coversFileQcScene(w, f))
 				readings.set(f, {
 					severity: info ? "INFO" : "WARN",
-					sceneReview: info
-						? "FREEZE_INSIDE_CINEMATIC_FADE"
-						: sceneReview === "FADE_SILENCE"
-							? "FREEZE_INSIDE_FADE_SILENCE"
-							: "FREEZE_INSIDE_SOUNDED_BLACK",
-					sceneEvidence,
+					sceneReview:
+						sceneReview === "OPENING_FADE"
+							? "FREEZE_INSIDE_OPENING_FADE"
+							: info
+								? "FREEZE_INSIDE_CINEMATIC_FADE"
+								: sceneReview === "FADE_SILENCE"
+									? "FREEZE_INSIDE_FADE_SILENCE"
+									: "FREEZE_INSIDE_SOUNDED_BLACK",
+					sceneEvidence: {
+						...sceneEvidence,
+						overlapMs: silence ? overlap(f, silence) : 0,
+					},
 				});
 	}
 	for (const s of quiet) {

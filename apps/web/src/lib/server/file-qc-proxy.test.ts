@@ -1,0 +1,202 @@
+import { createHash } from "node:crypto";
+import { PassThrough, Readable } from "node:stream";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ServerContext } from "./context";
+import type { PlaybackSource } from "./file-qc-playback";
+
+const mocks = vi.hoisted(() => ({
+	storage: vi.fn(),
+	getObject: vi.fn(),
+	headObject: vi.fn(),
+	dispose: vi.fn(),
+	close: vi.fn(),
+	render: vi.fn(),
+	open: vi.fn(),
+}));
+vi.mock("./storage", () => ({ fileQcBrowserForCredentialId: mocks.storage }));
+vi.mock("./file-qc-playback", () => ({
+	fileQcPlaybackViewer: () => ({
+		organizationId: "org",
+		session: ["viewer"],
+		expiresAt: Date.now() + 60_000,
+	}),
+}));
+vi.mock("./file-qc-proxy-media", async (original) => ({
+	...(await original<typeof import("./file-qc-proxy-media")>()),
+	anonymousReviewFile: mocks.open,
+	renderReviewMedia: mocks.render,
+}));
+
+import { prepareReviewProxy, serveReviewAudition } from "./file-qc-proxy";
+
+const bytes = Buffer.from("verified");
+const storage = {
+	provider: "GENERIC_S3",
+	namespaceId: "https://objects.invalid",
+};
+const ctx = { tenant: {} } as ServerContext;
+const source = (key: string) =>
+	({
+		storage,
+		target: {
+			credentialId: "cred",
+			bucket: "bucket",
+			key,
+			size: bytes.length,
+			expect: { etag: "etag" },
+		},
+		proof: {
+			orgId: "org",
+			key,
+			sha256: createHash("sha256").update(bytes).digest("hex"),
+		},
+		video: {
+			durationSec: 3,
+			tracks: [{ index: 1, channels: 2 }],
+			audioStream: 1,
+		},
+		proxy: false,
+	}) as unknown as PlaybackSource;
+function audition(key: string, controller: AbortController) {
+	return serveReviewAudition(
+		ctx,
+		source(key),
+		{ audioStream: 1, channel: 0, atMs: 1500 },
+		{ signal: controller.signal } as Request,
+	);
+}
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	mocks.headObject.mockResolvedValue({ size: bytes.length, etag: "etag" });
+	mocks.storage.mockResolvedValue({
+		...storage,
+		browser: {
+			getObject: mocks.getObject,
+			headObject: mocks.headObject,
+			dispose: mocks.dispose,
+		},
+	});
+	mocks.open.mockResolvedValue({
+		close: mocks.close,
+		write: async (chunk: Buffer) => ({ bytesWritten: chunk.length }),
+	});
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+it("cancels a pending GET, closes the scratch file and discards a late response without consuming it", async () => {
+	const pending = Promise.withResolvers<Readable>();
+	const started = Promise.withResolvers<AbortSignal>();
+	mocks.getObject.mockImplementation(({ signal }) => {
+		started.resolve(signal);
+		return pending.promise;
+	});
+	const controller = new AbortController();
+	const response = audition("waiting", controller);
+	const download = await started.promise;
+	controller.abort();
+	const canceled = await response;
+	expect(canceled.status).toBe(408);
+	expect(download.aborted).toBe(true);
+	expect(mocks.close).toHaveBeenCalledOnce();
+	expect(mocks.dispose).toHaveBeenCalledTimes(2);
+	const late = new PassThrough();
+	pending.resolve(late);
+	await vi.waitFor(() => expect(late.destroyed).toBe(true));
+	expect(mocks.render).not.toHaveBeenCalled();
+}, 5000);
+
+it("interrupts a stalled body and immediately frees each of more than four successive reservations", async () => {
+	for (let i = 0; i < 6; i++) {
+		const controller = new AbortController();
+		const body = new PassThrough();
+		const reading = Promise.withResolvers<void>();
+		mocks.open.mockResolvedValueOnce({
+			close: mocks.close,
+			write: async (chunk: Buffer) => {
+				reading.resolve();
+				return { bytesWritten: chunk.length };
+			},
+		});
+		mocks.getObject.mockResolvedValueOnce(body);
+		const response = audition(`aborted-${i}`, controller);
+		body.write(bytes.subarray(0, 2));
+		await reading.promise;
+		expect(mocks.getObject).toHaveBeenCalledTimes(i + 1);
+		controller.abort();
+		expect((await response).status).toBe(408);
+		expect(body.destroyed).toBe(true);
+		expect(mocks.close).toHaveBeenCalledTimes(i + 1);
+	}
+	expect(mocks.render).not.toHaveBeenCalled();
+}, 5000);
+
+it("does not start a transfer when the audition closes during a pending access check", async () => {
+	const pending = Promise.withResolvers<unknown>();
+	const started = Promise.withResolvers<void>();
+	mocks.headObject.mockImplementation(() => {
+		started.resolve();
+		return pending.promise;
+	});
+	const controller = new AbortController();
+	const response = audition("head", controller);
+	await started.promise;
+	controller.abort();
+	expect((await response).status).toBe(408);
+	expect(mocks.dispose).toHaveBeenCalledOnce();
+	expect(mocks.getObject).not.toHaveBeenCalled();
+	pending.resolve({ size: bytes.length, etag: "etag" });
+}, 5000);
+
+it("keeps an independently owned preview download and its lease alive when an overlapping listener closes", async () => {
+	const pending = Promise.withResolvers<Readable>();
+	const started = Promise.withResolvers<AbortSignal>();
+	mocks.getObject.mockImplementation(({ signal }) => {
+		started.resolve(signal);
+		return pending.promise;
+	});
+	mocks.render.mockResolvedValue({ file: { close: vi.fn() }, size: 1024 });
+	const video = source("shared");
+	const prepared = prepareReviewProxy(ctx, video);
+	const signal = await started.promise;
+	const controller = new AbortController();
+	const concurrent = await audition("shared", controller);
+	expect(concurrent.ok).toBe(false);
+	controller.abort();
+	expect(signal.aborted).toBe(false);
+	pending.resolve(Readable.from([bytes]));
+	expect(await prepared).toBe(true);
+	expect(await prepareReviewProxy(ctx, video)).toBe(true);
+	expect(mocks.render).toHaveBeenCalledOnce();
+	expect(mocks.getObject).toHaveBeenCalledOnce();
+	expect(signal.aborted).toBe(false);
+});
+
+it("does not await a stalled provider iterator to release a canceled audition", async () => {
+	const started = Promise.withResolvers<void>();
+	const pending = Promise.withResolvers<IteratorResult<Buffer>>();
+	const destroy = vi.fn();
+	mocks.getObject.mockResolvedValue({
+		destroy,
+		[Symbol.asyncIterator]() {
+			return {
+				next() {
+					started.resolve();
+					return pending.promise;
+				},
+			};
+		},
+	});
+	const controller = new AbortController();
+	const response = audition("stalled", controller);
+	await started.promise;
+	controller.abort();
+	expect((await response).status).toBe(408);
+	expect(destroy).toHaveBeenCalledOnce();
+	expect(mocks.close).toHaveBeenCalledOnce();
+	expect(mocks.dispose).toHaveBeenCalledTimes(2);
+	pending.resolve({ done: false, value: bytes });
+	expect(mocks.render).not.toHaveBeenCalled();
+}, 5000);

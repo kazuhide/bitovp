@@ -43,7 +43,7 @@ export function auditionWindow(
 }
 
 function videoArgs(video: PlaybackSource["video"]) {
-	const audio = video.tracks[0];
+	const audio = video.tracks.find((t) => t.index === video.audioStream);
 	return [
 		"-map",
 		`0:${video.index}`,

@@ -1,8 +1,16 @@
 import { apiFetch } from "@/lib/api";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 
-export function reviewMediaPath(jobId: string, findingId?: string) {
-	return `/api/file-qc/jobs/${jobId}${findingId ? `/findings/${findingId}` : ""}/preview`;
+export function reviewMediaPath(
+	jobId: string,
+	findingId?: string,
+	audioStream?: number,
+	compare?: string,
+) {
+	const query = new URLSearchParams();
+	if (compare) query.set("compare", compare);
+	if (audioStream !== undefined) query.set("audioStream", String(audioStream));
+	return `/api/file-qc/jobs/${jobId}${findingId ? `/findings/${findingId}` : ""}/preview${query.size ? `?${query}` : ""}`;
 }
 
 function retry(signal: AbortSignal) {

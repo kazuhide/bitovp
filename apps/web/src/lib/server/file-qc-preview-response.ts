@@ -38,6 +38,7 @@ function readIndex(value: string | null) {
 const previewKeys = new Set([
 	EXPECTED_ORGANIZATION_QUERY,
 	"grant",
+	"audioStream",
 	"compare",
 	"side",
 ]);
@@ -58,6 +59,9 @@ export async function fileQcPreviewResponse(
 	const compare = query.get("compare")?.toLowerCase() ?? null;
 	const side = query.get("side");
 	const grant = query.get("grant");
+	const audioStream = query.has("audioStream")
+		? readIndex(query.get("audioStream"))
+		: undefined;
 	const invalid =
 		invalidIdResponse(id) ??
 		(findingId === null ? null : invalidIdResponse(findingId)) ??
@@ -69,6 +73,7 @@ export async function fileQcPreviewResponse(
 	const allowedKeys = audition ? channels : previewKeys;
 	if (
 		binding.kind !== "bound" ||
+		(audioStream !== undefined && !Number.isSafeInteger(audioStream)) ||
 		[...query.keys()].some(
 			(key) => !allowedKeys.has(key) || query.getAll(key).length !== 1,
 		) ||
@@ -92,6 +97,7 @@ export async function fileQcPreviewResponse(
 				viewer.organizationId,
 				id,
 				auth.canReadPublicationStorage,
+				audioStream,
 			);
 		if (audition) {
 			if (req.method !== "GET" || req.headers.get("X-QC-Audition") !== "1")
@@ -143,6 +149,7 @@ export async function fileQcPreviewResponse(
 						findingId,
 						compare,
 						auth.canReadPublicationStorage,
+						audioStream,
 					);
 		if (compare !== null && !pair)
 			return finish(jsonError(404, "File QC preview unavailable"));
@@ -174,6 +181,8 @@ export async function fileQcPreviewResponse(
 					...(review
 						? {
 								context: pair.context,
+								inputAudio: pair.input.video.audioStream,
+								outputAudio: pair.output.video.audioStream,
 								proxy: pair.input.proxy || pair.output.proxy,
 							}
 						: {}),
@@ -193,6 +202,7 @@ export async function fileQcPreviewResponse(
 						viewer.organizationId,
 						id,
 						findingId,
+						audioStream,
 					);
 		if (single && grant === null && req.method === "GET") {
 			const issued = issueFileQcPlaybackGrant(viewer, single.receipt);
@@ -205,7 +215,13 @@ export async function fileQcPreviewResponse(
 				Response.json({
 					grant: issued,
 					range: single.range,
-					...(review ? { context: single.context, proxy: single.proxy } : {}),
+					...(review
+						? {
+								context: single.context,
+								proxy: single.proxy,
+								outputAudio: single.video.audioStream,
+							}
+						: {}),
 				}),
 			);
 		}

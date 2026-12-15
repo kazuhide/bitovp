@@ -752,7 +752,11 @@ export function FileQcDetailClient({
 					) : null}
 					{job.status === "ERROR" ? (
 						<p role="alert" className="text-red-300 text-sm">
-							{t("fileQc.processingFailed")}{" "}
+							{t(
+								job.error === "FILE_QC_INTAKE_APPROVAL_CHANGED"
+									? "fileQc.approvalChanged"
+									: "fileQc.processingFailed",
+							)}{" "}
 							{job.error ? <code>{job.error}</code> : null}
 						</p>
 					) : null}

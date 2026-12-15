@@ -283,6 +283,7 @@ export function BandingIntervalPlayer({
 	onPosition,
 	frameInterval,
 	fileReview = false,
+	audioStream,
 	initialSeconds,
 }: {
 	url: string;
@@ -294,6 +295,7 @@ export function BandingIntervalPlayer({
 	onPosition?: (seconds: number) => void;
 	frameInterval?: number;
 	fileReview?: boolean;
+	audioStream?: number | null;
 	initialSeconds?: number;
 }) {
 	const { t, locale } = useT();
@@ -398,7 +400,7 @@ export function BandingIntervalPlayer({
 						>
 							<Repeat size={15} aria-hidden />
 						</Button>
-						<ReviewControls output={videoRef} />
+						<ReviewControls output={videoRef} outputAudio={audioStream} />
 						<InfoHint labelFor={label} text={t("banding.previewCaveat")} />
 					</>
 				) : null}

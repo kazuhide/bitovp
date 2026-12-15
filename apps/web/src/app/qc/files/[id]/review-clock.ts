@@ -96,9 +96,14 @@ export function timeWindow(
 	interval: Domain | null,
 	durationMs: number,
 	zoom: boolean,
+	playing = false,
 ) {
 	if (!interval || !zoom) return { from: 0, to: durationMs };
-	const padding = Math.max(2000, Math.ceil((interval.to - interval.from) / 2));
+	// Keep the complete playback window visible to the subtitle, audio and audition cursors.
+	const padding = Math.max(
+		playing ? 5000 : 2000,
+		Math.ceil((interval.to - interval.from) / 2),
+	);
 	return {
 		from: Math.max(0, interval.from - padding),
 		to: Math.min(durationMs, interval.to + padding),

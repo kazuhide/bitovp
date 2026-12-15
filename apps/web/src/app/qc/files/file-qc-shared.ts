@@ -101,7 +101,9 @@ export type FileQcDetail = FileQcListItem & {
 	intentionalIntake?: { hasConfirmedFindings: boolean };
 };
 
+const audioIndex = z.object({ index: z.int().nonnegative() });
 const playbackTrack = z.object({
+	language: z.string().nullish(),
 	index: z.int().nonnegative(),
 	startMs: z.literal(0),
 	channels: z.int().positive().max(64),
@@ -172,14 +174,30 @@ export function fileQcPlaybackVideo(key: string, structuralProbe: unknown) {
 		(!video.width || !video.height || video.width > 8192 || video.height > 8192)
 	)
 		return null;
-	const tracks = (probe.data.audio ?? []).flatMap((row) => {
+	const audio = probe.data.audio ?? [];
+	const indices = audio.map((row) => audioIndex.safeParse(row).data?.index);
+	const tracks = audio.flatMap((row) => {
 		const track = playbackTrack.safeParse(row);
-		return track.success ? [track.data] : [];
+		if (!track.success) return [];
+		const { index, language } = track.data;
+		// An unsupported or duplicate row still counts when deciding whether
+		// a default stream is unambiguous. Never play a different stream.
+		if (
+			index === video.index ||
+			indices.indexOf(index) !== indices.lastIndexOf(index)
+		)
+			return [];
+		return [
+			{ ...track.data, language: language?.trim().toLowerCase() || null },
+		];
 	});
 	return {
 		index: video.index,
 		tracks,
-		direct: suffix === "mp4" && avc,
+		audioCount: audio.length,
+		// A browser can pick any default audio stream from an MP4. Only
+		// expose a multitrack source through a single-track review proxy.
+		direct: suffix === "mp4" && avc && audio.length <= 1,
 		demuxer: suffix === "mxf" ? ("mxf" as const) : ("mov" as const),
 		copyVideo: avc && suffix !== "mxf",
 		durationSec:

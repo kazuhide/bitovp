@@ -598,6 +598,21 @@ it("requires local picture and sound even when global samples miss an edit in a 
 		effectiveSeverity: "ERROR",
 	});
 	t.motion.values = video.motionMeter.values.slice();
+	for (const [start, end] of [
+		[9, 12],
+		[5, 7],
+		[12, 15],
+	] as const) {
+		t.sound.values.fill(82, start, end);
+		expect(fade()).toMatchObject({
+			status: "UNVERIFIED",
+			effectiveSeverity: "ERROR",
+		});
+		expect(
+			compare(true)?.("VIDEO_BLACK", "VIDEO_DEFECT", 0, sourceBlack, "ERROR"),
+		).toMatchObject({ status: "UNVERIFIED", effectiveSeverity: "ERROR" });
+		t.sound.values.fill(106, start, end);
+	}
 	t.sound.values.fill(0, 9, 12);
 	expect(fade()).toMatchObject({
 		status: "UNVERIFIED",

@@ -153,12 +153,20 @@ export function ReviewStudio({
 		[job.status, organizationId, items],
 	);
 	const stripOpen = showEvidence && !!evidence?.rows.length;
-	const tracks =
+	const inventory =
 		job.status === "FINISHED" && job.objectKey && organizationId
 			? meta.tracks
 			: [];
 	const targetAudio =
 		selected?.category.startsWith("AUDIO") && selected.streamIndex != null;
+	const tracks =
+		targetAudio &&
+		selected?.startSec != null &&
+		selected.endSec != null &&
+		job.canPreviewFindings &&
+		canPreview
+			? inventory.filter((row) => row.stream === selected.streamIndex)
+			: inventory;
 	const track =
 		(override && override.id === selected?.id
 			? tracks.find((row) => row.ordinal === override.ordinal)
@@ -236,7 +244,7 @@ export function ReviewStudio({
 			data?.phase.at(-1)?.atMs ?? 0,
 		);
 	}, [meta.durationMs, findings, series.data]);
-	const view = useReviewWindow(selected, duration, play);
+	const view = useReviewWindow(selected, duration, canPlay);
 	const requested =
 		(clockAt?.finding === selected?.id ? clockAt?.ms : undefined) ??
 		view.interval?.from ??

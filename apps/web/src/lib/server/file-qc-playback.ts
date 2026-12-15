@@ -137,6 +137,15 @@ function fileQcPlaybackSource(
 	const proof = proofSchema.safeParse(job.provenance).data?.target;
 	const storage = fileQcPlaybackStorage(job.namespaceId);
 	if (!video || !proof || !storage) return null;
+	// Timed audio findings pin the audible programme. Full-file and video-only
+	// requests may choose another programme for review.
+	if (
+		finding != null &&
+		finding !== video.index &&
+		requested !== undefined &&
+		requested !== finding
+	)
+		return null;
 
 	try {
 		const identity = parseFileQcSourceIdentity(job.sourceIdentity);

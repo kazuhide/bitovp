@@ -41,7 +41,7 @@ Neither intake nor output reports may point into the reserved
 Use the same private, versioned input objects for full File QC. First complete
 an INTAKE report on the source. Submit one FULL OUTPUT check per exact local
 rendition via the File QC jobs API. Set each referenceQcJobId to that INTAKE
-report. When the intake includes audio, the rendition must explicitly require zero audio streams in its DeliverySpec artifact constraints. For example, use `{"id":"VIDEO_ONLY","path":"container.audioStreamCount","expect":{"eq":0},"requireMeasured":true,"severity":"ERROR","requirement":"Video only"}`. The measured track count must be zero. A disabled missing-audio rule cannot establish that intent.
+report. When the intake includes audio, the rendition must explicitly require zero audio streams in its DeliverySpec artifact constraints. For example, use `{"id":"VIDEO_ONLY","path":"container.audioStreamCount","expect":{"eq":0},"requireMeasured":true,"severity":"ERROR","requirement":"Video only"}`. FFprobe and MediaInfo must agree on the video and audio inventory and confirm zero audio streams. A disabled missing-audio rule cannot establish that intent.
 
 Choose the required policy before inspection and record its profile
 digest for each output. Check the results in the console. The command requires

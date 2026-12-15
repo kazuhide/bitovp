@@ -18,6 +18,7 @@ import type { FileQcAnalysis, FileQcInterval } from "./parser";
 import {
 	comparableSceneSignatures,
 	fileQcSceneSignature,
+	matchingBlackLevels,
 	matchingSilencePicture,
 	sceneSignatureSchema,
 } from "./scene-signature";
@@ -340,7 +341,11 @@ export function createObservedFileQcIntakeComparison(input: {
 			!black ||
 			(!!sound &&
 				sound !== "?" &&
-				sound === destination?.blackSound[outputIndex]);
+				sound === destination?.blackSound[outputIndex] &&
+				matchingBlackLevels(
+					source?.blackLevels?.[originalIndex],
+					destination?.blackLevels?.[outputIndex],
+				));
 		// An independently measured cinematic observation is reported
 		// separately from an explicit operator approval. Neither an old
 		// source without the per-event proof nor an output-only fade qualifies.

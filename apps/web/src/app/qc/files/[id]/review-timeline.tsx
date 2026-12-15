@@ -148,7 +148,7 @@ const Markers = memo(function Markers({
 export function useReviewWindow(
 	selected: FileQcFindingItem | undefined,
 	durationMs: number,
-	playing = false,
+	withContext = false,
 ) {
 	const [zoom, setZoom] = useState(false);
 	const interval = useMemo(
@@ -156,10 +156,10 @@ export function useReviewWindow(
 		[selected, durationMs],
 	);
 	const domain = useMemo(
-		() => timeWindow(interval, durationMs, zoom, playing),
-		[interval, durationMs, zoom, playing],
+		() => timeWindow(interval, durationMs, zoom, withContext),
+		[interval, durationMs, zoom, withContext],
 	);
-	return { interval, domain, zoom, setZoom };
+	return { interval, domain, zoom, setZoom, withContext };
 }
 
 type Props = {
@@ -237,7 +237,7 @@ export function ReviewTimeline({
 		{ length: 5 },
 		(_, i) => domain.from + (span * i) / 4,
 	);
-	const windowed = timeWindow(interval, durationMs, true);
+	const windowed = timeWindow(interval, durationMs, true, view.withContext);
 	const canZoom = interval && (windowed.from > 0 || windowed.to < durationMs);
 	const timeline = (
 		<section
@@ -290,7 +290,7 @@ export function ReviewTimeline({
 							size="sm"
 							aria-pressed={zoom}
 							onClick={() => {
-								if (!zoom && (cursor < interval.from || cursor > interval.to))
+								if (!zoom && (cursor < windowed.from || cursor > windowed.to))
 									seek(interval.from);
 								setZoom((v) => !v);
 							}}

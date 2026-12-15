@@ -386,6 +386,19 @@ export function normalizeFileQcStructure(
 	const audioStreams = streams.filter(
 		(stream) => stream.codec_type === "audio",
 	);
+	// A contractual zero is a positive assertion. An empty ffprobe stream list,
+	// an incomplete MediaInfo inventory or contradictory counts cannot prove it.
+	const miAudio = tracks.filter((track) => track["@type"] === "Audio").length;
+	const miVideo = tracks.filter((track) => track["@type"] === "Video").length;
+	const corroboratedCount =
+		mi &&
+		general["@type"] === "General" &&
+		miVideo === videoStreams.length &&
+		miAudio === audioStreams.length &&
+		(general.AudioCount === undefined ||
+			integer(general.AudioCount) === miAudio) &&
+		(general.VideoCount === undefined ||
+			integer(general.VideoCount) === miVideo);
 	const videoMatches = typeTracks(videoStreams, tracks, "Video");
 	const audioMatches = typeTracks(audioStreams, tracks, "Audio");
 	const mediaInfoFormat = token(general.Format);
@@ -420,6 +433,7 @@ export function normalizeFileQcStructure(
 		},
 		container: {
 			formats,
+			...(corroboratedCount ? { audioStreamCount: miAudio } : {}),
 			mediaInfoFormat,
 			formatProfile: token(general.Format_Profile),
 			startMs: milliseconds(ff.format.start_time),

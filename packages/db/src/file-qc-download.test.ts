@@ -250,6 +250,10 @@ describe("manual QC download", () => {
 		"swapped reference",
 		"changed target",
 		"forged approval",
+		"legacy silence transfer",
+		"legacy cinematic transfer",
+		"legacy intake signature",
+		"missing output signature",
 	])("binds the intentional snapshot and blocks a %s", async (mutation) => {
 		const { read, input, output } = pair();
 		const [audio] = input.signalSummary.audio;
@@ -314,6 +318,41 @@ describe("manual QC download", () => {
 			case "forged approval":
 				approval.interval.endMs++;
 				break;
+			default: {
+				const observation = output.findings[0];
+				if (!observation) throw new Error("Missing output finding");
+				const comparison = {
+					status:
+						mutation === "legacy cinematic transfer"
+							? "CINEMATIC_MATCH"
+							: "MATCHED",
+					matchedIntakeReportId: input.id,
+					basis: "SAME_BYTES",
+				};
+				Object.assign(observation, {
+					measured: { referenceComparison: comparison },
+				});
+				expect(await read()).not.toBeNull();
+				const setIntake = (version: number) => {
+					Object.assign(input.signalSummary, { sceneSignature: { version } });
+					snapshot.measurementSha256 = verificationRequestSha256({
+						provenance: input.provenance,
+						structuralProbe: input.structuralProbe,
+						signalSummary: input.signalSummary,
+					});
+				};
+				comparison.basis = "MEASURED_SIGNALS";
+				setIntake(2);
+				const summary = Object.assign(output.signalSummary, {
+					sceneSignature: { version: 2 },
+				});
+				expect(await read()).not.toBeNull();
+				if (mutation === "legacy intake signature") setIntake(1);
+				else if (mutation === "missing output signature")
+					Reflect.deleteProperty(summary, "sceneSignature");
+				else summary.sceneSignature.version = 1;
+				break;
+			}
 		}
 		expect(await read()).toBeNull();
 	});

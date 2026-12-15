@@ -180,7 +180,8 @@ describe("catalogue parity", () => {
 		// Includes the S3 output guidance from VOD failure reporting.
 		// Live delivery presets, external relay and PWX measurement help.
 		// Clip format guidance distinguishes preparation and render validation failures.
-		pinWithDriftAid(long.length, 1910, "long");
+		// Recovery instructions when the input review changes during output QC.
+		pinWithDriftAid(long.length, 1911, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

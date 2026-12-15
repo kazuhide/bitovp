@@ -27,6 +27,8 @@ type Entry = {
 	source: Promise<FileHandle>;
 	proxy?: Promise<Media>;
 	busy: boolean;
+	ready: boolean;
+	users: number;
 	failed: boolean;
 };
 const MiB = 1024 ** 2;
@@ -63,7 +65,23 @@ function expire(id: string, entry: Entry) {
 	void entry.proxy?.then(({ file }) => file.close()).catch(() => {});
 }
 
+// Map insertion order is the LRU, including multiple accesses in one tick.
+// Only completed, unused media may surrender a slot. Acquisition, conversion,
+// pending descriptors and authenticated range reads keep their handles pinned.
+function makeRoom() {
+	if (files.size < 4) return;
+	for (const [id, entry] of files) {
+		if (!entry.ready || entry.failed || entry.busy || entry.users > 0) continue;
+		expire(id, entry);
+		return;
+	}
+	throw new Error("Review capacity exceeded");
+}
+
 function renew(id: string, entry: Entry, ms = ttl) {
+	if (files.get(id) !== entry) return;
+	files.delete(id);
+	files.set(id, entry);
 	clearTimeout(entry.expiry);
 	entry.expiry = setTimeout(() => expire(id, entry), ms);
 	entry.expiry.unref();
@@ -216,8 +234,9 @@ function reserve(
 	let entry = files.get(id);
 	if (entry?.failed) throw new Error("Preview unavailable");
 	if (!entry) {
-		if (files.size >= 4 || source.target.size > FILE_QC_DOWNLOAD_MAX_BYTES)
+		if (source.target.size > FILE_QC_DOWNLOAD_MAX_BYTES)
 			throw new Error("Review capacity exceeded");
+		makeRoom();
 		const stop = new AbortController();
 		const current: Entry = {
 			stop,
@@ -229,6 +248,8 @@ function reserve(
 				AbortSignal.any([stop.signal, AbortSignal.timeout(600_000)]),
 			),
 			busy: false,
+			ready: false,
+			users: 0,
 			failed: false,
 		};
 		files.set(id, current);
@@ -280,11 +301,13 @@ export async function prepareReviewProxy(
 	const { id, entry } = reserve(ctx, source);
 	if (!entry.proxy) {
 		if (entry.busy) return false;
+		entry.ready = false;
 		entry.proxy = render(entry, source, entry.stop.signal);
 		void entry.proxy.catch(() => markFailed(id, entry));
 	}
 	renew(id, entry, 30_000);
 	const cancel = new AbortController();
+	entry.users++;
 	try {
 		const ready = await Promise.race([
 			entry.proxy,
@@ -292,9 +315,11 @@ export async function prepareReviewProxy(
 		]);
 		if (!ready) return false;
 		if (files.get(id) !== entry) throw new Error("Review expired");
+		entry.ready = true;
 		renew(id, entry);
 		return true;
 	} finally {
+		entry.users--;
 		cancel.abort();
 	}
 }
@@ -358,42 +383,45 @@ export async function serveReviewProxy(
 	try {
 		const id = identity(ctx, source);
 		const entry = files.get(id);
-		if (
-			!entry?.proxy ||
-			entry.failed ||
-			!(await checkAccess(ctx, source, req.signal))
-		)
+		if (!entry?.proxy || entry.failed)
 			return jsonError(409, "Reopen the review");
-		const media = await entry.proxy;
-		if (files.get(id) !== entry) return jsonError(409, "Reopen the review");
-		renew(id, entry);
-		const range = req.headers.get("range");
-		const slice = previewSlice(range, media.size);
-		const headers = {
-			"Accept-Ranges": "bytes",
-			"X-Content-Type-Options": "nosniff",
-		};
-		if (!slice)
-			return new Response(null, {
-				status: 416,
-				headers: { ...headers, "Content-Range": `bytes */${media.size}` },
+		entry.users++;
+		try {
+			if (!(await checkAccess(ctx, source, req.signal)))
+				return jsonError(409, "Reopen the review");
+			const media = await entry.proxy;
+			if (files.get(id) !== entry) return jsonError(409, "Reopen the review");
+			renew(id, entry);
+			const range = req.headers.get("range");
+			const slice = previewSlice(range, media.size);
+			const headers = {
+				"Accept-Ranges": "bytes",
+				"X-Content-Type-Options": "nosniff",
+			};
+			if (!slice)
+				return new Response(null, {
+					status: 416,
+					headers: { ...headers, "Content-Range": `bytes */${media.size}` },
+				});
+			const { start, end } = slice;
+			const length = end - start + 1;
+			const body =
+				req.method === "HEAD" ? null : await exactRead(media, start, length);
+			req.signal.throwIfAborted();
+			return new Response(body, {
+				status: range ? 206 : 200,
+				headers: {
+					...headers,
+					"Content-Type": "video/mp4",
+					"Content-Length": String(length),
+					...(range
+						? { "Content-Range": `bytes ${start}-${end}/${media.size}` }
+						: {}),
+				},
 			});
-		const { start, end } = slice;
-		const length = end - start + 1;
-		const body =
-			req.method === "HEAD" ? null : await exactRead(media, start, length);
-		req.signal.throwIfAborted();
-		return new Response(body, {
-			status: range ? 206 : 200,
-			headers: {
-				...headers,
-				"Content-Type": "video/mp4",
-				"Content-Length": String(length),
-				...(range
-					? { "Content-Range": `bytes ${start}-${end}/${media.size}` }
-					: {}),
-			},
-		});
+		} finally {
+			entry.users--;
+		}
 	} catch {
 		return jsonError(503, "Review unavailable");
 	}
@@ -413,26 +441,32 @@ export async function serveReviewAudition(
 			return jsonError(409, "Review unavailable");
 		const { id, entry } = reserve(ctx, source, signal);
 		if (entry.busy) return jsonError(409, "Review in use");
-		renew(id, entry);
-		const media = await render(
-			entry,
-			source,
-			AbortSignal.any([signal, entry.stop.signal]),
-			choice,
-		);
+		entry.users++;
 		try {
-			const body = await exactRead(media, 0, media.size);
-			signal.throwIfAborted();
-			identity(ctx, source);
-			return new Response(body, {
-				headers: {
-					"Content-Type": "audio/wav",
-					"Content-Length": String(media.size),
-					"X-Content-Type-Options": "nosniff",
-				},
-			});
+			renew(id, entry);
+			const media = await render(
+				entry,
+				source,
+				AbortSignal.any([signal, entry.stop.signal]),
+				choice,
+			);
+			try {
+				const body = await exactRead(media, 0, media.size);
+				signal.throwIfAborted();
+				identity(ctx, source);
+				if (!entry.proxy) entry.ready = true;
+				return new Response(body, {
+					headers: {
+						"Content-Type": "audio/wav",
+						"Content-Length": String(media.size),
+						"X-Content-Type-Options": "nosniff",
+					},
+				});
+			} finally {
+				await media.file.close();
+			}
 		} finally {
-			await media.file.close();
+			entry.users--;
 		}
 	} catch {
 		if (signal.aborted)

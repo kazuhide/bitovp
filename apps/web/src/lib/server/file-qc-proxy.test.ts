@@ -15,9 +15,9 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("./storage", () => ({ fileQcBrowserForCredentialId: mocks.storage }));
 vi.mock("./file-qc-playback", () => ({
-	fileQcPlaybackViewer: () => ({
+	fileQcPlaybackViewer: (tenant: { actor?: string }) => ({
 		organizationId: "org",
-		session: ["viewer"],
+		session: [tenant.actor ?? "viewer"],
 		expiresAt: Date.now() + 60_000,
 	}),
 }));
@@ -27,7 +27,11 @@ vi.mock("./file-qc-proxy-media", async (original) => ({
 	renderReviewMedia: mocks.render,
 }));
 
-import { prepareReviewProxy, serveReviewAudition } from "./file-qc-proxy";
+import {
+	prepareReviewProxy,
+	serveReviewAudition,
+	serveReviewProxy,
+} from "./file-qc-proxy";
 
 const bytes = Buffer.from("verified");
 const storage = {
@@ -200,3 +204,85 @@ it("does not await a stalled provider iterator to release a canceled audition", 
 	pending.resolve({ done: false, value: bytes });
 	expect(mocks.render).not.toHaveBeenCalled();
 }, 5000);
+
+function cacheVideo(key: string, track = 1) {
+	const result = source(key);
+	result.video.audioStream = track;
+	return result;
+}
+function cachedHead(video: PlaybackSource, user = ctx) {
+	return serveReviewProxy(
+		user,
+		video,
+		new Request("https://review.invalid", { method: "HEAD" }),
+	);
+}
+function completedMedia() {
+	const released = vi.fn();
+	mocks.getObject.mockImplementation(async () => Readable.from([bytes]));
+	mocks.render.mockImplementation(async () => ({
+		file: { close: released },
+		size: 1024,
+	}));
+	return released;
+}
+
+it("switches a comparison to a third language by retiring the two least recently used completed variants", async () => {
+	const released = completedMedia();
+	const pair = (track: number) =>
+		[cacheVideo("input", track), cacheVideo("output", track)] as const;
+	for (const track of [1, 2])
+		await Promise.all(pair(track).map((v) => prepareReviewProxy(ctx, v)));
+	for (const v of pair(1)) expect((await cachedHead(v)).status).toBe(200);
+	const other = { tenant: { actor: "other" } } as unknown as ServerContext;
+	expect((await cachedHead(pair(1)[0], other)).status).toBe(409);
+	expect(
+		await Promise.all(pair(3).map((v) => prepareReviewProxy(ctx, v))),
+	).toEqual([true, true]);
+	for (const v of pair(2)) expect((await cachedHead(v)).status).toBe(409);
+	for (const v of [...pair(1), ...pair(3)])
+		expect((await cachedHead(v)).status).toBe(200);
+	expect(released).toHaveBeenCalledTimes(2);
+	expect(mocks.render).toHaveBeenCalledTimes(6);
+});
+
+it("pins access checks and pending downloads under pressure, then reclaims an idle slot", async () => {
+	completedMedia();
+	const existing = cacheVideo("reading");
+	await prepareReviewProxy(ctx, existing);
+	const check = Promise.withResolvers<void>(),
+		checking = Promise.withResolvers<void>();
+	mocks.headObject.mockImplementationOnce(async () => {
+		checking.resolve();
+		await check.promise;
+		return { size: bytes.length, etag: "etag" };
+	});
+	const reading = cachedHead(existing);
+	await checking.promise;
+	const gates = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+	const signals: AbortSignal[] = [];
+	const downloading = Promise.withResolvers<void>();
+	mocks.getObject.mockImplementation(async ({ signal }) => {
+		const gate = gates[signals.length];
+		signals.push(signal);
+		if (signals.length === 3) downloading.resolve();
+		await gate?.promise;
+		return Readable.from([bytes]);
+	});
+	const waiting = gates.map((_, i) =>
+		prepareReviewProxy(ctx, cacheVideo("download", i)),
+	);
+	await downloading.promise;
+	try {
+		await expect(prepareReviewProxy(ctx, cacheVideo("extra"))).rejects.toThrow(
+			"capacity",
+		);
+		expect(signals.every((signal) => !signal.aborted)).toBe(true);
+	} finally {
+		check.resolve();
+		for (const gate of gates) gate.resolve();
+	}
+	expect((await reading).status).toBe(200);
+	expect(await Promise.all(waiting)).toEqual([true, true, true]);
+	expect(await prepareReviewProxy(ctx, cacheVideo("extra"))).toBe(true);
+});

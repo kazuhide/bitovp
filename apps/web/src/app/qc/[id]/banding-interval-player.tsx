@@ -328,9 +328,11 @@ export function BandingIntervalPlayer({
 						? `${clock(range.startSeconds * 1000)} – ${clock(range.endSeconds * 1000)}`
 						: `${range.startSeconds.toFixed(3)}–${range.endSeconds.toFixed(3)} s`}
 				</p>
-				<Button size="sm" variant="secondary" onClick={onClose}>
-					{t("banding.previewClose")}
-				</Button>
+				{!fileReview ? (
+					<Button size="sm" variant="secondary" onClick={onClose}>
+						{t("banding.previewClose")}
+					</Button>
+				) : null}
 			</div>
 			<video
 				ref={videoRef}

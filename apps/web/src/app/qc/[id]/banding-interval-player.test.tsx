@@ -388,6 +388,10 @@ it("starts a full file review at its cursor, steps, loops and controls audio ind
 			onClose={() => {}}
 		/>,
 	);
+	// The review monitor owns a persistent close button, including during loading.
+	expect(
+		screen.queryByRole("button", { name: "Close interval preview" }),
+	).toBeNull();
 	const video = screen.getByLabelText("Review video") as HTMLVideoElement;
 	firstFrame(0.5);
 	await act(async () => fireEvent.canPlay(video));

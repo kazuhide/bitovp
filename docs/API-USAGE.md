@@ -1007,10 +1007,14 @@ intake approvals captured before the output scan must still match the saved
 snapshot. Changed, missing or late approvals block delivery. On finalization
 a stale approval behind a match ends the output run with
 `FILE_QC_INTAKE_APPROVAL_CHANGED`. Review the input again before a new run.
-Re-encoded transitions require matching sound during the blackout. Silence
+Re-encoded transitions require matching sound during the blackout. Every overlapping
+400 ms window is compared at 100 ms steps, including the edges. Missing evidence
+or a level difference above 3 LU prevents automatic transfer. Silence
 needs local luminance and motion measurements for every affected frame.
 If the bounded 32 KiB of local evidence cannot cover a complete interval,
-that interval cannot inherit the input review.
+that interval cannot inherit the input review. For a decision based on measured
+signals, the download and publication checks require version 2 of the scene
+signature on both reports.
 A new `CINEMATIC_MATCH` represents a verified transition measured on both
 files and carries no operator approval. `MATCHED` identifies an explicitly
 approved scene. New and extended intervals keep their independent assessment.

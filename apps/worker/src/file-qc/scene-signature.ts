@@ -4,16 +4,24 @@ import type { SceneMeter } from "./scene-meter";
 import type { FileQcVideoTimeline } from "./timeline";
 
 /** Three ordered 8-bit signals. Bound the persisted comparison evidence to
- * about 8 KiB of base64 plus two characters per detected blackout and a
- * separate 32 KiB budget for frame-by-frame evidence inside silence. */
+ * about 8 KiB of base64 plus two characters per detected blackout and two
+ * 32 KiB budgets for blackout audio and video frames inside silence. */
 const localBudget = 32_768;
 const samples = 2048;
 const encoded = z
 	.string()
 	.min(1)
 	.max(4 * Math.ceil(samples / 3));
+const localEvidence = z
+	.array(z.string().max(localBudget))
+	.max(3200)
+	.refine(
+		(proof) =>
+			proof.reduce((size, value) => size + value.length, 0) <= localBudget,
+	)
+	.optional();
 export const sceneSignatureSchema = z.strictObject({
-	version: z.literal(1),
+	version: z.literal(2),
 	video: z.int().nonnegative(),
 	audio: z.int().nonnegative(),
 	firstPts: z.int(),
@@ -28,14 +36,8 @@ export const sceneSignatureSchema = z.strictObject({
 		.string()
 		.max(3200)
 		.regex(/^[CO-]*$/u),
-	silencePicture: z
-		.array(z.string().max(localBudget))
-		.max(3200)
-		.refine(
-			(proof) =>
-				proof.reduce((size, value) => size + value.length, 0) <= localBudget,
-		)
-		.optional(),
+	silencePicture: localEvidence,
+	blackLevels: localEvidence,
 	blackSound: z
 		.string()
 		.max(3200)
@@ -62,6 +64,58 @@ function blackSound(meter: SceneMeter, w: FileQcInterval) {
 		: levels.every((level) => level <= 78)
 			? "S"
 			: "?";
+}
+
+// Include every 400 ms momentary window that overlaps the blackout, including
+// its edges. A short, local edit can be invisible in the programme signature.
+function blackLevels(meter: SceneMeter, windows: FileQcInterval[]) {
+	let budget = localBudget;
+	return windows.map(({ startMs, endMs }) => {
+		const first = Math.floor((startMs - meter.first) / 100) + 1;
+		const end = Math.min(
+			meter.values.length,
+			Math.ceil((endMs + 400 - meter.first) / 100),
+		);
+		const cost = 4 * Math.ceil((end - first) / 3);
+		if (
+			first < 0 ||
+			end <= first ||
+			meter.first + 100 * (end - 1) < endMs ||
+			cost > budget
+		)
+			return "";
+		budget -= cost;
+		return Buffer.from(meter.values.subarray(first, end)).toString("base64");
+	});
+}
+export function matchingBlackLevels(
+	a: string | undefined,
+	b: string | undefined,
+) {
+	if (!a || !b) return false;
+	const input = Buffer.from(a, "base64"),
+		output = Buffer.from(b, "base64");
+	if (
+		!input.length ||
+		input.length !== output.length ||
+		input.toString("base64") !== a ||
+		output.toString("base64") !== b
+	)
+		return false;
+	let total = 0;
+	for (let i = 0; i < input.length; i++) {
+		const x = input[i],
+			y = output[i];
+		if (
+			x === undefined ||
+			y === undefined ||
+			x > 78 !== y > 78 ||
+			Math.abs(x - y) > 3
+		)
+			return false;
+		total += Math.abs(x - y);
+	}
+	return total <= input.length * 2;
 }
 
 // Each silence needs independent picture evidence, including frames between
@@ -171,7 +225,7 @@ export function fileQcSceneSignature(
 	)
 		return undefined;
 	return sceneSignatureSchema.safeParse({
-		version: 1,
+		version: 2,
 		video: v.stream,
 		audio: a.track.stream,
 		firstPts: y.first,
@@ -193,6 +247,7 @@ export function fileQcSceneSignature(
 			})
 			.join(""),
 		silencePicture: silencePicture(y, m, a.silence, clock),
+		blackLevels: blackLevels(s, v.black),
 		blackSound: v.black.map((w) => blackSound(s, w)).join(""),
 	}).data;
 }

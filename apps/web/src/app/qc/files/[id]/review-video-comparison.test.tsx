@@ -23,7 +23,6 @@ const props = {
 	inputId: "20000000-0000-4000-8000-000000000004",
 	start: 2,
 	end: 3,
-	onClose: vi.fn(),
 	onPosition: vi.fn(),
 	transport: createRef<IntervalTransport>(),
 };

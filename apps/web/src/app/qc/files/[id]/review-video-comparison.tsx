@@ -9,7 +9,6 @@ import {
 	Repeat,
 	RotateCcw,
 	SplitSquareHorizontal,
-	X,
 } from "lucide-react";
 import {
 	type Ref,
@@ -64,7 +63,6 @@ type Props = {
 	inputId: string;
 	start: number;
 	end?: number;
-	onClose: () => void;
 	onPosition: (seconds: number) => void;
 	transport: Ref<IntervalTransport>;
 };
@@ -91,7 +89,6 @@ export function ReviewVideoComparison({
 	inputId,
 	start,
 	end,
-	onClose,
 	onPosition,
 	transport,
 }: Props) {
@@ -188,15 +185,6 @@ export function ReviewVideoComparison({
 					})}
 				</div>
 				{preview.data?.proxy ? <ProxyLabel /> : null}
-				<Button
-					size="icon"
-					variant="ghost"
-					aria-label={t("fileQc.videoCompare.close")}
-					title={t("fileQc.videoCompare.close")}
-					onClick={onClose}
-				>
-					<X size={18} aria-hidden />
-				</Button>
 			</div>
 			{preview.isPending ? (
 				<p

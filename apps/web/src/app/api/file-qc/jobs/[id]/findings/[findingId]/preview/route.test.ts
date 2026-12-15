@@ -990,6 +990,17 @@ it("binds finding and full-report audio selections to a single stream, even on p
 			outputAudio: 2,
 		});
 		expect(prepare.mock.calls[0]?.[1].video.audioStream).toBe(2);
+		expect(
+			(
+				await request(
+					`expectedOrganizationId=${org}&audioStream=1`,
+					"GET",
+					"",
+					true,
+				)
+			).status,
+		).toBe(404);
+		expect(prepare).toHaveBeenCalledTimes(1);
 		const selected = await (await fullPreview("&audioStream=2")).json();
 		expect(selected).toMatchObject({ proxy: true, outputAudio: 2 });
 		const original = await (await fullPreview("&audioStream=1")).json();
@@ -1041,6 +1052,11 @@ it("matches comparison audio by unique language across reordered input streams a
 			qcJob: linked,
 			streamIndex: 2,
 		});
+		expect(
+			(await request(`${comparisonQuery}&audioStream=1`, "GET", "", true))
+				.status,
+		).toBe(404);
+		expect(prepare).not.toHaveBeenCalled();
 		const query = `&compare=${intakeId}&audioStream=2`;
 		const selected = await (await fullPreview(query)).json();
 		expect(selected).toMatchObject({ inputAudio: 6, outputAudio: 2 });

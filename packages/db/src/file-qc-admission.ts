@@ -496,6 +496,40 @@ export function currentFileQcReference(
 	);
 }
 
+/** Only signal-based transfers depend on the per-event proof introduced
+ * with scene signature v2. A matching approval alone cannot supply it. */
+export function currentFileQcTransfer(
+	input: Parameters<typeof currentFileQcReference>[0],
+	output: Parameters<typeof currentFileQcReference>[1] & {
+		signalSummary: unknown;
+		findings: readonly Pick<FileQcFinding, "measured">[];
+	},
+	organizationId: string,
+) {
+	const current = (summary: unknown) =>
+		isRecord(summary) &&
+		isRecord(summary.sceneSignature) &&
+		summary.sceneSignature.version === 2;
+	for (const { measured } of output.findings) {
+		const comparison = isRecord(measured) ? measured.referenceComparison : null;
+		if (
+			!isRecord(comparison) ||
+			comparison.basis !== "MEASURED_SIGNALS" ||
+			(comparison.status !== "MATCHED" &&
+				comparison.status !== "CINEMATIC_MATCH")
+		)
+			continue;
+		if (
+			!output.referenceSnapshot ||
+			comparison.matchedIntakeReportId !== input.id ||
+			!current(input.signalSummary) ||
+			!current(output.signalSummary)
+		)
+			return false;
+	}
+	return currentFileQcReference(input, output, organizationId);
+}
+
 async function persistFileQcJobRequest(
 	tx: AppTransactionClient,
 	data: ReturnType<typeof prepareFileQcJobData>,

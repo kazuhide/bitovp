@@ -48,7 +48,7 @@ import {
 import { matchesFileQcAac } from "./file-qc-aac";
 import {
 	createFileQcJobInTransaction,
-	currentFileQcReference,
+	currentFileQcTransfer,
 	FileQcInvalidRequest,
 	type FileQcSourceIdentity,
 	parseFileQcProfileSnapshot,
@@ -1817,6 +1817,7 @@ export async function assertFileQcPackageReady(
 					findings: {
 						select: {
 							id: true,
+							measured: true,
 							...FILE_QC_GATE_FINDING_SELECT,
 						},
 					},
@@ -1873,7 +1874,7 @@ export async function assertFileQcPackageReady(
 					!item ||
 					row.direction !== "OUTPUT" ||
 					row.referenceQcJobId !== referenceId ||
-					!currentFileQcReference(reference, row, organizationId) ||
+					!currentFileQcTransfer(reference, row, organizationId) ||
 					item.sha256 !== target.sha256 ||
 					item.profileDigest !== target.profileDigest ||
 					item.bytes !== source.size ||

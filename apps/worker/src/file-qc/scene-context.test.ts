@@ -85,6 +85,7 @@ const probe = (audio = true) =>
 			media: {
 				track: [
 					{ "@type": "General", Format: "MPEG-4" },
+					{ "@type": "Video", Format: "AVC" },
 					...(audio ? [{ "@type": "Audio", Format: "PCM" }] : []),
 				],
 			},
@@ -436,6 +437,49 @@ describe("measured scene context", () => {
 			expect(result.findings.some((f) => f.category === "ARTIFACT_SPEC")).toBe(
 				false,
 			);
+	});
+	it.each(
+		[
+			[
+				{ "@type": "General" },
+				{ "@type": "Video" },
+				{ "@type": "Audio", Format: "AAC" },
+			],
+			[{ "@type": "General", AudioCount: "1" }, { "@type": "Video" }],
+			[{ "@type": "General" }],
+			[],
+		].map((tracks) => ({ tracks })),
+	)("rejects a disputed or incomplete video-only inventory %j", async ({
+		tracks,
+	}) => {
+		const { evaluate } = scene("FULL_SIGNAL_REVIEW");
+		const structure = normalizeFileQcStructure(
+			{ format: { format_name: "mov", duration: "12" }, streams: [video] },
+			{ media: { track: tracks } },
+		);
+		expect(structure.container.audioStreamCount).toBeUndefined();
+		const result = await evaluate({
+			direction: "OUTPUT",
+			structure,
+			referenceRequested: true,
+			referenceAudioTracks: 1,
+			artifactConstraints: [
+				{
+					id: "VIDEO_ONLY",
+					requirement: "Video-only rendition",
+					path: "container.audioStreamCount",
+					expect: { eq: 0 },
+					severity: "ERROR",
+					requireMeasured: true,
+				},
+			],
+		});
+		expect(
+			result.findings.some((f) => f.ruleId === "OUTPUT_AUDIO_MISSING"),
+		).toBe(true);
+		expect(result.findings.some((f) => f.category === "ARTIFACT_SPEC")).toBe(
+			true,
+		);
 	});
 	it("reports an output missing the source audio stream even when manually disabled", async () => {
 		const { evaluate, profile } = scene("FULL_SIGNAL_REVIEW");

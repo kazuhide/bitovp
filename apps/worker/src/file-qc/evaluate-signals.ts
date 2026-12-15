@@ -389,6 +389,7 @@ export async function evaluateFileQcSignals(options: {
 		structure.audio.length === 0 &&
 		!(
 			structure.tools.mediaInfoAvailable &&
+			structure.container.audioStreamCount === 0 &&
 			structure.video.some((v) => !v.attachedPicture) &&
 			options.artifactConstraints.some(
 				(rule) =>
@@ -857,10 +858,7 @@ export async function evaluateFileQcSignals(options: {
 	}
 
 	const facts = {
-		container: {
-			...structure.container,
-			audioStreamCount: structure.audio.length,
-		},
+		container: structure.container,
 		video: structure.video
 			.filter((video) => !video.attachedPicture)
 			.map((video) => ({

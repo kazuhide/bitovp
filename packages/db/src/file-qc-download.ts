@@ -12,7 +12,7 @@ import {
 import type { Prisma } from "../generated/client";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
 import {
-	currentFileQcReference,
+	currentFileQcTransfer,
 	type FileQcProfileSnapshot,
 	isRecord,
 	parseFileQcProfileSnapshot,
@@ -316,9 +316,8 @@ export async function readFileQcDownload(
 							.standardProfile !== "FULL_SIGNAL_REVIEW"
 					)
 						return null;
-					if (!currentFileQcReference(input, output, organizationId))
-						return null;
 				}
+				if (!currentFileQcTransfer(input, output, organizationId)) return null;
 				inputProof = reportEvidence(input, clock.now);
 				outputProof = reportEvidence(output, clock.now);
 			} catch {

@@ -836,6 +836,72 @@ function evidenceReport(
 	);
 }
 
+it("retains the playable preroll when idle and pins a timed audio finding to its measured stream", async () => {
+	const user = userEvent.setup();
+	const audio = [1, 2].map((index) => ({
+		index,
+		language: index === 1 ? "eng" : "jpn",
+		startMs: 0,
+		channels: 2,
+		isDolbyE: false,
+		skipAudioAnalysis: false,
+	}));
+	const job = {
+		structuralProbe: {
+			container: { formats: ["mp4"], startMs: 0, durationMs: 25000 },
+			video: [
+				{
+					index: 0,
+					durationMs: 25000,
+					startMs: 0,
+					attachedPicture: false,
+					codec: "h264",
+				},
+			],
+			audio,
+		},
+		signalSummary: {
+			durationMs: 25000,
+			audio: audio.map(({ index }) => ({
+				track: { stream: index, isDolbyE: false },
+				loudnessSampleCount: 1,
+				phaseSampleCount: 0,
+			})),
+		},
+	};
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session"
+			? OPERATOR_SESSION
+			: { track: 1, streamIndex: 2, loudness: [], phase: [] },
+	);
+	renderWithQuery(
+		evidenceReport(
+			[
+				{
+					...finding,
+					streamIndex: 2,
+					startSec: 10,
+					endSec: 11,
+					durationSec: 1,
+				},
+			],
+			job,
+			org,
+		),
+	);
+	const stream = screen.getByRole("combobox", { name: "Audio stream" });
+	expect(stream).toHaveValue("1");
+	expect(within(stream).getAllByRole("option")).toHaveLength(1);
+	fireEvent.change(screen.getByRole("slider", { name: "Timeline position" }), {
+		target: { value: 5100 },
+	});
+	await user.click(screen.getByRole("button", { name: "Zoom to interval" }));
+	const slider = screen.getByRole("slider", { name: "Timeline position" });
+	expect(slider).toHaveAttribute("min", "5000");
+	expect(slider).toHaveAttribute("max", "16000");
+	expect(slider).toHaveValue("5100");
+});
+
 const exampleCaptions = `WEBVTT
 
 00:01.000 --> 00:02.000
@@ -882,7 +948,8 @@ it("links local cue flags to the shared clock without widening the review interv
 	await user.click(flagged);
 	expect(section.queryByText("Adjacent")).toBeNull();
 	await user.click(screen.getByRole("button", { name: "Zoom to interval" }));
-	expect(slider).toHaveAttribute("max", "5000");
+	// Playable reports retain the complete five-second context when playback closes.
+	expect(slider).toHaveAttribute("max", "8000");
 	await user.click(section.getByRole("button", { name: /Long caption/ }));
 	expect(slider).toHaveAttribute("max", "10000");
 	expect(slider).toHaveValue("9000");

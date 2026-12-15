@@ -133,7 +133,6 @@ export function ReviewScreen({
 }) {
 	const { t } = useT();
 	const labels = useNamespace("fileQc").studio.rule;
-	const compareButton = useRef<HTMLButtonElement>(null);
 	const previewButton = useRef<HTMLButtonElement>(null);
 	const [broken, setBroken] = useState(false);
 	const thumbnail =
@@ -164,10 +163,6 @@ export function ReviewScreen({
 						end={timed?.endSec ?? undefined}
 						onPosition={onPosition}
 						transport={transport}
-						onClose={() => {
-							setPlaying(undefined);
-							compareButton.current?.focus();
-						}}
 					/>
 				) : playing && preview && organizationId ? (
 					<div className="w-full px-2">
@@ -224,7 +219,6 @@ export function ReviewScreen({
 					<div className="flex flex-wrap gap-2">
 						{inputId ? (
 							<Button
-								ref={compareButton}
 								size="sm"
 								variant="secondary"
 								aria-expanded={comparing}

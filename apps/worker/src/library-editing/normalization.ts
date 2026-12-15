@@ -5,7 +5,9 @@ import {
 	type EditingNormalizationEvidence,
 	type EditingNormalizationSource,
 	editingNormalizationEvidenceSchema,
+	editingNormalizationFilters,
 	editingNormalizationSourceSchema,
+	editingSquarePixelDimensions,
 	hashEditingEvidence,
 	planLocalAvc,
 } from "@bitovp/core";
@@ -74,6 +76,58 @@ function sourceColorProfile(
 	return fail();
 }
 
+function sourceAspect(
+	video: Record<string, unknown>,
+	width: number,
+	height: number,
+) {
+	const sar = video.sample_aspect_ratio;
+	if (sar === "1:1") return {};
+	if (typeof sar !== "string" || !/^[1-9]\d{0,4}:[1-9]\d{0,4}$/.test(sar))
+		return fail();
+	const [num, den] = sar.split(":").map(Number);
+	if (!num || !den) return fail();
+	const sampleAspectRatio = { num, den };
+	if (!editingSquarePixelDimensions({ width, height, sampleAspectRatio }))
+		return fail();
+	// Rotation alone cannot identify a mirror or a nonuniform display matrix.
+	// The recipe uses the entire decoded raster, without a clean-aperture crop.
+	if (
+		video.side_data_list !== undefined &&
+		(!Array.isArray(video.side_data_list) ||
+			video.side_data_list.some((entry) => {
+				const side = object(entry);
+				return (
+					side.displaymatrix !== undefined ||
+					/display\s*matrix|cropping/i.test(String(side.side_data_type))
+				);
+			}))
+	)
+		return fail();
+	const dar = video.display_aspect_ratio;
+	if (dar !== undefined) {
+		if (typeof dar !== "string" || !/^[1-9]\d{0,8}:[1-9]\d{0,8}$/.test(dar))
+			return fail();
+		const [w, h] = dar.split(":").map(BigInt);
+		if (!w || !h) return fail();
+		const exact = ratio(`${width * num}/${height * den}`);
+		// ffprobe limits both DAR terms to 2^20. Require equality whenever
+		// representable, otherwise allow less than one part per million.
+		const cap = 1n << 20n;
+		const reference = BigInt(exact.num) * h;
+		const error = reference - BigInt(exact.den) * w;
+		if (
+			error !== 0n &&
+			(BigInt(Math.max(exact.num, exact.den)) <= cap ||
+				w > cap ||
+				h > cap ||
+				(error < 0n ? -error : error) * cap > reference)
+		)
+			return fail();
+	}
+	return { sampleAspectRatio };
+}
+
 /** Metadata is only admission; full decoded video/audio indices are also required. */
 export function inspectNormalizationSourceMetadata(
 	raw: unknown,
@@ -115,7 +169,6 @@ export function inspectNormalizationSourceMetadata(
 			: ["hvc1", "hev1"].includes(String(v.codec_tag_string))) ||
 		v.pix_fmt !== "yuv420p" ||
 		v.field_order !== "progressive" ||
-		v.sample_aspect_ratio !== "1:1" ||
 		numeric(v.start_time) !== 0 ||
 		(object(v.tags).rotate !== undefined &&
 			numeric(object(v.tags).rotate) !== 0) ||
@@ -158,6 +211,7 @@ export function inspectNormalizationSourceMetadata(
 	return {
 		width,
 		height,
+		...sourceAspect(v, width, height),
 		codec: v.codec_name as "h264" | "hevc",
 		fps,
 		timeBase: ratio(v.time_base),
@@ -178,10 +232,19 @@ export function validateNormalizationVideoIndex(
 	source: NormalizationMetadata,
 	csv: string,
 ): string {
-	const values = csv
-		.split(/\r?\n/)
-		.map((row) => row.split(",")[0]?.trim() ?? "")
-		.filter(Boolean);
+	const sar = source.sampleAspectRatio;
+	// The pinned CSV writer emits width, height, four crop offsets and SAR.
+	// Any additional rotation value (including zero) indicates a display matrix.
+	const geometry = sar
+		? `,${source.width},${source.height},0,0,0,0,${sar.num}:${sar.den}`
+		: undefined;
+	const values: string[] = [];
+	for (const row of csv.split(/\r?\n/)) {
+		if (!row.trim()) continue;
+		const pts = row.split(",", 1)[0]?.trim() ?? "";
+		if (geometry && row !== pts + geometry) return fail();
+		if (pts) values.push(pts);
+	}
 	if (values.length !== source.frameCount)
 		throw new MediaOperationError("SOURCE_INCOMPLETE");
 	for (const [index, value] of values.entries()) {
@@ -221,7 +284,10 @@ function audioIndex(audio: AudioMetadata, csv: string) {
 }
 
 export function buildNormalizationRecipe(
-	source: Pick<EditingNormalizationSource, "frameCount" | "fps"> & {
+	source: Pick<
+		EditingNormalizationSource,
+		"frameCount" | "fps" | "width" | "height" | "sampleAspectRatio"
+	> & {
 		audio: object | null;
 	},
 ) {
@@ -236,15 +302,9 @@ export function buildNormalizationRecipe(
 		),
 	);
 	const sourceEndUs = Math.ceil((outputFrameCount * 1_000_000) / 30);
-	return {
-		outputFrameCount,
-		sourceFrameIndex,
-		sourceEndUs,
-		videoFilter: `fps=fps=30:start_time=0:round=up:eof_action=pass,trim=end_frame=${outputFrameCount},setpts=N/(30*TB),setsar=1/1`,
-		audioFilter: source.audio
-			? `aresample=48000:async=0:first_pts=0,apad=whole_len=${outputFrameCount * 1600},atrim=end_sample=${outputFrameCount * 1600},asetpts=N/SR/TB`
-			: null,
-	};
+	const filters = editingNormalizationFilters(source, outputFrameCount);
+	if (!filters) return fail();
+	return { outputFrameCount, sourceFrameIndex, sourceEndUs, ...filters };
 }
 
 const readInput = (path: string) => [
@@ -289,6 +349,7 @@ type NormalizationSourceInput = {
 
 function isIdentitySource(metadata: NormalizationMetadata) {
 	return (
+		metadata.sampleAspectRatio === undefined &&
 		metadata.codec === "h264" &&
 		metadata.fps.num === 30 &&
 		metadata.fps.den === 1 &&
@@ -360,18 +421,36 @@ async function readNormalizationSource(
 				throw error;
 		}
 	}
-	const videoPtsHash = validateNormalizationVideoIndex(
-		metadata,
-		paired?.times.ticks ??
-			(
-				await read([
-					...videoArgs,
-					"frame=best_effort_timestamp",
-					"-of",
-					"csv=p=0",
-				])
-			).stdout,
-	);
+	let videoIndex = paired?.times.ticks;
+	if (videoIndex === undefined) {
+		try {
+			// Exclude frame tags (e.g. stereo_mode=mono) and side-data payloads.
+			// They add unrelated CSV fields or rows and can exhaust the index budget.
+			const decoded = await read([
+				// Match the FFmpeg CLI when an SPS crops an unaligned left edge.
+				...(metadata.sampleAspectRatio ? ["-flags:v", "+unaligned"] : []),
+				...videoArgs,
+				metadata.sampleAspectRatio
+					? "frame=best_effort_timestamp,width,height,crop_top,crop_bottom,crop_left,crop_right,sample_aspect_ratio:frame_tags=:frame_side_data=rotation"
+					: "frame=best_effort_timestamp",
+				"-of",
+				"csv=p=0",
+			]);
+			videoIndex = decoded.stdout;
+		} catch (error) {
+			// If the bounded geometry index overflows, decline the optional
+			// capture so ordinary ingest can still use the original source.
+			if (
+				!collectIdentityFacts &&
+				metadata.sampleAspectRatio &&
+				error instanceof MediaOperationError &&
+				error.code === "OUTPUT_LIMIT"
+			)
+				return fail();
+			throw error;
+		}
+	}
+	const videoPtsHash = validateNormalizationVideoIndex(metadata, videoIndex);
 	const audio = metadata.audio
 		? audioIndex(
 				metadata.audio,
@@ -528,8 +607,8 @@ export async function normalizeEditingMedia(input: {
 		}
 		if (
 			facts.frameCount !== recipe.outputFrameCount ||
-			facts.width !== source.width ||
-			facts.height !== source.height ||
+			facts.width !== recipe.dimensions.width ||
+			facts.height !== recipe.dimensions.height ||
 			facts.hasAudio !== (audio !== null)
 		)
 			throw new MediaOperationError("SOURCE_INCOMPLETE");

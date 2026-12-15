@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
 	cfrTimeMapSchema,
 	editingNormalizationEvidenceSchema,
+	planLocalAvc,
 } from "@bitovp/core";
 import { probeEditingMedia } from "./media";
 import {
@@ -19,7 +20,21 @@ import { runMediaProcess } from "./process";
 
 const digest = (value: Buffer) =>
 	createHash("sha256").update(value).digest("hex");
-async function source(path: string, fps = "24/1", frames = 48, vfr = false) {
+async function source(
+	path: string,
+	fps = "24/1",
+	frames = 48,
+	kind: "square" | "anamorphic" | "vfr" = "square",
+) {
+	const avc = planLocalAvc({ kind: "editing" });
+	const size = kind === "anamorphic" ? "960x540" : "160x90";
+	const filters = {
+		square: "null",
+		vfr: "settb=1/120000,setpts=PTS+if(eq(N\\,5)\\,1200\\,0)",
+		// The default setsar denominator cap approximates this ratio. Mark the
+		// edges so cropping the frame instead of scaling it changes its luma.
+		anamorphic: "drawbox=c=white:t=32,setsar=540/409:max=65535",
+	};
 	const [num, den] = fps.split("/").map(Number);
 	await runMediaProcess("ffmpeg", [
 		"-hide_banner",
@@ -32,12 +47,13 @@ async function source(path: string, fps = "24/1", frames = 48, vfr = false) {
 		"1",
 		"-filter_complex_threads",
 		"1",
+		...avc.globalArgs,
 		"-f",
 		"lavfi",
 		"-threads",
 		"1",
 		"-i",
-		`nullsrc=s=160x90:r=${fps},geq=lum='32+mod(N,8)*24':cb=128:cr=128`,
+		`nullsrc=s=${size}:r=${fps},geq=lum='32+mod(N,8)*24':cb=128:cr=128`,
 		"-f",
 		"lavfi",
 		"-threads",
@@ -45,23 +61,12 @@ async function source(path: string, fps = "24/1", frames = 48, vfr = false) {
 		"-i",
 		"sine=frequency=440:sample_rate=48000:duration=3",
 		"-vf",
-		vfr ? "settb=1/120000,setpts=PTS+if(eq(N\\,5)\\,1200\\,0)" : "null",
+		avc.filter(filters[kind]),
 		"-af",
 		"volume=enable='lt(t,0.5)':volume=0",
-		"-c:v",
-		"libx264",
+		...avc.codecArgs,
 		"-threads",
 		"2",
-		"-pix_fmt",
-		"yuv420p",
-		"-color_primaries",
-		"bt709",
-		"-color_trc",
-		"bt709",
-		"-colorspace",
-		"bt709",
-		"-x264-params",
-		"colorprim=bt709:transfer=bt709:colormatrix=bt709",
 		"-color_range",
 		"tv",
 		"-c:a",
@@ -75,7 +80,7 @@ async function source(path: string, fps = "24/1", frames = 48, vfr = false) {
 		String((frames * (den ?? 1)) / (num ?? 24)),
 		"-fps_mode",
 		"passthrough",
-		...(vfr ? ["-enc_time_base", "1/120000"] : []),
+		...(kind === "vfr" ? ["-enc_time_base", "1/120000"] : []),
 		path,
 	]);
 }
@@ -156,20 +161,29 @@ async function audioOnset(path: string, output: string) {
 	throw new Error("Expected the original audio cue");
 }
 
-for (const [fps, frames] of [
-	["24/1", 48],
-	["25/1", 50],
-	["30000/1001", 60],
-	["30/1", 60],
+for (const [fps, frames, kind] of [
+	["24/1", 48, "square"],
+	["25/1", 50, "square"],
+	["30000/1001", 60, "square"],
+	["30/1", 60, "square"],
+	["24/1", 48, "anamorphic"],
+	["30/1", 60, "anamorphic"],
 ] as const) {
-	test(`native ${fps} SDR normalization preserves source indexing and audio clock`, {
+	test(`native ${fps} ${kind} SDR normalization preserves source indexing and audio clock`, {
 		timeout: 60000,
 	}, async () => {
 		const dir = await mkdtemp(join(tmpdir(), "bitovp-normalize-native-"));
 		try {
 			const original = join(dir, "source.mp4"),
 				destination = join(dir, "prepared.mp4");
-			await source(original, fps, frames);
+			await source(original, fps, frames, kind);
+			const anamorphic = kind === "anamorphic";
+			if (anamorphic && fps === "30/1") {
+				// A source on the target clock still needs square-pixel conversion.
+				await assert.rejects(probeEditingMedia({ sourcePath: original }), {
+					code: "UNSUPPORTED_MEDIA",
+				});
+			}
 			const bytes = await readFile(original);
 			const result = await normalizeEditingMedia({
 				sourcePath: original,
@@ -178,8 +192,24 @@ for (const [fps, frames] of [
 			});
 			assert.equal(result.originalSha256, digest(bytes));
 			assert.equal(result.preparedSha256, digest(await readFile(result.path)));
-			assert.equal(result.facts.width, 160);
-			assert.equal(result.facts.height, 90);
+			assert.equal(result.facts.width, anamorphic ? 960 : 160);
+			assert.equal(result.facts.height, anamorphic ? 410 : 90);
+			const streams = result.facts.probe.streams as Record<string, unknown>[];
+			const video = streams.find((s) => s.codec_type === "video");
+			assert.equal(video?.sample_aspect_ratio, "1:1");
+			if (anamorphic) {
+				assert.equal(result.normalization.source.width, 960);
+				assert.equal(result.normalization.source.height, 540);
+				assert.deepEqual(result.normalization.source.sampleAspectRatio, {
+					num: 540,
+					den: 409,
+				});
+				const audio = streams.find((s) => s.codec_type === "audio");
+				assert.equal(audio?.codec_name, "aac");
+				assert.equal(Number(audio?.sample_rate), 48000);
+				// Permit at most one AAC frame of padding at the end.
+				assert.ok(Math.abs(Number(audio?.duration) - 2) <= 1024 / 48000);
+			}
 			assert.deepEqual(result.facts.fps, { num: 30, den: 1 });
 			assert.equal(result.facts.frameCount, 60);
 			assert.equal(result.facts.durationUs, 2_000_000);
@@ -206,7 +236,7 @@ for (const [fps, frames] of [
 				) <= 0.025,
 			);
 			assert.deepEqual(await readFile(original), bytes);
-			if (fps === "30/1") {
+			if (fps === "30/1" && !anamorphic) {
 				assert.equal(result.path, original);
 				assert.equal(result.normalization.mode, "IDENTITY_COPY");
 				assert.equal(result.preparedSha256, result.originalSha256);
@@ -331,7 +361,7 @@ test("native VFR is rejected before a normalized artifact is published", {
 	try {
 		const original = join(dir, "vfr.mp4"),
 			destination = join(dir, "prepared.mp4");
-		await source(original, "24/1", 24, true);
+		await source(original, "24/1", 24, "vfr");
 		const timeline = await runMediaProcess("ffprobe", [
 			"-v",
 			"error",

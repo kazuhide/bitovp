@@ -120,7 +120,7 @@ export function PortraitResultContent({
 				)}
 				{run?.error && (
 					<p className="break-words text-amber-300 text-sm">
-						{editingErrorMessage(run.error, t)}
+						{editingErrorMessage(run.error, t, "render")}
 					</p>
 				)}
 				{run?.state === "SUCCEEDED" && !artifact && (

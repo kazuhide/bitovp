@@ -17,6 +17,11 @@ on:
       - apps/web/src/app/live/*/live-telemetry.ts
       - apps/web/src/components/wizard-section-header.tsx
       - tests/browser/wizard-toolbar-policy.ts
+      - apps/worker/src/library-editing/normalization*.ts
+      - packages/core/scripts/verify-editing-aspect.ts
+      - packages/core/src/content-editing/editing-aspect.test.ts
+      - packages/core/src/content-editing/normalization-evidence.ts
+      - verification/lean/EditingAspect.lean
       - packages/core/src/live/**
       - packages/core/src/plan/compiler.ts
       - packages/core/src/plan/hls-video-uri.ts
@@ -52,6 +57,11 @@ on:
       - apps/web/src/app/live/*/live-telemetry.ts
       - apps/web/src/components/wizard-section-header.tsx
       - tests/browser/wizard-toolbar-policy.ts
+      - apps/worker/src/library-editing/normalization*.ts
+      - packages/core/scripts/verify-editing-aspect.ts
+      - packages/core/src/content-editing/editing-aspect.test.ts
+      - packages/core/src/content-editing/normalization-evidence.ts
+      - verification/lean/EditingAspect.lean
       - packages/core/src/live/**
       - packages/core/src/plan/compiler.ts
       - packages/core/src/plan/hls-video-uri.ts
@@ -101,3 +111,8 @@ jobs:
           ../../verification/lean/encoding-resources/live-dvr-budget.test.ts
           ../../verification/lean/encoding-resources/live-dvr-selection.test.ts
           ../../verification/lean/encoding-resources/live-output-readiness.test.ts
+      - name: Check clip preparation dimensions against Lean
+        run: |
+          ELAN_TOOLCHAIN="$(cat verification/lean/encoding-resources/lean-toolchain)"
+          export ELAN_TOOLCHAIN
+          pnpm --filter @bitovp/web exec tsx ../../packages/core/scripts/verify-editing-aspect.ts

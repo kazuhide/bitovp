@@ -77,6 +77,19 @@ function run(state: string, generation = 1): EditingRenderView {
 	};
 }
 
+it("does not attribute a render format failure to the source or output", async () => {
+	const value = project();
+	value.renders = [{ ...run("FAILED"), error: "UNSUPPORTED_MEDIA" }];
+	apiFetch.mockResolvedValue(value);
+	renderWithQuery(<PortraitResult id={editingIds.project} />);
+	expect(
+		await screen.findByText(/render job could not verify the video format/i),
+	).toBeVisible();
+	expect(
+		screen.queryByText(/another output|rendered video|source video/i),
+	).toBeNull();
+});
+
 it("plays only the latest real export and displays fixed output duration with navigation", async () => {
 	const value = project();
 	value.draft.clips = value.draft.clips.map((clip) => ({

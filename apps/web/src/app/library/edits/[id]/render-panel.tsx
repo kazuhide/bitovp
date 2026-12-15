@@ -122,7 +122,7 @@ export function RenderPanel({
 						</p>
 						{run.error && (
 							<p className="break-words text-red-400">
-								{editingErrorMessage(run.error, t)}
+								{editingErrorMessage(run.error, t, "render")}
 							</p>
 						)}
 						{run.artifact && (
@@ -197,7 +197,7 @@ export function CurrentExportStatus({
 			)}
 			{latest.error && (
 				<p className="break-words text-amber-300">
-					{editingErrorMessage(latest.error, t)}
+					{editingErrorMessage(latest.error, t, "render")}
 				</p>
 			)}
 			<div className="flex flex-wrap gap-4">

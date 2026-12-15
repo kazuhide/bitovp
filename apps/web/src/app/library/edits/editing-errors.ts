@@ -28,12 +28,22 @@ export function isCudaCreationRejected(failure: unknown) {
 	);
 }
 
-export function editingErrorMessage(failure: unknown, t: Translator): string {
+export function editingErrorMessage(
+	failure: unknown,
+	t: Translator,
+	stage?: "preparation" | "render",
+): string {
 	if (failure instanceof ApiError && failure.status === 401)
 		return t("editing.errors.signIn");
 	if (failure instanceof ApiError && failure.status === 403)
 		return t("editing.errors.permission");
 	const code = editingFailureCode(failure);
+	if (code === "UNSUPPORTED_MEDIA" && stage)
+		return t(
+			stage === "preparation"
+				? "editing.errors.unsupportedPreparationMedia"
+				: "editing.errors.unsupportedRenderMedia",
+		);
 	const nativeComponent = NATIVE_EDITING_COMPONENTS.find(
 		(component) => code === `NATIVE_PREFLIGHT_${component}`,
 	);
@@ -73,7 +83,7 @@ export function editingErrorMessage(failure: unknown, t: Translator): string {
 		REQUEST_KEY_REUSED: "editing.errors.requestKey",
 		SOURCE_OUT_OF_BOUNDS: "editing.rangeInvalid",
 		TIME_MAP_MISMATCH: "editing.errors.mapping",
-		UNSUPPORTED_MEDIA: "editing.support",
+		UNSUPPORTED_MEDIA: "editing.errors.unsupportedMedia",
 		CANCELED: "editing.states.CANCELED",
 		TIMED_OUT: "editing.errors.timeout",
 	} as const;

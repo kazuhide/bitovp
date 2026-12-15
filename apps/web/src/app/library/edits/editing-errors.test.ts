@@ -9,6 +9,27 @@ import { editingErrorMessage } from "./editing-errors";
 describe("editing error messages", () => {
 	const english: Translator = (key, values) => translate(en, key, values);
 	const japanese: Translator = (key, values) => translate(ja, key, values);
+	it("reserves source selection guidance for preparation and distinguishes render validation", () => {
+		const code = "UNSUPPORTED_MEDIA";
+		expect(editingErrorMessage(code, english, "preparation")).toMatch(
+			/retry.*another output/i,
+		);
+		expect(editingErrorMessage(code, japanese, "preparation")).toContain(
+			"再試行",
+		);
+		expect(editingErrorMessage(code, english, "render")).toMatch(
+			/render job could not verify the video format.*source and export settings/i,
+		);
+		expect(editingErrorMessage(code, japanese, "render")).toContain(
+			"素材と出力設定",
+		);
+		for (const t of [english, japanese]) {
+			for (const phase of [undefined, "render"] as const)
+				expect(editingErrorMessage(code, t, phase)).not.toMatch(
+					/preparation|another output|rendered video|source video|準備|別の出力|生成した映像|素材の形式/i,
+				);
+		}
+	});
 	it("maps known codes and conflict without exposing backend identifiers", () => {
 		expect(
 			editingErrorMessage(new ApiError(409, "EDIT_CONFLICT"), english),

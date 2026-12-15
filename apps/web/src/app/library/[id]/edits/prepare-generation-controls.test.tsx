@@ -314,6 +314,22 @@ it.each([
 	await screen.findByRole("alert");
 	expect(generates()).toHaveLength(0);
 });
+it("offers a different output on failed media preparation before submitting a generation", async () => {
+	mocks.api.mockImplementation((url: string, init?: RequestInit) =>
+		url === `/api/library/media-versions/${preparedId}`
+			? { ...media(), state: "ERROR", error: "UNSUPPORTED_MEDIA" }
+			: responses(url, init),
+	);
+	renderWithQuery(tree());
+	open();
+	output();
+	start();
+	expect(await screen.findByRole("alert")).toHaveTextContent(
+		/retry.*another output/i,
+	);
+	expect(generates()).toHaveLength(0);
+});
+
 it("does not adopt another READY candidate from eligibility refetches", async () => {
 	const pending = deferred<unknown>();
 	mocks.api.mockImplementation((url: string, init?: RequestInit) =>

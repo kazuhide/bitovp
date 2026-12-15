@@ -460,7 +460,7 @@ export const en = {
 			unsupportedMedia:
 				"The video format could not be validated. Check the video settings and try again.",
 			unsupportedRenderMedia:
-				"The rendered video failed format validation. Check the render settings and try again.",
+				"The render job could not verify the video format. Check the source and export settings.",
 			unsupportedPreparationMedia:
 				"The video format prevented preparation. Check the supported formats and retry, or select another output.",
 			sourceRead:

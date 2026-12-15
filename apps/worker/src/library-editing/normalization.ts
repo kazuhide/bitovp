@@ -233,19 +233,17 @@ export function validateNormalizationVideoIndex(
 	csv: string,
 ): string {
 	const sar = source.sampleAspectRatio;
+	// The pinned CSV writer emits width, height, four crop offsets and SAR.
+	// Any additional rotation value (including zero) indicates a display matrix.
+	const geometry = sar
+		? `,${source.width},${source.height},0,0,0,0,${sar.num}:${sar.den}`
+		: undefined;
 	const values: string[] = [];
 	for (const row of csv.split(/\r?\n/)) {
 		if (!row.trim()) continue;
-		const [pts, width, height, aspect] = row.split(",", 4);
-		if (
-			sar &&
-			(width !== String(source.width) ||
-				height !== String(source.height) ||
-				aspect !== `${sar.num}:${sar.den}` ||
-				/display\s*matrix|cropping/i.test(row))
-		)
-			return fail();
-		if (pts?.trim()) values.push(pts.trim());
+		const pts = row.split(",", 1)[0]?.trim() ?? "";
+		if (geometry && row !== pts + geometry) return fail();
+		if (pts) values.push(pts);
 	}
 	if (values.length !== source.frameCount)
 		throw new MediaOperationError("SOURCE_INCOMPLETE");
@@ -423,22 +421,36 @@ async function readNormalizationSource(
 				throw error;
 		}
 	}
-	const videoPtsHash = validateNormalizationVideoIndex(
-		metadata,
-		paired?.times.ticks ??
-			(
-				await read([
-					...videoArgs,
-					// Project side-data names only. Matrix payloads contain embedded
-					// newlines which are not additional frames.
-					metadata.sampleAspectRatio
-						? "frame=best_effort_timestamp,width,height,sample_aspect_ratio:frame_side_data=side_data_type"
-						: "frame=best_effort_timestamp",
-					"-of",
-					"csv=p=0",
-				])
-			).stdout,
-	);
+	let videoIndex = paired?.times.ticks;
+	if (videoIndex === undefined) {
+		try {
+			// Project geometry only. Repeated SEI entries and multiline matrix
+			// payloads must not consume the index budget or add spurious rows.
+			const decoded = await read([
+				// Match the FFmpeg CLI when an SPS crops an unaligned left edge.
+				...(metadata.sampleAspectRatio ? ["-flags:v", "+unaligned"] : []),
+				...videoArgs,
+				metadata.sampleAspectRatio
+					? "frame=best_effort_timestamp,width,height,crop_top,crop_bottom,crop_left,crop_right,sample_aspect_ratio:frame_side_data=rotation"
+					: "frame=best_effort_timestamp",
+				"-of",
+				"csv=p=0",
+			]);
+			videoIndex = decoded.stdout;
+		} catch (error) {
+			// If the bounded geometry index overflows, decline the optional
+			// capture so ordinary ingest can still use the original source.
+			if (
+				!collectIdentityFacts &&
+				metadata.sampleAspectRatio &&
+				error instanceof MediaOperationError &&
+				error.code === "OUTPUT_LIMIT"
+			)
+				return fail();
+			throw error;
+		}
+	}
+	const videoPtsHash = validateNormalizationVideoIndex(metadata, videoIndex);
 	const audio = metadata.audio
 		? audioIndex(
 				metadata.audio,

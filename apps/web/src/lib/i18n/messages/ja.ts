@@ -435,7 +435,7 @@ export const ja = {
 			unsupportedMedia:
 				"映像の形式を確認できませんでした。設定を確認して再試行してください。",
 			unsupportedRenderMedia:
-				"生成した映像の形式が要件を満たしていません。出力設定を確認して再試行してください。",
+				"生成処理で映像の形式を確認できませんでした。素材と出力設定を確認してください。",
 			unsupportedPreparationMedia:
 				"映像の形式が原因で素材を準備できませんでした。対応形式を確認して再試行するか、別の出力を選んでください。",
 			sourceRead:

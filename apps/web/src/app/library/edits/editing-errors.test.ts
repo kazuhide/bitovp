@@ -18,15 +18,15 @@ describe("editing error messages", () => {
 			"再試行",
 		);
 		expect(editingErrorMessage(code, english, "render")).toMatch(
-			/render.*validation/i,
+			/render job could not verify the video format.*source and export settings/i,
 		);
 		expect(editingErrorMessage(code, japanese, "render")).toContain(
-			"生成した映像",
+			"素材と出力設定",
 		);
 		for (const t of [english, japanese]) {
 			for (const phase of [undefined, "render"] as const)
 				expect(editingErrorMessage(code, t, phase)).not.toMatch(
-					/preparation|another output|準備|別の出力/i,
+					/preparation|another output|rendered video|source video|準備|別の出力|生成した映像|素材の形式/i,
 				);
 		}
 	});

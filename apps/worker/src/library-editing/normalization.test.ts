@@ -1,9 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	buildNormalizationRecipe,
 	inspectNormalizationSourceMetadata,
+	probeEditingNormalizationSource,
 	validateNormalizationVideoIndex,
 } from "./normalization";
+import { MediaOperationError, runMediaProcess } from "./process";
+
+vi.mock("./process", async (original) => ({
+	...(await original<typeof import("./process")>()),
+	runMediaProcess: vi.fn(),
+}));
 
 const probe = (fps = "24/1", frames = 48) => ({
 	format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
@@ -159,27 +166,54 @@ describe("indexed SDR normalization admission", () => {
 		Object.assign(raw.streams[0] ?? {}, { sample_aspect_ratio: "2:1" });
 		const source = inspectNormalizationSourceMetadata(raw);
 		const rows =
-			"0,320,180,2:1,H.26[45] User Data Unregistered SEI message\n5000,320,180,2:1\n10000,320,180,2:1";
+			"0,320,180,0,0,0,0,2:1\n5000,320,180,0,0,0,0,2:1\n10000,320,180,0,0,0,0,2:1";
 		expect(validateNormalizationVideoIndex(source, rows)).toMatch(
 			/^[a-f0-9]{64}$/,
 		);
 		for (const changed of [
-			"320,180,1:1",
-			"320,180,N/A",
-			"640,360,2:1",
-			"320,184,2:1",
-			"320,180,2:1,3x3 displaymatrix",
-			"320,180,2:1,Frame Cropping",
+			"320,180,0,0,0,0,1:1",
+			"320,180,0,0,0,0,N/A",
+			"640,360,0,0,0,0,2:1",
+			"320,184,0,0,0,0,2:1",
+			"320,180,0,0,0,0,2:1,0",
+			"320,180,0,0,8,8,2:1",
 			"320,180",
 		]) {
 			expect(() =>
 				validateNormalizationVideoIndex(
 					source,
-					rows.replace("5000,320,180,2:1", `5000,${changed}`),
+					rows.replace("5000,320,180,0,0,0,0,2:1", `5000,${changed}`),
 				),
 			).toThrow("UNSUPPORTED_MEDIA");
 		}
 	});
+	it.each([
+		["2:1", "OUTPUT_LIMIT", "UNSUPPORTED_MEDIA"],
+		["1:1", "OUTPUT_LIMIT", "OUTPUT_LIMIT"],
+		["2:1", "CANCELED", "CANCELED"],
+		["2:1", "TIMED_OUT", "TIMED_OUT"],
+		["2:1", "PROCESS_FAILED", "PROCESS_FAILED"],
+	] as const)("maps only anamorphic video index overflow to an unsupported optional input (%s, %s)", async (sar, reason, expected) => {
+		const raw = probe();
+		Object.assign(raw.streams[0] ?? {}, { sample_aspect_ratio: sar });
+		const run = vi.mocked(runMediaProcess).mockReset();
+		run
+			.mockResolvedValueOnce({ stdout: JSON.stringify(raw), stderr: "" })
+			.mockRejectedValueOnce(new MediaOperationError(reason));
+		await expect(
+			probeEditingNormalizationSource({ sourcePath: "/input.mp4" }),
+		).rejects.toMatchObject({ code: expected });
+		expect(run).toHaveBeenCalledTimes(2);
+		const args = run.mock.calls[1]?.[1];
+		expect(args).toContain("v:0");
+		if (sar === "2:1") {
+			expect(args).toEqual(expect.arrayContaining(["-flags:v", "+unaligned"]));
+			expect(args).toContain(
+				"frame=best_effort_timestamp,width,height,crop_top,crop_bottom,crop_left,crop_right,sample_aspect_ratio:frame_side_data=rotation",
+			);
+		}
+	});
+
 	it("uses the original recipe and receipt shape for square pixels", () => {
 		const metadata = inspectNormalizationSourceMetadata(probe());
 		expect(metadata).not.toHaveProperty("sampleAspectRatio");

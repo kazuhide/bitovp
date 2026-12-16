@@ -9,7 +9,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qcProfileRulesSchema } from "@bitovp/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createNodeProcessRunner } from "../feeder/process-runner";
+import type { ProcessRunner } from "../feeder/supervisor";
+import { evaluateFileQcSignals } from "./evaluate-signals";
 import { ffmpegVersion } from "./ffmpeg-version";
 import { type FileQcGraphRules, fileQcFilterNames } from "./filter-graph";
 import { readFileQcMediaInfoRange } from "./mediainfo-range";
@@ -143,6 +147,186 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect(await readdir(root)).toEqual([file.slice(root.length + 1)]);
 		return { structure, analysis };
 	}
+
+	it("keeps v2 signal data identical during native 10-bit video and stereo shadow measurement", async () => {
+		const inputPath = media("dual.mov", [
+			...lavfi("color=black:s=96x64:d=4:r=24"),
+			...lavfi("anullsrc=r=48000:cl=stereo:d=4"),
+			"-c:v",
+			"v210",
+			"-pix_fmt",
+			"yuv422p10le",
+			"-c:a",
+			"pcm_s24le",
+		]);
+		const structure = await inspectFileQcStructure(inputPath);
+		const native = createNodeProcessRunner();
+		const stderr: Uint8Array[] = [],
+			stdout: Uint8Array[] = [],
+			clock: Uint8Array[] = [];
+		const capture: ProcessRunner = {
+			...native,
+			async run(bin, args, o) {
+				const out = o?.extraOutput;
+				if (!out) throw Error("Missing presentation clock");
+				return native.run(bin, args, {
+					...o,
+					onStderrChunk: (b) => {
+						stderr.push(b);
+						o?.onStderrChunk?.(b);
+					},
+					onStdoutChunk: (b) => {
+						stdout.push(b);
+						o?.onStdoutChunk?.(b);
+					},
+					extraOutput: {
+						...out,
+						onChunk: (b) => {
+							clock.push(b);
+							out.onChunk(b);
+						},
+					},
+				});
+			},
+		};
+		// Replay the actual process with the same addresses and throughput but
+		// without the private branch. Rebind only the per-scan filter nonce.
+		const replay: ProcessRunner = {
+			...native,
+			async run(_bin, args, o) {
+				const nonce = /idet@v0_([0-9a-f]{32})/u.exec(args.join(" "))?.[1];
+				if (!nonce) throw Error("Missing filter nonce");
+				const lines = Buffer.concat(stderr).toString().split("\n");
+				const publicLines = lines.filter(
+					(line) => !/^\[(?:videoqc@v9|audioqc@a9\d{3}|tpad@v9)_/u.test(line),
+				);
+				expect(publicLines.length).toBeLessThan(lines.length);
+				o?.onStderrChunk?.(
+					Buffer.from(
+						publicLines
+							.join("\n")
+							.replaceAll(/_([0-9a-f]{32})(?= @ 0x)/gu, `_${nonce}`),
+					),
+				);
+				o?.onStdoutChunk?.(Buffer.concat(stdout));
+				o?.extraOutput?.onChunk(Buffer.concat(clock));
+				o?.extraOutput?.onEnd();
+				return { code: 0, stdout: "", stderr: "" };
+			},
+		};
+		const run = (shadow: boolean, supervisedRunner?: ProcessRunner) =>
+			scanFileQcSignals({
+				supervisedRunner,
+				inputPath,
+				structure,
+				scratchDir: root,
+				ffmpegVersion: version,
+				captureTimeline: true,
+				rules: {
+					shadow,
+					loudness: true,
+					loudnessTimeSeries: true,
+					stereoPhase: true,
+					captureScene: true,
+					captureAudioClock: true,
+				},
+			});
+		const baseline = await run(false),
+			observed = await run(true, capture);
+		expect(baseline.exitCode).toBe(0);
+		expect(observed.exitCode).toBe(0);
+		expect(baseline.buildShadow).toBeUndefined();
+		expect(observed.timeline).toStrictEqual(baseline.timeline);
+		// Native process addresses and execution speed are transient diagnostics.
+		const canonical = (v: unknown) =>
+			JSON.stringify(v, (k, x) =>
+				k === "speed" || k === "pointer" ? undefined : x,
+			);
+		expect(canonical(observed.analysis)).toEqual(canonical(baseline.analysis));
+		const profile = qcProfileRulesSchema.parse({
+			formatVersion: 1,
+			standardProfile: "STANDARD_FULL_GUARD",
+		});
+		const report = (scan: typeof baseline) =>
+			evaluateFileQcSignals({
+				structure,
+				analysis: scan.analysis,
+				observedVideoTimeline: scan.timeline,
+				profile,
+				artifactConstraints: [],
+				direction: "INTAKE",
+				requiresSignals: true,
+				signal: new AbortController().signal,
+			});
+		const reference = await report(baseline),
+			measured = await report(observed);
+		expect(reference.findings.length).toBeGreaterThan(0);
+		expect(canonical(measured)).toBe(canonical(reference));
+		const exact = await run(false, replay);
+		expect(JSON.stringify(await report(exact))).toBe(JSON.stringify(measured));
+		const failed = await run(true, {
+			...replay,
+			async run(_bin, _args, o) {
+				o?.extraOutput?.onEnd();
+				return { code: null, stdout: "", stderr: "" };
+			},
+		});
+		expect((await report(failed)).findings).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					ruleId: "MEDIA_SIGNAL_SCAN_INCOMPLETE",
+					severity: "FATAL",
+				}),
+			]),
+		);
+		expect((await failed.buildShadow?.())?.overallStatus).toBe(
+			"INVALID_OR_INCOMPLETE",
+		);
+		const draft = await observed.buildShadow?.();
+		expect(draft?.payloads[0]?.eventsJson).toContainEqual(
+			expect.objectContaining({
+				kind: "aqc_low",
+				rms_in: null,
+				isNegInf: true,
+			}),
+		);
+		expect(draft).toMatchObject({
+			overallStatus: "COMPLETE",
+			receiptsJson: {
+				streams: [
+					{
+						detector: "AUDIOQC",
+						status: "COMPLETE",
+						observedCount: 2,
+						shortTerm: {
+							status: "MEASURED",
+							maxShortTermCentiLufs: -17228,
+							firstMaxWindowIndex: 30,
+							windowEndSample: 144000,
+						},
+						allDigitalZero: "TRUE",
+					},
+					{
+						detector: "VIDEOQC",
+						status: "COMPLETE",
+						observedCount: 1,
+						init: { depth: "10" },
+						done: { frames: "96" },
+					},
+				],
+			},
+			reconciliationJson: {
+				streams: [
+					{
+						tier: "T2",
+						componentCounts: { matched: 1 },
+						novelObservations: { mute: 1 },
+					},
+					{ tier: "T1", componentCounts: { matched: 1 } },
+				],
+			},
+		});
+	});
 
 	type Vp9Clock = {
 		fps: number;

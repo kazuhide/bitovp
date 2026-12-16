@@ -49,6 +49,8 @@ export const RESET_FILE_QC_REPORT_MODELS = [
 	"remediationJob",
 	"fileQcFinding",
 	"fileQcTimeSeries",
+	"fileQcShadowPayload",
+	"fileQcShadowRun",
 	"fileQcJob",
 ] as const;
 

@@ -1,0 +1,60 @@
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -119,4 +119,6 @@
+ OBJS-$(CONFIG_ATILT_FILTER)                  += af_atilt.o
+ OBJS-$(CONFIG_ATRIM_FILTER)                  += trim.o
++OBJS-$(CONFIG_AUDIOQC_FILTER)                += af_audioqc.o
++$(SUBDIR)af_audioqc.o: CFLAGS += -fno-fast-math -ffp-contract=off
+ OBJS-$(CONFIG_AXCORRELATE_FILTER)            += af_axcorrelate.o
+ OBJS-$(CONFIG_AZMQ_FILTER)                   += f_zmq.o
+@@ -571,4 +573,6 @@
+ OBJS-$(CONFIG_VFRDET_FILTER)                 += vf_vfrdet.o
+ OBJS-$(CONFIG_VIBRANCE_FILTER)               += vf_vibrance.o
++OBJS-$(CONFIG_VIDEOQC_FILTER)                += vf_videoqc.o
++$(SUBDIR)vf_videoqc.o: CFLAGS += -fno-fast-math -ffp-contract=off
+ OBJS-$(CONFIG_VIDSTABDETECT_FILTER)          += vidstabutils.o vf_vidstabdetect.o
+ OBJS-$(CONFIG_VIDSTABTRANSFORM_FILTER)       += vidstabutils.o vf_vidstabtransform.o
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -106,4 +106,5 @@
+ extern const FFFilter ff_af_atilt;
+ extern const FFFilter ff_af_atrim;
++extern const FFFilter ff_af_audioqc;
+ extern const FFFilter ff_af_axcorrelate;
+ extern const FFFilter ff_af_azmq;
+@@ -537,4 +538,5 @@
+ extern const FFFilter ff_vf_vfrdet;
+ extern const FFFilter ff_vf_vibrance;
++extern const FFFilter ff_vf_videoqc;
+ extern const FFFilter ff_vf_vidstabdetect;
+ extern const FFFilter ff_vf_vidstabtransform;
+--- a/libavfilter/vf_tpad.c
++++ b/libavfilter/vf_tpad.c
+@@ -46,2 +46,3 @@
+     int stop_from_frame_duration;
++    int quiet_missing_end;
+     int64_t last_frame_end;
+@@ -72,2 +73,4 @@
+     { "color", "set the color of the added frames",                    OFFSET(rgba_color), AV_OPT_TYPE_COLOR, {.str="black"},  0,         0, VF },
++    { "quiet_missing_end", "leave decoded end diagnostics to a downstream observer",
++      OFFSET(quiet_missing_end), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VF },
+     { NULL }
+@@ -120,3 +123,4 @@
+                     av_cmp_q(inlink->time_base, outlink->time_base)) {
+-                    av_log(ctx, AV_LOG_ERROR, "Decoded video frame end is unavailable\n");
++                    if (!s->quiet_missing_end)
++                        av_log(ctx, AV_LOG_ERROR, "Decoded video frame end is unavailable\n");
+                     ff_outlink_set_status(outlink, status, pts);
+@@ -125,4 +129,5 @@
+                 s->pts = s->last_frame_end;
+-                av_log(ctx, AV_LOG_INFO, "\n[%s @ %p] [info] Decoded video frame end: pts=%"PRId64" tb=%d/%d\n",
+-                       ctx->name, (void *)ctx, s->pts, outlink->time_base.num, outlink->time_base.den);
++                if (!s->quiet_missing_end)
++                    av_log(ctx, AV_LOG_INFO, "\n[%s @ %p] [info] Decoded video frame end: pts=%"PRId64" tb=%d/%d\n",
++                           ctx->name, (void *)ctx, s->pts, outlink->time_base.num, outlink->time_base.den);
+             } else {
+@@ -218,3 +223,3 @@
+             frame->flags |= AV_FRAME_FLAG_QC_END_PADDING;
+-        s->pts += duration;
++        s->pts = av_sat_add64(s->pts, duration);
+         if (s->pad_stop > 0)

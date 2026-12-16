@@ -155,6 +155,7 @@ model FileQcJob {
 
   findings     FileQcFinding[]
   timeSeries   FileQcTimeSeries[]
+  shadowRun    FileQcShadowRun?
   remediations RemediationJob[] @relation("RemediationSourceQc")
   validations  RemediationJob[] @relation("RemediationOutputQc")
 
@@ -272,4 +273,56 @@ model RemediationJob {
   @@index([organizationId, activeDstCredentialId])
   @@index([organizationId, status, createdAt(sort: Desc)])
   @@index([organizationId, status, leaseUntil])
+}
+
+/// Optional diagnostic evidence for one already committed full report.
+model FileQcShadowRun {
+  organizationId String       @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id                     String    @id @default(uuid()) @db.Uuid
+  qcJobId                String    @unique @db.Uuid
+  qcJob                  FileQcJob @relation(fields: [qcJobId], references: [id], onDelete: Cascade)
+
+  committedFinishedAt    DateTime
+  committedAttempts      Int
+  targetSha256           String    @db.Char(64)
+  sourceIdentityDigest   String    @db.Char(64)
+  profileDigest          String    @db.Char(64)
+  shadowSchemaVer        Int
+  detectorVersions       Json
+  detectorVersionsDigest String    @db.Char(64)
+  payloadDigest          String    @db.Char(64)
+  overallStatus          String    @db.VarChar(32)
+  receiptsJson           Json
+  reconciliationJson     Json
+  byteStatsJson          Json
+  createdAt              DateTime  @default(now())
+
+  payloads FileQcShadowPayload[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, qcJobId])
+  @@index([organizationId, createdAt(sort: Desc)])
+}
+
+model FileQcShadowPayload {
+  organizationId String          @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  id          String          @id @default(uuid()) @db.Uuid
+  shadowRunId String          @db.Uuid
+  shadowRun   FileQcShadowRun @relation(fields: [shadowRunId], references: [id], onDelete: Cascade)
+
+  detector    String   @db.VarChar(16)
+  streamIndex Int
+  eventCount  Int
+  rawBytes    Int
+  storedBytes Int
+  eventsJson  Json?
+  eventsGzip  Bytes?
+  createdAt   DateTime @default(now())
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, shadowRunId, detector, streamIndex])
 }

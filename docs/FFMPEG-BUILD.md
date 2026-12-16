@@ -80,7 +80,7 @@ appendix is written in the same way.
 ## What is built and where
 
 The unified recipe pins FFmpeg release `n9.1` at `74e4393595` and writes
-`n9.1-0-g74e4393595-fileqc16-lgpl1` to `FF_VERSION`. The zero counts commits
+`n9.1-0-g74e4393595-fileqc17-lgpl1` to `FF_VERSION`. The zero counts commits
 since the release tag. The File QC patches provide per-track audio
 evidence, exact video intervals and the independent active-picture estimator.
 During a transition to digital silence, subtracting the previous samples
@@ -102,7 +102,7 @@ sample with an exact source end remains measurable when an edit covers it
 even if the movie clock rounds the edit duration.
 
 The main target builds nine stages. It compiles libvmaf once with zimg support
-and applies the HDR colour metadata patch before the two File QC patches.
+and applies the HDR colour metadata patch before the three File QC patches.
 Software AV1 encoding remains available through SVT-AV1. Hardware AVC requires
 a compatible driver and a device accessible to the worker. A compiled encoder
 name alone cannot establish that a device can open the requested profile.
@@ -139,6 +139,30 @@ checks the option names against the build revision before it starts.
 | `ebur128` | `log_measurements` | Measurements with three decimal places and a terminal window count |
 | `metadata`, `ametadata`, `astats` | `log_instance` | The originating filter instance in each record |
 | `blackdetect`, `freezedetect` | `log_pts` | Source timestamps and the time base for interval boundaries |
+
+### File QC shadow observations
+
+The fileqc17 build registers two additional filters. The worker can add
+them to full scans alongside the existing branches. They report
+measurements at info level. A failed measurement invalidates the shadow
+evidence for that stream. Existing File QC rules still determine the verdict.
+
+The `videoqc` branch counts full-raster black pixels using integer luma
+thresholds for SDR, PQ and HLG. It collects up to 512 frames on either side
+of each interval, including exact durations in source ticks. The clone from
+`tpad` closes the final interval without adding a frame. Only this branch sets
+`quiet_missing_end=1`. A missing clone yields `ok=0 reason=missing_end`.
+The `audioqc` branch reads interleaved doubles on the sample clock. Both
+filters limit event detail to 3,200 records per stream and keep counting
+through EOF. Each object is compiled with `-fno-fast-math -ffp-contract=off`.
+
+Run both synthetic checks against the exported binary before installing
+the CPU fixture adapter.
+
+```sh
+python3 -B docker/file-qc-shadow/test-videoqc.py "$FFMPEG_PATH"
+python3 -B docker/file-qc-shadow/test-audioqc.py "$FFMPEG_PATH"
+```
 
 ### File QC active-picture estimation
 
@@ -533,7 +557,7 @@ zimg, libvmaf and FFmpeg it describes the current configuration.
 | SVT-AV1 | `main` | v4.3.0; the library is told to report `v4.3.0-gad11d76a6` |
 | dav1d | `master` | 1.5.4; the library is told to report `b8b2d72` |
 | nv-codec-headers | `sdk/13.0` | not printed |
-| FFmpeg | release tag `n9.1` | `n9.1-0-g74e4393595-fileqc16-lgpl1` |
+| FFmpeg | release tag `n9.1` | `n9.1-0-g74e4393595-fileqc17-lgpl1` |
 
 The uses are those that the design note, `Dockerfile` and `docs/OPERATIONS.md`
 give. A licence is named where the shipped text or the security review names it;
@@ -570,17 +594,21 @@ relinking materials and third-party terms.
 ### Exported notices and patch checksums
 
 `share/licenses/bitovp/LICENSE` contains the MIT terms for the independent
-active-area source. `share/licenses/ffmpeg/` contains `COPYING.LGPLv3`,
-`COPYING.GPLv3`, `LICENSE.md`, `config.mak` and the three applied patch files.
+active-area and video observer sources. `share/licenses/ffmpeg/` contains
+`COPYING.LGPLv3`, `COPYING.GPLv3`, `LICENSE.md`, `config.mak`, the four applied
+patches and both shadow filter sources.
 The source and executable hashes serve different purposes. The values below
-identify patch inputs. Record fresh hashes for each architecture's exported
+identify the local inputs. Record fresh hashes for each architecture's exported
 programs when building for distribution.
 
-| Patch in application order | SHA-256 |
+| Local patches and sources | SHA-256 |
 |---|---|
 | `ffmpeg-hdr-colorimetry.patch` | `885087d5856cedb1079358bdf241733ca50288bda27f94f389b5a8b1b0eb1c3e` |
 | `ffmpeg-file-qc.patch` | `fa843e25b4fc54cf96fdca400adeb304d4d21ccf7174e35977b5cbc0a52047f4` |
 | `ffmpeg-active-area.patch` | `e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45` |
+| `ffmpeg-file-qc-shadow.patch` | `16097e71ec223a3285fb22f613b5cc5c5479853647968f50d1cb6dd4dd88a9f1` |
+| `file-qc-shadow/vf_videoqc.c` | `a7799e9060955074938c78f3ebe7c9a89cae251f2c849786caa7e80134c4a81a` |
+| `file-qc-shadow/af_audioqc.c` | `aa0721e63bccce795fdd2652faec2e7c7e3f158fed465f714fe0e444d19febd3` |
 
 ## Toolchain
 
@@ -1617,6 +1645,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends patch libva-dev
 RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
   && cd /src/ffmpeg \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
+ARG FFMPEG_SHADOW_PATCH_SHA256="16097e71ec223a3285fb22f613b5cc5c5479853647968f50d1cb6dd4dd88a9f1"
+COPY docker/ffmpeg-file-qc-shadow.patch /tmp/ffmpeg-file-qc-shadow.patch
+ARG FFMPEG_VIDEOQC_SHA256="a7799e9060955074938c78f3ebe7c9a89cae251f2c849786caa7e80134c4a81a"
+COPY docker/file-qc-shadow/vf_videoqc.c /tmp/vf_videoqc.c
+ARG FFMPEG_AUDIOQC_SHA256="aa0721e63bccce795fdd2652faec2e7c7e3f158fed465f714fe0e444d19febd3"
+COPY docker/file-qc-shadow/af_audioqc.c /tmp/af_audioqc.c
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
 ARG FFMPEG_ACTIVE_AREA_SHA256="e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45"
 RUN --network=none cd ffmpeg \
@@ -1624,7 +1658,12 @@ RUN --network=none cd ffmpeg \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
   && printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
   && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-  && printf '%s-fileqc16-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
+  && printf '%s  %s\n' "$FFMPEG_SHADOW_PATCH_SHA256" /tmp/ffmpeg-file-qc-shadow.patch | sha256sum -c --strict \
+  && printf '%s  %s\n' "$FFMPEG_VIDEOQC_SHA256" /tmp/vf_videoqc.c | sha256sum -c --strict \
+  && printf '%s  %s\n' "$FFMPEG_AUDIOQC_SHA256" /tmp/af_audioqc.c | sha256sum -c --strict \
+  && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc-shadow.patch \
+  && cp /tmp/vf_videoqc.c /tmp/af_audioqc.c libavfilter/ \
+  && printf '%s-fileqc17-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
   && ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
     --extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
     --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -1818,13 +1857,13 @@ RUN --network=none cd ffmpeg \
   && cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /out/bin/ \
   && cp -a /opt/ffbuild/share/licenses/. /out/share/licenses/ \
   && install -D -m 0644 -t /out/share/licenses/ffmpeg COPYING.LGPLv3 COPYING.GPLv3 LICENSE.md \
-  && install -D -m 0644 -t /out/share/licenses/ffmpeg /tmp/ffmpeg-*.patch ffbuild/config.mak \
+  && install -D -m 0644 -t /out/share/licenses/ffmpeg /tmp/ffmpeg-*.patch /tmp/vf_videoqc.c /tmp/af_audioqc.c ffbuild/config.mak \
   && /out/bin/ffmpeg -hide_banner -version \
   && ldd /out/bin/ffmpeg && ldd /out/bin/ffprobe
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
   for tool in ffmpeg ffprobe; do \
-    /out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc16-lgpl1 "; \
+    /out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc17-lgpl1 "; \
     /out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
     ldd /out/bin/"$tool" > /tmp/linkage; \
     ! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
@@ -1832,7 +1871,8 @@ RUN --network=none set -eu; \
   /out/bin/ffmpeg -hide_banner -encoders > /tmp/encoders; \
   /out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
   for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
-  for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+  for filter in activeareadetect libvmaf zscale videoqc audioqc; do grep -qw "$filter" /tmp/filters; done; \
+  /out/bin/ffmpeg -hide_banner -h filter=tpad | grep -qw quiet_missing_end; \
   /out/bin/ffmpeg -hide_banner -h filter=ebur128 | grep -qw log_measurements; \
   for filter in metadata ametadata astats; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_instance; done; \
   for filter in blackdetect freezedetect; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_pts; done; \
@@ -2338,7 +2378,7 @@ The section "Verification record" holds the later comparison on a real GPU.
 ## Verification record
 
 The current shared build checks both programs' licence output and linkage.
-It requires `h264_nvenc`, `h264_vaapi`, `activeareadetect`, `libvmaf` and
+It requires `h264_nvenc`, `h264_vaapi`, `activeareadetect`, `videoqc`, `audioqc`, `libvmaf` and
 `zscale` and rejects the external x264 and x265 encoders and GPL crop
 detection. The checks establish compiled capabilities. Hardware execution
 also requires a run on a host with a supported driver and device.
@@ -2348,12 +2388,14 @@ also requires a run on a host with a supported driver and device.
 The stage `ffmpeg-build` stops when configure fails, when a library is missing,
 or when the new `ffmpeg` does not run (see "FFmpeg").
 
-The last stage of the image checks the programs that it copied. Three checks
-look for libvmaf and SRT in the configuration and for the `libvmaf` filter:
+The last stage of the image checks the copied programs for their licence,
+required filters, hardware encoders and enabled libraries.
 
 ```dockerfile
   && /usr/local/bin/ffmpeg -hide_banner -L | grep -q 'Lesser General Public License' \
   && /usr/local/bin/ffprobe -hide_banner -L | grep -q 'Lesser General Public License' \
+  && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' videoqc ' \
+  && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' audioqc ' \
   && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' activeareadetect ' \
   && /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_nvenc ' \
   && /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_vaapi ' \

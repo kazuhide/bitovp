@@ -180,6 +180,8 @@ const PRESERVES = [
 	"remediationJob",
 	"fileQcFinding",
 	"fileQcTimeSeries",
+	"fileQcShadowPayload",
+	"fileQcShadowRun",
 	"fileQcJob",
 	"workOrderBatch",
 	"createRequest",

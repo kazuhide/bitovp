@@ -36,6 +36,9 @@ export const HDR_CACHE_INPUTS = Object.freeze([
 	"docker/ffmpeg-active-area.patch",
 	"docker/ffmpeg-hdr-colorimetry.patch",
 	"docker/hdr-ffmpeg-patches.sha256",
+	"docker/ffmpeg-file-qc-shadow.patch",
+	"docker/file-qc-shadow/vf_videoqc.c",
+	"docker/file-qc-shadow/af_audioqc.c",
 	"docker/hdr-vmaf-models.sha256",
 	"docker/hdr-build-proof.sh",
 	"docker/hdr-build-proof.py",
@@ -404,7 +407,7 @@ export async function prepareHdr({
 				"-version",
 			]);
 			assert(
-				actual.startsWith(`${name} version ${version}-fileqc16-lgpl1 `),
+				actual.startsWith(`${name} version ${version}-fileqc17-lgpl1 `),
 				"HDR binary version differs from current sources",
 			);
 		}

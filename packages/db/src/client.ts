@@ -184,6 +184,8 @@ type TransactionOptions = {
 	isolationLevel?: Prisma.TransactionIsolationLevel;
 	/** Transaction-local PostgreSQL statement limit; integer milliseconds, 1..5000. */
 	statementTimeoutMs?: number;
+	/** Optional transaction-local lock limit, positive and at most statementTimeoutMs. */
+	lockTimeoutMs?: number;
 };
 export type AppPrismaClient = Omit<
 	RawPrismaClient,
@@ -193,7 +195,10 @@ export type AppPrismaClient = Omit<
 	vmafExecutionProfile: ProfileDelegate;
 	$transaction<P extends Prisma.PrismaPromise<unknown>[]>(
 		commands: [...P],
-		options?: Pick<TransactionOptions, "isolationLevel" | "statementTimeoutMs">,
+		options?: Pick<
+			TransactionOptions,
+			"isolationLevel" | "statementTimeoutMs" | "lockTimeoutMs"
+		>,
 	): Promise<{ [K in keyof P]: Awaited<P[K]> }>;
 	$transaction<T>(
 		callback: (tx: AppTransactionClient) => Promise<T>,
@@ -216,7 +221,8 @@ export function createPrismaClient(databaseUrl?: string): AppPrismaClient {
 		...args: [input: unknown, options?: unknown]
 	) {
 		const [input, options] = args;
-		const { nativeOptions, statementTimeoutMs } = transactionSettings(options);
+		const { nativeOptions, statementTimeoutMs, lockTimeoutMs } =
+			transactionSettings(options);
 		if (statementTimeoutMs === undefined)
 			return nativeOptions === options
 				? transaction.apply(this, args)
@@ -225,7 +231,7 @@ export function createPrismaClient(databaseUrl?: string): AppPrismaClient {
 			return transaction.call(
 				this,
 				async (tx: AppTransactionClient) => {
-					await setStatementTimeout(tx, statementTimeoutMs);
+					await setStatementTimeout(tx, statementTimeoutMs, lockTimeoutMs);
 					return input(tx);
 				},
 				nativeOptions,
@@ -234,7 +240,10 @@ export function createPrismaClient(databaseUrl?: string): AppPrismaClient {
 			return transaction
 				.call(
 					this,
-					[setStatementTimeout(this, statementTimeoutMs), ...input],
+					[
+						setStatementTimeout(this, statementTimeoutMs, lockTimeoutMs),
+						...input,
+					],
 					nativeOptions,
 				)
 				.then((results) => (results as unknown[]).slice(1));

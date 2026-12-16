@@ -124,10 +124,12 @@ describe("selected reset", () => {
 			"delete:remediationJob",
 			"delete:fileQcFinding",
 			"delete:fileQcTimeSeries",
+			"delete:fileQcShadowPayload",
+			"delete:fileQcShadowRun",
 			"delete:fileQcJob",
 		]);
 		expect(result.deletedCounts).toEqual([
-			{ category: "fileQcReports", count: 4 },
+			{ category: "fileQcReports", count: 6 },
 		]);
 	});
 	it("leaves evidence on the read-only Web volume for Worker cleanup", async () => {

@@ -67,9 +67,9 @@ describe("schema-derived organization enforcement coverage", () => {
 		expect(TENANT_MODEL_RELATIONS).toEqual(relations);
 	});
 	it("classifies every model and forces RLS, immutable ownership and no ambient default for every tenant table", () => {
-		expect(models.length).toBe(79);
+		expect(models.length).toBe(81);
 		const tenant = models.filter((model) => !global.has(model[1] ?? ""));
-		expect(tenant.length).toBe(74);
+		expect(tenant.length).toBe(76);
 		for (const model of tenant) {
 			const name = model[1];
 			expect(model[2], name).toMatch(
@@ -146,7 +146,7 @@ describe("schema-derived organization enforcement coverage", () => {
 				);
 			}
 		}
-		expect(references).toBe(96);
+		expect(references).toBe(98);
 		expect(immediate).toEqual(new Set(immediateParentRelations.keys()));
 	});
 });

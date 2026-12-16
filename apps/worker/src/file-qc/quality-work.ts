@@ -21,7 +21,10 @@ function requiredPositiveInteger(value: number | null): number {
 /** Conservative admission estimate for the single-threaded software graph.
  * Allows for decoder frame pools, video filters and audio track fan-out.
  * Actual peak RSS is workload dependent. */
-export function estimateFileQcScanBytes(structure: NormalizedStructuralProbe) {
+export function estimateFileQcScanBytes(
+	structure: NormalizedStructuralProbe,
+	shadow = false,
+) {
 	const video = structure.video.find((candidate) => !candidate.attachedPicture);
 	const pixels = video
 		? requiredPositiveInteger(video.width) *
@@ -38,7 +41,15 @@ export function estimateFileQcScanBytes(structure: NormalizedStructuralProbe) {
 					requiredPositiveInteger(track.sampleRate),
 			0,
 		);
-	return 512 * MIB + 128 * pixels + audioBytes;
+	const streams = structure.audio.filter(
+		(t) => !t.skipAudioAnalysis && !t.isDolbyE,
+	).length;
+	const native = streams * 512 * 1024 + (video ? 2 * pixels + 256 * 1024 : 0);
+	// Reserve the bounded native state plus parser objects and scratch space.
+	const measurement = shadow
+		? native + (streams + Number(!!video)) * 8 * MIB
+		: 0;
+	return 512 * MIB + 128 * pixels + audioBytes + measurement;
 }
 
 /** Plan for additional one-thread encoder and scale/filter frame pools. */

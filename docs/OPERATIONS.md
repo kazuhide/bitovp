@@ -591,7 +591,14 @@ the compatible worker first. Only that previous build uses the legacy
 use the old `framelog_qc` and `log_qc` options. The fileqc16 and fileqc17
 pairs use `log_measurements` and `log_instance`. All four keep `log_pts` for
 timestamp evidence. Older workers and fileqc16 or earlier binaries run
-the existing scans without the new observation branches. Drain jobs before switching both executable paths and restarting
+the existing scans without the new observation branches. If only the
+extra memory reservation fails, the worker admits the original scan before
+starting a decoder and records `INSUFFICIENT_SHADOW_CAPACITY`.
+
+Intake and output approvals require identical FFmpeg and ffprobe versions.
+Finish linked checks before changing the build. After switching from fileqc16
+to fileqc17, run and review intake again before relying on approval transfer
+for new outputs. Drain jobs before switching both executable paths and restarting
 the services. Run `node scripts/qualify-local-avc.mjs --check-runtime` in
 the service environment. For a rollback, restore the
 previous pair before reverting the worker. The development installer

@@ -12,6 +12,7 @@ type AudioStream = {
 	isDolbyE: boolean;
 	/** Structural evidence withheld PCM analysis for this stream. */
 	excludeFromAnalysis?: boolean;
+	channelConflict?: boolean;
 };
 
 export type FileQcProbe = {
@@ -418,9 +419,10 @@ export function buildFileQcFilterGraph(
 				channels,
 				sr: sampleRate,
 				layout: channelLayout,
+				channelConflict: stream.channelConflict,
 			});
 			branches.push(
-				`${shadowTap}asettb=expr=1/sr,aformat=sample_fmts=dbl,audioqc@${shadowTag}${instanceSuffix}=stream=${index}:max_events=3200:low_min_ms=2000,anullsink`,
+				`${shadowTap}asettb=expr=1/sr,aformat=sample_fmts=dbl,audioqc@${shadowTag}${instanceSuffix}=stream=${index}:max_events=3200:low_min_ms=2000${stream.channelConflict ? ":channel_conflict=1" : ""},anullsink`,
 			);
 		}
 		filterGraphs.push(branches.join(";"));

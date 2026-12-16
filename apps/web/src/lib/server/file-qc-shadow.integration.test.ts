@@ -304,6 +304,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				qcJobId: fast.id,
 				persisted: false,
 				status: "NOT_APPLICABLE",
+				reason: "FAST_STRUCTURAL",
 			});
 			for (const status of [
 				"COMPLETE",
@@ -342,6 +343,18 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					expect(body.receipts.streams[0].parser_dropped).toBe(1);
 				} else expect(body.receipts).not.toHaveProperty("totalEmitted");
 				expect(JSON.stringify(body)).not.toContain("sample.mov");
+				if (status === "NOT_SUPPORTED_BUILD") {
+					await prisma.fileQcShadowRun.update({
+						where: { qcJobId },
+						data: { overallStatus: "NOT_APPLICABLE" },
+					});
+					expect(await (await get(qcJobId)).json()).toEqual({
+						qcJobId,
+						persisted: true,
+						status: "INVALID_OR_INCOMPLETE",
+						reason: "EVIDENCE_MISMATCH",
+					});
+				}
 			}
 		});
 
@@ -405,11 +418,8 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				kind: "vqc_black",
 				feature: "a".repeat(48),
 			}));
-			await persistFileQcShadowRun(
-				prisma,
-				identity,
-				shadowDraft("COMPLETE", [shadowPayload(0, events)]),
-			);
+			const draft = shadowDraft("COMPLETE", [shadowPayload(0, events)]);
+			await persistFileQcShadowRun(prisma, identity, draft);
 			const body = await (await get(id)).json();
 			expect(body.status).toBe("COMPLETE");
 			expect(
@@ -423,6 +433,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			await prisma.fileQcShadowPayload.deleteMany({
 				where: { shadowRun: { qcJobId: id } },
 			});
+			expect(await persistFileQcShadowRun(prisma, identity, draft)).toBe(
+				"CONFLICT_EXISTING_RUN",
+			);
 			expect(await (await get(id)).json()).toEqual({
 				qcJobId: id,
 				persisted: true,

@@ -64,6 +64,18 @@ async function encode(
 	}
 	return best;
 }
+// Byte cuts invalidate pairings, while independent measurements, precision
+// and profile thresholds remain useful for the observed part of the stream.
+function withoutPairs({
+	componentCounts,
+	intervalCounts,
+	details,
+	omittedDetailsCount,
+	conserved,
+	...metadata
+}: DraftStream["comparison"]) {
+	return { ...metadata, observedOnly: true };
+}
 function trackId(spec: TrackSpec) {
 	return { detector: spec.detector, streamIndex: spec.streamIndex };
 }
@@ -119,6 +131,7 @@ export async function buildDraft(
 				...key,
 				...(dropped
 					? {
+							...withoutPairs(stream.comparison),
 							unevaluableStreams: 1,
 							reason: "BYTE_CAP",
 							observedCount: stream.events.length,

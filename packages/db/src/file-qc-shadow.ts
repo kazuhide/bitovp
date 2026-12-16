@@ -77,6 +77,22 @@ function identical(existing: Commit, expected: Commit) {
 	);
 }
 
+type StoredEvidence = Parameters<typeof checkShadowEvidence>[0] & Commit;
+
+function verifiedEvidence(stored: StoredEvidence) {
+	try {
+		const checked = checkShadowEvidence(stored);
+		const { run } = checked;
+		return stored.shadowSchemaVer === run.shadowSchemaVer &&
+			stored.detectorVersionsDigest === run.detectorVersionsDigest &&
+			stored.payloadDigest === run.payloadDigest
+			? checked
+			: null;
+	} catch {
+		return null;
+	}
+}
+
 /** A separate, insert-only transaction after the full report has committed.
  * Uncertain commits reject. A caller can observe the real outcome via the read API. */
 export async function persistFileQcShadowRun(
@@ -119,18 +135,33 @@ export async function persistFileQcShadowRun(
 		`;
 			if (!job || !matchesParent(job, data))
 				return "REJECTED_IDENTITY_MISMATCH";
-			const [existing] = await tx.$queryRaw<Commit[]>`
-			SELECT "organizationId", "qcJobId", "committedFinishedAt", "committedAttempts",
+			const [existing] = await tx.$queryRaw<
+				(Omit<StoredEvidence, "payloads"> & { id: string })[]
+			>`
+			SELECT id, "organizationId", "qcJobId", "committedFinishedAt", "committedAttempts",
 				"targetSha256", "sourceIdentityDigest", "profileDigest", "shadowSchemaVer",
-				"overallStatus", "detectorVersionsDigest", "payloadDigest"
+				"overallStatus", "detectorVersionsDigest", "payloadDigest",
+				"detectorVersions", "receiptsJson", "reconciliationJson", "byteStatsJson"
 			FROM "FileQcShadowRun"
 			WHERE "organizationId" = ${organizationId}::uuid AND "qcJobId" = ${qcJobId}::uuid
 			FOR UPDATE
 		`;
-			if (existing)
-				return identical(existing, data)
+			if (existing) {
+				if (!identical(existing, data)) return "CONFLICT_EXISTING_RUN";
+				// A retained header alone cannot establish that every payload survived.
+				// Hold the rows through commit and use the same validation as the API.
+				const stored = await tx.$queryRaw<StoredEvidence["payloads"]>`
+				SELECT detector, "streamIndex", "eventCount", "rawBytes", "storedBytes",
+					"eventsJson", "eventsGzip"
+				FROM "FileQcShadowPayload"
+				WHERE "organizationId" = ${organizationId}::uuid AND "shadowRunId" = ${existing.id}::uuid
+				LIMIT ${MAX_SHADOW_PAYLOADS + 1}
+				FOR SHARE
+			`;
+				return verifiedEvidence({ ...existing, payloads: stored })
 					? "ALREADY_PERSISTED_IDENTICAL"
 					: "CONFLICT_EXISTING_RUN";
+			}
 			const { id: shadowRunId } = await tx.fileQcShadowRun.create({
 				data,
 				select: { id: true },
@@ -203,8 +234,9 @@ export async function readFileQcShadowRun(
 		return {
 			qcJobId: job.id,
 			persisted: false,
-			status:
-				job.mode === "FAST_STRUCTURAL" ? "NOT_APPLICABLE" : "NOT_PERSISTED",
+			...(job.mode === "FAST_STRUCTURAL"
+				? { status: "NOT_APPLICABLE", reason: "FAST_STRUCTURAL" }
+				: { status: "NOT_PERSISTED" }),
 		};
 	const invalid = {
 		qcJobId: job.id,
@@ -214,13 +246,9 @@ export async function readFileQcShadowRun(
 	};
 	try {
 		if (!matchesParent(job, stored)) return invalid;
-		const { run, payloads } = checkShadowEvidence(stored);
-		if (
-			stored.shadowSchemaVer !== run.shadowSchemaVer ||
-			stored.detectorVersionsDigest !== run.detectorVersionsDigest ||
-			stored.payloadDigest !== run.payloadDigest
-		)
-			return invalid;
+		const verified = verifiedEvidence(stored);
+		if (!verified) return invalid;
+		const { run, payloads } = verified;
 		return {
 			qcJobId: job.id,
 			persisted: true,

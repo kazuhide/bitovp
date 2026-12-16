@@ -142,7 +142,9 @@ it.each([
 			mocks.persistFileQcShadowRun.mockRejectedValue(new Error("timeout"));
 		await f.tick();
 		expect(mocks.finalizeFileQcJob).toHaveBeenCalledOnce();
-		expect(mocks.failFileQcJob).toHaveBeenCalledTimes(fault === "tx1" ? 1 : 0);
+		expect(mocks.failFileQcJob).toHaveBeenCalledTimes(
+			fault === "tx1" || fault === "stale" ? 1 : 0,
+		);
 		expect(mocks.persistFileQcShadowRun).toHaveBeenCalledTimes(
 			fault === "tx2" || fault === "unsupported" ? 1 : 0,
 		);
@@ -162,12 +164,46 @@ it.each([
 		warn.mockRestore();
 	}
 });
+it("admits the existing 4K scan exactly once if only its extra measurement would exceed the lease", async () => {
+	const { qualityWork } = sharedQualityFixture(() => ({
+		cpuCapacity: 4,
+		memoryLimitBytes: 4 * 1024 ** 3,
+		reserveBytes: 0,
+		budgetBytes: 1536 * 1024 ** 2,
+	}));
+	const f = await fixture(
+		[file(tenantA, 1, 25)],
+		{
+			qualityWork,
+			resolveCredential: async () => ({
+				provider: "AWS_S3",
+				config: {},
+				secret: {},
+			}),
+		},
+		"n9.1-0-g74e4393595-fileqc17-lgpl1",
+	);
+	mocks.inspectFileQcStructure.mockResolvedValue({
+		video: [{ width: 3840, height: 2160 }],
+		audio: [],
+		tools: {},
+	});
+	await f.tick();
+	expect(mocks.scanFileQcSignals).toHaveBeenCalledOnce();
+	expect(mocks.scanFileQcSignals.mock.calls[0]?.[0].rules.shadow).toBe(false);
+	expect(mocks.failFileQcJob).not.toHaveBeenCalled();
+	expect(mocks.persistFileQcShadowRun.mock.calls[0]?.[2]).toMatchObject({
+		overallStatus: "NOT_APPLICABLE",
+		receiptsJson: { reason: "INSUFFICIENT_SHADOW_CAPACITY" },
+	});
+});
 async function fixture(
 	files: ReturnType<typeof file>[],
 	scan?: Pick<
 		Parameters<typeof createFileQcWorker>[0],
 		"qualityWork" | "resolveCredential"
 	>,
+	version = "fixture",
 ) {
 	const scratchRoot = await mkdtemp(join(tmpdir(), "file-qc-sweep-test-"));
 	ownedRoots.push(scratchRoot);
@@ -241,7 +277,7 @@ async function fixture(
 	if (scan) {
 		await writeFile(
 			ffmpegPath,
-			"#!/bin/sh\nprintf 'ffmpeg version fixture\\n'\n",
+			`#!/bin/sh\nprintf 'ffmpeg version ${version}\\n'\n`,
 			{ mode: 0o700 },
 		);
 		mocks.withSpooledFileQcObject.mockImplementation(

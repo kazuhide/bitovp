@@ -368,10 +368,13 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 						);
 						const allowShadow =
 							signalScan === "FULL" && !requiresRemediationVerification;
+						let resourceLimited = false;
+						let scanStarted = false;
 						const evaluate = async (
 							signal: AbortSignal,
 							assertOwned: () => Promise<void>,
 						) => {
+							scanStarted = true;
 							let analysis = null;
 							let observedVideoTimeline: FileQcVideoTimeline | null = null;
 							if (ffmpeg) {
@@ -392,7 +395,7 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 											snapshot.rules.standardProfile === "FULL_SIGNAL_REVIEW"),
 									supervisedRunner: options.qualityWork.supervisedRunner,
 									rules: {
-										shadow: allowShadow,
+										shadow: allowShadow && !resourceLimited,
 										signalScan,
 										captureScene:
 											signalScan === "FULL" && !requiresRemediationVerification,
@@ -458,9 +461,13 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 											: unavailable(
 													"NOT_APPLICABLE",
 													ffmpeg,
-													requiresRemediationVerification
-														? "REMEDIATION"
-														: signalScan,
+													resourceLimited
+														? "INSUFFICIENT_SHADOW_CAPACITY"
+														: requiresRemediationVerification
+															? "REMEDIATION"
+															: signalScan === "FULL"
+																? "NO_ELIGIBLE_TRACKS"
+																: signalScan,
 												));
 								analysis = scanned.analysis;
 								observedVideoTimeline = scanned.timeline;
@@ -594,14 +601,39 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 						if (!ffmpeg) {
 							return evaluate(signal, async () => signal.throwIfAborted());
 						}
+						const reserveShadow = allowShadow && supportsFileQcShadow(ffmpeg);
 						const estimatedBytes = estimateFileQcScanBytes(
 							structure,
-							allowShadow && supportsFileQcShadow(ffmpeg),
+							reserveShadow,
 						);
 						await advance("PROBING", 40, FILE_QC_WAITING_FOR_SCAN_CAPACITY);
-						return options.qualityWork.run(estimatedBytes, signal, evaluate, {
-							waitForCapacity: false,
-						});
+						try {
+							return await options.qualityWork.run(
+								estimatedBytes,
+								signal,
+								evaluate,
+								{ waitForCapacity: false },
+							);
+						} catch (error) {
+							// Admission may deny the additional reservation. Once evaluation has
+							// started, never retry a scan or release a reservation underneath it.
+							const reason = fileQcAdmissionFailure(error)?.code;
+							if (
+								!reserveShadow ||
+								scanStarted ||
+								signal.aborted ||
+								(reason !== "FILE_QC_RESOURCE_CAPACITY_EXCEEDED" &&
+									reason !== "FILE_QC_RESOURCE_HEADROOM_UNAVAILABLE")
+							)
+								throw error;
+							resourceLimited = true;
+							return options.qualityWork.run(
+								estimateFileQcScanBytes(structure),
+								signal,
+								evaluate,
+								{ waitForCapacity: false },
+							);
+						}
 					},
 				);
 				signal.throwIfAborted();
@@ -610,7 +642,12 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 				keepEvidence = true;
 				identity = await finalizeFileQcJobWithReceipt(prisma, lease, result);
 				keepEvidence = identity !== null;
-				if (!keepEvidence) controller.abort();
+				if (!keepEvidence) {
+					// A cancellation can arrive between our last abort check and the
+					// row lock. The normal lease-guarded failure path resolves it.
+					controller.abort();
+					signal.throwIfAborted();
+				}
 			} catch (error) {
 				const failure =
 					error instanceof FileQcMediaError

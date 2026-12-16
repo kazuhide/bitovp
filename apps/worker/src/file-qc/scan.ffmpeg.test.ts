@@ -282,7 +282,15 @@ describe.skipIf(!haveTools)("File QC with real FFmpeg and MediaInfo", () => {
 		expect((await failed.buildShadow?.())?.overallStatus).toBe(
 			"INVALID_OR_INCOMPLETE",
 		);
-		expect(await observed.buildShadow?.()).toMatchObject({
+		const draft = await observed.buildShadow?.();
+		expect(draft?.payloads[0]?.eventsJson).toContainEqual(
+			expect.objectContaining({
+				kind: "aqc_low",
+				rms_in: null,
+				isNegInf: true,
+			}),
+		);
+		expect(draft).toMatchObject({
 			overallStatus: "COMPLETE",
 			receiptsJson: {
 				streams: [

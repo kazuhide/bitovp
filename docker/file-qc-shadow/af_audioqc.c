@@ -83,7 +83,7 @@ typedef struct Low {
 
 typedef struct AudioQCContext {
     const AVClass *class;
-    int stream, max_events, low_min_ms;
+    int stream, max_events, low_min_ms, channel_conflict;
     int sr, channels, mains, fft, hop, history, pre_samples;
     int ch_hop, ch_window, fl, fr;
     int64_t min_samples;
@@ -111,6 +111,7 @@ typedef struct AudioQCContext {
 static const AVOption audioqc_options[] = {
     { "stream", "media stream index", OFFSET(stream), AV_OPT_TYPE_INT, {.i64=0}, 0, INT_MAX, FLAGS },
     { "max_events", "maximum detail records", OFFSET(max_events), AV_OPT_TYPE_INT, {.i64=3200}, 0, 3200, FLAGS },
+    { "channel_conflict", "matched probes disagree on channel count", OFFSET(channel_conflict), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
     { "low_min_ms", "minimum low-level duration in ms", OFFSET(low_min_ms), AV_OPT_TYPE_INT, {.i64=2000}, 0, INT_MAX, FLAGS },
     { NULL }
 };
@@ -301,6 +302,8 @@ static int config_input(AVFilterLink *in)
     for (char *p = layout; *p; p++)
         if (*p == ' ')
             *p = '_';
+    if (s->channel_conflict)
+        degrade(s, "unknown_layout");
     if (in->time_base.num != 1 || in->time_base.den != s->sr)
         degrade(s, "invalid_time_base");
     if (!s->reason)

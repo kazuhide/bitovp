@@ -5,6 +5,7 @@ import { BoundaryClock, reconcile, type Span } from "./compare";
 import {
 	centiLufs,
 	compare,
+	delta,
 	measurement,
 	ms,
 	ShortTerm,
@@ -34,6 +35,13 @@ export class ShadowSession {
 	private windowReceipts = new Map<number, number | null>();
 	private black: Span[] = [];
 	private blackOverflow = false;
+	private readonly silenceOverflows = new Set<number>();
+	videoOverflow() {
+		this.blackOverflow = true;
+	}
+	silenceOverflow(stream: number) {
+		this.silenceOverflows.add(stream);
+	}
 	private end: Time | null = null;
 	private clamped = 0;
 	constructor(private readonly source: Source) {
@@ -89,6 +97,9 @@ export class ShadowSession {
 	videoEnd(end: { numerator: bigint; denominator: bigint }) {
 		this.end = { n: end.numerator, d: end.denominator };
 	}
+	badWindow(stream: number) {
+		this.windows.get(stream)?.invalidate();
+	}
 	window(stream: number, row: number, value: string | undefined) {
 		this.windows.get(stream)?.observe(row, centiLufs(value));
 	}
@@ -102,8 +113,12 @@ export class ShadowSession {
 			analysis.progress.ended &&
 			!analysis.processErrors.count &&
 			!analysis.decodeErrors.count;
+		// Lost lines cannot be attributed reliably. Interval caps can, and
+		// sample, phase and freeze counters are unrelated to black/silence.
 		const v2Complete =
-			ok && Object.values(analysis.truncated).every((n) => n === 0);
+			ok &&
+			!analysis.truncated.stderrLines &&
+			!analysis.truncated.progressLines;
 		for (const track of this.tracks.values()) {
 			const { spec, init, done, events, spans } = track;
 			if (!ok) track.fail("incomplete_scan");
@@ -114,8 +129,14 @@ export class ShadowSession {
 				observedCount: events.length,
 			};
 			let comparison: DraftStream["comparison"] | null = null;
-			let v2Count = 0;
+			let v2Count: number | null = null;
 			if (track.video) {
+				// Keep the v2 count even when only the new filter failed. Use the
+				// parser's final list after its own threshold and EOF handling.
+				if (v2Complete && !this.blackOverflow && this.end)
+					v2Count =
+						analysis.video.find((v) => v.stream === spec.streamIndex)?.black
+							.length ?? null;
 				if (!track.reason && !track.videoMatches(timeline, this.end))
 					track.fail("video_clock");
 				if (this.end && timeline && !track.reason) {
@@ -123,8 +144,7 @@ export class ShadowSession {
 					const base = this.black
 						.map((x) => ({ ...x, end: compare(x.end, end) > 0 ? end : x.end }))
 						.filter((x) => compare(x.start, x.end) < 0);
-					v2Count = base.length;
-					if (v2Complete && !this.blackOverflow && !track.cDropped) {
+					if (v2Count !== null && !track.cDropped) {
 						const width = this.clock.finish(end, timeline.cadenceTicks);
 						const result = reconcile(
 							base,
@@ -133,17 +153,7 @@ export class ShadowSession {
 							0,
 							width,
 						);
-						if (result)
-							comparison = {
-								...result,
-								tier: "T1",
-								precision: "EXACT_RATIONAL_PRE_CLAMP",
-								v2ClampedNegativeCount: this.clamped,
-								novelObservations: {
-									shortBlack:
-										result.intervalCounts.shadowExcludedByMinDurationCount,
-								},
-							};
+						comparison = result;
 					}
 				}
 			} else {
@@ -167,22 +177,47 @@ export class ShadowSession {
 				)
 					track.fail("audio_clock");
 				const st = this.windows.get(spec.streamIndex);
+				const independentCount = clock
+					? clock.endPts - clock.firstPts
+					: track.samples;
+				const consistentSamples =
+					ok &&
+					!!samples &&
+					(!clock || clock.sampleRate === spec.sr) &&
+					(independentCount === null || independentCount === samples) &&
+					(track.samples === null || track.samples === samples);
+				const nonfinite =
+					track.reason === "nonfinite" ||
+					(done?.nonfinite !== undefined && done.nonfinite !== "0") ||
+					!!stats?.nanCount ||
+					!!stats?.infCount ||
+					audio?.channels.some(
+						({ stats }) => !!stats.nanCount || !!stats.infCount,
+					);
 				receipt.shortTerm = st
 					? st.finish(
-							samples,
+							consistentSamples &&
+								audio?.loudness &&
+								!nonfinite &&
+								!analysis.truncated.stderrLines
+								? samples
+								: null,
 							this.windowReceipts.get(spec.streamIndex) ?? null,
 						)
 					: { status: "NOT_APPLICABLE" };
+				// A partial astats block must never overrule a conflicting end clock.
+				// Overall counts are channel averages and may round away a single NaN.
 				const completeStats =
-					ok &&
-					!!samples &&
-					stats?.nanCount !== undefined &&
-					!stats.nanCount &&
-					!stats.infCount &&
+					consistentSamples &&
+					samples === independentCount &&
+					stats?.nanCount === 0 &&
+					stats.infCount === 0 &&
+					!nonfinite &&
 					!analysis.truncated.stderrLines &&
-					!analysis.truncated.filterInstances;
+					!analysis.truncated.filterInstances &&
+					!spec.channelConflict;
 				receipt.allDigitalZero =
-					!track.reason && !track.cDropped && done
+					!nonfinite && !track.reason && !track.cDropped && done
 						? done.total_zero_s === done.samples
 							? "TRUE"
 							: "FALSE"
@@ -191,14 +226,13 @@ export class ShadowSession {
 							: completeStats && stats?.peakCentiDb != null
 								? "FALSE"
 								: "UNKNOWN";
-				v2Count = audio?.silence.length ?? 0;
 				if (
 					v2Complete &&
-					!track.reason &&
-					!track.cDropped &&
-					audio &&
-					audio.openSilenceAtMs === null
-				) {
+					!this.silenceOverflows.has(spec.streamIndex) &&
+					audio?.openSilenceAtMs === null
+				)
+					v2Count = audio.silence.length;
+				if (v2Count !== null && !track.reason && !track.cDropped && audio) {
 					const base = audio.silence.map((x, id) => ({
 						id,
 						start: ms(x.startMs),
@@ -211,23 +245,7 @@ export class ShadowSession {
 						2000,
 						() => ms(51),
 					);
-					if (result)
-						comparison = {
-							...result,
-							tier: "T2",
-							shadowPrecision: "EXACT_RATIONAL_SIGNED",
-							precision: "MILLISECOND_NONNEG_ROUNDED",
-							crossDefinition: true,
-							shadowNegativeOriginCount: spans.filter((x) => x.start.n < 0)
-								.length,
-							novelObservations: {
-								mute: events.filter((x) => "kind" in x && x.kind === "aqc_mute")
-									.length,
-								channelDrop: events.filter(
-									(x) => "kind" in x && x.kind === "aqc_ch_drop",
-								).length,
-							},
-						};
+					comparison = result;
 				}
 			}
 			receipt.reason = track.reason;
@@ -237,10 +255,50 @@ export class ShadowSession {
 				events,
 				status,
 				receipt,
-				comparison: comparison ?? {
-					unevaluableStreams: 1,
-					v2Count,
-					observedCount: events.length,
+				comparison: {
+					...(track.video
+						? {
+								tier: "T1",
+								precision: "EXACT_RATIONAL_PRE_CLAMP",
+								v2ClampedNegativeCount: this.clamped,
+								v2EffectiveMinMs: this.source.minimumBlackMs,
+								shadowCollectMinMs: 0,
+								reconcileMinMs: this.source.minimumBlackMs,
+								novelObservations: {
+									shortBlack: spans.filter(
+										(x) =>
+											compare(
+												delta(x.end, x.start),
+												ms(this.source.minimumBlackMs),
+											) < 0,
+									).length,
+								},
+							}
+						: {
+								tier: "T2",
+								shadowPrecision: "EXACT_RATIONAL_SIGNED",
+								precision: "MILLISECOND_NONNEG_ROUNDED",
+								crossDefinition: true,
+								shadowNegativeOriginCount: spans.filter((x) => x.start.n < 0)
+									.length,
+								v2EffectiveMinMs: this.source.minimumSilenceMs,
+								shadowCollectMinMs: 2000,
+								reconcileMinMs: Math.max(this.source.minimumSilenceMs, 2000),
+								novelObservations: {
+									mute: events.filter(
+										(x) => "kind" in x && x.kind === "aqc_mute",
+									).length,
+									channelDrop: events.filter(
+										(x) => "kind" in x && x.kind === "aqc_ch_drop",
+									).length,
+								},
+							}),
+					...(comparison ?? {
+						unevaluableStreams: 1,
+						v2Count,
+						observedCount: events.length,
+						observedOnly: true,
+					}),
 				},
 			});
 		}

@@ -133,6 +133,10 @@ def pixel_fades(path):
     encode(path, shoulder[::-1] + flat(16) + shoulder)
     events, _, _ = scan(path)
     expect(events[0], pre_n=20, post_n=20, pre_adj=0, post_adj=0, pre_det=1, post_det=1)
+    step = flat(82) * 8 + flat(180) * 8
+    encode(path, step[::-1] + flat(16) + step)
+    events, _, _ = scan(path)
+    expect(events[0], pre_n=8, post_n=8, pre_adj=0, post_adj=0, pre_det=0, post_det=0)
     encode(path, flat(16) + flat(90) * 513 + flat(16), rate=300)
     events, _, _ = scan(path)
     expect(events[0], post_n=512, post_win_capped=1)

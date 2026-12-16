@@ -21,7 +21,7 @@ def check(row, **expected):
 
 
 def scan(pcm, *, sr=SR, layout="mono", block=1024, clock="PTS+12",
-         limit=3200, minimum=2000, failure=None):
+         limit=3200, minimum=2000, failure=None, conflict=False):
     """Keep the primary output live through EOF, including degraded branches."""
     if sys.byteorder != "little":
         pcm = pcm[:]
@@ -30,7 +30,7 @@ def scan(pcm, *, sr=SR, layout="mono", block=1024, clock="PTS+12",
         "[0:a]asplit=2[out][shadow];"
         f"[shadow]asettb=expr=1/sr,aformat=sample_fmts=dbl,"
         f"asetnsamples=n={block}:p=0,asetpts={clock},"
-        f"{TAG}=stream=1:max_events={limit}:low_min_ms={minimum},anullsink"
+        f"{TAG}=stream=1:max_events={limit}:low_min_ms={minimum}:channel_conflict={int(conflict)},anullsink"
     )
     # A seekable fixture avoids blocking simultaneous pipe writes while
     # the filter emits several thousand stderr records on macOS.
@@ -236,6 +236,7 @@ def check_failure_and_cap():
     check(done, clock_anom=2, origin_pts=12, end_pts=3084)
     scan(pcm, clock="NAN", failure="invalid_clock")
     scan(pcm, layout="2C", failure="unknown_layout")
+    scan(pcm * 6, layout="5.1", conflict=True, failure="unknown_layout")
     scan(pcm * 8, layout="7.1", sr=384000, failure="scratch_limit")
     for invalid in [math.inf, -math.inf, math.nan]:
         _, _, done = scan(array("d", [invalid]) + pcm, failure="nonfinite")

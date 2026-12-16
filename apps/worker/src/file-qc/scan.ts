@@ -10,7 +10,10 @@ import {
 } from "./filter-graph";
 import { createFileQcParser, type FileQcParserEvent } from "./parser";
 import { ShadowSession } from "./shadow/session";
-import type { NormalizedStructuralProbe } from "./structure";
+import {
+	hasFileQcChannelConflict,
+	type NormalizedStructuralProbe,
+} from "./structure";
 import { createFileQcTimelineCapture } from "./timeline";
 
 function declaredTrackEnds(
@@ -64,6 +67,7 @@ export async function scanFileQcSignals(options: {
 					codec: track.codec ?? undefined,
 					isDolbyE: track.isDolbyE === true,
 					excludeFromAnalysis: track.skipAudioAnalysis,
+					channelConflict: hasFileQcChannelConflict(track),
 				})),
 			},
 			rules: options.rules,

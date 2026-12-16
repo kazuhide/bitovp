@@ -8,6 +8,7 @@ export type TrackSpec = {
 	tag: string;
 	channels?: number;
 	layout?: string;
+	channelConflict?: boolean;
 	sr?: number;
 };
 type Raw = Record<string, string>;
@@ -189,7 +190,8 @@ export class WireTrack {
 						);
 					}
 					this.init = f;
-				} else this.complete(f);
+				} else if (this.spec.channelConflict) this.fail("unknown_layout");
+				else this.complete(f);
 				return;
 			}
 			const init = this.init;
@@ -250,7 +252,9 @@ export class WireTrack {
 				const length = end - start,
 					zero = number(f, "zero_s", 0, length);
 				const db = (key: string) => {
-					if (f[key] !== "-inf") number(f, key, -1000000, 1000000);
+					const isNegInf = f[key] === "-inf";
+					event[key] = isNegInf ? null : number(f, key, -1000000, 1000000);
+					event[key === "rms_in" ? "isNegInf" : `${key}IsNegInf`] = isNegInf;
 				};
 				if (kind === "aqc_ch_drop") {
 					const count = number(f, "win_cnt", 1);

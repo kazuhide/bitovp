@@ -64,6 +64,59 @@ it.each([
 	expect(Boolean(timeline?.quantizedCadence)).toBe(expected);
 });
 
+it("keeps matched probe conflicts out of the v2 probe and degrades only the disputed shadow track", async () => {
+	const probe = (channels: number) =>
+		normalizeFileQcStructure(
+			{
+				format: { format_name: "mov" },
+				streams: [
+					{
+						index: 1,
+						id: "2",
+						codec_name: "pcm_s24le",
+						codec_type: "audio",
+						channel_layout: "stereo",
+						channels: 2,
+						sample_rate: "48000",
+					},
+				],
+			},
+			{
+				media: {
+					track: [
+						{
+							"@type": "Audio",
+							ID: "2",
+							Format: "PCM",
+							Channels: String(channels),
+						},
+					],
+				},
+			},
+		);
+	expect(probe(6)).toStrictEqual(probe(2));
+	for (const channels of [2, 6]) {
+		let graph = "";
+		await scanFileQcSignals({
+			inputPath: join(tmpdir(), "stereo.mov"),
+			structure: probe(channels),
+			scratchDir: tmpdir(),
+			ffmpegVersion: "n9.1-0-g74e4393595-fileqc17-lgpl1",
+			rules: { shadow: true },
+			supervisedRunner: {
+				spawn() {
+					throw Error("unexpected spawn");
+				},
+				async run(_bin, args) {
+					graph = args.join(" ");
+					return { code: 0, stdout: "", stderr: "" };
+				},
+			},
+		});
+		expect(graph).toContain("audioqc@a9000");
+		expect(graph.includes(":channel_conflict=1")).toBe(channels !== 2);
+	}
+});
 it("redacts the normalized input path from FFmpeg errors", async () => {
 	const root = await mkdtemp(join(tmpdir(), "file-qc-scan-"));
 	try {

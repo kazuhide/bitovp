@@ -66,7 +66,14 @@ export function shadowDraft(
 				reason: invalid ? "missing_done" : null,
 			};
 		}),
-		...(inapplicable ? { reason: "unavailable" } : {}),
+		...(inapplicable
+			? {
+					reason:
+						overallStatus === "NOT_SUPPORTED_BUILD"
+							? "UNSUPPORTED_BUILD"
+							: "NO_SIGNAL_SCAN",
+				}
+			: {}),
 		...(inapplicable || invalid
 			? {}
 			: {

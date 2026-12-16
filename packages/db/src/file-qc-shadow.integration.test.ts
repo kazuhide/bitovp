@@ -244,6 +244,21 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					{ eventsGzip: expect.any(String) },
 				],
 			});
+			// Changing one value in place preserves all counts and byte lengths.
+			await a.fileQcShadowPayload.updateMany({
+				where: { shadowRunId: initial.id, streamIndex: 0 },
+				data: { eventsJson: [{ seq: 1, title: "映像" }] },
+			});
+			expect(await persistFileQcShadowRun(a, identity, draft)).toBe(
+				"CONFLICT_EXISTING_RUN",
+			);
+			expect((await stored()).payloads[0]?.eventsJson).toEqual([
+				{ seq: 1, title: "映像" },
+			]);
+			expect(await readFileQcShadowRun(a, orgA, current.id)).toMatchObject({
+				status: "INVALID_OR_INCOMPLETE",
+				reason: "EVIDENCE_MISMATCH",
+			});
 		});
 
 		it("enforces deferred tenant keys, forced RLS and immutable organization on both tables", async () => {

@@ -77,10 +77,22 @@ it("allocates compressed payloads in stable order, reprices receipts after cutti
 			nonce: createHash("sha512").update(x.digest).digest("hex"),
 		})),
 	);
+	const metadata = {
+		tier: "T2",
+		v2EffectiveMinMs: 1000,
+		shadowCollectMinMs: 2000,
+		reconcileMinMs: 2000,
+		novelObservations: { mute: events.length },
+	};
+	Object.assign(large.comparison, metadata);
 	const over = await buildDraft("v", [
 		{ ...large, status: "INVALID_OR_INCOMPLETE" },
 	]);
 	expect(over.byteStatsJson.capReason).toBe("TRACK_BYTE_BUDGET");
+	expect(over.reconciliationJson).toMatchObject({
+		streams: [{ ...metadata, observedOnly: true, unevaluableStreams: 1 }],
+	});
+	expect(JSON.stringify(over.reconciliationJson)).not.toContain("matched");
 	expect(over.overallStatus).toBe("INVALID_OR_INCOMPLETE");
 	expect(over.payloads[0]?.eventCount).toBeLessThan(events.length);
 }, 30000);

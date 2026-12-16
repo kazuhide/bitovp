@@ -311,7 +311,7 @@ static int select_window(VideoQC *s, int pre, Edge *edge)
     const Observation *near = outward(gap, pre, 0);
     const Observation *prev = near;
     int n = 1, last_rise = 0, reverse = 0, shoulder = 0;
-    int ramp_start = -1;
+    int ramp_start = -1, ramp_rise = -1;
 
     for (int d = 1; d < gap->count; d++) {
         const Observation *point = outward(gap, pre, d);
@@ -336,7 +336,14 @@ static int select_window(VideoQC *s, int pre, Edge *edge)
                 base = outward(gap, pre, ramp_start);
                 if (diff < 0)
                     break;
-                if (d - ramp_start >= 3 && point->y - base->y >= 120 &&
+                /* Trim the outer plateau just as for an adjacent ramp. A
+                 * single jump followed by a long hold has only two points. */
+                if (diff > TOL)
+                    ramp_rise = d;
+                else if (ramp_rise >= 0 &&
+                         !at_most(s, span(point->pts, outward(gap, pre, ramp_rise)->pts), 120))
+                    break;
+                if (ramp_rise == d && d - ramp_start >= 3 && point->y - base->y >= 120 &&
                     span(point->pts, base->pts) * s->tb.num * 1000 >= 120ULL * s->tb.den) {
                     edge->detached = 1;
                     break;

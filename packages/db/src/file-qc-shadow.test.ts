@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { verificationRequestSha256 } from "@bitovp/core";
 import fc from "fast-check";
 import { expect, it, vi } from "vitest";
 import type { AppPrismaClient } from "./client";
@@ -60,6 +61,14 @@ it("rejects invalid bytes, missing completion, bad gzip and inconsistent cap sta
 		},
 		{ ...shadowDraft("TRUNCATED_AT_CAP"), overallStatus: "COMPLETE" as const },
 		{
+			...shadowDraft("NOT_APPLICABLE"),
+			overallStatus: "NOT_SUPPORTED_BUILD" as const,
+		},
+		{
+			...shadowDraft("NOT_SUPPORTED_BUILD"),
+			overallStatus: "NOT_APPLICABLE" as const,
+		},
+		{
 			...draft,
 			receiptsJson: { ...draft.receiptsJson, extra: "音".repeat(11000) },
 		},
@@ -79,6 +88,22 @@ it("rejects invalid bytes, missing completion, bad gzip and inconsistent cap sta
 		await expect(persistFileQcShadowRun(db, identity, input)).rejects.toThrow();
 	}
 	expect(transaction).not.toHaveBeenCalled();
+});
+
+it("binds unavailable status to its receipt and digest", () => {
+	for (const status of ["NOT_APPLICABLE", "NOT_SUPPORTED_BUILD"] as const) {
+		const draft = shadowDraft(status);
+		const { run } = checkShadowEvidence(draft);
+		expect(run.payloadDigest).toBe(
+			verificationRequestSha256({
+				overallStatus: status,
+				receiptsJson: draft.receiptsJson,
+				reconciliationJson: draft.reconciliationJson,
+				byteStatsJson: draft.byteStatsJson,
+				payloads: [],
+			}),
+		);
+	}
 });
 
 it("requires matching track and completion evidence even when both detectors emitted zero events", () => {
@@ -226,6 +251,7 @@ it("preserves the first committed evidence through failed writes, uncertain comm
 			),
 			async (attempts) => {
 				let saved: unknown;
+				let savedPayloads: unknown;
 				let first: number | undefined;
 				for (const { value, fault } of attempts) {
 					const draft = shadowDraft("COMPLETE", [
@@ -243,6 +269,8 @@ it("preserves the first committed evidence through failed writes, uncertain comm
 								if (fault === "timeout") throw new Error("timeout");
 								if (text.join("?").includes('FROM "FileQcJob"'))
 									return [parent];
+								if (text.join("?").includes('FROM "FileQcShadowPayload"'))
+									return savedPayloads;
 								return saved ? [saved] : [];
 							},
 							fileQcShadowRun: { create },
@@ -254,6 +282,7 @@ it("preserves the first committed evidence through failed writes, uncertain comm
 							},
 						});
 						saved ??= create.mock.calls[0]?.[0].data;
+						savedPayloads ??= draft.payloads;
 						if (fault === "response") throw new Error("response");
 						return result;
 					};

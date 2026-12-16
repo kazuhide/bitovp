@@ -214,9 +214,9 @@ RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
 ARG FFMPEG_SHADOW_PATCH_SHA256="16097e71ec223a3285fb22f613b5cc5c5479853647968f50d1cb6dd4dd88a9f1"
 COPY docker/ffmpeg-file-qc-shadow.patch /tmp/ffmpeg-file-qc-shadow.patch
-ARG FFMPEG_VIDEOQC_SHA256="9eacf39d601ede66e23e52415b25eb09e30547184725a50dae47d04d8e16ccf9"
+ARG FFMPEG_VIDEOQC_SHA256="a7799e9060955074938c78f3ebe7c9a89cae251f2c849786caa7e80134c4a81a"
 COPY docker/file-qc-shadow/vf_videoqc.c /tmp/vf_videoqc.c
-ARG FFMPEG_AUDIOQC_SHA256="c0b6c58c285cab78078eb534978b57fce1824d8fb710b97da57a8c36bc6acfec"
+ARG FFMPEG_AUDIOQC_SHA256="aa0721e63bccce795fdd2652faec2e7c7e3f158fed465f714fe0e444d19febd3"
 COPY docker/file-qc-shadow/af_audioqc.c /tmp/af_audioqc.c
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
 ARG FFMPEG_ACTIVE_AREA_SHA256="e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45"

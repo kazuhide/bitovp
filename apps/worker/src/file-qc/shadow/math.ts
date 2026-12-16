@@ -107,6 +107,9 @@ export class ShortTerm {
 	constructor(private readonly sr: number) {
 		this.step = Math.floor(sr / 10);
 	}
+	invalidate() {
+		this.invalid = true;
+	}
 	observe(row: number, value: number | null) {
 		this.rows++;
 		if (row !== this.rows || value === null || !Number.isSafeInteger(value)) {

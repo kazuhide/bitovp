@@ -837,7 +837,8 @@ has no effect on the verdict, reviews, delivery gates or exported reports.
 - `persisted: false` and `status: "NOT_PERSISTED"` mean that a full job has
   no stored scan at the time of the read. This can occur just after the job
   finishes, on older jobs, or if the separate save failed. A fast structural
-  inspection always returns `persisted: false` and `NOT_APPLICABLE`.
+  inspection returns `persisted: false`, `NOT_APPLICABLE` and the reason
+  `FAST_STRUCTURAL`.
 - A stored scan returns `persisted: true`. Check `status` before using its
   observations. Only `COMPLETE` can confirm a scan with zero events.
   `TRUNCATED_AT_CAP`, `INVALID_OR_INCOMPLETE`, `NOT_APPLICABLE` and

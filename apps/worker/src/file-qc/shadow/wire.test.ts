@@ -143,7 +143,12 @@ const summary =
 	"t: 0.1 TARGET:-23 LUFS M:-20.100 S:-26.100 I:-26.100 LUFS\n" +
 	ebu +
 	"Summary:\n\n  Integrated loudness:\n    I:         -26.1 LUFS\n    Threshold: -35.0 LUFS\n\n  Loudness range:\n    LRA:        1.1 LU\n    Threshold: -45.0 LUFS\n    LRA low:   -26.0 LUFS\n    LRA high:  -24.9 LUFS\n\n  True peak:\n    Peak:      -11.9 dBFS\n\n  File QC windows: 1\n";
-function stream(log: string, widths: number[], enabled = true) {
+function stream(
+	log: string,
+	widths: number[],
+	enabled = true,
+	completed = true,
+) {
 	const shadow = enabled
 		? new ShadowSession({
 				ffmpegVersion: "fileqc17",
@@ -171,7 +176,7 @@ function stream(log: string, widths: number[], enabled = true) {
 		i = end;
 	}
 	parser.writeProgress("out_time_us=6000000\nprogress=end\n");
-	const result = parser.finish();
+	const result = parser.finish({ completed });
 	return { result, shadow };
 }
 it("routes overlong and interrupted shadow records before mutating v2 summaries, across chunk boundaries", async () => {
@@ -227,4 +232,189 @@ it("preserves the active stats block and failure receipt even if the native filt
 	expect((await shadow?.build(result, null))?.receiptsJson).toMatchObject({
 		streams: [{ reason: "clock_discontinuity", done: { ok: "0" } }],
 	});
+});
+
+it("requires a full window trace, valid summary and completed process", async () => {
+	const frame = summary.slice(0, summary.indexOf("\n") + 1),
+		block = summary
+			.slice(frame.length)
+			.replace("File QC windows: 1", "File QC windows: 30");
+	const data = Array.from({ length: 30 }, (_, i) =>
+		frame.replace("0.1", String((i + 1) / 10)),
+	).join("");
+	const astats = `[astats@a0_${suffix} @ 0x121] [info] `;
+	const prefix = `${astats}Overall\n${astats}Number of samples: 144000\n`;
+	for (const [input, completed, status] of [
+		[data + block, true, "MEASURED"],
+		[
+			frame.replace("S:-26.100", "S:oops") + data + block,
+			true,
+			"LOG_INCOMPLETE",
+		],
+		[data + block + block, true, "LOG_INCOMPLETE"],
+		[data + block, false, "LOG_INCOMPLETE"],
+	] as const) {
+		const { shadow, result } = stream(prefix + input, [25], true, completed);
+		const stored = await shadow?.build(result, null);
+		expect(stored?.receiptsJson).toMatchObject({
+			streams: [{ shortTerm: { status } }],
+		});
+	}
+});
+
+it("rejects partial astats and fractional overall nonfinite counters as digital-zero proof", async () => {
+	for (const partial of [true, false]) {
+		const shadow = new ShadowSession({
+			ffmpegVersion: "fileqc17",
+			suffix,
+			tracks: [mono],
+			minimumBlackMs: 500,
+			minimumSilenceMs: 2000,
+			captureAudioClock: true,
+			loudness: false,
+		});
+		const parser = createFileQcParser({
+			shadow,
+			durationMs: 3000,
+			audioTracks: [{ stream: 1, isDolbyE: false }],
+			videoTracks: [],
+			filterInstanceSuffix: suffix,
+		});
+		const done = audioDone
+			.replace("origin_pts=12", "origin_pts=0")
+			.replace("end_pts=599564", "end_pts=144000")
+			.replace("samples=599552", "samples=144000")
+			.replace("emitted=1", "emitted=0");
+		const stats = `[astats@a0_${suffix} @ 0x123] [info] `;
+		parser.writeStderr(
+			`${tag + audioInit}\n${tag}${partial ? done : done.replace("ok=1 reason=none", "ok=0 reason=nonfinite").replace("nonfinite=0", "nonfinite=1")}\n${stats}Channel: 1\n${stats}Number of NaNs: ${partial ? "0" : "1"}\n${stats}Overall\n${stats}Number of samples: ${partial ? 48000 : 144000}\n${stats}Peak level dB: -inf\n${stats}Number of NaNs: ${partial ? 0 : 0.5}\n`,
+		);
+		parser.writeProgress("out_time_us=3000000\nprogress=end\n");
+		const result = parser.finish();
+		const a = result.audio[0];
+		if (!a) throw Error("missing track");
+		a.observedClock = { sampleRate: 48000, firstPts: 0, endPts: 144000 };
+		expect((await shadow.build(result, null)).receiptsJson).toMatchObject({
+			streams: [{ allDigitalZero: "UNKNOWN", status: "INVALID_OR_INCOMPLETE" }],
+		});
+	}
+});
+
+it("retains comparison for a complete track if only its neighbor lost silence intervals", async () => {
+	const shadow = new ShadowSession({
+		ffmpegVersion: "fileqc17",
+		suffix,
+		tracks: [mono, { ...mono, tag: "a9001", streamIndex: 2 }],
+		minimumBlackMs: 500,
+		minimumSilenceMs: 3000,
+		captureAudioClock: false,
+		loudness: false,
+	});
+	const parser = createFileQcParser({
+		shadow,
+		durationMs: 15000,
+		audioTracks: [1, 2].map((stream) => ({ stream, isDolbyE: false })),
+		videoTracks: [],
+		filterInstanceSuffix: suffix,
+		limits: { intervals: 1 },
+	});
+	for (let i = 0; i < 2; i++) {
+		const stats = `[astats@a${i}_${suffix} @ 0x123] [info] `;
+		const marks = tag.replace("a9000", `a900${i}`);
+		const log = `${marks + audioInit}\n${marks}${low}\n${marks}${audioDone}\n`;
+		parser.writeStderr(
+			`${log.replaceAll("stream=1", `stream=${1 + i}`) + stats}Overall\n${stats}Number of samples: 599552\n`,
+		);
+	}
+	const detect = `[silencedetect@a1_${suffix} @ 0x123] [info] `;
+	parser.writeStderr(
+		`${detect}silence_start: 0\n${detect}silence_end: 4 | silence_duration: 4\n${detect}silence_start: 5\n${detect}silence_end: 9 | silence_duration: 4\n`,
+	);
+	parser.writeProgress("out_time_us=15000000\nprogress=end\n");
+	const result = parser.finish();
+	expect(result.truncated.intervals).toBe(1);
+	expect((await shadow.build(result, null)).reconciliationJson).toMatchObject({
+		streams: [
+			{ streamIndex: 1, conserved: true, reconcileMinMs: 3000 },
+			{
+				streamIndex: 2,
+				v2Count: null,
+				unevaluableStreams: 1,
+				reconcileMinMs: 3000,
+			},
+		],
+	});
+});
+
+it("keeps a known v2 black count on shadow failure and withholds an incomplete count", async () => {
+	for (const completed of [true, false]) {
+		const shadow = new ShadowSession({
+			ffmpegVersion: "fileqc17",
+			suffix,
+			tracks: [video],
+			minimumBlackMs: 500,
+			minimumSilenceMs: 2000,
+			captureAudioClock: false,
+			loudness: false,
+		});
+		const parser = createFileQcParser({
+			shadow,
+			durationMs: 10000,
+			videoTracks: [0],
+			audioTracks: [],
+			filterInstanceSuffix: suffix,
+			requireExactVideoEnd: true,
+		});
+		parser.writeStderr(
+			"[blackdetect@v0_" +
+				suffix +
+				" @ 0x11] [info] black_start_pts:1200 black_end_pts:3800 tb=1/1000\n[tpad@v0_" +
+				suffix +
+				" @ 0x12] [info] Decoded video frame end: pts=10000 tb=1/1000\n",
+		);
+		parser.writeProgress("out_time_us=10000000\nprogress=end\n");
+		const analysis = parser.finish({ completed });
+		if (completed) expect(analysis.video[0]?.black).toHaveLength(1);
+		const stored = await shadow.build(analysis, null);
+		expect(stored).toMatchObject({
+			overallStatus: "INVALID_OR_INCOMPLETE",
+			reconciliationJson: {
+				streams: [{ unevaluableStreams: 1, v2Count: completed ? 1 : null }],
+			},
+		});
+	}
+});
+
+it("requires explicit zero nonfinite counters for the astats fallback", async () => {
+	const stats = `[astats@a0_${suffix} @ 0x123] [info] `;
+	for (const [nan, expected] of [
+		["0", "TRUE"],
+		["0.5", "UNKNOWN"],
+		["1", "UNKNOWN"],
+		["", "UNKNOWN"],
+	] as const) {
+		const { shadow, result } = stream(
+			summary +
+				stats +
+				"Overall\n" +
+				stats +
+				"Number of samples: 4800\n" +
+				stats +
+				"Peak level dB: -inf\n" +
+				stats +
+				"Number of Infs: 0\n" +
+				stats +
+				"Number of NaNs: " +
+				nan +
+				"\n",
+			[512],
+		);
+		expect(result.completed).toBe(true);
+		const a = result.audio[0];
+		if (!a) throw Error("missing track");
+		a.observedClock = { sampleRate: 48000, firstPts: 0, endPts: 4800 };
+		expect((await shadow?.build(result, null))?.receiptsJson).toMatchObject({
+			streams: [{ allDigitalZero: expected }],
+		});
+	}
 });

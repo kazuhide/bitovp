@@ -166,11 +166,22 @@ function verifyReceipts(
 	if (payloads.length === 0) {
 		check(ledger.totalEmitted === undefined);
 		check(
-			overallStatus === "NOT_APPLICABLE" ||
-				overallStatus === "NOT_SUPPORTED_BUILD",
+			(overallStatus === "NOT_SUPPORTED_BUILD" &&
+				ledger.reason === "UNSUPPORTED_BUILD") ||
+				(overallStatus === "NOT_APPLICABLE" &&
+					typeof ledger.reason === "string" &&
+					[
+						"NO_SIGNAL_SCAN",
+						"INSUFFICIENT_SHADOW_CAPACITY",
+						"REMEDIATION",
+						"STRUCTURE_ONLY",
+						"TARGETED",
+						"NO_ELIGIBLE_TRACKS",
+					].includes(ledger.reason)),
 		);
 		return;
 	}
+	check(ledger.reason === undefined);
 	let aggregate: FileQcShadowStatus = "COMPLETE";
 	let dropped = false;
 	let totalEmitted = 0;
@@ -317,11 +328,15 @@ export function checkShadowEvidence(input: {
 		overallStatus,
 		cappedByBytes,
 	);
-	const summary = { receiptsJson, reconciliationJson, byteStatsJson };
+	const summary = {
+		overallStatus,
+		receiptsJson,
+		reconciliationJson,
+		byteStatsJson,
+	};
 	return {
 		run: {
 			...summary,
-			overallStatus,
 			shadowSchemaVer: 1,
 			detectorVersions,
 			detectorVersionsDigest: verificationRequestSha256(detectorVersions),

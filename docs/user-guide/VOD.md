@@ -186,7 +186,15 @@ Open **Color config** to set output color range and chroma location. Use its
 range, primaries, or transfer needs correction.
 
 Where enabled for the account, HEVCv2 uses its own codec controls and Per-Title
-QP targets. The BCF override is separate from encoder version. Motion-compensated
+QP targets. Pin Encoder `3.0.0` and select **Basics → HEVCv2 → Encoder default**
+to use `internal.hevcV2.useEncoderDefault: true`. This omits the BCF header.
+**BCF override** retains an explicit `bcfVersion` for earlier experiments.
+The two settings are mutually exclusive. Set `targetQualityQp` under
+`perTitle.h265V2Configuration`. Use `SMART_PASS` on the codec and leave the
+start mode unset. Each video stream supports one muxing. Run delivery and
+quality-only jobs separately when you also need a measurement MP4.
+
+Motion-compensated
 temporal filtering (MCTF) supports `AUTO`, `OFF`, and `ON`; perceptual quality
 controls apply to the final codec. Legacy CRF/x265 settings are not automatically
 translated. Switching codecs preserves conflicting settings until you explicitly

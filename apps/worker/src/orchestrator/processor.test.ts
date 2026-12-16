@@ -2260,9 +2260,48 @@ describe("orchestrator processor", () => {
 		);
 		expect(deps.revealBitmovinAccount).not.toHaveBeenCalled();
 	});
-	it("threads the allowed immutable profile through the processor SDK factory", async () => {
+	it.each([
+		"version",
+		"override",
+		"mode",
+	])("refuses stale encoder-default HEVCv2 %s on resume before any provider work", async (tamper) => {
 		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", ACCOUNT_ID);
 		const plan = internalPlan();
+		plan.bitmovin.encoderVersion = "3.0.0";
+		plan.internal = { hevcV2: { useEncoderDefault: true } };
+		const log = initStepLog(compilePlan(plan));
+		const encoding = log.find((e) => e.kind === "CREATE_ENCODING");
+		const codec = log.find((e) => e.kind === "CREATE_CODEC_H265");
+		if (!encoding || !codec) throw new Error("missing HEVCv2 steps");
+		encoding.status = "DONE";
+		encoding.resourceId = "existing-encoding";
+		if (tamper === "version") {
+			plan.bitmovin.encoderVersion = "STABLE";
+			encoding.payload.encoderVersion = "STABLE";
+		}
+		if (tamper === "override") codec.payload.bcfVersion = "v2.325.0";
+		if (tamper === "mode") plan.generation.encodingMode = "THREE_PASS";
+		const { processor, deps } = setup({
+			plan,
+			stepLog: log,
+			bitmovinAccountId: ACCOUNT_ID,
+			bitmovinEncodingId: encoding.resourceId,
+		});
+		await expect(processor({ encodingJobId: JOB_ID })).rejects.toThrow(
+			/internal HEVCv2/i,
+		);
+		expect(deps.revealBitmovinAccount).not.toHaveBeenCalled();
+	});
+	it.each([
+		"legacy",
+		"encoder default",
+	])("threads the allowed immutable %s profile through the processor SDK factory", async (kind) => {
+		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", ACCOUNT_ID);
+		const plan = internalPlan();
+		if (kind === "encoder default") {
+			plan.bitmovin.encoderVersion = "3.0.0";
+			plan.internal = { hevcV2: { useEncoderDefault: true } };
+		}
 		const make = vi.fn((_args: Parameters<OrchestratorDeps["makeSdk"]>[0]) =>
 			fakeSdk(),
 		);

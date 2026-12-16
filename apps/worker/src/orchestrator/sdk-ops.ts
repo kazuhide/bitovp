@@ -2056,7 +2056,7 @@ export function createBitmovinSdkOps(
 	);
 	const api = new BitmovinApi({
 		apiKey: options.apiKey,
-		...(options.internalHevcV2
+		...(options.internalHevcV2 && "bcfVersion" in options.internalHevcV2
 			? {
 					headers: {
 						"X-BITMOVIN-BCF-VERSION": options.internalHevcV2.bcfVersion,

@@ -547,9 +547,13 @@ const internalState: WizardState = {
 	internal: { hevcV2: { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION } },
 };
 const OTHER_ACCOUNT = "2f8edfe4-fc30-4a9a-89e3-a3e89d5245df";
-function mockInternalCopy(available: boolean, advanced = false) {
+function mockInternalCopy(
+	available: boolean,
+	advanced = false,
+	state = internalState,
+) {
 	const internalPlan = {
-		...buildPlan(internalState),
+		...buildPlan(state),
 		...(advanced ? { customData: "preserve verbatim" } : {}),
 	};
 	apiFetch.mockImplementation(async (url: string) =>
@@ -580,6 +584,117 @@ it.each([
 		false,
 	);
 });
+const encoderDefaultState: WizardState = {
+	...internalState,
+	encoderVersion: "3.0.0",
+	internal: { hevcV2: { useEncoderDefault: true } },
+};
+
+it("copies an allowed Encoder 3.0.0 HEVCv2 job, keeps the default during edits and submits without a BCF override", async () => {
+	mockInternalCopy(true, false, encoderDefaultState);
+	renderWithQuery(<CopyVodJob source={ID} />);
+	const profile = await screen.findByRole("combobox", { name: "HEVCv2" });
+	expect(profile).toHaveDisplayValue("Encoder default");
+	expect(screen.queryByLabelText("BCF version")).toBeNull();
+	fireEvent.change(screen.getByLabelText("Pinned encoder version"), {
+		target: { value: "2.325.0" },
+	});
+	expect(profile).toHaveDisplayValue("Encoder default");
+	expect(profile).toHaveAccessibleDescription(/3.0.0/);
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(
+		screen.getByRole("button", { name: /Start encoding$/ }),
+	).toBeDisabled();
+	fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+	fireEvent.change(screen.getByLabelText("Pinned encoder version"), {
+		target: { value: "3.0.0" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	expect(screen.getAllByLabelText("Codec")[0]).toHaveValue("H265V2");
+	fireEvent.change(screen.getByLabelText("Video 1 bitrate"), {
+		target: { value: "450000" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	const start = screen.getByRole("button", { name: /Start encoding$/ });
+	expect(start).toBeEnabled();
+	fireEvent.click(start);
+	const submission = () =>
+		apiFetch.mock.calls.find(([, init]) => init?.method === "POST");
+	await waitFor(() => expect(submission()).toBeDefined());
+	const submitted = JSON.parse(submission()?.[1].body).plan;
+	expect(submitted.bitmovin.encoderVersion).toBe("3.0.0");
+	expect(submitted.internal).toEqual(encoderDefaultState.internal);
+	expect(submitted.renditions[0]).toMatchObject({
+		codec: "H265",
+		bitrate: 450000,
+		encodingMode: "SMART_PASS",
+	});
+});
+
+it("enables the encoder default on the first HEVCv2 ladder selection for 3.0.0", async () => {
+	mockInternalCopy(true, false, {
+		...sourceState,
+		encoderVersion: "3.0.0",
+		videos: [
+			{
+				codec: "H265",
+				height: 360,
+				bitrate: 300000,
+				encodingMode: "THREE_PASS",
+			},
+		],
+	});
+	renderWithQuery(<CopyVodJob source={ID} />);
+	const profile = () => screen.getByRole("combobox", { name: "HEVCv2" });
+	expect(
+		await screen.findByRole("combobox", { name: "HEVCv2" }),
+	).toHaveDisplayValue("Off");
+	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	const [codec] = screen.getAllByLabelText("Codec");
+	if (!codec) throw new Error("Missing video codec");
+	const mode = screen.getByLabelText("Encoding mode");
+	expect(mode).toHaveValue("THREE_PASS");
+	fireEvent.change(codec, { target: { value: "H265V2" } });
+	expect(mode).toHaveValue("SMART_PASS");
+	fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+	expect(profile()).toHaveDisplayValue("Encoder default");
+	expect(screen.queryByLabelText("BCF version")).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(screen.getByRole("button", { name: /Start encoding$/ })).toBeEnabled();
+});
+
+it("keeps an explicit override on version edits until the operator chooses the encoder default", async () => {
+	mockInternalCopy(true);
+	renderWithQuery(<CopyVodJob source={ID} />);
+	await screen.findByLabelText("BCF version");
+	fireEvent.change(screen.getByLabelText("Pinned encoder version"), {
+		target: { value: "3.0.0" },
+	});
+	const profile = screen.getByRole("combobox", { name: "HEVCv2" });
+	expect(profile).toHaveDisplayValue("BCF override");
+	expect(screen.getByLabelText("BCF version")).toHaveValue(
+		INTERNAL_HEVC_V2_BCF_VERSION,
+	);
+	fireEvent.change(profile, { target: { value: "default" } });
+	expect(profile).toHaveDisplayValue("Encoder default");
+	expect(screen.queryByLabelText("BCF version")).toBeNull();
+	fireEvent.change(profile, { target: { value: "off" } });
+	expect(countVodPlanIssues(/HEVCv2 requires every video rung/)).toBe(1);
+	fireEvent.change(profile, { target: { value: "override" } });
+	expect(screen.getByLabelText("BCF version")).toHaveValue(
+		INTERNAL_HEVC_V2_BCF_VERSION,
+	);
+});
+
+it("keeps the default profile hidden and submit blocked on a denied account", async () => {
+	mockInternalCopy(false, false, encoderDefaultState);
+	renderWithQuery(<CopyVodJob source={ID} />);
+	await screen.findByText(/HEVCv2 is unavailable/);
+	expect(screen.queryByRole("combobox", { name: "HEVCv2" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(screen.getByRole("button", { name: /Start encoding/ })).toBeDisabled();
+});
+
 it("preserves an authorized internal copied profile through submission", async () => {
 	const expected = mockInternalCopy(true);
 	renderWithQuery(<CopyVodJob source={ID} />);

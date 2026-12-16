@@ -6,7 +6,6 @@ import {
 	checkDeliverySpec,
 	type DeliveryConstraint,
 	encodingPlanSchema,
-	INTERNAL_HEVC_V2_BCF_VERSION,
 	resolveStandaloneVodAnalysisTarget,
 	standaloneVodAnalysisSchema,
 	storedDeliveryPresetId,
@@ -92,6 +91,7 @@ import {
 } from "./file-output";
 import { FileOutputSection } from "./file-output-section";
 import { VodFlowSwitch } from "./flow-switch";
+import { HevcV2ProfileField } from "./hevc-v2-profile-field";
 import { VodInputTimelineEditor } from "./input-timeline/input-timeline-editor";
 import { importPreparedImageFile } from "./input-timeline/prepared-image-placement";
 import {
@@ -1935,64 +1935,15 @@ export function VodWizard({
 													/>
 												) : null}
 											</div>
-											{/* The codec this override needs is chosen in the ladder step,
-										    and in the format step of the file-output flow. */}
 											{internalAllowed ? (
-												<div className="flex flex-wrap items-center gap-2">
-													<label className="flex items-center gap-2 text-sm text-zinc-300">
-														<input
-															type="checkbox"
-															className="h-4 w-4 accent-emerald-600"
-															checked={!!state.internal?.hevcV2}
-															aria-describedby={
-																simple && bcfOverrideAlone(state)
-																	? "wz-bcf-alone"
-																	: undefined
-															}
-															onChange={(event) =>
-																patch({
-																	internal: event.target.checked
-																		? {
-																				hevcV2: {
-																					bcfVersion:
-																						INTERNAL_HEVC_V2_BCF_VERSION,
-																				},
-																			}
-																		: undefined,
-																})
-															}
-														/>
-														{t("hevcV2.bcfOverride")}
-													</label>
-													{state.internal?.hevcV2 ? (
-														<Input
-															aria-label="BCF version"
-															className="min-w-0 flex-1"
-															maxLength={128}
-															value={state.internal.hevcV2.bcfVersion}
-															onChange={(event) =>
-																patch({
-																	internal: {
-																		hevcV2: {
-																			bcfVersion: event.target.value,
-																		},
-																	},
-																})
-															}
-														/>
-													) : null}
-												</div>
-											) : null}
-											{/* The full view says this of the ladder, in the validation
-										    panel. Here the codec is a field of the format step. */}
-											{internalAllowed && simple && bcfOverrideAlone(state) ? (
-												<p
-													id="wz-bcf-alone"
-													role="alert"
-													className="text-red-400 text-xs"
-												>
-													{t("vodFlow.bcfOverrideAlone")}
-												</p>
+												<HevcV2ProfileField
+													profile={state.internal?.hevcV2}
+													encoderVersion={state.encoderVersion}
+													profileAlone={simple && bcfOverrideAlone(state)}
+													onChange={(hevcV2) =>
+														patch({ internal: hevcV2 ? { hevcV2 } : undefined })
+													}
+												/>
 											) : null}
 										</div>
 									</Field>

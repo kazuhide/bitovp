@@ -1236,7 +1236,7 @@ export const ja = {
 			"ビットレートを入力するか、詳細設定で CRF を指定してください。",
 		bitrateRequired: "ビットレートを入力してください。",
 		hevcV2WholeJob:
-			"HEVCv2 はジョブ全体で使います。すべてのファイルで HEVCv2 を選び、「基本」の「BCF オーバーライド」を有効のままにしてください。",
+			"すべてのファイルで HEVCv2 を選び、「基本」で HEVCv2 を有効にしてください。",
 		oneModeForCodecs:
 			"ファイルごとに映像コーデックが異なります。ジョブは 1 つのエンコーディングモードで実行されるため、すべてのファイルで「(既定)」以外の同じモードを選んでください。そろえないとジョブは拒否されます。",
 		hevcV2NeedsHeight: "HEVCv2 では高さの指定が必要です。入力してください。",
@@ -4270,9 +4270,18 @@ export const ja = {
 		positiveRange: "任意の正の値。未設定はプロバイダー既定値を使用します。",
 
 		advanced: "HEVCv2 詳細設定",
+		off: "オフ",
 		bcfOverride: "BCF オーバーライド",
+		bcfVersion: "BCF バージョン",
+		encoderDefault: "エンコーダー標準",
+		profileHelp:
+			"Encoder {version} では HEVCv2 の標準設定を使えます。BCF のバージョンを指定する場合は「BCF オーバーライド」を選びます。",
+		versionRequired:
+			"HEVCv2 の標準設定を使うには、エンコーダーのバージョンを {version} に固定してください。",
+		profileAlone:
+			"「出力形式」ですべてのファイルに HEVCv2 を選ぶか、HEVCv2 をオフにしてください。",
 		mixed:
-			"HEVCv2 をすべての映像ラダーに選択し、基本設定で BCF オーバーライドを選択してください。",
+			"すべての映像ラダーで HEVCv2（SMART_PASS）を選び、「基本」で「エンコーダー標準」または「BCF オーバーライド」を選んでください。",
 		unavailable: "選択されたアカウントでは HEVCv2 を利用できません。",
 		jsonOnly:
 			"HEVCv2 プランは JSON で保存してください。テンプレート YAML には書き出せません。",

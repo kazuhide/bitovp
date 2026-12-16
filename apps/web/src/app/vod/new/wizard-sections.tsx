@@ -4,7 +4,6 @@ import type { CredentialSummaryWire } from "@bitovp/core";
 import {
 	filterFamily,
 	HE_AAC_MAX_BITRATE,
-	INTERNAL_HEVC_V2_BCF_VERSION,
 	isHeAac,
 	QC_GATE_METRICS,
 	qcRuleSeverity,
@@ -86,7 +85,11 @@ import {
 	RenditionAddControls,
 	videoCopyLabel,
 } from "./rendition-add-controls";
-import { AUDIO_CODECS, VIDEO_CODECS } from "./rendition-codecs";
+import {
+	AUDIO_CODECS,
+	initialHevcV2Profile,
+	VIDEO_CODECS,
+} from "./rendition-codecs";
 import {
 	addVodAudio,
 	addVodVideo,
@@ -323,7 +326,7 @@ export function LadderSection({
 			internal: normalized.some((video) => video.codec === "H265V2")
 				? (state.internal ??
 					(activateHevcV2
-						? { hevcV2: { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION } }
+						? initialHevcV2Profile(state.encoderVersion)
 						: undefined))
 				: videos.some((video) => video.codec === "H265V2")
 					? undefined

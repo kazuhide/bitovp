@@ -1,4 +1,24 @@
-import type { WizardAudioCodec, WizardVideoCodec } from "./build-plan";
+import {
+	INTERNAL_HEVC_V2_BCF_VERSION,
+	INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION,
+} from "@bitovp/core";
+import type {
+	WizardAudioCodec,
+	WizardState,
+	WizardVideoCodec,
+} from "./build-plan";
+
+/** Only used on first selection. Version edits must preserve the operator's profile. */
+export function initialHevcV2Profile(
+	encoderVersion: string,
+): NonNullable<WizardState["internal"]> {
+	return {
+		hevcV2:
+			encoderVersion === INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION
+				? { useEncoderDefault: true }
+				: { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION },
+	};
+}
 
 /**
  * The codecs a rendition can be given, in the order a select lists them. The ladder

@@ -1079,8 +1079,15 @@ const vod = fields(
 			]),
 		),
 		prewarmedEncoderPoolIds: strings,
+		// A restored HEVCv2 profile replaces both the selected mode and
+		// its value. Never recover an omitted BCF override from the base.
 		internal: group(
-			fields("", "", "", { hevcV2: group(fields("bcfVersion")) }),
+			z.strictObject({
+				hevcV2: z.union([
+					z.strictObject({ bcfVersion: text.nonoptional() }),
+					z.strictObject({ useEncoderDefault: z.literal(true) }),
+				]),
+			}),
 		),
 		delivery: group(fields("specId onDeviation")),
 		qc: group(
@@ -1842,8 +1849,6 @@ export function mergeWizardDraft<T>(
 			"representationType",
 			"availabilityStartTimeMode",
 		],
-		internal: ["hevcV2"],
-		"internal.hevcV2": ["bcfVersion"],
 		delivery: ["specId"],
 		infrastructure: ["infrastructureId", "cloudRegion"],
 		qc: ["vmaf", "psnr", "model"],

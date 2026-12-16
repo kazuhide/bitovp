@@ -1848,11 +1848,24 @@ function buildPerTitleCodec(
 export class WizardCodecError extends Error {
 	constructor() {
 		super(
-			"HEVCv2 requires a HEVCv2-only ladder and BCF override. Select HEVCv2 for every video rung and BCF override in Basics.",
+			"HEVCv2 requires every video rung to use HEVCv2 with SMART_PASS. In Basics, choose Encoder default or BCF override.",
 		);
 	}
 }
 export function hasInvalidHevcV2Ladder(state: WizardState): boolean {
+	// Explicit codec changes set SMART_PASS in the editor. A contradictory
+	// restored mode must not be silently rewritten when producing the plan.
+	if (
+		state.internal?.hevcV2 &&
+		"useEncoderDefault" in state.internal.hevcV2 &&
+		(state.startOptions?.encodingMode !== undefined ||
+			state.videos.some(
+				(video) =>
+					video.encodingMode !== undefined &&
+					video.encodingMode !== "SMART_PASS",
+			))
+	)
+		return true;
 	if (
 		state.videos.some(
 			(video) =>

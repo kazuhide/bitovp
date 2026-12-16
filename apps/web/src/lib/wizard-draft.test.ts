@@ -2825,6 +2825,52 @@ it("restores safe advanced settings without silently disabling BCF, delivery, QC
 	).toBe("test@example");
 });
 
+it("replaces the whole HEVCv2 profile when restoring over a different saved mode", () => {
+	const state: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		encoderVersion: "3.0.0",
+		videos: [{ codec: "H265V2", height: 720, bitrate: 1000000 }],
+		internal: { hevcV2: { useEncoderDefault: true } },
+	};
+	const legacy = {
+		...state,
+		internal: { hevcV2: { bcfVersion: "v2.325.0-462-test" } },
+	};
+	for (const [base, current] of [
+		[legacy, state],
+		[state, legacy],
+		[DEFAULT_WIZARD_STATE, state],
+	] as const) {
+		writeWizardDraft("hevcv2-profile", "vod", current, 2);
+		const draft = readWizardDraft("hevcv2-profile", "vod");
+		if (!draft) throw new Error("Missing HEVCv2 profile draft");
+		const restored = restoreVodWizardDraft(base, draft);
+		expect(restored.internal).toEqual(current.internal);
+		expect(buildPlan(restored).internal).toEqual(current.internal);
+	}
+});
+it("does not inherit an override from the base when the stored HEVCv2 profile is invalid", () => {
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		encoderVersion: "3.0.0",
+		internal: { hevcV2: { bcfVersion: "v2.325.0-462-test" } },
+		videos: [{ codec: "H265V2", height: 720, bitrate: 1000000 }],
+	};
+	for (const hevcV2 of [
+		{},
+		{ useEncoderDefault: false },
+		{ useEncoderDefault: true, bcfVersion: "v2.325.0" },
+	]) {
+		const restored = mergeWizardDraft(
+			base,
+			projectWizardDraft("vod", { ...base, internal: { hevcV2 } }),
+			"vod",
+		);
+		expect(restored.internal).toBeUndefined();
+		expect(() => buildPlan(restored)).toThrow(/HEVCv2/);
+	}
+});
+
 it("preserves and clears native HEVCv2 quality controls through browser draft storage", () => {
 	const h265 = {
 		motionCompensatedTemporalFiltering: "OFF" as const,

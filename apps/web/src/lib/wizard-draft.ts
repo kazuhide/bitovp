@@ -1755,6 +1755,7 @@ export function mergeWizardDraft<T>(
 	kind: WizardDraftKind,
 	vodInputOrder?: "authored",
 	legacyAdvancedOptions = false,
+	legacyPerTitleQuality = false,
 ): T {
 	// Required form leaves retain the fresh base if a stored snapshot is damaged.
 	// Every other allowlisted leaf has snapshot semantics: absent means cleared.
@@ -1903,6 +1904,15 @@ export function mergeWizardDraft<T>(
 		"schedule.slateSource": ["credentialId", "bucket", "key"],
 	};
 	const preservesLegacyField = (path: string, key: string) => {
+		// Older VOD snapshots could not express either field. Within a
+		// retained codec row, absence was not an intentional clear.
+		if (
+			legacyPerTitleQuality &&
+			kind === "vod" &&
+			path.startsWith("startOptions.perTitle.") &&
+			(key === "targetQualityQp" || key === "resolutionScaleFactor")
+		)
+			return true;
 		if (!legacyAdvancedOptions) return false;
 		if (path === "" && key === "supplements") return true;
 		if (
@@ -2226,6 +2236,7 @@ export type WizardDraft = {
 	legacyRenditions?: true;
 	legacyAdvancedOptions?: true;
 	legacyBandingSettings?: true;
+	legacyPerTitleQuality?: true;
 };
 
 /** Older writers omitted stream conditions and HE-AAC signaling. Only reattach those
@@ -2476,6 +2487,7 @@ export function restoreVodWizardDraft(
 		"vod",
 		draft.vodInputOrder,
 		draft.legacyAdvancedOptions,
+		draft.legacyPerTitleQuality,
 	);
 	// Older drafts omitted storage account pins. Keep the loaded preset's
 	// constraint by credential, even after mirror removal or reordering.
@@ -2507,6 +2519,7 @@ const envelope = z
 		renditionSettings: z.literal("complete").optional(),
 		advancedOptions: z.literal("complete").optional(),
 		bandingSettings: z.literal("complete").optional(),
+		perTitleQuality: z.literal("complete").optional(),
 		kind: z.enum(["vod", "live"]),
 		savedAt: z.number().finite(),
 		step: z.number().int().min(0).max(8),
@@ -2594,7 +2607,9 @@ export function writeWizardDraft(
 			version: kind === "live" ? 2 : 3,
 			renditionSettings: "complete",
 			advancedOptions: "complete",
-			...(kind === "vod" ? { bandingSettings: "complete" } : {}),
+			...(kind === "vod"
+				? { bandingSettings: "complete", perTitleQuality: "complete" }
+				: {}),
 			...(hasInputOrder ? { vodInputOrder: "authored" } : {}),
 			kind,
 			savedAt: now,
@@ -2693,6 +2708,9 @@ export function readWizardDraftRecord(
 					: {}),
 				...(kind === "vod" && !record.bandingSettings
 					? { legacyBandingSettings: true as const }
+					: {}),
+				...(kind === "vod" && !record.perTitleQuality
+					? { legacyPerTitleQuality: true as const }
 					: {}),
 				...(!record.renditionSettings &&
 				[value.videos, value.audios, value.subtitles].some(Array.isArray)

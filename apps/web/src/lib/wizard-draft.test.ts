@@ -3822,3 +3822,33 @@ it("round-trips the HEVCv2 QP and resolution scale through saved Per-Title draft
 		});
 	}
 });
+
+it("retains copied QP and scale only for drafts written before these fields were persisted", () => {
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		internal: { hevcV2: { bcfVersion: "v2.325.0-462-test" } },
+		videos: [{ codec: "H265V2", height: 720, bitrate: 1000000 }],
+		startOptions: {
+			perTitle: { h265: { targetQualityQp: 18, resolutionScaleFactor: 1.25 } },
+		},
+	};
+	const cleared = {
+		...base,
+		startOptions: { perTitle: { h265: { minBitrate: 200000 } } },
+	};
+	const key = "v2-pre-update";
+	const record = JSON.parse(writeWizardDraft(key, "vod", cleared, 2) ?? "null");
+	const restore = () => {
+		const draft = readWizardDraft(key, "vod");
+		if (!draft) throw new Error("missing draft");
+		return restoreVodWizardDraft(base, draft).startOptions?.perTitle?.h265;
+	};
+	expect(restore()).toEqual({ minBitrate: 200000 });
+	delete record.perTitleQuality;
+	localStorage.setItem(key, JSON.stringify(record));
+	expect(restore()).toEqual({
+		minBitrate: 200000,
+		targetQualityQp: 18,
+		resolutionScaleFactor: 1.25,
+	});
+});

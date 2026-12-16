@@ -5,11 +5,11 @@ import { Field } from "@/components/ui/field";
 import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type {
+	buildPlan,
 	WizardDashOptions,
 	WizardHlsOptions,
-	WizardState,
 } from "./build-plan";
-import { buildPlan } from "./build-plan";
+
 import { DefaultPeriodsEditor } from "./manifest-default-periods-editor";
 import {
 	adaptation,
@@ -26,8 +26,9 @@ import { Collapsible } from "./wizard-fields";
 
 export type { ManifestResources } from "./manifest-detail-fields";
 
-export function manifestResources(state: WizardState): ManifestResources {
-	const plan = buildPlan(state);
+export function manifestResources(
+	plan: ReturnType<typeof buildPlan>,
+): ManifestResources {
 	return {
 		muxings: plan.muxings.map((m) => ({
 			value: m.key,
@@ -53,10 +54,10 @@ export function manifestResources(state: WizardState): ManifestResources {
 
 /** Mode changes never erase shared rendition settings needed by another manual manifest. */
 export function defaultHlsConflicts(
-	state: WizardState,
+	plan: ReturnType<typeof buildPlan>,
 	manifestKey: string,
 ): string[] {
-	return defaultHlsManualSelectors(buildPlan(state), manifestKey)
+	return defaultHlsManualSelectors(plan, manifestKey)
 		.filter((selector) => !selector.usedByManual)
 		.map((selector) => `${selector.renditionKey}.${selector.field}`);
 }

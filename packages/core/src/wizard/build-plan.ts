@@ -1860,12 +1860,17 @@ export class WizardCodecError extends Error {
 	}
 }
 export function hevcV2StartModeConflict(
-	state: Pick<WizardState, "internal" | "startOptions">,
+	state: Pick<WizardState, "internal" | "startOptions" | "videos">,
 ): boolean {
+	const mode = state.startOptions?.encodingMode;
+	if (mode === undefined) return false;
+	const profile = state.internal?.hevcV2;
+	if (profile && "useEncoderDefault" in profile) return true;
+	// Keep an incompatible job mode visible while the operator changes
+	// profiles. Only the legacy BCF duplicate SMART_PASS is redundant.
 	return (
-		!!state.internal?.hevcV2 &&
-		"useEncoderDefault" in state.internal.hevcV2 &&
-		state.startOptions?.encodingMode !== undefined
+		(!profile || mode !== "SMART_PASS") &&
+		state.videos.some((video) => video.codec === "H265V2")
 	);
 }
 

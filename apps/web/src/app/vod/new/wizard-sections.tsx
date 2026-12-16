@@ -50,6 +50,7 @@ import type {
 } from "./build-plan";
 import {
 	audioKeys,
+	buildPlan,
 	DEFAULT_WIZARD_QC,
 	hevcPerTitleConflict,
 	hevcV2StartModeConflict,
@@ -57,6 +58,7 @@ import {
 	subtitleKeys,
 	supportsWizardEncoderPsnr,
 	videoKeys,
+	WizardCodecError,
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
 import { AudioCutoffEditor } from "./codec-detail-editor";
@@ -2119,7 +2121,20 @@ function JitPlacementField({
 export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 	const { t } = useT();
 	const manifests = state.manifests;
-	const detailResources = manifestResources(state);
+	// Share one validated plan across primary and extra manifests. Codec
+	// changes can leave incompatible Per-Title values until explicitly cleared.
+	let plan: ReturnType<typeof buildPlan>;
+	try {
+		plan = buildPlan(state);
+	} catch (error) {
+		if (!(error instanceof WizardCodecError)) throw error;
+		return (
+			<p role="alert" className="text-amber-400 text-xs">
+				{t(`hevcV2.${error.reason}`)}
+			</p>
+		);
+	}
+	const detailResources = manifestResources(plan);
 	const extra = manifests.extra ?? [];
 	const hasManifests = manifests.hls || manifests.dash || extra.length > 0;
 	const patchManifests = (partial: Partial<WizardState["manifests"]>) =>
@@ -2302,7 +2317,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 							</Collapsible>
 							<ManifestAdvancedEditor
 								kind="HLS"
-								defaultHlsConflicts={defaultHlsConflicts(state, "hls")}
+								defaultHlsConflicts={defaultHlsConflicts(plan, "hls")}
 								idBase="wz-hls-detail"
 								value={manifests.hlsOptions ?? {}}
 								onChange={(hlsOptions) => patchManifests({ hlsOptions })}
@@ -2628,7 +2643,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 											<ManifestAdvancedEditor
 												kind="HLS"
 												defaultHlsConflicts={defaultHlsConflicts(
-													state,
+													plan,
 													manifest.key,
 												)}
 												idBase={`wz-extra-${index}-detail`}

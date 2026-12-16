@@ -616,6 +616,9 @@ it("keeps a restored HEVCv2 start mode blocked through unrelated edits and openi
 	const region = screen.getByLabelText("Cloud region");
 	fireEvent.change(region, { target: { value: "AWS_AP_NORTHEAST_1" } });
 	expect(region).toHaveValue("AWS_AP_NORTHEAST_1");
+	const profile = screen.getByRole("combobox", { name: "HEVCv2" });
+	fireEvent.change(profile, { target: { value: "off" } });
+	fireEvent.change(profile, { target: { value: "default" } });
 	go("8. Review");
 	expect(start()).toBeDisabled();
 	go("6. Encoding");
@@ -669,6 +672,8 @@ it("requires explicit removal of H.265 Per-Title settings in both directions", a
 	};
 	go("3. Ladder");
 	codec("H265V2");
+	go("7. Manifests");
+	expect(screen.getAllByText(/Clear CRF/).length).toBeGreaterThan(0);
 	go("8. Review");
 	expect(start()).toBeDisabled();
 	go("3. Ladder");
@@ -686,6 +691,10 @@ it("requires explicit removal of H.265 Per-Title settings in both directions", a
 	expect(start()).toBeEnabled();
 	go("3. Ladder");
 	codec("H265");
+	go("7. Manifests");
+	expect(
+		screen.getAllByText(/Clear the HEVCv2 target QP/).length,
+	).toBeGreaterThan(0);
 	go("8. Review");
 	expect(start()).toBeDisabled();
 	go("3. Ladder");

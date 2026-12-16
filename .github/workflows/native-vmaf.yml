@@ -9,6 +9,9 @@ on:
       - Dockerfile
       - docker/ffmpeg-active-area.patch
       - docker/ffmpeg-file-qc.patch
+      - docker/ffmpeg-file-qc-shadow.patch
+      - docker/file-qc-shadow/vf_videoqc.c
+      - docker/file-qc-shadow/af_audioqc.c
       - docker/ffmpeg-hdr-colorimetry.patch
       - docker/hdr-ffmpeg-patches.sha256
       - .github/workflows/native-vmaf.yml
@@ -21,6 +24,9 @@ on:
       - Dockerfile
       - docker/ffmpeg-active-area.patch
       - docker/ffmpeg-file-qc.patch
+      - docker/ffmpeg-file-qc-shadow.patch
+      - docker/file-qc-shadow/vf_videoqc.c
+      - docker/file-qc-shadow/af_audioqc.c
       - docker/ffmpeg-hdr-colorimetry.patch
       - docker/hdr-ffmpeg-patches.sha256
       - .github/workflows/native-vmaf.yml

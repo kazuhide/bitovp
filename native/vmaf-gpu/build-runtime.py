@@ -38,6 +38,12 @@ def verify(ffmpeg, headers):
         (patches / "ffmpeg-file-qc.patch", one(docker, r'^ARG FFMPEG_FILE_QC_PATCH_SHA256="([a-f0-9]{64})"$')),
         (patches / "ffmpeg-active-area.patch", one(docker, r'^ARG FFMPEG_ACTIVE_AREA_SHA256="([a-f0-9]{64})"$')),
     ]
+    filters = patches / "file-qc-shadow"
+    sources += [
+        (patches / "ffmpeg-file-qc-shadow.patch", one(docker, r'^ARG FFMPEG_SHADOW_PATCH_SHA256="([a-f0-9]{64})"$')),
+        (filters / "vf_videoqc.c", one(docker, r'^ARG FFMPEG_VIDEOQC_SHA256="([a-f0-9]{64})"$')),
+        (filters / "af_audioqc.c", one(docker, r'^ARG FFMPEG_AUDIOQC_SHA256="([a-f0-9]{64})"$')),
+    ]
     for path, digest in sources:
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"SHA-256 mismatch: {path.name}")
@@ -55,7 +61,11 @@ def build(args):
         folder.mkdir()
         subprocess.run(["tar", "xzf", archive, "--strip-components=1", "-C", folder], check=True)
     subprocess.run(["make", "PREFIX=" + str(root / "nv"), "install"], cwd=headers, check=True)
+    # Match the CLI source tree even with avfilter disabled in the scorer.
     for patch, _ in sources[2:]:
+        if patch.suffix == ".c":
+            shutil.copyfile(patch, src / "libavfilter" / patch.name)
+            continue
         subprocess.run(["patch", "--batch", "--forward", "-p1", "--fuzz=0"],
                        cwd=src, input=patch.read_bytes(), check=True)
     (src / "FF_VERSION").write_text(version + "\n")

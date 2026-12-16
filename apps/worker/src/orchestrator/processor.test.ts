@@ -2264,11 +2264,22 @@ describe("orchestrator processor", () => {
 		"version",
 		"override",
 		"mode",
+		"mixed video",
 	])("refuses stale encoder-default HEVCv2 %s on resume before any provider work", async (tamper) => {
 		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", ACCOUNT_ID);
 		const plan = internalPlan();
 		plan.bitmovin.encoderVersion = "3.0.0";
 		plan.internal = { hevcV2: { useEncoderDefault: true } };
+		if (tamper === "mixed video") {
+			// Keep the stored steps consistent with the unsupported plan.
+			plan.renditions = encodingPlanSchema.parse({
+				...plan,
+				renditions: [
+					...plan.renditions,
+					{ key: "xdcam", ingestKey: "video", codec: "H262", rate: 25 },
+				],
+			}).renditions;
+		}
 		const log = initStepLog(compilePlan(plan));
 		const encoding = log.find((e) => e.kind === "CREATE_ENCODING");
 		const codec = log.find((e) => e.kind === "CREATE_CODEC_H265");
@@ -2283,12 +2294,14 @@ describe("orchestrator processor", () => {
 		if (tamper === "mode") plan.generation.encodingMode = "THREE_PASS";
 		const { processor, deps } = setup({
 			plan,
-			stepLog: log,
+			stepLog: JSON.parse(JSON.stringify(log)),
 			bitmovinAccountId: ACCOUNT_ID,
 			bitmovinEncodingId: encoding.resourceId,
 		});
 		await expect(processor({ encodingJobId: JOB_ID })).rejects.toThrow(
-			/internal HEVCv2/i,
+			tamper === "mixed video"
+				? /Invalid internal HEVCv2 persisted plan$/i
+				: /internal HEVCv2/i,
 		);
 		expect(deps.revealBitmovinAccount).not.toHaveBeenCalled();
 	});

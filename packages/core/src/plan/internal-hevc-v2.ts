@@ -134,8 +134,9 @@ export function checkInternalHevcV2Plan(plan: EncodingPlan): PlanIssue[] {
 			"perTitle",
 			"Internal HEVC v2 requires native h265V2Configuration; remove other codec configurations explicitly",
 		);
+	// XDCAM has no selectable pass mode, but still creates a video stream.
 	const video = plan.renditions.filter((r) =>
-		["H264", "H265", "VP9", "AV1"].includes(r.codec),
+		["H262", "H264", "H265", "VP9", "AV1"].includes(r.codec),
 	);
 	if (!video.length)
 		issue("renditions", "Internal HEVC v2 requires an H265 video rendition");

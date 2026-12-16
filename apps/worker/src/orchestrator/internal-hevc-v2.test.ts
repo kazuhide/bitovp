@@ -127,6 +127,14 @@ describe("internal HEVCv2 production SDK boundary", () => {
 		await expect(
 			ops.startEncoding("encoding-1", { encodingMode: "THREE_PASS" }),
 		).rejects.toThrow(/internal HEVCv2/i);
+		await expect(
+			ops.createNativeDeliveryCodec({
+				kind: "H262",
+				bitrate: 50000000,
+				rate: 25,
+				profile: "MPEG2_422",
+			}),
+		).rejects.toThrow(/internal HEVCv2/i);
 		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", "");
 		expect(() => sdk(options)).toThrow(/internal HEVCv2/i);
 		expect(calls).toHaveLength(0);

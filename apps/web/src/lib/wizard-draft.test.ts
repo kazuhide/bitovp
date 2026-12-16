@@ -3779,3 +3779,46 @@ it("retains public Azure output pins in VOD drafts and restores legacy pins by c
 		loaded.additionalOutputs.map((output) => output.expectedAccountName),
 	).toEqual(["third", undefined]);
 });
+
+it("round-trips the HEVCv2 QP and resolution scale through saved Per-Title drafts", () => {
+	const draftState = (
+		targetQualityQp: number,
+		resolutionScaleFactor: number,
+	): WizardState => ({
+		...DEFAULT_WIZARD_STATE,
+		encoderVersion: "3.0.0",
+		videos: [
+			{
+				codec: "H265V2",
+				height: null,
+				bitrate: null,
+				extras: { mode: "PER_TITLE_TEMPLATE" },
+			},
+		],
+		internal: { hevcV2: { useEncoderDefault: true } },
+		startOptions: {
+			perTitle: {
+				h265: {
+					targetQualityQp,
+					resolutionScaleFactor,
+					autoRepresentations: true,
+				},
+			},
+		},
+	});
+	const saved = draftState(18, 1.25);
+	writeWizardDraft("hevcv2-qp", "vod", saved, 2);
+	const draft = readWizardDraft("hevcv2-qp", "vod");
+	if (!draft) throw new Error("missing HEVCv2 draft");
+	for (const base of [DEFAULT_WIZARD_STATE, draftState(24, 1.5)]) {
+		const restored = restoreVodWizardDraft(base, draft);
+		expect(restored.startOptions?.perTitle?.h265).toEqual(
+			saved.startOptions?.perTitle?.h265,
+		);
+		const plan = buildPlan(restored);
+		expect(plan.perTitle?.h265V2Configuration).toMatchObject({
+			targetQualityQp: 18,
+			resolutionScaleFactor: 1.25,
+		});
+	}
+});

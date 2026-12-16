@@ -743,7 +743,7 @@ const liveRendition = rendition.extend({
 });
 const perTitle = fields(
 	"forcedRenditionAboveHighestFixedRepresentationCalculationMode",
-	"adoptConfigurationThreshold targetQualityCrf complexityFactor minBitrate maxBitrate minBitrateStepSize maxBitrateStepSize codecMinBitrateFactor codecMaxBitrateFactor codecBufsizeFactor forcedRenditionAboveHighestFixedRepresentation forcedRenditionAboveHighestFixedRepresentationFactor",
+	"adoptConfigurationThreshold targetQualityCrf targetQualityQp complexityFactor resolutionScaleFactor minBitrate maxBitrate minBitrateStepSize maxBitrateStepSize codecMinBitrateFactor codecMaxBitrateFactor codecBufsizeFactor forcedRenditionAboveHighestFixedRepresentation forcedRenditionAboveHighestFixedRepresentationFactor",
 	"autoRepresentations",
 );
 const common = {

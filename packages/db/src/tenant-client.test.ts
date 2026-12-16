@@ -117,6 +117,23 @@ describe("tenant command facade", () => {
 		]);
 	});
 
+	it("bounds the optional lock wait by the transaction statement deadline", async () => {
+		const db = database();
+		const a = createTenantPrismaClient(db.base, ORG_A);
+		for (const lockTimeoutMs of [0, -1, 1.5, 101, Number.NaN]) {
+			await expect(
+				a.$transaction(async () => 1, {
+					statementTimeoutMs: 100,
+					lockTimeoutMs,
+				}),
+			).rejects.toThrow(/lockTimeoutMs/);
+		}
+		await expect(
+			a.$transaction(async () => 1, { lockTimeoutMs: 1 }),
+		).rejects.toThrow(/lockTimeoutMs/);
+		expect(db.transactions()).toBe(0);
+	});
+
 	it("sets a lazy batch timeout before ordered commands and strips it from native options", async () => {
 		const db = database();
 		const a = createTenantPrismaClient(db.base, ORG_A);

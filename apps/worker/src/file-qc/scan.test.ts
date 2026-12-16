@@ -64,6 +64,102 @@ it.each([
 	expect(Boolean(timeline?.quantizedCadence)).toBe(expected);
 });
 
+it("keeps matched probe conflicts out of the v2 probe and degrades only the disputed shadow track", async () => {
+	const probe = (channels: number) =>
+		normalizeFileQcStructure(
+			{
+				format: { format_name: "mov" },
+				streams: [
+					{
+						index: 1,
+						id: "2",
+						codec_name: "pcm_s24le",
+						codec_type: "audio",
+						channel_layout: "stereo",
+						channels: 2,
+						sample_rate: "48000",
+					},
+				],
+			},
+			{
+				media: {
+					track: [
+						{
+							"@type": "Audio",
+							ID: "2",
+							Format: "PCM",
+							Channels: String(channels),
+						},
+					],
+				},
+			},
+		);
+	expect(probe(6)).toStrictEqual(probe(2));
+	for (const [channels, nativeOption] of [
+		[2, true],
+		[6, true],
+		[6, false],
+		[6, null],
+	] as const) {
+		let graph = "";
+		const probes: string[][] = [];
+		let scans = 0;
+		const result = await scanFileQcSignals({
+			inputPath: join(tmpdir(), "stereo.mov"),
+			structure: probe(channels),
+			scratchDir: tmpdir(),
+			ffmpegVersion: "n9.1-0-g74e4393595-fileqc17-lgpl1",
+			rules: { shadow: true, loudness: false },
+			supervisedRunner: {
+				spawn() {
+					throw Error("unexpected spawn");
+				},
+				async run(_bin, args, options) {
+					if (args.includes("filter=audioqc")) {
+						probes.push(args);
+						if (nativeOption === null) throw Error("option probe unavailable");
+						return {
+							code: 0,
+							stdout: nativeOption
+								? "  channel_conflict  <boolean>    ..F.A...... probe mismatch"
+								: "audioqc AVOptions:",
+							stderr: "",
+						};
+					}
+					scans++;
+					options?.onStdoutChunk?.(
+						Buffer.from("out_time_us=1000000\nprogress=end\n"),
+					);
+					graph = args.join(" ");
+					return { code: 0, stdout: "", stderr: "" };
+				},
+			},
+		});
+		expect(probes).toHaveLength(channels === 2 ? 0 : 1);
+		expect(probes.flat()).not.toContain("-i");
+		expect(scans).toBe(1);
+		expect(graph.includes("audioqc@a9000")).toBe(
+			channels === 2 || nativeOption === true,
+		);
+		expect(graph.includes(":channel_conflict=1")).toBe(
+			channels !== 2 && nativeOption === true,
+		);
+		expect(graph).toContain("silencedetect@a0");
+		if (!nativeOption) {
+			expect(graph).not.toContain("ashadow0");
+			expect((await result.buildShadow?.())?.receiptsJson).toMatchObject({
+				streams: [
+					{
+						streamIndex: 1,
+						status: "INVALID_OR_INCOMPLETE",
+						reason: "unknown_layout",
+						allDigitalZero: "UNKNOWN",
+					},
+				],
+			});
+		}
+	}
+});
 it("redacts the normalized input path from FFmpeg errors", async () => {
 	const root = await mkdtemp(join(tmpdir(), "file-qc-scan-"));
 	try {

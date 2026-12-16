@@ -14,6 +14,9 @@ allowBuilds:
 # Parent-qualified rules are used only where the patched version crosses the
 # dependency's declared version range.
 overrides:
+  "semver@^6": "6.3.2"
+  "semver@^7": "7.8.6"
+  "bullmq@5.78.1>semver": "7.8.6"
   "next@16.4.5>postcss": "8.5.31"
   "sharp@": "0.35.5"
   "source-map-js@": "1.2.2"
@@ -23,7 +26,6 @@ overrides:
   "@prisma/config@6.19.3>deepmerge-ts": "8.0.2"
   "@prisma/config@6.19.3>effect": "3.22.1"
   "@azure/identity@4.13.3>@azure/msal-node": "7.1.1"
-  "bullmq@5.78.1>semver": "7.8.6"
   "esbuild@": "0.28.2"
   "fast-uri@": "3.1.9"
   "undici@": "7.30.1"

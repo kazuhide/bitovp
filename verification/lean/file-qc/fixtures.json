@@ -165,5 +165,52 @@
     "operation": "previewLuma",
     "input": {"r": 0, "g": 14, "b": 76},
     "expected": 16
+  },
+  {
+    "name": "Centered VFR pre-edge preserves the OLS margin",
+    "operation": "shadowProjection",
+    "input": {
+      "first": 0, "last": 120005000, "divisor": 10000,
+      "points": [{"x": 0, "y": 620}, {"x": 40000000, "y": 606}, {"x": 80010000, "y": 100}, {"x": 120005000, "y": 40}]
+    },
+    "expected": {"n": 4, "sx": 1, "sxx": 80004001, "sy": 1366, "syy": 763236, "sxy": -4491900}
+  },
+  {
+    "name": "A positive pre-edge margin qualifies when the duration and anchor gates hold",
+    "operation": "shadowEdge",
+    "input": {
+      "stats": {"n": 4, "sx": 1, "sxx": 80004001, "sy": 1366, "syy": 763236, "sxy": -4491900},
+      "outer": 620, "near": 40, "anchor": 20, "pre": true, "adjacent": true,
+      "mono": 1000, "durationNum": 120005000, "durationDen": 1000000000
+    },
+    "expected": "FADE"
+  },
+  {
+    "name": "Invalid evidence takes precedence over the event cap",
+    "operation": "shadowDetector",
+    "input": {"eligible": true, "invalid": true, "dropped": 300},
+    "expected": "INVALID_OR_INCOMPLETE"
+  },
+  {
+    "name": "11025 Hz reaches three seconds before the first complete short-term row",
+    "operation": "shadowWindow",
+    "input": {"sr": 11025, "samples": 33075, "rows": 30, "receipt": 30, "invalid": false},
+    "expected": "NO_FULL_WINDOW"
+  },
+  {
+    "name": "A split component and a pair with a missing neighbor conserve both inventories",
+    "operation": "shadowReconcile",
+    "input": {
+      "left": [{"start": 3, "stop": 5}, {"start": 0, "stop": 2}, {"start": 8, "stop": 11}, {"start": 13, "stop": 14}],
+      "right": [{"start": 1, "stop": 4}, {"start": 4, "stop": 6}, {"start": 9, "stop": 11}],
+      "minimum": 2, "widths": []
+    },
+    "expected": {
+      "counts": {
+        "v2Only": 0, "shadowOnly": 0, "matched": 0, "boundaryShift": 0,
+        "boundaryToleranceUndetermined": 1, "splitOrMerged": 1, "splitLeft": 2, "splitRight": 2
+      },
+      "v2ExcludedByMinDurationCount": 1, "shadowExcludedByMinDurationCount": 0
+    }
   }
 ]

@@ -351,6 +351,13 @@ function summarizeStream(stream: IndexedStream) {
 	};
 }
 
+// Keep the second probe's conflicting count private to the live scan. The
+// normalized v2 probe, persisted profile and exported report stay byte-identical.
+const disputedChannels = new WeakSet<object>();
+export function hasFileQcChannelConflict(track: object) {
+	return disputedChannels.has(track);
+}
+
 /**
  * ffprobe owns stream indices and rational timing. MediaInfo evidence is used
  * only for tracks independently identified in both reports.
@@ -511,7 +518,7 @@ export function normalizeFileQcStructure(
 			const codec = token(stream.codec_name);
 			const format = commercialFormat(media);
 			const isDolbyE = dolbyEStatus(codec, media, unresolvedDolbyE);
-			return {
+			const track = {
 				...summarizeStream(stream),
 				channels: integer(stream.channels),
 				sampleRate: integer(stream.sample_rate),
@@ -528,6 +535,14 @@ export function normalizeFileQcStructure(
 					isDolbyE === true ||
 					(isDolbyE === null && (unresolvedDolbyE || canCarryDolbyE(codec))),
 			};
+			const corroborated = positiveInteger(media.Channels);
+			if (
+				corroborated !== null &&
+				track.channels !== null &&
+				track.channels !== corroborated
+			)
+				disputedChannels.add(track);
+			return track;
 		}),
 		text: streams
 			.filter((stream) => stream.codec_type === "subtitle")

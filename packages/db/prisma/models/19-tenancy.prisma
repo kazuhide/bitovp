@@ -45,6 +45,8 @@ model Organization {
   fileQcJobRows FileQcJob[]
   fileQcFindingRows FileQcFinding[]
   fileQcTimeSeriesRows FileQcTimeSeries[]
+  fileQcShadowRunRows FileQcShadowRun[]
+  fileQcShadowPayloadRows FileQcShadowPayload[]
   remediationJobRows RemediationJob[]
   vodInputPreviewTaskRows VodInputPreviewTask[]
   presetRows Preset[]

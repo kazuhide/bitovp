@@ -417,3 +417,59 @@ describe("File QC FFmpeg command", () => {
 		);
 	});
 });
+
+it("adds only named, supported FULL taps and preserves existing audio fanout on legacy and targeted scans", () => {
+	const attachedPicture = { index: 1, attachedPicture: true };
+	const probe = {
+		videoStreams: [attachedPicture, { index: 0 }],
+		audioStreams: [
+			{
+				index: 2,
+				channels: 2,
+				channelLayout: "stereo",
+				sampleRate: 48000,
+				isDolbyE: false,
+			},
+			{ index: 3, channels: 2, isDolbyE: true },
+			{
+				index: 4,
+				channels: 6,
+				channelLayout: "5.1",
+				sampleRate: 48000,
+				isDolbyE: false,
+			},
+			{ index: 5, channels: 2, isDolbyE: false, excludeFromAnalysis: true },
+		],
+	};
+	const suffix = "01".repeat(16);
+	const build = (v: number, shadow: boolean, signalScan: "TARGETED" | "FULL") =>
+		buildFileQcCommand({
+			...BASE,
+			probe,
+			filterInstanceSuffix: suffix,
+			ffmpegVersion: `n9.1-0-g74e4393595-fileqc${v}-lgpl1`,
+			rules: {
+				signalScan,
+				shadow,
+				captureScene: signalScan === "FULL",
+				loudnessTimeSeries: true,
+				stereoPhase: signalScan === "FULL",
+			},
+		});
+	expect(build(16, true, "FULL")).toEqual(build(16, false, "FULL"));
+	expect(build(17, true, "TARGETED")).toEqual(build(17, false, "TARGETED"));
+	const enabled = build(17, true, "FULL"),
+		disabled = build(17, false, "FULL");
+	expect(enabled.shadowTracks.map((t) => t.streamIndex)).toEqual([0, 2, 4]);
+	expect(enabled.args.filter((a) => a === "-i")).toHaveLength(1);
+	expect(
+		enabled.filterGraphs.join(";").match(/quiet_missing_end=1/g),
+	).toHaveLength(1);
+	expect(enabled.filterGraphs.join(";")).toContain(
+		"[apair2_0][apair2_1][wave2][ashadow2]",
+	);
+	expect(disabled.filterGraphs.join(";")).not.toMatch(
+		/quiet_missing_end|audioqc|videoqc/,
+	);
+	expect(enabled.outputs).toEqual(disabled.outputs);
+});

@@ -7,10 +7,38 @@ import {
 	buildFileQcCommand,
 	type FileQcGraphRules,
 	requireAbsoluteFileQcPath,
+	supportsFileQcShadow,
 } from "./filter-graph";
 import { createFileQcParser, type FileQcParserEvent } from "./parser";
-import type { NormalizedStructuralProbe } from "./structure";
+import { ShadowSession } from "./shadow/session";
+import {
+	hasFileQcChannelConflict,
+	type NormalizedStructuralProbe,
+} from "./structure";
 import { createFileQcTimelineCapture } from "./timeline";
+
+// A pre-release fileqc17 binary also reports version 17, but rejects the
+// channel_conflict option during graph initialization. Only query the filter
+// for disputed PCM tracks. The probe never opens the input.
+async function supportsConflictOption(
+	runner: ProcessRunner,
+	binary: string,
+	cwd: string,
+	signal?: AbortSignal,
+) {
+	const timeout = AbortSignal.timeout(3000);
+	const help = await runner
+		.run(binary, ["-nostdin", "-hide_banner", "-h", "filter=audioqc"], {
+			cwd,
+			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+			abortKillAfterMs: 250,
+		})
+		.catch(() => null);
+	signal?.throwIfAborted();
+	return (
+		help?.code === 0 && /^\s*channel_conflict\s+<boolean>\s/mu.test(help.stdout)
+	);
+}
 
 function declaredTrackEnds(
 	tracks: readonly {
@@ -50,6 +78,19 @@ export async function scanFileQcSignals(options: {
 	const scratch = await mkdtemp(join(options.scratchDir, "scan-"));
 	try {
 		const filterInstanceSuffix = randomBytes(16).toString("hex");
+		const runner = options.supervisedRunner ?? createNodeProcessRunner();
+		const binary = options.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg";
+		const nativeConflict =
+			options.rules?.shadow === true &&
+			(options.rules.signalScan ?? "FULL") === "FULL" &&
+			supportsFileQcShadow(options.ffmpegVersion) &&
+			structure.audio.some(
+				(track) =>
+					!track.skipAudioAnalysis &&
+					!track.isDolbyE &&
+					hasFileQcChannelConflict(track),
+			) &&
+			(await supportsConflictOption(runner, binary, scratch, signal));
 		const command = buildFileQcCommand({
 			inputPath,
 			scratchDir: scratch,
@@ -63,6 +104,11 @@ export async function scanFileQcSignals(options: {
 					codec: track.codec ?? undefined,
 					isDolbyE: track.isDolbyE === true,
 					excludeFromAnalysis: track.skipAudioAnalysis,
+					channelConflict: hasFileQcChannelConflict(track)
+						? nativeConflict
+							? "native"
+							: "worker"
+						: undefined,
 				})),
 			},
 			rules: options.rules,
@@ -72,7 +118,19 @@ export async function scanFileQcSignals(options: {
 		});
 		const fullVideo =
 			command.video !== null && options.rules?.signalScan !== "TARGETED";
+		const shadow = command.shadowTracks.length
+			? new ShadowSession({
+					suffix: filterInstanceSuffix,
+					tracks: command.shadowTracks,
+					ffmpegVersion: options.ffmpegVersion,
+					minimumBlackMs: options.rules?.minimumBlackMs ?? 500,
+					minimumSilenceMs: options.rules?.minimumSilenceMs ?? 2000,
+					captureAudioClock: options.rules?.captureAudioClock === true,
+					loudness: options.rules?.loudnessTimeSeries === true,
+				})
+			: undefined;
 		const parser = createFileQcParser({
+			shadow,
 			durationMs: structure.container.durationMs,
 			captureAudioClock:
 				options.rules?.captureAudioClock === true &&
@@ -123,7 +181,11 @@ export async function scanFileQcSignals(options: {
 				: undefined;
 		const timelineCapture =
 			options.captureTimeline && command.video
-				? createFileQcTimelineCapture(command.video.index, candidate)
+				? createFileQcTimelineCapture(
+						command.video.index,
+						candidate,
+						shadow?.clock,
+					)
 				: null;
 		// Output options precede the null muxer destination. The stats pipe
 		// is drained during the scan so it retains no per-frame file.
@@ -144,10 +206,8 @@ export async function scanFileQcSignals(options: {
 
 		signal?.throwIfAborted();
 		let timelineEnded = false;
-		const { code: exitCode } = await (
-			options.supervisedRunner ?? createNodeProcessRunner()
-		)
-			.run(options.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg", args, {
+		const { code: exitCode } = await runner
+			.run(binary, args, {
 				cwd: command.cwd,
 				signal,
 				abortKillAfterMs: 250,
@@ -176,7 +236,14 @@ export async function scanFileQcSignals(options: {
 				analysis.decodeErrors.count === 0 &&
 				analysis.processErrors.count === 0,
 		);
-		return { exitCode, analysis, timeline: timeline ?? null };
+		return {
+			exitCode,
+			analysis,
+			timeline: timeline ?? null,
+			...(shadow
+				? { buildShadow: () => shadow.build(analysis, timeline ?? null) }
+				: {}),
+		};
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

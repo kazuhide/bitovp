@@ -608,7 +608,13 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 		const assessment = "/api/file-qc/jobs/j/findings/f/assessment";
 		expect(evaluateRole("VIEWER", assessment, "POST").allowed).toBe(false);
 		expect(evaluateRole("OPERATOR", assessment, "POST").allowed).toBe(true);
-		expect(guarded.length).toBe(251);
-		expect(methods.length).toBe(352);
+		const shadow = "/api/file-qc/jobs/job-id/shadow";
+		for (const method of ["GET", "HEAD"] as const) {
+			expect(evaluateRole("VIEWER", shadow, method).allowed).toBe(false);
+			expect(evaluateRole("OPERATOR", shadow, method).allowed).toBe(false);
+			expect(evaluateRole("ADMIN", shadow, method).allowed).toBe(true);
+		}
+		expect(guarded.length).toBe(252);
+		expect(methods.length).toBe(353);
 	});
 });

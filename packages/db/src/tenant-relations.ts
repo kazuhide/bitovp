@@ -282,8 +282,18 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		credential: "credential",
 		findings: "fileQcFinding",
 		timeSeries: "fileQcTimeSeries",
+		shadowRun: "fileQcShadowRun",
 		remediations: "remediationJob",
 		validations: "remediationJob",
+	},
+	fileQcShadowRun: {
+		organization: "organization",
+		qcJob: "fileQcJob",
+		payloads: "fileQcShadowPayload",
+	},
+	fileQcShadowPayload: {
+		organization: "organization",
+		shadowRun: "fileQcShadowRun",
 	},
 	fileQcFinding: {
 		organization: "organization",

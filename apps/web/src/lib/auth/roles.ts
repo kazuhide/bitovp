@@ -82,6 +82,12 @@ export const ROUTE_RULES: readonly RouteRule[] = [
 			"Checks the ACL of saved job outputs through the organization storage connection",
 	},
 	{
+		prefix: "/api/file-qc/jobs/[id]/shadow",
+		methods: ["GET", "HEAD"],
+		minRole: "ADMIN",
+		reason: "Read diagnostic observations from the parallel File QC scan",
+	},
+	{
 		prefix: "/api/file-qc/jobs/[id]/preview",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

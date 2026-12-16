@@ -24,6 +24,7 @@ extern "C" {
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <limits>
 #include <stdexcept>
 
@@ -32,6 +33,13 @@ namespace {
 using Clock = std::chrono::steady_clock;
 double ms(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+std::int64_t frame_duration(const AVFrame *frame) {
+#if LIBAVUTIL_VERSION_MAJOR >= 58
+    return frame->duration;
+#else
+    return frame->pkt_duration;
+#endif
 }
 void check(int result, const char *operation) {
     if (result >= 0) return;
@@ -155,6 +163,11 @@ struct Decoder::Impl {
     AVBufferRef *hardware = nullptr;
     bool cuda_decode = false;
     bool standalone_input = false;
+    bool standalone_matroska = false;
+    bool attest_vp9 = false;
+    struct PacketClock { std::int64_t pts, duration; };
+    std::deque<PacketClock> vp9_clocks;
+    PacketClock last_vp9_clock{AV_NOPTS_VALUE, 0};
     bool experiment_input = false;
     int device_index = 0;
     Picture resident;
@@ -180,6 +193,13 @@ struct Decoder::Impl {
             check(opened, "open local experiment video");
             return;
         }
+        // Standalone CAMBI must use the same demux policy as its strict
+        // timing probe, including Matroska's handling of DefaultDuration.
+        if (standalone_input) {
+            format = avformat_alloc_context();
+            if (!format) throw std::bad_alloc();
+            format->error_recognition = AV_EF_EXPLODE;
+        }
         const bool configured = attest_local_mov &&
             av_dict_set_int(&options, "enable_drefs", 0, 0) == 0 &&
             av_dict_set_int(&options, "use_absolute_path", 0, 0) == 0;
@@ -188,7 +208,7 @@ struct Decoder::Impl {
         // libavformat returns unrecognized keys in the dictionary.
         const bool options_applied = configured && av_dict_count(options) == 0;
         av_dict_free(&options);
-        if (opened < 0 && configured) {
+        if (opened < 0 && configured && !standalone_input) {
             check(avformat_open_input(&format, path.c_str(), nullptr, nullptr), "open video");
             return;
         }
@@ -222,6 +242,16 @@ struct Decoder::Impl {
         if (threads > 256) throw std::invalid_argument("Decode thread count exceeds 256");
         try {
             open_video(path, attest_local_mov);
+            standalone_matroska = standalone_input && format->iformat &&
+                                  format->iformat == av_find_input_format("matroska");
+            // Set before probing: find_stream_info may buffer packets. For VP9
+            // we need to detect missing container PTS before libav guesses them
+            // from the preceding duration. Other codecs can require reordering.
+            if (standalone_matroska) {
+                for (unsigned i = 0; i < format->nb_streams; ++i)
+                    if (format->streams[i]->codecpar->codec_id == AV_CODEC_ID_VP9)
+                        format->flags |= AVFMT_FLAG_NOFILLIN;
+            }
             check(avformat_find_stream_info(format, nullptr), "read video streams");
             const AVCodec *decoder = nullptr;
             stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
@@ -229,6 +259,9 @@ struct Decoder::Impl {
             auto *video = format->streams[stream];
             if (experiment_input) validate_experiment_stream(video);
             if (standalone_input) {
+                attest_vp9 = standalone_matroska && video->codecpar->codec_id == AV_CODEC_ID_VP9;
+                if (attest_vp9 && !(format->flags & AVFMT_FLAG_NOFILLIN))
+                    throw std::runtime_error("Standalone CAMBI could not establish original VP9 packet timing");
                 unsigned videos = 0;
                 for (unsigned i = 0; i < format->nb_streams; ++i)
                     videos += format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
@@ -283,7 +316,8 @@ struct Decoder::Impl {
             codec = avcodec_alloc_context3(decoder);
             if (!codec) throw std::bad_alloc();
             check(avcodec_parameters_to_context(codec, video->codecpar), "configure decoder");
-            if (experiment_input) codec->pkt_timebase = video->time_base;
+            if (experiment_input || standalone_input) codec->pkt_timebase = video->time_base;
+            if (standalone_input) codec->err_recognition = AV_EF_EXPLODE;
             codec->thread_count = int(threads);
             if (cuda_decode) {
 #ifdef VMAF_ACCEL_HAVE_CUDA
@@ -361,7 +395,12 @@ struct Decoder::Impl {
         for (;;) {
             const int received = avcodec_receive_frame(codec, frame);
             if (received == 0) break;
-            if (received == AVERROR_EOF) { decoded_ms += ms(start); return false; }
+            if (received == AVERROR_EOF) {
+                if (!vp9_clocks.empty())
+                    throw std::runtime_error("Standalone CAMBI has unmatched VP9 packet timing");
+                decoded_ms += ms(start);
+                return false;
+            }
             if (received != AVERROR(EAGAIN)) check(received, "decode frame");
             if (demux_eof) {
                 if (flush_sent) throw std::runtime_error("Decoder stalled after end of input");
@@ -374,6 +413,28 @@ struct Decoder::Impl {
                 if (read == AVERROR_EOF) { demux_eof = true; break; }
                 check(read, "read video packet");
                 if (packet->stream_index != stream) { av_packet_unref(packet); continue; }
+#ifdef AV_PKT_FLAG_INFERRED_DURATION
+                // The pinned demuxer labels durations synthesized from frame rate.
+                // Neither a positive value nor agreement with ffprobe proves origin.
+                if (standalone_matroska && (packet->flags & AV_PKT_FLAG_INFERRED_DURATION))
+                    throw std::runtime_error("Standalone CAMBI requires an authored WebM duration");
+#endif
+                if (attest_vp9) {
+                    // Only accept one presentation per VP9 packet. Frame threading
+                    // delays output, so keep the clocks in display order. Bound
+                    // retained timing independently of input length (256 threads max).
+                    if (packet->pts == AV_NOPTS_VALUE || packet->duration <= 0 || vp9_clocks.size() >= 512)
+                        throw std::runtime_error("Standalone CAMBI requires unambiguous VP9 packet timing");
+                    // Check exact ticks before conversion to seconds. Subtract
+                    // unsigned values only after establishing signed PTS order.
+                    if (last_vp9_clock.pts != AV_NOPTS_VALUE &&
+                        (packet->pts <= last_vp9_clock.pts ||
+                         std::uint64_t(packet->pts) - std::uint64_t(last_vp9_clock.pts) <
+                             std::uint64_t(last_vp9_clock.duration)))
+                        throw std::runtime_error("Standalone CAMBI timestamps are nonmonotone or overlapping");
+                    last_vp9_clock = {packet->pts, packet->duration};
+                    vp9_clocks.push_back(last_vp9_clock);
+                }
                 const int sent = avcodec_send_packet(codec, packet);
                 av_packet_unref(packet);
                 check(sent, "submit video packet");
@@ -411,6 +472,14 @@ struct Decoder::Impl {
         current_pts = experiment_input ? frame->pts : frame->best_effort_timestamp;
         if (current_pts == AV_NOPTS_VALUE)
             throw std::runtime_error("Comparison input has no presentation timestamps");
+        if (attest_vp9) {
+            // show_existing_frame can copy a duration from the referenced
+            // picture even though the current block has a different duration.
+            if (vp9_clocks.empty() || vp9_clocks.front().pts != current_pts ||
+                vp9_clocks.front().pts != frame->pts || vp9_clocks.front().duration != frame_duration(frame))
+                throw std::runtime_error("Standalone CAMBI packet and frame timing disagree");
+            vp9_clocks.pop_front();
+        }
         if (first_pts == AV_NOPTS_VALUE) first_pts = current_pts;
         const auto conform_start = Clock::now();
         if (cuda_decode) {
@@ -495,11 +564,7 @@ PresentationTime Decoder::presentation_time() const {
 }
 double Decoder::duration() const {
     if (!impl_->has_picture) throw std::logic_error("No decoded frame duration");
-#if LIBAVUTIL_VERSION_MAJOR >= 58
-    const auto duration = impl_->frame->duration;
-#else
-    const auto duration = impl_->frame->pkt_duration;
-#endif
+    const auto duration = frame_duration(impl_->frame);
     const double seconds = double(duration) *
         av_q2d(impl_->format->streams[impl_->stream]->time_base);
     if (!std::isfinite(seconds) || !(seconds > 0))

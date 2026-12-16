@@ -166,6 +166,8 @@ if(VMAF_ACCEL_TESTS)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME native_banding_runner COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/banding_runner_test.py" --binary "$<TARGET_FILE:vmaf-accel>")
+  add_test(NAME native_webm_timing COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/webm_timing_test.py" --binary "$<TARGET_FILE:vmaf-accel>")
   add_test(NAME official_source_integrity COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/source_test.py")
   add_executable(supervisor_contract_test tests/supervisor_contract_test.cpp)
@@ -246,6 +248,9 @@ if(VMAF_ACCEL_TESTS)
   if(VMAF_ACCEL_CUDA)
     add_test(NAME cuda_banding_runner COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/banding_runner_test.py" --binary "$<TARGET_FILE:vmaf-accel>"
+      --backend cuda --vendor nvidia)
+    add_test(NAME cuda_webm_timing COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/webm_timing_test.py" --binary "$<TARGET_FILE:vmaf-accel>"
       --backend cuda --vendor nvidia)
     if(TARGET decoder_runtime_fixture)
       set(nvdec_probe_test_args --nvdec-library-fixture "$<TARGET_FILE:decoder_runtime_fixture>")
@@ -358,6 +363,9 @@ if(VMAF_ACCEL_TESTS)
   if(VMAF_ACCEL_VULKAN)
     add_test(NAME vulkan_banding_runner COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/banding_runner_test.py" --binary "$<TARGET_FILE:vmaf-accel>"
+      --backend vulkan)
+    add_test(NAME vulkan_webm_timing COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/webm_timing_test.py" --binary "$<TARGET_FILE:vmaf-accel>"
       --backend vulkan)
     add_test(NAME vulkan_device_info COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/device_probe_test.py" --binary "$<TARGET_FILE:vmaf-accel>"

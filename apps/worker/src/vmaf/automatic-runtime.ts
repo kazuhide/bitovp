@@ -34,6 +34,13 @@ type AutomaticVmafRuntimeDependencies = {
 	workDirectory: string;
 	configured?: LocalResourceOptions;
 	device?: number;
+	/** Positive identity for the initialized pair, before admission. No paths or device data. */
+	onPrepared?: (
+		identity: Pick<
+			PreparedRunner,
+			"sourceSha256" | "binarySha256" | "supervisorBinarySha256"
+		>,
+	) => void;
 	onDiagnostic?: (message: string) => void;
 	/** Invalid configured pairs cannot become a silent AUTO CPU fallback. */
 	onInvalid?: (error: Error) => void;
@@ -92,7 +99,10 @@ export async function createAvailableAutomaticVmafRuntime(
 		);
 		return undefined;
 	}
-	return createRuntime(deps, prepared);
+	const runtime = createRuntime(deps, prepared);
+	const { sourceSha256, binarySha256, supervisorBinarySha256 } = prepared;
+	deps.onPrepared?.({ sourceSha256, binarySha256, supervisorBinarySha256 });
+	return runtime;
 }
 
 function createRuntime(

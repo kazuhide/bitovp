@@ -214,12 +214,16 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ffmpeg-build
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'LICENSE', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'LICENSE', 'docker/ffmpeg-active-area.patch', 'docker/ffmpeg-hdr-colorimetry.patch', 'docker/hdr-ffmpeg-patches.sha256', 'docker/ffmpeg-file-qc-shadow.patch', 'docker/file-qc-shadow/vf_videoqc.c', 'docker/file-qc-shadow/af_audioqc.c', 'docker/ffmpeg-file-qc.patch', 'docker/vmaf-models.sha256', 'scripts/native-media-tools.sh') }}
       - name: Get the worker image's FFmpeg and the VMAF models that it pins
         run: |
           sh scripts/native-media-tools.sh --cache "$RUNNER_TEMP/ffmpeg-build" "$RUNNER_TEMP/native-media"
           printf '%s\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"
           printf 'VMAF_MODEL_DIR=%s\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"
+      - name: Verify File QC shadow observations with the pinned filters
+        run: |
+          python3 -B docker/file-qc-shadow/test-videoqc.py "$RUNNER_TEMP/native-media/bin/ffmpeg"
+          python3 -B docker/file-qc-shadow/test-audioqc.py "$RUNNER_TEMP/native-media/bin/ffmpeg"
       - name: Prepare the CPU-only AVC fixture adapter for this job
         run: |
           python3 -B scripts/test-only/test_ffmpeg.py

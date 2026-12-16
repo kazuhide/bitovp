@@ -8,6 +8,7 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Administrators can compare independent black-frame and audio measurements through the File QC shadow API. Eligible full scans use the fileqc17 FFmpeg build. Existing verdicts, approvals and delivery gates continue to use the original measurements.
 - Inspect slow Live uploads by output path and time, configure DVB TTML subtitles, and reset DVR at a UTC timestamp. Restarting the HLS media sequence requires a separate choice.
 - Opt in to 24/7 Live channels or Nielsen PCM-to-ID3 extraction. Live Media Ingest outputs can carry generated tags on a timed metadata track.
 - Review File QC scenes in priority order, see how each measurement compares with the saved limit, and preview eligible MOV, MXF and MP4 files with synchronized comparison, low speeds and channel audition. The viewer verifies the measured bytes before preparing a private proxy for a source without a version ID.

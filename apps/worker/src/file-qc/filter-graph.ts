@@ -12,6 +12,8 @@ type AudioStream = {
 	isDolbyE: boolean;
 	/** Structural evidence withheld PCM analysis for this stream. */
 	excludeFromAnalysis?: boolean;
+	/** Older fileqc17 builds need worker-side exclusion for disputed channels. */
+	channelConflict?: "native" | "worker";
 };
 
 export type FileQcProbe = {
@@ -19,7 +21,16 @@ export type FileQcProbe = {
 	audioStreams: readonly AudioStream[];
 };
 
+export function supportsFileQcShadow(version?: string) {
+	const build = /^n[0-9.]+-\d+-g[0-9a-f]+-fileqc(\d+)-lgpl1$/u.exec(
+		version ?? "",
+	);
+	return build !== null && Number(build[1]) >= 17;
+}
+
 export type FileQcGraphRules = {
+	/** Selected by the worker only for eligible, non-remediation FULL scans. */
+	shadow?: boolean;
 	signalScan?: "STRUCTURE_ONLY" | "TARGETED" | "FULL";
 	loudness?: boolean;
 	loudnessTimeSeries?: boolean;
@@ -144,6 +155,12 @@ export function buildFileQcFilterGraph(
 		);
 	}
 	const fullScan = signalScan === "FULL";
+	const shadow =
+		fullScan &&
+		rules.shadow === true &&
+		!!filterInstanceSuffix &&
+		supportsFileQcShadow(ffmpegVersion);
+	const shadowTracks: import("./shadow/wire").TrackSpec[] = [];
 	const captureAudioClock = fullScan && rules.captureAudioClock === true;
 	const loudness = rules.loudness ?? true;
 	const loudnessTimeSeries = rules.loudnessTimeSeries ?? false;
@@ -230,7 +247,9 @@ export function buildFileQcFilterGraph(
 		const captureScene = fullScan && rules.captureScene === true;
 		const branches = fullScan
 			? [
-					`${source}split=2[vtap][vscan]`,
+					shadow
+						? `${source}split=3[vtap][vscan][vshadow]`
+						: `${source}split=2[vtap][vscan]`,
 					captureScene
 						? `[vscan]${idet},split=4[vfull][vblack][vfreeze][vscene]`
 						: `[vscan]${idet},split=3[vfull][vblack][vfreeze]`,
@@ -259,6 +278,16 @@ export function buildFileQcFilterGraph(
 			branches.push(
 				`[vfreeze]tpad=stop=1:stop_mode=clone:stop_from_frame_duration=1,freezedetect@${instance}=n=-60dB:d=${minimumFreezeMs}ms:log_pts=1,nullsink`,
 			);
+			if (shadow) {
+				shadowTracks.push({
+					tag: "v9",
+					streamIndex: video.index,
+					detector: "VIDEOQC",
+				});
+				branches.push(
+					`[vshadow]tpad@v9${instanceSuffix}=stop=1:stop_mode=clone:stop_from_frame_duration=1:quiet_missing_end=1,videoqc@v9${instanceSuffix}=stream=${video.index}:max_events=3200,nullsink`,
+				);
+			}
 			outputs.push("[vcrop]");
 		}
 		filterGraphs.push(branches.join(";"));
@@ -306,14 +335,17 @@ export function buildFileQcFilterGraph(
 			boundedInt(sampleRate, 1, 192000)
 				? `[wave${ordinal}]`
 				: "";
+		const nativeShadow = shadow && stream.channelConflict !== "worker";
 		const taps =
 			2 +
 			Number(widePcm) +
 			Number(measuresPhase) +
 			pairs.length +
-			Number(!!wave);
+			Number(!!wave) +
+			Number(nativeShadow);
+		const shadowTap = nativeShadow ? `[ashadow${ordinal}]` : "";
 		const branches = [
-			`[0:${index}]asplit=${taps}${decoded}${eof}${statsTap}${phaseTap}${pairLabels.join("")}${wave}`,
+			`[0:${index}]asplit=${taps}${decoded}${eof}${statsTap}${phaseTap}${pairLabels.join("")}${wave}${shadowTap}`,
 			`${eof}${audioClockTap(instance, ordinal, qcMetadataLog, captureAudioClock)}`,
 		];
 		if (widePcm)
@@ -380,6 +412,22 @@ export function buildFileQcFilterGraph(
 				sampleRate,
 			});
 		}
+		if (shadow) {
+			const shadowTag = `a${9000 + ordinal}`;
+			shadowTracks.push({
+				tag: shadowTag,
+				streamIndex: index,
+				detector: "AUDIOQC",
+				channels,
+				sr: sampleRate,
+				layout: channelLayout,
+				channelConflict: !!stream.channelConflict,
+			});
+			if (nativeShadow)
+				branches.push(
+					`${shadowTap}asettb=expr=1/sr,aformat=sample_fmts=dbl,audioqc@${shadowTag}${instanceSuffix}=stream=${index}:max_events=3200:low_min_ms=2000${stream.channelConflict === "native" ? ":channel_conflict=1" : ""},anullsink`,
+				);
+		}
 		filterGraphs.push(branches.join(";"));
 	}
 
@@ -389,6 +437,7 @@ export function buildFileQcFilterGraph(
 	return {
 		cwd,
 		filterGraphs,
+		shadowTracks,
 		video,
 		audioTracks,
 		analyzedAudioStreams,

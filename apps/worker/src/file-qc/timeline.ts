@@ -14,6 +14,7 @@ const STATS_ROW = /^(\d{1,16}) (\d{1,10})\/(\d{1,10}) (-?\d{1,16})$/u;
 export function createFileQcTimelineCapture(
 	streamIndex: number,
 	frameRate?: { num: number; den: number },
+	shadow?: import("./shadow/compare").BoundaryClock,
 ) {
 	let timeline: FileQcVideoTimeline | null = null;
 	let grid: ReturnType<typeof fileQcQuantizedClock> = null;
@@ -36,6 +37,7 @@ export function createFileQcTimelineCapture(
 				invalid = true;
 				return;
 			}
+			shadow?.frame(pts, num, den);
 			if (!timeline) {
 				timeline = {
 					clock: "FILTER_PRESENTATION",

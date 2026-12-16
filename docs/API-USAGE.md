@@ -109,7 +109,7 @@ tests):
   `/api/credentials`, `/api/bitmovin-accounts`, `/api/infrastructure/prewarmed-pools`,
   `/api/live/standby-pools`, settings (including `/api/settings/startup-probes/run`),
   `/api/live-channels/[id]/runs/[runId]/heartbeats/export`,
-  `/api/encoding-native`, writes under `/api/file-qc/profiles`,
+  `/api/encoding-native`, `GET /api/file-qc/jobs/[id]/shadow`, writes under `/api/file-qc/profiles`,
   and `POST /api/per-title-simulator/encodings/import`.
   Refusal: `403 {"error":"This action requires the ADMIN role","minRole":"ADMIN"}`.
   OPERATOR is also required for credential-bearing reads at
@@ -828,6 +828,27 @@ closed. Missing provenance/FPS and unretained Live captures have no preview.
 `GET /api/file-qc/jobs` lists reports in your organization. Use `cursor`, `limit`
 (default 30, maximum 100), `direction`, `status`, `verdict`, or `encodingJobId`.
 `GET /api/file-qc/jobs/<id>` returns the findings, saved profile, and measurements.
+
+An ADMIN can use `GET /api/file-qc/jobs/<id>/shadow` to verify the parallel
+scan. View-as sessions are denied. A missing job or a job in another
+organization returns 404. The response is private and uncached. The scan
+has no effect on the verdict, reviews, delivery gates or exported reports.
+
+- `persisted: false` and `status: "NOT_PERSISTED"` mean that a full job has
+  no stored scan at the time of the read. This can occur just after the job
+  finishes, on older jobs, or if the separate save failed. A fast structural
+  inspection returns `persisted: false`, `NOT_APPLICABLE` and the reason
+  `FAST_STRUCTURAL`.
+- A stored scan returns `persisted: true`. Check `status` before using its
+  observations. Only `COMPLETE` can confirm a scan with zero events.
+  `TRUNCATED_AT_CAP`, `INVALID_OR_INCOMPLETE`, `NOT_APPLICABLE` and
+  `NOT_SUPPORTED_BUILD` indicate limited or unavailable evidence.
+- Schema version 1 includes `detectorVersions`, `receipts`, `reconciliation`,
+  `byteStats` and `payloads`. Each payload identifies a detector and input
+  stream. Read the event array from `eventsJson`, or base64-decode and gunzip
+  `eventsGzip` to get UTF-8 JSON. The stored evidence budget is 2 MiB per job.
+  If verification fails, the endpoint withholds the evidence and returns
+  `INVALID_OR_INCOMPLETE` with `reason: "EVIDENCE_MISMATCH"`.
 
 For a finished full report, use `GET /api/file-qc/jobs/<id>?series=audio&track=0`
 to retrieve one audio track separately. `track` is a zero-based ordinal into

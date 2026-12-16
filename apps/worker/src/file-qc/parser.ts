@@ -171,6 +171,7 @@ export type FileQcAnalysis = {
 };
 
 export type FileQcParserOptions = {
+	shadow?: import("./shadow/session").ShadowSession;
 	captureScene?: boolean;
 	durationMs: number | null;
 	captureAudioClock?: boolean;
@@ -203,6 +204,7 @@ export type FileQcParserOptions = {
 };
 
 type IntervalState = {
+	overflow?: boolean;
 	open: number | null;
 	intervals: FileQcInterval[];
 	pending: { starts: boolean; atMs: number }[];
@@ -945,18 +947,15 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			);
 	}
 
-	function appendRange(
-		events: FileQcInterval[],
-		start: number,
-		end: number,
-	): void {
+	function appendRange(state: IntervalState, start: number, end: number): void {
 		const interval = clipRange(start, end);
 		if (!interval) return;
-		if (events.length >= maxIntervals) {
+		if (state.intervals.length >= maxIntervals) {
+			state.overflow = true;
 			truncated.intervals++;
 			return;
 		}
-		events.push(interval);
+		state.intervals.push(interval);
 	}
 
 	function appendVideoRange(
@@ -1040,7 +1039,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 		// Equal ends consume an empty opening; reversed ends leave it open.
 		if (state.open === null || atMs < state.open) return;
-		appendRange(state.intervals, state.open, atMs);
+		appendRange(state, state.open, atMs);
 		state.open = null;
 	}
 
@@ -1056,7 +1055,10 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		// A later successful progress endpoint can disqualify an earlier start.
 		if (state.pending.length < 2 * maxIntervals + 2)
 			state.pending.push({ starts, atMs });
-		else truncated.intervalEdges++;
+		else {
+			state.overflow = true;
+			truncated.intervalEdges++;
+		}
 	}
 
 	function finishInterval(
@@ -1156,10 +1158,12 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				!completeLoudness(details)
 			) {
 				loudnessIncomplete = true;
+				options.shadow?.badWindow(audio.track.stream);
 				return;
 			}
 			audio.loudness = details;
 			audio.loudnessWindowReceipt = windows ?? null;
+			options.shadow?.receipt(audio.track.stream, audio.loudnessWindowReceipt);
 			return;
 		}
 		audio.loudness = details;
@@ -1233,7 +1237,11 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			return;
 		const atMs = timestamp(TIME.exec(message)?.[1]);
 		const values = /\bM:\s*(\S+)\s+S:\s*(\S+)\s+I:\s*(\S+)/u.exec(message);
-		if (atMs === null || !values) return;
+		if (atMs === null || !values) {
+			if (message.trim() && /(?:^|\s)(?:t|M|S|I):/u.test(message))
+				options.shadow?.badWindow(track.track.stream);
+			return;
+		}
 		if (collectLoudnessWindows) {
 			if (
 				values
@@ -1241,9 +1249,16 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					.some(
 						(value) => value !== "-inf" && scaledNumber(value, 100) === null,
 					)
-			)
+			) {
+				options.shadow?.badWindow(track.track.stream);
 				return;
+			}
 			track.loudnessWindows++;
+			options.shadow?.window(
+				track.track.stream,
+				track.loudnessWindows,
+				values[2],
+			);
 			track.soundMeter?.observe(atMs, scaledNumber(values[1], 100));
 			if (options.channelCounts?.[track.track.stream])
 				track.meter.observe(atMs, message);
@@ -1362,6 +1377,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				break;
 			case "blackdetect": {
 				const ticks = BLACK_TICKS.exec(message);
+				if (ticks?.[1] && ticks[2] && ticks[3] && ticks[4])
+					options.shadow?.videoRange(ticks[1], ticks[2], ticks[3], ticks[4]);
 				const legacy = ticks ? null : BLACK_RANGE.exec(message);
 				if (!ticks && !legacy) {
 					if (requireExactVideoEnd && message.startsWith("black_start_pts:"))
@@ -1387,6 +1404,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const legacyDuration = numberOf(legacy?.[3]);
 				if (legacyDuration !== null && legacyDuration < minimumBlackMs / 1000)
 					return;
+				if (track.black.length >= maxIntervals) options.shadow?.videoOverflow();
 				const closedBy = ticks?.[5];
 				appendVideoRange(
 					track.black,
@@ -1441,6 +1459,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const end = decodedVideoTime(ticks?.[1], ticks?.[2], ticks?.[3]);
 				if (end && end.numerator > 0n) {
 					track.decodedEnd = end;
+					options.shadow?.videoEnd(end);
 					track.observedEndUs = Number(
 						(end.numerator * 1_000_000n) / end.denominator,
 					);
@@ -1500,8 +1519,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 	}
 
-	function stderrLine(line: string): void {
+	function stderrLine(line: string, terminated: boolean): void {
 		const entry = logEntry(line);
+		if (entry && options.shadow?.route(entry, terminated)) return;
 		if (!entry) {
 			if (
 				activeLoudness &&
@@ -1699,7 +1719,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 	}
 
-	const stderr = createLineReader(lineLength, stderrLine, () => {
+	const stderr = createLineReader(lineLength, stderrLine, (prefix) => {
+		if (options.shadow?.dropped(prefix)) return;
 		truncated.stderrLines++;
 		flushLoudness();
 		// A dropped heading may change the section. Reset per-instance headings
@@ -1898,6 +1919,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 					mayFinishAudio(track),
 					boundedTrackEnd(track.timing),
 				);
+				if (track.silence.overflow)
+					options.shadow?.silenceOverflow(track.track.stream);
 			}
 			analysis = {
 				durationMs,

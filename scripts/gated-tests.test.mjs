@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes both channel measurements and the scene meter in native File QC.
-const EXPECTED_PLAIN_WORKER_SKIPS = 411;
+const EXPECTED_PLAIN_WORKER_SKIPS = 412;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -217,7 +217,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 95);
+	assert.equal(total(NATIVE_MEDIA), 96);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(total([FILE_QC_ROUND_TRIP]), 6);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
@@ -229,7 +229,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
-		["@bitovp/db", 144],
+		["@bitovp/db", 150],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
@@ -238,7 +238,7 @@ test("a plain run may skip the tests that another job runs", () => {
 		// two VOD start and two clip export recovery cases. Cloud watch-folder
 		// events and history reset add seven PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips and three proxy fixtures.
 		// The retired output and audio families still require deletion guards.
-		["@bitovp/web", 443],
+		["@bitovp/web", 446],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -472,7 +472,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 70 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 71 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -761,7 +761,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 69, required 70",
+		"  - tests passed: 70, required 71",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,
@@ -2487,8 +2487,21 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	const areaPin = createHash("sha256")
 		.update(readFileSync(resolve(root, area)))
 		.digest("hex");
+	const shadowSources = [
+		["FFMPEG_SHADOW_PATCH_SHA256", "ffmpeg-file-qc-shadow.patch"],
+		["FFMPEG_VIDEOQC_SHA256", "file-qc-shadow/vf_videoqc.c"],
+		["FFMPEG_AUDIOQC_SHA256", "file-qc-shadow/af_audioqc.c"],
+	].map(([name, file]) => ({
+		name,
+		source: `docker/${file}`,
+		target: `/tmp/${file.split("/").at(-1)}`,
+		hash: createHash("sha256")
+			.update(readFileSync(resolve(root, "docker", file)))
+			.digest("hex"),
+	}));
 	const copies = [
 		copyPatch,
+		...shadowSources.map(({ source, target }) => `COPY ${source} ${target}`),
 		`COPY ${area} ${areaTarget}`,
 		"COPY docker/ffmpeg-hdr-colorimetry.patch /tmp/ffmpeg-hdr-colorimetry.patch",
 		"COPY docker/hdr-ffmpeg-patches.sha256 /tmp/hdr-ffmpeg-patches.sha256",
@@ -2500,6 +2513,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	for (const instruction of [
 		`ARG FFMPEG_FILE_QC_PATCH_SHA256="${pin}"`,
 		`ARG FFMPEG_ACTIVE_AREA_SHA256="${areaPin}"`,
+		...shadowSources.map(({ name, hash }) => `ARG ${name}="${hash}"`),
 		...copies,
 		"RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 && cd /src/ffmpeg && patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch",
 		installPatch,
@@ -2511,7 +2525,13 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		`patch --batch --forward -p1 --fuzz=0 < ${patchTarget}`,
 		`printf '%s  %s\\n' "$FFMPEG_ACTIVE_AREA_SHA256" ${areaTarget} | sha256sum -c --strict`,
 		`patch --batch --forward -p1 --fuzz=0 < ${areaTarget}`,
-		`printf '%s-fileqc16-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION`,
+		...shadowSources.map(
+			({ name, target }) =>
+				`printf '%s  %s\\n' "$${name}" ${target} | sha256sum -c --strict`,
+		),
+		"patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc-shadow.patch",
+		"cp /tmp/vf_videoqc.c /tmp/af_audioqc.c libavfilter/",
+		`printf '%s-fileqc17-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION`,
 		"./configure ",
 	].join(" && ");
 	assert.equal(
@@ -2522,11 +2542,16 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	assert(
 		release.some((step) =>
 			step.includes(
-				'/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc16-lgpl1 "',
+				'/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc17-lgpl1 "',
 			),
 		),
 	);
-	for (const option of ["log_measurements", "log_instance", "log_pts"]) {
+	for (const option of [
+		"log_measurements",
+		"log_instance",
+		"log_pts",
+		"quiet_missing_end",
+	]) {
 		assert(release.some((step) => step.includes(`grep -qw ${option};`)));
 	}
 	assert.equal(named.get("ffmpeg-qc").base, "ffmpeg");
@@ -2656,7 +2681,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	])
 		assert(
 			readFileSync(resolve(root, file), "utf8").includes(
-				`"${version[1]}-fileqc16-lgpl1"`,
+				`"${version[1]}-fileqc17-lgpl1"`,
 			),
 			`${file}: stale FFmpeg tool version`,
 		);
@@ -2665,7 +2690,7 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 	// revision, which bitovp records with every measurement.
 	const steps = [...made].flatMap((name) => named.get(name).lines);
 	for (const told of [
-		` && printf '%s-fileqc16-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION && ./configure `,
+		` && printf '%s-fileqc17-lgpl1\\n' "$FFMPEG_VER" > FF_VERSION && ./configure `,
 		` && revision=$(printf '%.7s' "$LIBVMAF_COMMIT") && sed -i "s/@VCS_TAG@/$revision/" libvmaf/include/vcs_version.h.in && grep -q "\\"$revision\\"" libvmaf/include/vcs_version.h.in && `,
 	])
 		assert(
@@ -2785,6 +2810,8 @@ test("the worker image compiles FFmpeg from sources pinned by commit or release 
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libvmaf' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -version | grep -q -- '--enable-libsrt' &&",
 		" && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' libvmaf ' &&",
+		" && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' videoqc ' &&",
+		" && /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' audioqc ' &&",
 	])
 		assert(checks.includes(check), check);
 	// The checks are links of one chain, on the image's own files: nothing
@@ -3498,6 +3525,9 @@ const withMediaInstaller = (check) => {
 			"docker/ffmpeg-active-area.patch",
 			"docker/ffmpeg-hdr-colorimetry.patch",
 			"docker/hdr-ffmpeg-patches.sha256",
+			"docker/ffmpeg-file-qc-shadow.patch",
+			"docker/file-qc-shadow/vf_videoqc.c",
+			"docker/file-qc-shadow/af_audioqc.c",
 		];
 		const sourcePatch = "pinned FFmpeg patch\n";
 		// Of the bytes that the stand-in for curl writes as a model.
@@ -3576,8 +3606,10 @@ const withMediaInstaller = (check) => {
 				join(checkout, "docker/vmaf-build-proof.sh"),
 			);
 			writeFileSync(join(checkout, "Dockerfile"), file);
-			for (const input of sharedInputs)
+			for (const input of sharedInputs) {
+				mkdirSync(resolve(checkout, input, ".."), { recursive: true });
 				writeFileSync(join(checkout, input), input);
+			}
 			writeFileSync(join(checkout, "docker/ffmpeg-file-qc.patch"), patch);
 			// With `models: null` the checkout has no list of models.
 			if (models !== null)
@@ -3640,7 +3672,7 @@ const withMediaInstaller = (check) => {
 			assert.deepEqual(
 				readdirSync(join(checkout, "docker")).sort(),
 				[
-					...sharedInputs.slice(1).map((file) => file.slice("docker/".length)),
+					...new Set(sharedInputs.slice(1).map((file) => file.split("/")[1])),
 					"ffmpeg-file-qc.patch",
 					"vmaf-build-proof.sh",
 					...(models === null ? [] : ["vmaf-models.sha256"]),
@@ -3734,7 +3766,7 @@ const withMediaInstaller = (check) => {
 			// What the key of a build is made from, then the key itself, from
 			// the installer's input.
 			INPUTS: ({ checkout }) =>
-				`sha256sum[8] Dockerfile LICENSE docker/ffmpeg-active-area.patch docker/ffmpeg-hdr-colorimetry.patch docker/hdr-ffmpeg-patches.sha256 docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
+				`sha256sum[11] Dockerfile LICENSE docker/ffmpeg-active-area.patch docker/ffmpeg-hdr-colorimetry.patch docker/hdr-ffmpeg-patches.sha256 docker/ffmpeg-file-qc-shadow.patch docker/file-qc-shadow/vf_videoqc.c docker/file-qc-shadow/af_audioqc.c docker/ffmpeg-file-qc.patch docker/vmaf-models.sha256 scripts/native-media-tools.sh in ${checkout}`,
 			KEY: ({ directory }) => `sha256sum[0]  in ${directory}`,
 			// The check of a build that is kept, in its directory.
 			KEPT: (entry) =>
@@ -5562,6 +5594,9 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"docker/ffmpeg-active-area.patch",
 		"docker/ffmpeg-hdr-colorimetry.patch",
 		"docker/hdr-ffmpeg-patches.sha256",
+		"docker/ffmpeg-file-qc-shadow.patch",
+		"docker/file-qc-shadow/vf_videoqc.c",
+		"docker/file-qc-shadow/af_audioqc.c",
 		"docker/ffmpeg-file-qc.patch",
 		"docker/vmaf-models.sha256",
 		"scripts/native-media-tools.sh",
@@ -5593,6 +5628,9 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		"docker/ffmpeg-active-area.patch",
 		"docker/ffmpeg-hdr-colorimetry.patch",
 		"docker/hdr-ffmpeg-patches.sha256",
+		"docker/ffmpeg-file-qc-shadow.patch",
+		"docker/file-qc-shadow/vf_videoqc.c",
+		"docker/file-qc-shadow/af_audioqc.c",
 		"docker/hdr-vmaf-models.sha256",
 		"docker/hdr-build-proof.sh",
 		"docker/hdr-build-proof.py",
@@ -5622,6 +5660,10 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 			`${REUSE}        run: |\n          ${INSTALL}\n` +
 				`          printf '%s\\n' "$RUNNER_TEMP/native-media/bin" >> "$GITHUB_PATH"\n` +
 				`          printf 'VMAF_MODEL_DIR=%s\\n' "$RUNNER_TEMP/native-media/model" >> "$GITHUB_ENV"\n` +
+				"      - name: Verify File QC shadow observations with the pinned filters\n" +
+				"        run: |\n" +
+				'          python3 -B docker/file-qc-shadow/test-videoqc.py "$RUNNER_TEMP/native-media/bin/ffmpeg"\n' +
+				'          python3 -B docker/file-qc-shadow/test-audioqc.py "$RUNNER_TEMP/native-media/bin/ffmpeg"\n' +
 				"      - name: Prepare the CPU-only AVC fixture adapter for this job\n" +
 				"        run: |\n" +
 				"          python3 -B scripts/test-only/test_ffmpeg.py\n" +

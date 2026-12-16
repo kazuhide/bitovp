@@ -71,6 +71,11 @@ positive denominator. Intervals use integer milliseconds and denote
 | `firstPublicationConflict` | Prepared and stored token and intent digests plus the raw observed destination version | Whether the evidence permits blocking a live, locked promotion |
 | `stagingWake` | Publication row scope, durable progress, retained encoding ID, and staging journal | Hold, resume the unstarted steps, or poll the exact retained encoding |
 | `aggregateSignals` | Media duration, stream inventory and normalized events | Per-stream summaries and decoder evidence |
+| `shadowProjection` | First and last signed ticks, scale divisor and a list of timestamp and level pairs | Six centered, half-even quantized integer moments or `null` outside the bounds |
+| `shadowEdge` | Six moments, optional near and outer levels, anchor, orientation, adjacency, monotonicity and exact duration in seconds | One of five ramp classifications |
+| `shadowDetector` | Eligibility, receipt invalidity and count of omitted records | One of four detector states |
+| `shadowWindow` | Sample rate, optional sample count, rows observed, optional row receipt and invalidity | One of four three-second window states |
+| `shadowReconcile` | Two disjoint interval inventories, common minimum and directional neighbor widths in a shared integer time base | Component counts, split membership and duration exclusions on each side |
 | `fieldOrder` | Declarations, idet counts and confidence threshold | Three-way mismatch evidence or `null` |
 | `loudness` | Audio track, measured summary and bounds | In-range, out-of-range, unmeasured or excluded Dolby E |
 | `profile` | Standard profile and direction | Stage checks |
@@ -90,6 +95,37 @@ For constrained scalars, raw JSON `null` represents absence and the string
 `{"int":{"value":24}}` or `{"rat":{"value":{"num":24000,"den":1001}}}`.
 Multiple constraint operators form a conjunction. The adapter supplies regex
 evidence for the exact string and pattern it matched.
+
+## Shadow observation proofs
+
+The Rev 4 observations are independent of the publication verdict.
+
+- `FileQc/ShadowRegression.lean` reflects a timestamped sequence, projects
+  both orders with half-even rounding and proves that the covariance
+  changes sign while the OLS margin is unchanged. For at most 512 points
+  in each supported coordinate envelope, the six sums fit signed 64-bit
+  and exact JavaScript integers. OLS products use unbounded integers.
+- `FileQc/ShadowStates.lean` characterizes every detector, short-term and
+  edge outcome by necessary and sufficient conditions. The proofs cover
+  invalid evidence after truncation, degeneracies that exclude a fade,
+  and the existence of a complete three-second row on the actual sample grid.
+- `FileQc/ShadowComparison.lean` sorts tagged intervals and scans connected
+  components using strict overlap. Both inventories are conserved under
+  independent permutations, including omitted short runs, unresolved
+  endpoint tolerances and all members of split components. The caller
+  supplies valid disjoint runs on each side and scales all rational times
+  to a common tick before comparison.
+
+The agreement suite checks the worker's integer edge decisions, detector
+priority, short-term statuses and interval counts against the executable.
+It exercises all pairs of five-slot occupancy masks with signed start times,
+reversed inputs, directional tolerances and duration exclusions. The native
+filters and floating-point measurements are verified separately.
+
+```sh
+pnpm --filter @bitovp/web exec tsx --test \
+  ../../verification/lean/file-qc/file-qc-agreement.test.ts
+```
 
 ## Intake and output profiles
 

@@ -82,6 +82,7 @@ export {
 } from "./file-qc-gate";
 export { assertIntakeQcForSubmission, readIntakeQc } from "./file-qc-intake";
 export type {
+	CommittedFileQcIdentity,
 	FileQcDiscoveryCursor,
 	FileQcFindingData,
 	FileQcTimeSeriesData,
@@ -95,6 +96,7 @@ export {
 	failFileQcJob,
 	finalizeFastStructuralFileQcJob,
 	finalizeFileQcJob,
+	finalizeFileQcJobWithReceipt,
 	findClaimableFileQcJobs,
 	pageClaimableFileQcJobs,
 	renewFileQcLease,
@@ -140,6 +142,13 @@ export {
 	reviewFileQcFinding,
 	updateQcProfile,
 } from "./file-qc-review";
+export { persistFileQcShadowRun, readFileQcShadowRun } from "./file-qc-shadow";
+export type {
+	FileQcShadowByteStats,
+	FileQcShadowDraft,
+	FileQcShadowPayloadDraft,
+	FileQcShadowStatus,
+} from "./file-qc-shadow-evidence";
 export type {
 	AuthenticationToken,
 	IdentityPrismaClient,

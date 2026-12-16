@@ -35,7 +35,7 @@ const models = [
 	"hdr_vmaf_v1.1.8_hfr_3d0h_2160.json",
 	"hdr_vmaf_v1.1.8_hfr_1d5h_2160.json",
 ].sort();
-const version = "n9.1-0-g74e4393595-fileqc16-lgpl1";
+const version = "n9.1-0-g74e4393595-fileqc17-lgpl1";
 
 function fixture() {
 	const directory = realpathSync(

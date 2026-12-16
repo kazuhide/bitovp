@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import test from "node:test";
+import { shadowAgreement } from "./shadow-agreement";
 import { fileURLToPath } from "node:url";
 import { compareLine, sampleCue } from "../../../apps/web/src/app/qc/files/[id]/burnin-analysis";
 import { type GainInput, projectGain } from "../../../apps/web/src/app/qc/files/[id]/channel-gain";
@@ -458,6 +459,8 @@ function evaluateInLean(
 	);
 	return result;
 }
+
+shadowAgreement(evaluateInLean);
 
 test("scene transfer cannot accept an extension or infer consent",()=>{
  checkMeasures(Array.from({length:128},(_,i)=>request("sceneTransfer",{

@@ -680,6 +680,13 @@ export function verifyDevMedia(integrationEnv, invoke = run) {
 		activeArea.test(filters) && /\blibvmaf\b/u.test(filters),
 		"Missing native FFmpeg measurement filters",
 	);
+	const shadow = Number(/-fileqc(\d+)-lgpl1$/u.exec(revision)?.[1]) >= 17;
+	if (shadow) {
+		assertDev(
+			/\bvideoqc\b/u.test(filters) && /\baudioqc\b/u.test(filters),
+			"Missing native FFmpeg shadow measurement filters",
+		);
+	}
 	const legacyLogging =
 		legacyArea || revision === "n9.1-0-g74e4393595-fileqc15-lgpl1";
 	const instance = legacyLogging ? "log_qc" : "log_instance";
@@ -690,6 +697,7 @@ export function verifyDevMedia(integrationEnv, invoke = run) {
 		["astats", instance],
 		["blackdetect", "log_pts"],
 		["freezedetect", "log_pts"],
+		...(shadow ? [["tpad", "quiet_missing_end"]] : []),
 	]) {
 		const help = invoke(ffmpeg, ["-hide_banner", "-h", `filter=${filter}`]);
 		assertDev(

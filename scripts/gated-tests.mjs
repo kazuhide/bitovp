@@ -73,7 +73,7 @@ export const NATIVE_MEDIA = [
 			"src/feeder/normalize-ffmpeg.test.ts": 3,
 			"src/file-qc/remediation-executor.ffmpeg.test.ts": 18,
 			"src/file-qc/remediation-recipes.ffmpeg.test.ts": 4,
-			"src/file-qc/scan.ffmpeg.test.ts": 37,
+			"src/file-qc/scan.ffmpeg.test.ts": 38,
 			"src/file-qc/scene-meter.ffmpeg.test.ts": 1,
 			"src/file-qc/channel-meter.ffmpeg.test.ts": 2,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,

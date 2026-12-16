@@ -377,6 +377,30 @@ export type FinalizeFileQcJobInput = {
 class LeaseExpiredDuringFinalization extends Error {}
 const staleIntake = "FILE_QC_INTAKE_APPROVAL_CHANGED";
 
+const committedSelect = {
+	organizationId: true,
+	id: true,
+	mode: true,
+	finishedAt: true,
+	attempts: true,
+	targetSha256: true,
+	sourceIdentity: true,
+	profileSnapshot: true,
+} satisfies Prisma.FileQcJobSelect;
+
+type FinalizedJob = Prisma.FileQcJobGetPayload<{
+	select: typeof committedSelect;
+}>;
+
+export type CommittedFileQcIdentity = Readonly<
+	Omit<FinalizedJob, "id" | "mode" | "finishedAt" | "targetSha256"> & {
+		qcJobId: string;
+		mode: "FULL";
+		finishedAt: Date;
+		targetSha256: string;
+	}
+>;
+
 async function finalizeFileQcLease(
 	prisma: AppPrismaClient,
 	lease: FileQcLease,
@@ -386,15 +410,14 @@ async function finalizeFileQcLease(
 		job: LockedJob,
 		organizationId: string,
 	) => Promise<Prisma.FileQcJobUncheckedUpdateInput | typeof staleIntake>,
-): Promise<boolean> {
+): Promise<FinalizedJob | null> {
 	const organizationId = requireFileQcOrganization(prisma);
 	try {
 		return await prisma.$transaction(async (tx) => {
 			const job = await lockFileQcJob(tx, organizationId, lease.id);
-			if (!job || job.mode !== mode) return false;
+			if (!job || job.mode !== mode) return null;
 			const now = await fileQcDatabaseTime(tx);
-			if (!ownsLiveLease(job, lease, now) || job.cancelRequestedAt)
-				return false;
+			if (!ownsLiveLease(job, lease, now) || job.cancelRequestedAt) return null;
 			const result = await prepare(tx, job, organizationId);
 			const finishedAt = await fileQcDatabaseTime(tx);
 			if (job.leaseUntil <= finishedAt)
@@ -412,10 +435,11 @@ async function finalizeFileQcLease(
 						finishedAt,
 					},
 				});
-				return false;
+				return null;
 			}
-			await tx.fileQcJob.update({
+			return tx.fileQcJob.update({
 				where: { id: lease.id, organizationId },
+				select: committedSelect,
 				data: {
 					...result,
 					...clearedLease,
@@ -425,10 +449,9 @@ async function finalizeFileQcLease(
 					finishedAt,
 				},
 			});
-			return true;
 		});
 	} catch (error) {
-		if (error instanceof LeaseExpiredDuringFinalization) return false;
+		if (error instanceof LeaseExpiredDuringFinalization) return null;
 		throw error;
 	}
 }
@@ -520,12 +543,22 @@ async function approvalsStillCurrent(
 }
 
 /** Findings and time series only become visible with the terminal full report. */
-export function finalizeFileQcJob(
+export async function finalizeFileQcJob(
 	prisma: AppPrismaClient,
 	lease: FileQcLease,
 	input: FinalizeFileQcJobInput,
 ): Promise<boolean> {
-	return finalizeFileQcLease(
+	return (await finalizeFileQcJobWithReceipt(prisma, lease, input)) !== null;
+}
+
+/** Return the exact committed values only after the transaction resolves.
+ * An ambiguous commit rejects as before, so the worker can retain its evidence. */
+export async function finalizeFileQcJobWithReceipt(
+	prisma: AppPrismaClient,
+	lease: FileQcLease,
+	input: FinalizeFileQcJobInput,
+): Promise<CommittedFileQcIdentity | null> {
+	const committed = await finalizeFileQcLease(
 		prisma,
 		lease,
 		"FULL",
@@ -574,6 +607,11 @@ export function finalizeFileQcJob(
 			};
 		},
 	);
+	if (!committed) return null;
+	const { id, mode, finishedAt, targetSha256, ...rest } = committed;
+	if (mode !== "FULL" || finishedAt === null || targetSha256 === null)
+		throw new Error("Missing committed full File QC identity");
+	return { ...rest, qcJobId: id, mode, finishedAt, targetSha256 };
 }
 
 export type FinalizeFastStructuralFileQcJobInput = {
@@ -583,12 +621,12 @@ export type FinalizeFastStructuralFileQcJobInput = {
 };
 
 /** Seal the observed structure and read receipt without creating a QC verdict. */
-export function finalizeFastStructuralFileQcJob(
+export async function finalizeFastStructuralFileQcJob(
 	prisma: AppPrismaClient,
 	lease: FileQcLease,
 	input: FinalizeFastStructuralFileQcJobInput,
 ): Promise<boolean> {
-	return finalizeFileQcLease(
+	const committed = await finalizeFileQcLease(
 		prisma,
 		lease,
 		"FAST_STRUCTURAL",
@@ -633,6 +671,7 @@ export function finalizeFastStructuralFileQcJob(
 			};
 		},
 	);
+	return committed !== null;
 }
 
 /** A cancellation requested before this write wins over both retry and failure. */

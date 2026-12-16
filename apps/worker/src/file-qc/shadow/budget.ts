@@ -6,6 +6,7 @@ import type {
 	FileQcShadowPayloadDraft,
 	FileQcShadowStatus,
 } from "@bitovp/db";
+import type { reconcile } from "./compare";
 import type { TrackSpec } from "./wire";
 
 const compress = promisify(gzip);
@@ -15,12 +16,17 @@ const jobMax = 2 ** 21,
 	statsMax = 2048,
 	trackMax = 262144;
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+type ComparisonSummary = { details?: object[]; [key: string]: unknown };
 export type DraftStream = {
 	spec: TrackSpec;
 	events: readonly object[];
 	status: "INVALID_OR_INCOMPLETE" | "TRUNCATED_AT_CAP" | "COMPLETE";
 	receipt: object;
-	comparison: { details?: object[]; [key: string]: unknown };
+	comparison: ComparisonSummary & {
+		intervalCounts?: NonNullable<
+			ReturnType<typeof reconcile>
+		>["intervalCounts"];
+	};
 };
 async function encode(
 	track: DraftStream,
@@ -74,7 +80,9 @@ function withoutPairs({
 	conserved,
 	...metadata
 }: DraftStream["comparison"]) {
-	return { ...metadata, observedOnly: true };
+	if (!intervalCounts) return { ...metadata, observedOnly: true };
+	const { splitLeft, splitRight, ...observed } = intervalCounts;
+	return { ...metadata, intervalCounts: observed, observedOnly: true };
 }
 function trackId(spec: TrackSpec) {
 	return { detector: spec.detector, streamIndex: spec.streamIndex };
@@ -104,7 +112,7 @@ export async function buildDraft(
 	// Preflight both ledgers without compressing any event data.
 	const summarize = () => {
 		const receipts: object[] = [];
-		const results: DraftStream["comparison"][] = [];
+		const results: ComparisonSummary[] = [];
 		let overallStatus: FileQcShadowStatus =
 			unavailableStatus ?? (streams.length ? "COMPLETE" : "NOT_APPLICABLE");
 		for (const [i, stream] of ordered.entries()) {

@@ -7,6 +7,7 @@ import {
 	buildFileQcCommand,
 	type FileQcGraphRules,
 	requireAbsoluteFileQcPath,
+	supportsFileQcShadow,
 } from "./filter-graph";
 import { createFileQcParser, type FileQcParserEvent } from "./parser";
 import { ShadowSession } from "./shadow/session";
@@ -15,6 +16,29 @@ import {
 	type NormalizedStructuralProbe,
 } from "./structure";
 import { createFileQcTimelineCapture } from "./timeline";
+
+// A pre-release fileqc17 binary also reports version 17, but rejects the
+// channel_conflict option during graph initialization. Only query the filter
+// for disputed PCM tracks. The probe never opens the input.
+async function supportsConflictOption(
+	runner: ProcessRunner,
+	binary: string,
+	cwd: string,
+	signal?: AbortSignal,
+) {
+	const timeout = AbortSignal.timeout(3000);
+	const help = await runner
+		.run(binary, ["-nostdin", "-hide_banner", "-h", "filter=audioqc"], {
+			cwd,
+			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+			abortKillAfterMs: 250,
+		})
+		.catch(() => null);
+	signal?.throwIfAborted();
+	return (
+		help?.code === 0 && /^\s*channel_conflict\s+<boolean>\s/mu.test(help.stdout)
+	);
+}
 
 function declaredTrackEnds(
 	tracks: readonly {
@@ -54,6 +78,19 @@ export async function scanFileQcSignals(options: {
 	const scratch = await mkdtemp(join(options.scratchDir, "scan-"));
 	try {
 		const filterInstanceSuffix = randomBytes(16).toString("hex");
+		const runner = options.supervisedRunner ?? createNodeProcessRunner();
+		const binary = options.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg";
+		const nativeConflict =
+			options.rules?.shadow === true &&
+			(options.rules.signalScan ?? "FULL") === "FULL" &&
+			supportsFileQcShadow(options.ffmpegVersion) &&
+			structure.audio.some(
+				(track) =>
+					!track.skipAudioAnalysis &&
+					!track.isDolbyE &&
+					hasFileQcChannelConflict(track),
+			) &&
+			(await supportsConflictOption(runner, binary, scratch, signal));
 		const command = buildFileQcCommand({
 			inputPath,
 			scratchDir: scratch,
@@ -67,7 +104,11 @@ export async function scanFileQcSignals(options: {
 					codec: track.codec ?? undefined,
 					isDolbyE: track.isDolbyE === true,
 					excludeFromAnalysis: track.skipAudioAnalysis,
-					channelConflict: hasFileQcChannelConflict(track),
+					channelConflict: hasFileQcChannelConflict(track)
+						? nativeConflict
+							? "native"
+							: "worker"
+						: undefined,
 				})),
 			},
 			rules: options.rules,
@@ -165,10 +206,8 @@ export async function scanFileQcSignals(options: {
 
 		signal?.throwIfAborted();
 		let timelineEnded = false;
-		const { code: exitCode } = await (
-			options.supervisedRunner ?? createNodeProcessRunner()
-		)
-			.run(options.ffmpegPath ?? process.env.FFMPEG_PATH ?? "ffmpeg", args, {
+		const { code: exitCode } = await runner
+			.run(binary, args, {
 				cwd: command.cwd,
 				signal,
 				abortKillAfterMs: 250,

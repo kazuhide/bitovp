@@ -335,7 +335,7 @@ it("retains comparison for a complete track if only its neighbor lost silence in
 	expect(result.truncated.intervals).toBe(1);
 	expect((await shadow.build(result, null)).reconciliationJson).toMatchObject({
 		streams: [
-			{ streamIndex: 1, conserved: true, reconcileMinMs: 3000 },
+			{ streamIndex: 1, v2Count: 0, conserved: true, reconcileMinMs: 3000 },
 			{
 				streamIndex: 2,
 				v2Count: null,
@@ -417,4 +417,48 @@ it("requires explicit zero nonfinite counters for the astats fallback", async ()
 			streams: [{ allDigitalZero: expected }],
 		});
 	}
+});
+it("never counts a span whose edge validation failed", () => {
+	for (const track of [
+		parse(video, videoInit, black.replace("post_n=8", "post_n=0")),
+		parse(mono, audioInit, low.replace("post_n=13", "post_n=0")),
+	]) {
+		expect(track.reason).toBe("invalid_record");
+		expect(track.events).toHaveLength(0);
+		expect(track.spans).toHaveLength(0);
+	}
+});
+it("keeps the final v2 count when short black spans exhaust only comparison storage", async () => {
+	const shadow = new ShadowSession({
+		ffmpegVersion: "fileqc17",
+		suffix,
+		tracks: [video],
+		minimumBlackMs: 500,
+		minimumSilenceMs: 2000,
+		captureAudioClock: false,
+		loudness: false,
+	});
+	const parser = createFileQcParser({
+		shadow,
+		durationMs: 10000,
+		videoTracks: [0],
+		audioTracks: [],
+		minimumBlackMs: 500,
+		filterInstanceSuffix: suffix,
+		requireExactVideoEnd: true,
+	});
+	const blackRow = (start: number, end: number) =>
+		`[blackdetect@v0_${suffix} @ 0x11] [info] black_start_pts:${start} black_end_pts:${end} tb=1/1000\n`;
+	for (let i = 0; i < 3201; i++) parser.writeStderr(blackRow(2 * i, 2 * i + 1));
+	parser.writeStderr(
+		blackRow(7000, 8000) +
+			`[tpad@v0_${suffix} @ 0x12] [info] Decoded video frame end: pts=10000 tb=1/1000\n`,
+	);
+	parser.writeProgress("out_time_us=10000000\nprogress=end\n");
+	const analysis = parser.finish();
+	expect(analysis.video[0]?.black).toHaveLength(1);
+	const stored = await shadow.build(analysis, null);
+	expect(stored.reconciliationJson).toMatchObject({
+		streams: [{ unevaluableStreams: 1, v2Count: 1 }],
+	});
 });

@@ -79,12 +79,40 @@ it("allocates compressed payloads in stable order, reprices receipts after cutti
 	);
 	const metadata = {
 		tier: "T2",
+		v2Count: 2,
 		v2EffectiveMinMs: 1000,
 		shadowCollectMinMs: 2000,
 		reconcileMinMs: 2000,
 		novelObservations: { mute: events.length },
 	};
-	Object.assign(large.comparison, metadata);
+	const scalarCounts = {
+		v2TotalObservedCount: 2,
+		shadowTotalObservedCount: 0,
+		v2ExcludedByMinDurationCount: 1,
+		shadowExcludedByMinDurationCount: 0,
+	};
+	Object.assign(large.comparison, metadata, {
+		intervalCounts: {
+			...scalarCounts,
+			splitLeft: 0,
+			splitRight: 0,
+		},
+	});
+	const cut = await buildDraft("v", [large]);
+	expect(cut.overallStatus).toBe("TRUNCATED_AT_CAP");
+	expect(cut.reconciliationJson).toMatchObject({
+		streams: [
+			{
+				...metadata,
+				intervalCounts: scalarCounts,
+				unevaluableStreams: 1,
+				observedOnly: true,
+			},
+		],
+	});
+	expect(JSON.stringify(cut.reconciliationJson)).not.toMatch(
+		/splitLeft|splitRight|matched/u,
+	);
 	const over = await buildDraft("v", [
 		{ ...large, status: "INVALID_OR_INCOMPLETE" },
 	]);

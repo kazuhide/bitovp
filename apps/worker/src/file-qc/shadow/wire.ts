@@ -214,6 +214,7 @@ export class WireTrack {
 			const seq = number(f, "seq");
 			valid(seq === this.seen && seq < MAX_EVENTS);
 			const missingFeatures: string[] = [];
+			let span: Span | undefined;
 			const event: Record<string, unknown> = { ...f, kind, missingFeatures };
 			if (this.video) {
 				valid(kind === "vqc_black" && f.cfg === this.cfg && f.tb === init.tb);
@@ -223,11 +224,11 @@ export class WireTrack {
 				this.first ??= start;
 				this.last = end;
 				const tb = clock(init);
-				this.spans.push({
+				span = {
 					id: seq,
 					start: ticks(start, tb.num, tb.den),
 					end: ticks(end, tb.num, tb.den),
-				});
+				};
 				token(f, "close", /^(?:frame|padding|color_change)$/u);
 				this.blackFrames += number(f, "frames", 1);
 				event.color = this.color;
@@ -277,11 +278,11 @@ export class WireTrack {
 								length === number(f, "hops", 1) * hop &&
 								length >= 2 * sr,
 						);
-						this.spans.push({
+						span = {
 							id: seq,
 							start: ticks(this.origin + BigInt(start), 1, sr),
 							end: ticks(this.origin + BigInt(end), 1, sr),
-						});
+						};
 						if (token(f, "floor_st", /^(?:ok|warmup)$/u) === "warmup")
 							missingFeatures.push("MCRA_WARMUP");
 						db("rms_in");
@@ -310,6 +311,7 @@ export class WireTrack {
 				event.postClass = edge(f, init, "post", this.video);
 			}
 			this.seen++;
+			if (span) this.spans.push(span);
 			this.events.push(event);
 		} catch {
 			this.fail("invalid_record");

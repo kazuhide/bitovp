@@ -35,6 +35,8 @@ export class ShadowSession {
 	private windowReceipts = new Map<number, number | null>();
 	private black: Span[] = [];
 	private blackOverflow = false;
+	// A short pre-threshold span consumes only comparison storage.
+	private rawBlackOverflow = false;
 	private readonly silenceOverflows = new Set<number>();
 	videoOverflow() {
 		this.blackOverflow = true;
@@ -86,7 +88,7 @@ export class ShadowSession {
 		const end = ticks(BigInt(rawEnd), Number(num), Number(den));
 		if (compare(start, end) >= 0) return;
 		if (this.black.length >= MAX_EVENTS) {
-			this.blackOverflow = true;
+			this.rawBlackOverflow = true;
 			return;
 		}
 		if (start.n < 0n) this.clamped++;
@@ -122,6 +124,7 @@ export class ShadowSession {
 		for (const track of this.tracks.values()) {
 			const { spec, init, done, events, spans } = track;
 			if (!ok) track.fail("incomplete_scan");
+			if (spec.channelConflict && !init) track.fail("unknown_layout");
 			if (!init || !done) track.fail("incomplete_receipt");
 			const receipt: Record<string, unknown> = {
 				init,
@@ -144,7 +147,7 @@ export class ShadowSession {
 					const base = this.black
 						.map((x) => ({ ...x, end: compare(x.end, end) > 0 ? end : x.end }))
 						.filter((x) => compare(x.start, x.end) < 0);
-					if (v2Count !== null && !track.cDropped) {
+					if (v2Count !== null && !this.rawBlackOverflow && !track.cDropped) {
 						const width = this.clock.finish(end, timeline.cadenceTicks);
 						const result = reconcile(
 							base,
@@ -256,6 +259,7 @@ export class ShadowSession {
 				status,
 				receipt,
 				comparison: {
+					v2Count,
 					...(track.video
 						? {
 								tier: "T1",
@@ -295,7 +299,6 @@ export class ShadowSession {
 							}),
 					...(comparison ?? {
 						unevaluableStreams: 1,
-						v2Count,
 						observedCount: events.length,
 						observedOnly: true,
 					}),

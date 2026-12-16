@@ -12,7 +12,8 @@ type AudioStream = {
 	isDolbyE: boolean;
 	/** Structural evidence withheld PCM analysis for this stream. */
 	excludeFromAnalysis?: boolean;
-	channelConflict?: boolean;
+	/** Older fileqc17 builds need worker-side exclusion for disputed channels. */
+	channelConflict?: "native" | "worker";
 };
 
 export type FileQcProbe = {
@@ -334,14 +335,15 @@ export function buildFileQcFilterGraph(
 			boundedInt(sampleRate, 1, 192000)
 				? `[wave${ordinal}]`
 				: "";
+		const nativeShadow = shadow && stream.channelConflict !== "worker";
 		const taps =
 			2 +
 			Number(widePcm) +
 			Number(measuresPhase) +
 			pairs.length +
 			Number(!!wave) +
-			Number(shadow);
-		const shadowTap = shadow ? `[ashadow${ordinal}]` : "";
+			Number(nativeShadow);
+		const shadowTap = nativeShadow ? `[ashadow${ordinal}]` : "";
 		const branches = [
 			`[0:${index}]asplit=${taps}${decoded}${eof}${statsTap}${phaseTap}${pairLabels.join("")}${wave}${shadowTap}`,
 			`${eof}${audioClockTap(instance, ordinal, qcMetadataLog, captureAudioClock)}`,
@@ -419,11 +421,12 @@ export function buildFileQcFilterGraph(
 				channels,
 				sr: sampleRate,
 				layout: channelLayout,
-				channelConflict: stream.channelConflict,
+				channelConflict: !!stream.channelConflict,
 			});
-			branches.push(
-				`${shadowTap}asettb=expr=1/sr,aformat=sample_fmts=dbl,audioqc@${shadowTag}${instanceSuffix}=stream=${index}:max_events=3200:low_min_ms=2000${stream.channelConflict ? ":channel_conflict=1" : ""},anullsink`,
-			);
+			if (nativeShadow)
+				branches.push(
+					`${shadowTap}asettb=expr=1/sr,aformat=sample_fmts=dbl,audioqc@${shadowTag}${instanceSuffix}=stream=${index}:max_events=3200:low_min_ms=2000${stream.channelConflict === "native" ? ":channel_conflict=1" : ""},anullsink`,
+				);
 		}
 		filterGraphs.push(branches.join(";"));
 	}

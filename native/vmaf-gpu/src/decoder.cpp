@@ -180,6 +180,13 @@ struct Decoder::Impl {
             check(opened, "open local experiment video");
             return;
         }
+        // Standalone CAMBI must use the same demux policy as its strict
+        // timing probe, including Matroska's handling of DefaultDuration.
+        if (standalone_input) {
+            format = avformat_alloc_context();
+            if (!format) throw std::bad_alloc();
+            format->error_recognition = AV_EF_EXPLODE;
+        }
         const bool configured = attest_local_mov &&
             av_dict_set_int(&options, "enable_drefs", 0, 0) == 0 &&
             av_dict_set_int(&options, "use_absolute_path", 0, 0) == 0;
@@ -188,7 +195,7 @@ struct Decoder::Impl {
         // libavformat returns unrecognized keys in the dictionary.
         const bool options_applied = configured && av_dict_count(options) == 0;
         av_dict_free(&options);
-        if (opened < 0 && configured) {
+        if (opened < 0 && configured && !standalone_input) {
             check(avformat_open_input(&format, path.c_str(), nullptr, nullptr), "open video");
             return;
         }
@@ -283,7 +290,8 @@ struct Decoder::Impl {
             codec = avcodec_alloc_context3(decoder);
             if (!codec) throw std::bad_alloc();
             check(avcodec_parameters_to_context(codec, video->codecpar), "configure decoder");
-            if (experiment_input) codec->pkt_timebase = video->time_base;
+            if (experiment_input || standalone_input) codec->pkt_timebase = video->time_base;
+            if (standalone_input) codec->err_recognition = AV_EF_EXPLODE;
             codec->thread_count = int(threads);
             if (cuda_decode) {
 #ifdef VMAF_ACCEL_HAVE_CUDA

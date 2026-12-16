@@ -33,6 +33,60 @@ GPU tests run on real hardware; a software Vulkan device is rejected.
 Build artifacts stay in the selected work directory. Use a different work
 directory when changing toolchains or the pinned upstream revision.
 
+## Linux Worker build for standalone CAMBI
+
+The Worker validates every scored frame against a strict `ffprobe`. A stock
+Matroska demuxer can turn a 24 fps track's 41,666,666 ns default duration into
+42 ms on a 1 ms clock. At PTS 42 and 83 ms this creates an apparent overlap.
+Use the same patches as the probe and enable strict error recognition on the
+standalone decoder. This keeps the implicit duration at 41 ms. Authored block
+durations, gaps, and the rejection of real overlaps remain intact.
+
+Start from an empty directory on Linux with the dependencies above, GNU Make,
+tar, patch, zlib and dav1d development packages. Obtain the FFmpeg and NVIDIA
+header archives from the two pinned URLs in the repository Dockerfile, expanding
+its FFmpeg commit argument. The example expects them in `$CACHE`. The helper
+verifies the archive and patch hashes locally. It builds shared libraries only,
+with GPL, nonfree components, network protocols, encoders and muxers disabled.
+Use the matching CLI from the same commit as `$FFPROBE`.
+
+```sh
+set -eu
+work=$(mktemp -d)
+av="$work/runtime/av"
+prefix="$work/worker"
+python3 native/vmaf-gpu/build-runtime.py \
+  --ffmpeg "$CACHE/ffmpeg.tar.gz" --headers "$CACHE/nv-codec-headers.tar.gz" \
+  --work-dir "$work/runtime" --jobs 4
+cat >"$work/private.cmake" <<'EOF'
+set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-Wl,--disable-new-dtags")
+EOF
+PKG_CONFIG_PATH="$av/lib/pkgconfig" CMAKE_PREFIX_PATH="$av" \
+  CMAKE_TOOLCHAIN_FILE="$work/private.cmake" LD_LIBRARY_PATH="$av/lib" \
+  python3 native/vmaf-gpu/build.py --cuda --vulkan \
+    --work-dir "$work/scorer" --prefix "$prefix"
+mkdir -p "$prefix/lib" "$prefix/share/licenses"
+cp -r "$av/share/licenses/ffmpeg" "$prefix/share/licenses/"
+for file in "$av"/lib/*.so.? "$av"/lib/*.so.??; do
+  if [ -e "$file" ]; then cp -L "$file" "$prefix/lib/"; fi
+done
+ldd "$prefix/bin/vmaf-accel"
+for backend in cpu cuda vulkan; do
+  python3 native/vmaf-gpu/tests/webm_timing_test.py \
+    --binary "$prefix/bin/vmaf-accel" --backend "$backend" --strict-ffprobe "$FFPROBE"
+done
+```
+
+Select the backends available on the target host. Pass `--vendor nvidia` or
+`--vendor amd` to the test to check a particular GPU. Before activating the
+Worker, verify all five libav, swscale and swresample dependencies resolve
+inside the new prefix and require the strict probe test to pass. Stage the
+scorer, matching supervisor, notices and libraries together in a private,
+administrator-owned prefix. Retain the old prefix for rollback. The ordinary
+CTest fixture additionally supports unpatched development hosts and checks
+their rejection of 42 ms overlaps. It cannot establish production parity.
+
 ## Check a video pair
 
 Use local reference and encoded files with matching frame rates and aligned

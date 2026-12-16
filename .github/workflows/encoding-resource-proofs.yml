@@ -40,6 +40,10 @@ on:
       - scripts/api-coverage-form-controls.mjs
       - pnpm-lock.yaml
       - verification/lean/encoding-resources/**
+      - native/vmaf-gpu/src/decoder.cpp
+      - native/vmaf-gpu/src/banding.cpp
+      - docker/ffmpeg-file-qc.patch
+      - native/vmaf-gpu/build-runtime.py
   push:
     branches: [main]
     paths:
@@ -80,6 +84,10 @@ on:
       - scripts/api-coverage-form-controls.mjs
       - pnpm-lock.yaml
       - verification/lean/encoding-resources/**
+      - native/vmaf-gpu/src/decoder.cpp
+      - native/vmaf-gpu/src/banding.cpp
+      - docker/ffmpeg-file-qc.patch
+      - native/vmaf-gpu/build-runtime.py
 
 permissions:
   contents: read

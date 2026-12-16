@@ -331,7 +331,7 @@ async function probe(args: string[]) {
 export async function runMediaCheck() {
 	process.chdir("/work");
 	for (const path of ["tmp", "hls", "dash"]) await mkdir(path);
-	const revision = "n9.1-0-g74e4393595-fileqc16-lgpl1";
+	const revision = "n9.1-0-g74e4393595-fileqc17-lgpl1";
 	for (const tool of ["ffmpeg", "ffprobe"]) {
 		const version = await execute(`/usr/local/bin/${tool}`, ["-version"]);
 		assert(

@@ -126,7 +126,8 @@ assert.doesNotMatch(filters, /\bcropdetect\b/);
 // Only the two prior native installations need legacy options during rollout.
 const legacyArea = runtime && revision === "n8.1.3-34-ga35157abb9-fileqc14-lgpl1";
 const activeArea = legacyArea ? "bitovp_active_area" : "activeareadetect";
-for (const filter of ["libvmaf", "zscale", activeArea])
+const shadow = Number(/-fileqc(\d+)-lgpl1$/u.exec(revision)?.[1]) >= 17;
+for (const filter of ["libvmaf", "zscale", activeArea, ...(shadow ? ["videoqc", "audioqc"] : [])])
 	assert(filters.includes(` ${filter} `));
 const legacyLogging =
 	legacyArea || (runtime && revision === "n9.1-0-g74e4393595-fileqc15-lgpl1");
@@ -138,6 +139,7 @@ for (const [filter, option] of [
 	["astats", instance],
 	["blackdetect", "log_pts"],
 	["freezedetect", "log_pts"],
+	...(shadow ? [["tpad", "quiet_missing_end"]] : []),
 ]) {
 	const help = String(run(ffmpeg, ["-h", `filter=${filter}`]));
 	assert.match(

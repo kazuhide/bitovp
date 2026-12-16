@@ -356,6 +356,20 @@ their audit records with the corresponding storage versions. Restore the
 verified pre-upgrade database with the matching application only after
 reconciling any publication or encoding created after the backup.
 
+### Add parallel File QC observations
+
+Apply `20261216020000_file_qc_shadow` before deploying the corresponding Web
+and Worker. It adds two tenant-scoped tables, `FileQcShadowRun` and
+`FileQcShadowPayload`. Existing jobs, findings and time series stay unchanged.
+There is no backfill. Apply the normal runtime-role grants for new tables
+and verify ADMIN access to `GET /api/file-qc/jobs/<id>/shadow` for a job in
+the active organization.
+
+The Worker saves observations separately after completing a full report.
+An older Worker can still complete reports without these observations.
+Keep the additional tables on application rollback. Deleting a job removes
+its observations through cascading foreign keys.
+
 ## Upgrade cloud Watch Folder events on native Linux
 
 `20261213143000_cloud_watch_events` adds trigger modes, an Azure account

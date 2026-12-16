@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 	failFileQcJob: vi.fn(),
 	finalizeFastStructuralFileQcJob: vi.fn(),
 	finalizeFileQcJob: vi.fn(),
+	persistFileQcShadowRun: vi.fn(),
 	renewFileQcLease: vi.fn(),
 	withSpooledFileQcObject: vi.fn(),
 	inspectFileQcStructure: vi.fn(),
@@ -38,7 +39,9 @@ vi.mock("@bitovp/db", async (original) => ({
 	claimFileQcJob: mocks.claimFileQcJob,
 	failFileQcJob: mocks.failFileQcJob,
 	finalizeFastStructuralFileQcJob: mocks.finalizeFastStructuralFileQcJob,
-	finalizeFileQcJob: mocks.finalizeFileQcJob,
+	finalizeFileQcJobWithReceipt: async (...args: unknown[]) =>
+		(await mocks.finalizeFileQcJob(...args)) ? { qcJobId: "fixture" } : null,
+	persistFileQcShadowRun: mocks.persistFileQcShadowRun,
 	renewFileQcLease: mocks.renewFileQcLease,
 	tenantOrganizationId: mocks.tenantOrganizationId,
 }));
@@ -93,6 +96,72 @@ function file(
 	};
 }
 
+it.each([
+	"tx1",
+	"stale",
+	"build",
+	"tx2",
+	"unsupported",
+] as const)("isolates shadow writes across the v2 commit boundary (%s)", async (fault) => {
+	const source = file(tenantA, 1, 25);
+	const f = await fixture([source], {
+		qualityWork: {
+			async run(_bytes, signal, work) {
+				return work(signal, async () => signal.throwIfAborted());
+			},
+		},
+		resolveCredential: async () => ({
+			provider: "AWS_S3",
+			config: {},
+			secret: {},
+		}),
+	});
+	mocks.inspectFileQcStructure.mockResolvedValue({
+		video: [{ width: 1920, height: 1080 }],
+		audio: [],
+		tools: {},
+	});
+	const buildShadow = vi.fn(async () => {
+		if (fault === "build") throw new Error("summary overflow");
+		return { overallStatus: "COMPLETE" };
+	});
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		if (fault !== "unsupported")
+			mocks.scanFileQcSignals.mockResolvedValue({
+				analysis: null,
+				timeline: null,
+				buildShadow,
+			});
+		if (fault === "tx1")
+			mocks.finalizeFileQcJob.mockRejectedValue(
+				new Error("lost commit response"),
+			);
+		if (fault === "stale") mocks.finalizeFileQcJob.mockResolvedValue(false);
+		if (fault === "tx2")
+			mocks.persistFileQcShadowRun.mockRejectedValue(new Error("timeout"));
+		await f.tick();
+		expect(mocks.finalizeFileQcJob).toHaveBeenCalledOnce();
+		expect(mocks.failFileQcJob).toHaveBeenCalledTimes(fault === "tx1" ? 1 : 0);
+		expect(mocks.persistFileQcShadowRun).toHaveBeenCalledTimes(
+			fault === "tx2" || fault === "unsupported" ? 1 : 0,
+		);
+		if (fault === "tx2" || fault === "build") {
+			expect(buildShadow).toHaveBeenCalledOnce();
+			expect(mocks.finalizeFileQcJob).toHaveBeenCalledBefore(buildShadow);
+			expect(warn).toHaveBeenCalledWith(
+				"[file-qc] shadow observation persistence unconfirmed",
+			);
+		} else expect(buildShadow).not.toHaveBeenCalled();
+		if (fault === "unsupported")
+			expect(mocks.persistFileQcShadowRun.mock.calls[0]?.[2]).toMatchObject({
+				overallStatus: "NOT_SUPPORTED_BUILD",
+				payloads: [],
+			});
+	} finally {
+		warn.mockRestore();
+	}
+});
 async function fixture(
 	files: ReturnType<typeof file>[],
 	scan?: Pick<

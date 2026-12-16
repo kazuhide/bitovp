@@ -3,8 +3,8 @@ const DECODE_CHUNK_BYTES = 4096;
 
 export function createLineReader(
 	maxLength: number,
-	onLine: (line: string) => void,
-	onDrop: () => void,
+	onLine: (line: string, terminated: boolean) => void,
+	onDrop: (prefix: string) => void,
 ) {
 	const decoder = new TextDecoder();
 	let pending = "";
@@ -17,16 +17,20 @@ export function createLineReader(
 			const end = newline < 0 ? text.length : newline;
 			if (!discarding) {
 				if (pending.length + end - offset > maxLength) {
+					const prefix = (
+						pending.slice(0, 128) +
+						text.slice(offset, Math.min(end, offset + 128))
+					).slice(0, 128);
 					pending = "";
 					discarding = true;
-					onDrop();
+					onDrop(prefix);
 				} else {
 					pending += text.slice(offset, end);
 				}
 			}
 			if (newline < 0) break;
 
-			if (!discarding) onLine(pending.replace(/\r$/u, ""));
+			if (!discarding) onLine(pending.replace(/\r$/u, ""), true);
 			pending = "";
 			discarding = false;
 			offset = newline + 1;
@@ -60,7 +64,7 @@ export function createLineReader(
 		},
 		finish(): void {
 			flushBytes();
-			if (!discarding && pending) onLine(pending.replace(/\r$/u, ""));
+			if (!discarding && pending) onLine(pending.replace(/\r$/u, ""), false);
 			pending = "";
 		},
 	};

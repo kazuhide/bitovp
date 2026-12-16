@@ -212,6 +212,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends patch libva-dev
 RUN --network=none cd /tmp && sha256sum -c --strict hdr-ffmpeg-patches.sha256 \
 	&& cd /src/ffmpeg \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-hdr-colorimetry.patch
+ARG FFMPEG_SHADOW_PATCH_SHA256="16097e71ec223a3285fb22f613b5cc5c5479853647968f50d1cb6dd4dd88a9f1"
+COPY docker/ffmpeg-file-qc-shadow.patch /tmp/ffmpeg-file-qc-shadow.patch
+ARG FFMPEG_VIDEOQC_SHA256="9eacf39d601ede66e23e52415b25eb09e30547184725a50dae47d04d8e16ccf9"
+COPY docker/file-qc-shadow/vf_videoqc.c /tmp/vf_videoqc.c
+ARG FFMPEG_AUDIOQC_SHA256="c0b6c58c285cab78078eb534978b57fce1824d8fb710b97da57a8c36bc6acfec"
+COPY docker/file-qc-shadow/af_audioqc.c /tmp/af_audioqc.c
 COPY docker/ffmpeg-active-area.patch /tmp/ffmpeg-active-area.patch
 ARG FFMPEG_ACTIVE_AREA_SHA256="e38b90c22c2e5c28cc2a21bd07d30964c45312934f9dc362771500d2fca1ae45"
 RUN --network=none cd ffmpeg \
@@ -219,7 +225,12 @@ RUN --network=none cd ffmpeg \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc.patch \
 	&& printf '%s  %s\n' "$FFMPEG_ACTIVE_AREA_SHA256" /tmp/ffmpeg-active-area.patch | sha256sum -c --strict \
 	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-active-area.patch \
-	&& printf '%s-fileqc16-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
+	&& printf '%s  %s\n' "$FFMPEG_SHADOW_PATCH_SHA256" /tmp/ffmpeg-file-qc-shadow.patch | sha256sum -c --strict \
+	&& printf '%s  %s\n' "$FFMPEG_VIDEOQC_SHA256" /tmp/vf_videoqc.c | sha256sum -c --strict \
+	&& printf '%s  %s\n' "$FFMPEG_AUDIOQC_SHA256" /tmp/af_audioqc.c | sha256sum -c --strict \
+	&& patch --batch --forward -p1 --fuzz=0 < /tmp/ffmpeg-file-qc-shadow.patch \
+	&& cp /tmp/vf_videoqc.c /tmp/af_audioqc.c libavfilter/ \
+	&& printf '%s-fileqc17-lgpl1\n' "$FFMPEG_VER" > FF_VERSION \
 	&& ./configure --prefix=/opt/ffmpeg --pkg-config-flags=--static \
 		--extra-ldflags="-static-libgcc" --extra-ldexeflags=-pie \
 		--disable-autodetect --disable-debug --disable-doc --disable-ffplay \
@@ -237,14 +248,14 @@ RUN --network=none cd ffmpeg \
 	&& cp /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /out/bin/ \
 	&& cp -a /opt/ffbuild/share/licenses/. /out/share/licenses/ \
 	&& install -D -m 0644 -t /out/share/licenses/ffmpeg COPYING.LGPLv3 COPYING.GPLv3 LICENSE.md \
-	&& install -D -m 0644 -t /out/share/licenses/ffmpeg /tmp/ffmpeg-*.patch ffbuild/config.mak \
+	&& install -D -m 0644 -t /out/share/licenses/ffmpeg /tmp/ffmpeg-*.patch /tmp/vf_videoqc.c /tmp/af_audioqc.c ffbuild/config.mak \
 	&& /out/bin/ffmpeg -hide_banner -version \
 	&& ldd /out/bin/ffmpeg && ldd /out/bin/ffprobe
 
 COPY LICENSE /out/share/licenses/bitovp/LICENSE
 RUN --network=none set -eu; \
 	for tool in ffmpeg ffprobe; do \
-		/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc16-lgpl1 "; \
+		/out/bin/"$tool" -version | grep -Fq "$tool version $FFMPEG_VER-fileqc17-lgpl1 "; \
 		/out/bin/"$tool" -L 2>&1 | grep -q 'Lesser General Public License'; \
 		ldd /out/bin/"$tool" > /tmp/linkage; \
 		! grep -Eq 'not found|libx26[45]' /tmp/linkage || exit 1; \
@@ -252,7 +263,8 @@ RUN --network=none set -eu; \
 	/out/bin/ffmpeg -hide_banner -encoders > /tmp/encoders; \
 	/out/bin/ffmpeg -hide_banner -filters > /tmp/filters; \
 	for encoder in h264_nvenc h264_vaapi; do grep -qw "$encoder" /tmp/encoders; done; \
-	for filter in activeareadetect libvmaf zscale; do grep -qw "$filter" /tmp/filters; done; \
+	for filter in activeareadetect libvmaf zscale videoqc audioqc; do grep -qw "$filter" /tmp/filters; done; \
+	/out/bin/ffmpeg -hide_banner -h filter=tpad | grep -qw quiet_missing_end; \
 	/out/bin/ffmpeg -hide_banner -h filter=ebur128 | grep -qw log_measurements; \
 	for filter in metadata ametadata astats; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_instance; done; \
 	for filter in blackdetect freezedetect; do /out/bin/ffmpeg -hide_banner -h "filter=$filter" | grep -qw log_pts; done; \
@@ -322,6 +334,8 @@ RUN apt-get update \
 	&& fc-cache -f /usr/local/share/fonts/bitovp \
 	&& /usr/local/bin/ffmpeg -hide_banner -L | grep -q 'Lesser General Public License' \
 	&& /usr/local/bin/ffprobe -hide_banner -L | grep -q 'Lesser General Public License' \
+	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' videoqc ' \
+	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' audioqc ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -filters | grep -q ' activeareadetect ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_nvenc ' \
 	&& /usr/local/bin/ffmpeg -hide_banner -encoders | grep -q ' h264_vaapi ' \

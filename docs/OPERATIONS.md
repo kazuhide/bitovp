@@ -579,16 +579,19 @@ The Docker worker contains ffmpeg/ffprobe. A host worker needs `ffmpeg -version`
 and `ffprobe -version` to work; VMAF additionally needs the libvmaf filter.
 Use `FFMPEG_PATH` and `FFPROBE_PATH` for custom executable paths.
 For File QC, use the pinned build from `scripts/native-media-tools.sh` on Linux.
-Both tools report `n9.1-0-g74e4393595-fileqc16-lgpl1`. Check that
-`ffmpeg -filters` lists `activeareadetect`. For HDR, run the
+Both tools report `n9.1-0-g74e4393595-fileqc17-lgpl1`. Check that
+`ffmpeg -filters` lists `activeareadetect`, `audioqc` and `videoqc`, and that
+`ffmpeg -hide_banner -h filter=tpad` lists `quiet_missing_end`.
+For HDR, run the
 [HDR proof](FFMPEG-BUILD.md#isolated-hdr-qc-runtime) against the same build.
 Stage the pair in a separate directory before updating a native worker.
 For a rolling upgrade from `n8.1.3-34-ga35157abb9-fileqc14-lgpl1`, deploy
 the compatible worker first. Only that previous build uses the legacy
 `bitovp_active_area` filter. Both it and `n9.1-0-g74e4393595-fileqc15-lgpl1`
-use the old `framelog_qc` and `log_qc` options. The current pair uses
-`log_measurements` and `log_instance`. All three keep `log_pts` for timestamp
-evidence. Drain jobs before switching both executable paths and restarting
+use the old `framelog_qc` and `log_qc` options. The fileqc16 and fileqc17
+pairs use `log_measurements` and `log_instance`. All four keep `log_pts` for
+timestamp evidence. Older workers and fileqc16 or earlier binaries run
+the existing scans without the new observation branches. Drain jobs before switching both executable paths and restarting
 the services. Run `node scripts/qualify-local-avc.mjs --check-runtime` in
 the service environment. For a rollback, restore the
 previous pair before reverting the worker. The development installer

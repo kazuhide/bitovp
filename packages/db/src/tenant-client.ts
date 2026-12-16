@@ -286,13 +286,17 @@ export function createTenantPrismaClient(
 						if (inTransaction)
 							throw new Error("Nested tenant transactions are unsupported");
 						return async (input: unknown, options?: unknown) => {
-							const { nativeOptions, statementTimeoutMs } =
+							const { nativeOptions, statementTimeoutMs, lockTimeoutMs } =
 								transactionSettings(options);
 							if (typeof input === "function") {
 								return base.$transaction(async (tx) => {
 									await setScope(tx, org, readOnly);
 									if (statementTimeoutMs !== undefined)
-										await setStatementTimeout(tx, statementTimeoutMs);
+										await setStatementTimeout(
+											tx,
+											statementTimeoutMs,
+											lockTimeoutMs,
+										);
 									return input(
 										scope(tx as unknown as Record<string, unknown>, true),
 									);
@@ -320,7 +324,11 @@ export function createTenantPrismaClient(
 							return base.$transaction(async (tx) => {
 								await setScope(tx, org, readOnly);
 								if (statementTimeoutMs !== undefined)
-									await setStatementTimeout(tx, statementTimeoutMs);
+									await setStatementTimeout(
+										tx,
+										statementTimeoutMs,
+										lockTimeoutMs,
+									);
 								const results: unknown[] = [];
 								for (const state of states)
 									results.push(

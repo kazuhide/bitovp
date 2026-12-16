@@ -150,6 +150,11 @@ private def runRequest (json : Json) : Except String Json := do
   | "stageGate" => evaluate input stageGateDecision
   | "stagingWake" => evaluate input stagingWakeDecision
   | "aggregateSignals" => evaluateSignals input
+  | "shadowProjection" => evaluate input Shadow.Projection.evaluate
+  | "shadowEdge" => evaluate input Shadow.EdgeInput.classify
+  | "shadowDetector" => evaluate input Shadow.DetectorInput.classify
+  | "shadowWindow" => evaluate input Shadow.WindowLog.classify
+  | "shadowReconcile" => evaluate input Shadow.Reconcile.evaluate
   | "fieldOrder" => evaluate input FieldOrderInput.evaluate
   | "loudness" => evaluate input LoudnessInput.evaluate
   | "profile" => evaluate input fun (i : ProfileInput) => profileChecks i.profile i.direction

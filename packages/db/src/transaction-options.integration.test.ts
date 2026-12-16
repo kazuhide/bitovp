@@ -145,8 +145,8 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const result = await readOnly.$transaction(
 				async (tx) => {
 					const [settings] = await tx.$queryRaw<
-						{ scope: string; readOnly: string; timeout: string }[]
-					>`SELECT current_setting('bitovp.organization_id') AS scope, current_setting('transaction_read_only') AS "readOnly", current_setting('statement_timeout') AS timeout`;
+						{ scope: string; readOnly: string; timeout: string; lock: string }[]
+					>`SELECT current_setting('bitovp.organization_id') AS scope, current_setting('transaction_read_only') AS "readOnly", current_setting('statement_timeout') AS timeout, current_setting('lock_timeout') AS lock`;
 					expect(
 						() =>
 							tx.$queryRaw`SELECT set_config('statement_timeout', '0', true)`,
@@ -167,12 +167,17 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						}),
 					};
 				},
-				{ statementTimeoutMs: 5000, isolationLevel: "RepeatableRead" },
+				{
+					statementTimeoutMs: 5000,
+					lockTimeoutMs: 2000,
+					isolationLevel: "RepeatableRead",
+				},
 			);
 			expect(result.settings).toEqual({
 				scope: organizationId,
 				readOnly: "on",
 				timeout: "5s",
+				lock: "2s",
 			});
 			expect(result.rows).toEqual([{ organizationId }]);
 			await expect(

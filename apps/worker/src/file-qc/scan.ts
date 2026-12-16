@@ -9,6 +9,7 @@ import {
 	requireAbsoluteFileQcPath,
 } from "./filter-graph";
 import { createFileQcParser, type FileQcParserEvent } from "./parser";
+import { ShadowSession } from "./shadow/session";
 import type { NormalizedStructuralProbe } from "./structure";
 import { createFileQcTimelineCapture } from "./timeline";
 
@@ -72,7 +73,19 @@ export async function scanFileQcSignals(options: {
 		});
 		const fullVideo =
 			command.video !== null && options.rules?.signalScan !== "TARGETED";
+		const shadow = command.shadowTracks.length
+			? new ShadowSession({
+					suffix: filterInstanceSuffix,
+					tracks: command.shadowTracks,
+					ffmpegVersion: options.ffmpegVersion,
+					minimumBlackMs: options.rules?.minimumBlackMs ?? 500,
+					minimumSilenceMs: options.rules?.minimumSilenceMs ?? 2000,
+					captureAudioClock: options.rules?.captureAudioClock === true,
+					loudness: options.rules?.loudnessTimeSeries === true,
+				})
+			: undefined;
 		const parser = createFileQcParser({
+			shadow,
 			durationMs: structure.container.durationMs,
 			captureAudioClock:
 				options.rules?.captureAudioClock === true &&
@@ -123,7 +136,11 @@ export async function scanFileQcSignals(options: {
 				: undefined;
 		const timelineCapture =
 			options.captureTimeline && command.video
-				? createFileQcTimelineCapture(command.video.index, candidate)
+				? createFileQcTimelineCapture(
+						command.video.index,
+						candidate,
+						shadow?.clock,
+					)
 				: null;
 		// Output options precede the null muxer destination. The stats pipe
 		// is drained during the scan so it retains no per-frame file.
@@ -176,7 +193,14 @@ export async function scanFileQcSignals(options: {
 				analysis.decodeErrors.count === 0 &&
 				analysis.processErrors.count === 0,
 		);
-		return { exitCode, analysis, timeline: timeline ?? null };
+		return {
+			exitCode,
+			analysis,
+			timeline: timeline ?? null,
+			...(shadow
+				? { buildShadow: () => shadow.build(analysis, timeline ?? null) }
+				: {}),
+		};
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
 	}

@@ -9,15 +9,18 @@ import {
 import {
 	type AppPrismaClient,
 	authorizeFileQcSpoolReclaim,
+	type CommittedFileQcIdentity,
 	claimFileQcJob,
 	FILE_QC_WAITING_FOR_SCAN_CAPACITY,
 	type FileQcDiscoveryCursor,
+	type FileQcShadowDraft,
 	failFileQcJob,
 	finalizeFastStructuralFileQcJob,
-	finalizeFileQcJob,
+	finalizeFileQcJobWithReceipt,
 	pageClaimableFileQcJobs,
 	parseFileQcProfileSnapshot,
 	parseFileQcSourceIdentity,
+	persistFileQcShadowRun,
 	renewFileQcLease,
 	tenantOrganizationId,
 } from "@bitovp/db";
@@ -28,6 +31,7 @@ import {
 } from "./evaluate-signals";
 import { createFileQcEvidenceReclaimer } from "./evidence-cleanup";
 import { ffmpegVersion } from "./ffmpeg-version";
+import { supportsFileQcShadow } from "./filter-graph";
 import { FileQcMediaError, withSpooledFileQcObject } from "./media-job";
 import {
 	estimateFileQcScanBytes,
@@ -45,6 +49,7 @@ import {
 import { readRemediationVerification } from "./remediation-verification";
 import { scanFileQcSignals } from "./scan";
 import { readFileQcScratchBudget, reclaimFileQcSpools } from "./scratch";
+import { unavailable } from "./shadow/budget";
 import { inspectFileQcStructure } from "./structure";
 import { captureFileQcThumbnails, fileQcEvidenceDirectory } from "./thumbnails";
 import {
@@ -55,6 +60,11 @@ import {
 const LEASE_MS = 120_000;
 const HEARTBEAT_MS = 20_000;
 const CLAIM_CANDIDATES = 8;
+// Process-local conflict metrics. Neither job nor tenant identifiers are labels.
+const shadowRejections = {
+	REJECTED_IDENTITY_MISMATCH: 0,
+	CONFLICT_EXISTING_RUN: 0,
+};
 export const FILE_QC_SWEEP_INTERVAL_MS = 5_000;
 export { FILE_QC_ALGORITHM_VERSION };
 
@@ -171,6 +181,10 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 				job.leaseToken,
 			);
 			let keepEvidence = false;
+			let identity: CommittedFileQcIdentity | null = null;
+			let buildShadow: () => Promise<FileQcShadowDraft> = () =>
+				unavailable("NOT_APPLICABLE", null, "NO_SIGNAL_SCAN");
+
 			let heartbeat: Promise<void> | null = null;
 			const timer = setInterval(() => {
 				if (heartbeat || signal.aborted) return;
@@ -333,28 +347,37 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 								"REMEDIATION_VALIDATION_CONTENT_CHANGED",
 							);
 						}
-						const structure = await runStructuralProbe((probeSignal) =>
-							inspectFileQcStructure(file.path, {
-								ffprobePath: options.ffprobePath,
-								mediaInfoPath: options.mediaInfoPath,
-								signal: probeSignal,
-							}),
+						const { structure, ffmpeg } = await runStructuralProbe(
+							async (probeSignal) => {
+								const structure = await inspectFileQcStructure(file.path, {
+									ffprobePath: options.ffprobePath,
+									mediaInfoPath: options.mediaInfoPath,
+									signal: probeSignal,
+								});
+								const canScan =
+									structure.video.some((stream) => !stream.attachedPicture) ||
+									structure.audio.some((stream) => !stream.skipAudioAnalysis);
+								// Resolve under the existing probe lease, so legacy builds keep the same
+								// graph and the same resource estimate even on a busy host.
+								const ffmpeg =
+									requiresSignals && canScan
+										? await ffmpegVersion(options.ffmpegPath, probeSignal)
+										: null;
+								return { structure, ffmpeg };
+							},
 						);
-						const canScan =
-							structure.video.some((stream) => !stream.attachedPicture) ||
-							structure.audio.some((stream) => !stream.skipAudioAnalysis);
-						const shouldScan = requiresSignals && canScan;
+						const allowShadow =
+							signalScan === "FULL" && !requiresRemediationVerification;
 						const evaluate = async (
 							signal: AbortSignal,
 							assertOwned: () => Promise<void>,
 						) => {
-							let ffmpeg: string | null = null;
 							let analysis = null;
 							let observedVideoTimeline: FileQcVideoTimeline | null = null;
-							if (shouldScan) {
+							if (ffmpeg) {
 								await assertOwned();
 								await advance("ANALYZING", 45);
-								ffmpeg = await ffmpegVersion(options.ffmpegPath, signal);
+
 								const scanned = await scanFileQcSignals({
 									inputPath: file.path,
 									scratchDir: file.directory,
@@ -369,6 +392,7 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 											snapshot.rules.standardProfile === "FULL_SIGNAL_REVIEW"),
 									supervisedRunner: options.qualityWork.supervisedRunner,
 									rules: {
+										shadow: allowShadow,
 										signalScan,
 										captureScene:
 											signalScan === "FULL" && !requiresRemediationVerification,
@@ -422,6 +446,22 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 										}),
 									);
 								}
+								buildShadow =
+									scanned.buildShadow ??
+									(() =>
+										allowShadow && !supportsFileQcShadow(ffmpeg ?? undefined)
+											? unavailable(
+													"NOT_SUPPORTED_BUILD",
+													ffmpeg,
+													"UNSUPPORTED_BUILD",
+												)
+											: unavailable(
+													"NOT_APPLICABLE",
+													ffmpeg,
+													requiresRemediationVerification
+														? "REMEDIATION"
+														: signalScan,
+												));
 								analysis = scanned.analysis;
 								observedVideoTimeline = scanned.timeline;
 							}
@@ -551,10 +591,13 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 								structuralProbe: { ...structure, observedVideoTimeline },
 							};
 						};
-						if (!shouldScan) {
+						if (!ffmpeg) {
 							return evaluate(signal, async () => signal.throwIfAborted());
 						}
-						const estimatedBytes = estimateFileQcScanBytes(structure);
+						const estimatedBytes = estimateFileQcScanBytes(
+							structure,
+							allowShadow && supportsFileQcShadow(ffmpeg),
+						);
 						await advance("PROBING", 40, FILE_QC_WAITING_FOR_SCAN_CAPACITY);
 						return options.qualityWork.run(estimatedBytes, signal, evaluate, {
 							waitForCapacity: false,
@@ -565,9 +608,9 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 				// After a lost database response, the terminal transaction might
 				// have committed. Retain evidence until its DB ownership can be read.
 				keepEvidence = true;
-				keepEvidence = await finalizeFileQcJob(prisma, lease, result);
+				identity = await finalizeFileQcJobWithReceipt(prisma, lease, result);
+				keepEvidence = identity !== null;
 				if (!keepEvidence) controller.abort();
-				signal.throwIfAborted();
 			} catch (error) {
 				const failure =
 					error instanceof FileQcMediaError
@@ -586,6 +629,32 @@ export function createFileQcWorker(options: FileQcWorkerOptions) {
 				await heartbeat;
 				if (!keepEvidence)
 					await rm(evidenceDirectory, { recursive: true, force: true });
+			}
+			// The heartbeat and the v2 failure/cleanup path have both ended.
+			// An uncertain shadow write never retries a completed QC job.
+			if (identity && !stopping) {
+				try {
+					const draft = await buildShadow();
+					if (!stopping) {
+						const outcome = await persistFileQcShadowRun(
+							prisma,
+							identity,
+							draft,
+							{ timeoutMs: 5000 },
+						);
+						if (
+							outcome === "REJECTED_IDENTITY_MISMATCH" ||
+							outcome === "CONFLICT_EXISTING_RUN"
+						)
+							console.warn("[file-qc] shadow observation rejected", {
+								metric: "file_qc_shadow_rejections_total",
+								outcome,
+								value: ++shadowRejections[outcome],
+							});
+					}
+				} catch {
+					console.warn("[file-qc] shadow observation persistence unconfirmed");
+				}
 			}
 		} finally {
 			active = null;

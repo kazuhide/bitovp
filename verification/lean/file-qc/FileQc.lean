@@ -19,6 +19,8 @@ import FileQc.ReviewFrames
 import FileQc.ReviewMeasures
 import FileQc.ReviewProxy
 import FileQc.SampledFieldOrder
+import FileQc.ShadowComparison
+import FileQc.ShadowStates
 import FileQc.SignalAggregation
 import FileQc.SceneReview
 import FileQc.StagingWake

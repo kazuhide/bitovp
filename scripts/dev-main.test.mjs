@@ -51,7 +51,7 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 	const tools = new Set();
 	const deployed = "n8.1.3-34-ga35157abb9-fileqc14";
 	const intermediate = "n9.1-0-g74e4393595-fileqc15";
-	const current = "n9.1-0-g74e4393595-fileqc16";
+	const current = "n9.1-0-g74e4393595-fileqc17";
 	const check = (
 		config = "",
 		{
@@ -60,6 +60,7 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 			missing,
 			gpl,
 			build = current,
+			shadowFilters = build === current ? "videoqc audioqc" : "",
 			area = "activeareadetect",
 			legacyLogging = false,
 			missingOption,
@@ -68,7 +69,7 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 		verifyDevMedia(config, (path, args) => {
 			tools.add(path);
 			if (args.includes("-filters"))
-				return missing ? "libvmaf" : `${area} libvmaf`;
+				return missing ? "libvmaf" : `${area} libvmaf ${shadowFilters}`;
 			if (args.includes("-L"))
 				return gpl ? "General Public License" : "Lesser General Public License";
 			if (args.includes("-h")) {
@@ -81,12 +82,13 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 					metadata: legacyLogging ? "log_qc" : "log_instance",
 					blackdetect: "log_pts",
 					freezedetect: "log_pts",
+					tpad: "quiet_missing_end",
 				}[filter];
 				return `Filter ${filter}\n   ${option}    <boolean>\n`;
 			}
 			const program = path.split("/").at(-1);
 			const revision =
-				mismatch && program === "ffprobe" ? "v2-fileqc16" : build;
+				mismatch && program === "ffprobe" ? "v2-fileqc17" : build;
 			return `${program} version ${revision}${old ? "" : "-lgpl1"} Copyright`;
 		});
 	};
@@ -104,6 +106,12 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 		legacyLogging: true,
 	});
 	check("", { build: intermediate, legacyLogging: true });
+	check("", { build: "n9.1-0-g74e4393595-fileqc16", missingOption: "tpad" });
+	for (const shadowFilters of ["audioqc", "videoqc"])
+		assert.throws(
+			() => check("", { shadowFilters }),
+			/shadow measurement filters/,
+		);
 	assert.throws(() => check("", { build: deployed }), /measurement filters/);
 	assert.throws(
 		() => check("", { build: intermediate }),
@@ -124,6 +132,7 @@ test("dev candidates require matching native LGPL media tools and measurement fi
 		"astats",
 		"blackdetect",
 		"freezedetect",
+		"tpad",
 	])
 		assert.throws(() => check("", { missingOption }), /native FFmpeg option/);
 	assert.throws(

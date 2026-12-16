@@ -171,6 +171,7 @@ export type FileQcAnalysis = {
 };
 
 export type FileQcParserOptions = {
+	shadow?: import("./shadow/session").ShadowSession;
 	captureScene?: boolean;
 	durationMs: number | null;
 	captureAudioClock?: boolean;
@@ -1160,6 +1161,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			}
 			audio.loudness = details;
 			audio.loudnessWindowReceipt = windows ?? null;
+			options.shadow?.receipt(audio.track.stream, audio.loudnessWindowReceipt);
 			return;
 		}
 		audio.loudness = details;
@@ -1244,6 +1246,11 @@ export function createFileQcParser(options: FileQcParserOptions) {
 			)
 				return;
 			track.loudnessWindows++;
+			options.shadow?.window(
+				track.track.stream,
+				track.loudnessWindows,
+				values[2],
+			);
 			track.soundMeter?.observe(atMs, scaledNumber(values[1], 100));
 			if (options.channelCounts?.[track.track.stream])
 				track.meter.observe(atMs, message);
@@ -1362,6 +1369,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				break;
 			case "blackdetect": {
 				const ticks = BLACK_TICKS.exec(message);
+				if (ticks?.[1] && ticks[2] && ticks[3] && ticks[4])
+					options.shadow?.videoRange(ticks[1], ticks[2], ticks[3], ticks[4]);
 				const legacy = ticks ? null : BLACK_RANGE.exec(message);
 				if (!ticks && !legacy) {
 					if (requireExactVideoEnd && message.startsWith("black_start_pts:"))
@@ -1441,6 +1450,7 @@ export function createFileQcParser(options: FileQcParserOptions) {
 				const end = decodedVideoTime(ticks?.[1], ticks?.[2], ticks?.[3]);
 				if (end && end.numerator > 0n) {
 					track.decodedEnd = end;
+					options.shadow?.videoEnd(end);
 					track.observedEndUs = Number(
 						(end.numerator * 1_000_000n) / end.denominator,
 					);
@@ -1500,8 +1510,9 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 	}
 
-	function stderrLine(line: string): void {
+	function stderrLine(line: string, terminated: boolean): void {
 		const entry = logEntry(line);
+		if (entry && options.shadow?.route(entry, terminated)) return;
 		if (!entry) {
 			if (
 				activeLoudness &&
@@ -1699,7 +1710,8 @@ export function createFileQcParser(options: FileQcParserOptions) {
 		}
 	}
 
-	const stderr = createLineReader(lineLength, stderrLine, () => {
+	const stderr = createLineReader(lineLength, stderrLine, (prefix) => {
+		if (options.shadow?.dropped(prefix)) return;
 		truncated.stderrLines++;
 		flushLoudness();
 		// A dropped heading may change the section. Reset per-instance headings

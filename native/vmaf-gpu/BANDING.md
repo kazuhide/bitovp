@@ -124,6 +124,15 @@ GPU mode: backend is actual cuda/vulkan; device matches the probed GPU; cpuParit
 
 Timing values are relative to first decoded presentation timestamp. Positive frame duration must be supplied by decoded frame/container timing; average FPS is never substituted. PTS must be strictly increasing, no frame interval may overlap the next frame (small floating representation tolerance only). Gaps remain explicit as timeSeconds differences larger than preceding durationSeconds. Unknown duration, missing/nonmonotone PTS, source precision change or incomplete coverage are errors. Initial scope: SDR 8/10-bit, limited-range (or range-unspecified) yuv420p/yuv420p10le only, even dimensions, each 144..7680 and at least one >=216. RGB, full-range, crop/rotation and implicit pixel format conversion are unsupported.
 
+For production WebM measurements, use the [pinned libav build](README.md#linux-worker-build-for-standalone-cambi).
+Its strict demuxer marks durations inferred from frame rate. Standalone CAMBI
+rejects those packets. A VP9 measurement requires one presentation per video
+packet in the same order. The packet PTS, decoded PTS, best-effort timestamp
+and durations must agree, including on repeated pictures. If the decoder
+returns a duration copied from a different block the measurement fails.
+Inputs with ambiguous mappings or more than 512 outstanding VP9 packets
+are unsupported. An unpatched development build cannot attest provenance.
+
 ## Failure / publication
 
 Any invalid args/input/unsupported geometry or precision/device/CPU parity/coverage/identity/hash error returns nonzero (existing CLI exit 1), explanatory stderr, and NO successful receipt. No partial success and no fallback inside this CLI. Output uses private 0600 exclusive temporary and no-replace atomic publish. Worker decides pre-scoring AUTO availability; errors after scoring starts remain failures. Supervisor/heartbeat/admission are managed by worker's existing runner.

@@ -70,6 +70,7 @@ def build(args):
         "--enable-zlib", "--enable-ffnvcodec", "--enable-cuda", "--enable-nvdec",
         "--enable-cuvid", "--disable-encoders", "--disable-muxers", "--disable-network",
         "--enable-libdav1d",
+        *(["--enable-ffprobe"] if args.test_probe else []),
     ], cwd=src, env=env, check=True)
     subprocess.run(["make", f"-j{args.jobs}"], cwd=src, env=env, check=True)
     subprocess.run(["make", "install"], cwd=src, env=env, check=True)
@@ -93,4 +94,6 @@ if __name__ == "__main__":
     parser.add_argument("--headers", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True, help="new directory")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--test-probe", action="store_true",
+                        help="Also build ffprobe for an isolated timing test runtime")
     build(parser.parse_args())

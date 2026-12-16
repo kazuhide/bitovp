@@ -6,6 +6,11 @@ on:
       - .github/actions/setup-ubuntu-apt/**
       - scripts/prepare-browser-ci-apt*.py
       - native/vmaf-gpu/**
+      - Dockerfile
+      - docker/ffmpeg-active-area.patch
+      - docker/ffmpeg-file-qc.patch
+      - docker/ffmpeg-hdr-colorimetry.patch
+      - docker/hdr-ffmpeg-patches.sha256
       - .github/workflows/native-vmaf.yml
   push:
     branches: [main]
@@ -13,6 +18,11 @@ on:
       - .github/actions/setup-ubuntu-apt/**
       - scripts/prepare-browser-ci-apt*.py
       - native/vmaf-gpu/**
+      - Dockerfile
+      - docker/ffmpeg-active-area.patch
+      - docker/ffmpeg-file-qc.patch
+      - docker/ffmpeg-hdr-colorimetry.patch
+      - docker/hdr-ffmpeg-patches.sha256
       - .github/workflows/native-vmaf.yml
   workflow_dispatch:
 
@@ -46,3 +56,41 @@ jobs:
             --prefix "$RUNNER_TEMP/native-vmaf-install" \
             --jobs 4 --test
           "$RUNNER_TEMP/native-vmaf-install/bin/vmaf-accel" --version
+
+  strict-webm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-apt
+        timeout-minutes: 5
+      - name: Install CPU scorer and shared FFmpeg build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake meson ninja-build nasm pkg-config python3 \
+            ca-certificates curl libdav1d-dev patch zlib1g-dev
+      - name: Build the patched runtime and matching test probe
+        run: |
+          # Parse only the two commit pins. build-runtime.py checks the exact
+          # Dockerfile URLs and SHA-256 pins before extracting either archive.
+          ffmpeg=$(sed -nE 's/^ARG FFMPEG_COMMIT="([a-f0-9]{40})"$/\1/p' Dockerfile)
+          headers=$(sed -nE 's@^ADD --checksum=sha256:[a-f0-9]{64} https://codeload\.github\.com/FFmpeg/nv-codec-headers/tar\.gz/([a-f0-9]{40}) nv-codec-headers\.tar\.gz$@\1@p' Dockerfile)
+          [[ $ffmpeg =~ ^[a-f0-9]{40}$ && $headers =~ ^[a-f0-9]{40}$ ]]
+          curl -fsS --retry 3 --max-time 120 "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$ffmpeg" \
+            -o "$RUNNER_TEMP/ffmpeg.tar.gz"
+          curl -fsS --retry 3 --max-time 120 "https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/$headers" \
+            -o "$RUNNER_TEMP/nv-codec-headers.tar.gz"
+          python3 native/vmaf-gpu/build-runtime.py \
+            --ffmpeg "$RUNNER_TEMP/ffmpeg.tar.gz" --headers "$RUNNER_TEMP/nv-codec-headers.tar.gz" \
+            --work-dir "$RUNNER_TEMP/runtime" --jobs 4 --test-probe
+      - name: Compare standalone CAMBI with strict ffprobe on synthetic VP9
+        run: |
+          av="$RUNNER_TEMP/runtime/av"
+          export PKG_CONFIG_PATH="$av/lib/pkgconfig" CMAKE_PREFIX_PATH="$av" LD_LIBRARY_PATH="$av/lib"
+          python3 native/vmaf-gpu/build.py \
+            --work-dir "$RUNNER_TEMP/scorer" --prefix "$RUNNER_TEMP/install" --jobs 4
+          python3 native/vmaf-gpu/tests/webm_timing_test.py \
+            --binary "$RUNNER_TEMP/install/bin/vmaf-accel" --strict-ffprobe "$av/bin/ffprobe"

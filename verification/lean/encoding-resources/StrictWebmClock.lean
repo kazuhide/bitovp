@@ -54,6 +54,19 @@ example : accepts 42 83 (duration true 41666666 1000000 none) ∧
     ¬ accepts 42 83 (duration false 41666666 1000000 none) ∧
     ¬ accepts 42 83 (duration true 41666666 1000000 (some 42)) := by decide
 
+/-- A VP9 repeat carries current packet timing even if the codec returns
+    timing copied from its reference. A frame-rate hint is never evidence. -/
+def attested (inferred : Bool) (p q packetPts packetTicks frameTicks : Nat) : Prop :=
+  inferred = false ∧ packetPts = p ∧ packetTicks = frameTicks ∧ accepts p q frameTicks
+
+theorem no_inferred (p q pt d f : Nat) : ¬ attested true p q pt d f := by
+  simp [attested]
+
+theorem no_hidden_overlap (i : Bool) (p q pt d f : Nat) (overlap : q < pt + d) :
+    ¬ attested i p q pt d f := by
+  simp only [attested, accepts]
+  omega
+
 structure Sample where
   p : Nat
   q : Nat

@@ -2825,6 +2825,52 @@ it("restores safe advanced settings without silently disabling BCF, delivery, QC
 	).toBe("test@example");
 });
 
+it("replaces the whole HEVCv2 profile when restoring over a different saved mode", () => {
+	const state: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		encoderVersion: "3.0.0",
+		videos: [{ codec: "H265V2", height: 720, bitrate: 1000000 }],
+		internal: { hevcV2: { useEncoderDefault: true } },
+	};
+	const legacy = {
+		...state,
+		internal: { hevcV2: { bcfVersion: "v2.325.0-462-test" } },
+	};
+	for (const [base, current] of [
+		[legacy, state],
+		[state, legacy],
+		[DEFAULT_WIZARD_STATE, state],
+	] as const) {
+		writeWizardDraft("hevcv2-profile", "vod", current, 2);
+		const draft = readWizardDraft("hevcv2-profile", "vod");
+		if (!draft) throw new Error("Missing HEVCv2 profile draft");
+		const restored = restoreVodWizardDraft(base, draft);
+		expect(restored.internal).toEqual(current.internal);
+		expect(buildPlan(restored).internal).toEqual(current.internal);
+	}
+});
+it("does not inherit an override from the base when the stored HEVCv2 profile is invalid", () => {
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		encoderVersion: "3.0.0",
+		internal: { hevcV2: { bcfVersion: "v2.325.0-462-test" } },
+		videos: [{ codec: "H265V2", height: 720, bitrate: 1000000 }],
+	};
+	for (const hevcV2 of [
+		{},
+		{ useEncoderDefault: false },
+		{ useEncoderDefault: true, bcfVersion: "v2.325.0" },
+	]) {
+		const restored = mergeWizardDraft(
+			base,
+			projectWizardDraft("vod", { ...base, internal: { hevcV2 } }),
+			"vod",
+		);
+		expect(restored.internal).toBeUndefined();
+		expect(() => buildPlan(restored)).toThrow(/HEVCv2/);
+	}
+});
+
 it("preserves and clears native HEVCv2 quality controls through browser draft storage", () => {
 	const h265 = {
 		motionCompensatedTemporalFiltering: "OFF" as const,
@@ -3732,4 +3778,77 @@ it("retains public Azure output pins in VOD drafts and restores legacy pins by c
 	expect(
 		loaded.additionalOutputs.map((output) => output.expectedAccountName),
 	).toEqual(["third", undefined]);
+});
+
+it("round-trips the HEVCv2 QP and resolution scale through saved Per-Title drafts", () => {
+	const draftState = (
+		targetQualityQp: number,
+		resolutionScaleFactor: number,
+	): WizardState => ({
+		...DEFAULT_WIZARD_STATE,
+		encoderVersion: "3.0.0",
+		videos: [
+			{
+				codec: "H265V2",
+				height: null,
+				bitrate: null,
+				extras: { mode: "PER_TITLE_TEMPLATE" },
+			},
+		],
+		internal: { hevcV2: { useEncoderDefault: true } },
+		startOptions: {
+			perTitle: {
+				h265: {
+					targetQualityQp,
+					resolutionScaleFactor,
+					autoRepresentations: true,
+				},
+			},
+		},
+	});
+	const saved = draftState(18, 1.25);
+	writeWizardDraft("hevcv2-qp", "vod", saved, 2);
+	const draft = readWizardDraft("hevcv2-qp", "vod");
+	if (!draft) throw new Error("missing HEVCv2 draft");
+	for (const base of [DEFAULT_WIZARD_STATE, draftState(24, 1.5)]) {
+		const restored = restoreVodWizardDraft(base, draft);
+		expect(restored.startOptions?.perTitle?.h265).toEqual(
+			saved.startOptions?.perTitle?.h265,
+		);
+		const plan = buildPlan(restored);
+		expect(plan.perTitle?.h265V2Configuration).toMatchObject({
+			targetQualityQp: 18,
+			resolutionScaleFactor: 1.25,
+		});
+	}
+});
+
+it("retains copied QP and scale only for drafts written before these fields were persisted", () => {
+	const base: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		internal: { hevcV2: { bcfVersion: "v2.325.0-462-test" } },
+		videos: [{ codec: "H265V2", height: 720, bitrate: 1000000 }],
+		startOptions: {
+			perTitle: { h265: { targetQualityQp: 18, resolutionScaleFactor: 1.25 } },
+		},
+	};
+	const cleared = {
+		...base,
+		startOptions: { perTitle: { h265: { minBitrate: 200000 } } },
+	};
+	const key = "v2-pre-update";
+	const record = JSON.parse(writeWizardDraft(key, "vod", cleared, 2) ?? "null");
+	const restore = () => {
+		const draft = readWizardDraft(key, "vod");
+		if (!draft) throw new Error("missing draft");
+		return restoreVodWizardDraft(base, draft).startOptions?.perTitle?.h265;
+	};
+	expect(restore()).toEqual({ minBitrate: 200000 });
+	delete record.perTitleQuality;
+	localStorage.setItem(key, JSON.stringify(record));
+	expect(restore()).toEqual({
+		minBitrate: 200000,
+		targetQualityQp: 18,
+		resolutionScaleFactor: 1.25,
+	});
 });

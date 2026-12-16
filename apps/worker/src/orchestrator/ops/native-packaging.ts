@@ -174,7 +174,9 @@ export function createNativePackagingOps(ctx: OpsContext): NativePackagingOps {
 	};
 
 	return {
-		createNativeDeliveryCodec(parameters) {
+		async createNativeDeliveryCodec(parameters) {
+			if (options.internalHevcV2 && parameters.kind === "H262")
+				throw new Error("Internal HEVCv2 allows only H265V2 video configs");
 			const request = nativeDeliveryCodecBody(parameters.kind, parameters);
 			if (request.type === "MP3")
 				return write(

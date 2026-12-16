@@ -101,3 +101,46 @@ it.each([
 		ops.find((o) => o.kind === "START_ENCODING")?.payload,
 	).not.toHaveProperty("encodingMode");
 });
+it("emits only H265V2 SMART_PASS with the pinned encoder and no BCF header", () => {
+	const base = loadPlan("fixed-bitrate-hls-on-aws");
+	const plan = encodingPlanSchema.parse({
+		...base,
+		bitmovin: { ...base.bitmovin, encoderVersion: "3.0.0" },
+		internal: { hevcV2: { useEncoderDefault: true } },
+		renditions: base.renditions.map((r) =>
+			r.codec === "H264"
+				? {
+						key: r.key,
+						ingestKey: r.ingestKey,
+						codec: "H265",
+						height: 720,
+						bitrate: 1000000,
+					}
+				: r,
+		),
+	});
+	const steps = initStepLog(compilePlan(plan));
+	const codec = steps.find((o) => o.kind === "CREATE_CODEC_H265");
+	expect(codec?.payload).toMatchObject({
+		internalHevcV2: true,
+		encodingMode: "SMART_PASS",
+	});
+	expect(
+		steps.find((o) => o.kind === "CREATE_ENCODING")?.payload.encoderVersion,
+	).toBe("3.0.0");
+	expect(
+		steps.find((o) => o.kind === "START_ENCODING")?.payload,
+	).not.toHaveProperty("encodingMode");
+	for (const step of steps) {
+		expect(step.payload).not.toHaveProperty("bcfVersion");
+		expect(step.payload).not.toHaveProperty("useEncoderDefault");
+		if (step.kind !== "CREATE_CODEC_H265" && step.kind !== "CREATE_ENCODING")
+			continue;
+		step.request = { ...step.payload, refs: {} };
+		const curl = curlForStep(step);
+		if (!curl.ok) throw new Error(`missing curl for ${step.kind}`);
+		expect(curl.command).not.toMatch(/bcf|internalHevcV2|useEncoderDefault/i);
+		if (step.kind === "CREATE_CODEC_H265")
+			expect(curl.command).toContain("/video/h265v2");
+	}
+});

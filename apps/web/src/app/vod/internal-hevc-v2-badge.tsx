@@ -3,12 +3,14 @@
 import type { EncodingPlan } from "@bitovp/core";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
+import { useT } from "@/lib/i18n/context";
 
 export function InternalHevcV2Badge({
 	plan,
 }: {
 	plan: EncodingPlan | undefined;
 }) {
+	const { t } = useT();
 	const profile = plan?.internal?.hevcV2;
 	const accounts = useQuery({
 		queryKey: ["bitmovin-accounts"],
@@ -29,7 +31,10 @@ export function InternalHevcV2Badge({
 		return null;
 	return (
 		<span className="text-xs text-zinc-400">
-			HEVCv2 · BCF {profile.bcfVersion}
+			HEVCv2 ·{" "}
+			{"bcfVersion" in profile
+				? `BCF ${profile.bcfVersion}`
+				: t("hevcV2.encoderDefault")}
 		</span>
 	);
 }

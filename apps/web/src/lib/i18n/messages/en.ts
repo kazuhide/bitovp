@@ -1261,8 +1261,7 @@ export const en = {
 		sourceHeight: "Same as source",
 		bitrateOrCrf: "Enter a bitrate, or set CRF in the advanced options.",
 		bitrateRequired: "Enter a bitrate.",
-		hevcV2WholeJob:
-			"HEVCv2 takes the whole job. Choose it for every file, and leave “BCF override” on in the Basics step.",
+		hevcV2WholeJob: "Choose HEVCv2 for every file and enable HEVCv2 in Basics.",
 		oneModeForCodecs:
 			"The files use more than one video codec, and a job runs in one encoding mode. Choose a mode other than “(default)”, the same one for every file, or the job will be rejected.",
 		hevcV2NeedsHeight: "HEVCv2 needs a height. Enter one.",
@@ -4281,6 +4280,14 @@ export const en = {
 		evidenceMissing: "Missing",
 	},
 	hevcV2: {
+		startModeConflict:
+			"HEVCv2 uses SMART_PASS on the video stream. Clear the saved job mode in Encoding.",
+		clearStartMode: "Clear job encoding mode",
+		incompatibleCrf:
+			"Clear CRF and buffer size factor in the Per-Title settings for HEVCv2.",
+		incompatibleQp:
+			"Clear the HEVCv2 target QP in the H.265 Per-Title settings.",
+		clearPerTitle: "Remove incompatible settings",
 		incompatibleHeaders:
 			"HEVCv2 cannot use the H.265 AUD or B-pyramid settings. Clear them or switch back to H265.",
 		clearHeaders: "Clear AUD and B-pyramid settings",
@@ -4300,9 +4307,17 @@ export const en = {
 		positiveRange: "Optional positive value. Unset uses the provider default.",
 
 		advanced: "Advanced HEVCv2",
+		off: "Off",
 		bcfOverride: "BCF override",
+		bcfVersion: "BCF version",
+		encoderDefault: "Encoder default",
+		profileHelp:
+			"Encoder {version} can use its built-in HEVCv2 settings. Choose BCF override to specify a BCF version.",
+		versionRequired:
+			"Pin the encoder to {version} to use the HEVCv2 encoder default.",
+		profileAlone: "Select HEVCv2 for every file in Format or turn HEVCv2 off.",
 		mixed:
-			"HEVCv2 requires every video rung to use HEVCv2 and BCF override in Basics.",
+			"HEVCv2 requires every video rung to use HEVCv2 with SMART_PASS. In Basics, choose Encoder default or BCF override.",
 		unavailable: "HEVCv2 is unavailable for the selected account.",
 		jsonOnly:
 			"Save this HEVCv2 plan as JSON. Template YAML export is unavailable.",

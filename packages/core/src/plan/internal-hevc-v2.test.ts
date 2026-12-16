@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { liveChannelPlanSchema } from "../live/schema";
 import {
+	checkInternalHevcV2Plan,
 	INTERNAL_HEVC_V2_BCF_VERSION,
 	isInternalHevcV2Account,
 } from "./internal-hevc-v2";
@@ -261,4 +262,79 @@ it.each([
 	const raw = perTitlePlan();
 	raw.perTitle.h265V2Configuration[key] = 20;
 	expect(encodingPlanSchema.safeParse(raw).success).toBe(false);
+});
+describe("HEVCv2 encoder default", () => {
+	function pinned() {
+		const raw = plan();
+		raw.bitmovin.encoderVersion = "3.0.0";
+		raw.internal.hevcV2 = { useEncoderDefault: true };
+		return raw;
+	}
+	it.each([
+		{},
+		{ useEncoderDefault: false },
+		{ useEncoderDefault: true, bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION },
+	])("refuses ambiguous or implicit profiles %j", (profile) => {
+		const raw = pinned();
+		raw.internal.hevcV2 = profile;
+		expect(encodingPlanSchema.safeParse(raw).success).toBe(false);
+	});
+	it("checks every sibling and blocks explicit start overrides at the worker boundary", () => {
+		const parsed = encodingPlanSchema.parse(pinned());
+		expect(checkInternalHevcV2Plan(parsed)).toEqual([]);
+		parsed.encodings = [
+			{ key: "one", name: "first" },
+			{ key: "two", name: "second", encoderVersion: "BETA" },
+		];
+		parsed.generation.encodingMode = "THREE_PASS";
+		expect(checkInternalHevcV2Plan(parsed).map((i) => i.path)).toEqual(
+			expect.arrayContaining([
+				"encodings.1.encoderVersion",
+				"generation.encodingMode",
+			]),
+		);
+	});
+	it("keeps the account gate and rejects non-pinned or unsupported modes before enqueue", async () => {
+		const raw = pinned();
+		const createJob = vi.fn(async () => ({ id: "job-3" }));
+		const deps = {
+			validationOptions: {},
+			internalHevcV2AccountId: ACCOUNT,
+			recordEgress: vi.fn(async () => {}),
+			loadAccountDefaults: async () => ({ defaults: {} }),
+			createJob,
+			enqueue: vi.fn(async () => {}),
+			markEnqueueFailed: vi.fn(async () => {}),
+		};
+		expect(
+			await submitEncodingJob(raw, {
+				...deps,
+				internalHevcV2AccountId: undefined,
+			}),
+		).toMatchObject({ ok: false, code: "INTERNAL_FEATURE_DISABLED" });
+		for (const encoderVersion of [undefined, "STABLE", "2.325.0", "3.0.1"]) {
+			expect(
+				await submitEncodingJob(
+					{ ...raw, bitmovin: { ...raw.bitmovin, encoderVersion } },
+					deps,
+				),
+			).toMatchObject({ ok: false, code: "VALIDATION" });
+		}
+		const wrong = pinned();
+		wrong.renditions.find(
+			(r: { codec: string }) => r.codec === "H265",
+		).encodingMode = "THREE_PASS";
+		expect(await submitEncodingJob(wrong, deps)).toMatchObject({
+			ok: false,
+			code: "VALIDATION",
+		});
+		expect(createJob).not.toHaveBeenCalled();
+		expect(deps.enqueue).not.toHaveBeenCalled();
+		expect(await submitEncodingJob(raw, deps)).toMatchObject({ ok: true });
+		expect(createJob).toHaveBeenCalledWith(
+			expect.objectContaining({
+				plan: expect.objectContaining({ internal: raw.internal }),
+			}),
+		);
+	});
 });

@@ -91,6 +91,97 @@ it.each([
 	if (!imported.ok) throw new Error("must preserve supported internal profile");
 	expect(encodingPlanSchema.parse(buildPlan(imported.state))).toEqual(plan);
 });
+it("reopens an Encoder 3.0.0 HEVCv2 Per-Title plan without adding an override", () => {
+	const plan = encodingPlanSchema.parse(
+		buildPlan({
+			...state,
+			encoderVersion: "3.0.0",
+			timing: "POST_ENCODING",
+			internal: { hevcV2: { useEncoderDefault: true } },
+			videos: [
+				{
+					codec: "H265V2",
+					height: null,
+					bitrate: null,
+					extras: { mode: "PER_TITLE_TEMPLATE" },
+				},
+			],
+			startOptions: {
+				perTitle: { h265: { targetQualityQp: 18, autoRepresentations: true } },
+			},
+		}),
+	);
+	expect(plan.perTitle?.h265V2Configuration?.targetQualityQp).toBe(18);
+	expect(plan.renditions[0]).toMatchObject({
+		codec: "H265",
+		encodingMode: "SMART_PASS",
+	});
+	const imported = tryImportPresetIntoWizard(plan);
+	if (!imported.ok) throw new Error(imported.reasonKey);
+	expect(imported.state.internal).toEqual({
+		hevcV2: { useEncoderDefault: true },
+	});
+	expect(imported.state.videos[0]?.codec).toBe("H265V2");
+	expect(encodingPlanSchema.parse(buildPlan(imported.state))).toEqual(plan);
+	const bad = {
+		...plan,
+		renditions: plan.renditions.map((r) =>
+			r.codec === "H265" ? { ...r, encodingMode: "THREE_PASS" } : r,
+		),
+	};
+	expect(tryImportPresetIntoWizard(bad).ok).toBe(false);
+});
+it("refuses contradictory HEVCv2 encoding modes in encoder-default wizard drafts", () => {
+	const video = { codec: "H265V2" as const, height: 720, bitrate: 1000000 };
+	const draft: WizardState = {
+		...state,
+		encoderVersion: "3.0.0",
+		internal: { hevcV2: { useEncoderDefault: true } },
+		videos: [video],
+	};
+	expect(() =>
+		buildPlan({ ...draft, videos: [{ ...video, encodingMode: "THREE_PASS" }] }),
+	).toThrow(/HEVCv2/);
+	expect(() =>
+		buildPlan({ ...draft, startOptions: { encodingMode: "THREE_PASS" } }),
+	).toThrow(/HEVCv2/);
+});
+it.each([
+	{ targetQualityCrf: 0 },
+	{ codecBufsizeFactor: 2 },
+])("blocks dropped H.265 fields in HEVCv2 Per-Title %j", (incompatible) => {
+	const draft: WizardState = {
+		...state,
+		encoderVersion: "3.0.0",
+		internal: { hevcV2: { useEncoderDefault: true } },
+		videos: [
+			{
+				codec: "H265V2",
+				height: null,
+				bitrate: null,
+				extras: { mode: "PER_TITLE_TEMPLATE" },
+			},
+		],
+		startOptions: {
+			perTitle: {
+				h265: {
+					autoRepresentations: true,
+					targetQualityQp: 18,
+					...incompatible,
+				},
+			},
+		},
+	};
+	expect(() => buildPlan(draft)).toThrow(/Per-Title/);
+});
+it("blocks a retained HEVCv2 Per-Title QP of zero on ordinary H.265", () => {
+	expect(() =>
+		buildPlan({
+			...state,
+			startOptions: { perTitle: { h265: { targetQualityQp: 0 } } },
+		}),
+	).toThrow(/Per-Title/);
+});
 it("keeps normal H265 opt-out and preserves unsupported options for explicit rejection", () => {
 	const normal = buildPlan(state);
 	expect(normal.internal).toBeUndefined();
@@ -142,12 +233,14 @@ it("maps a selected HEVCv2 rendition to the persisted provider profile", () => {
 		}),
 	);
 	expect(plan.renditions[0]?.codec).toBe("H265");
-	expect(plan.internal?.hevcV2.bcfVersion).toBe(INTERNAL_HEVC_V2_BCF_VERSION);
+	expect(plan.internal?.hevcV2).toEqual({
+		bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION,
+	});
 	const mapped = tryImportPresetIntoWizard(plan);
 	expect(mapped.ok && mapped.state.videos[0]?.codec).toBe("H265V2");
 });
 
-it("refuses HEVCv2 without BCF and BCF with ordinary H265", () => {
+it("refuses HEVCv2 without a profile and BCF with ordinary H265", () => {
 	expect(() =>
 		buildPlan({
 			...state,

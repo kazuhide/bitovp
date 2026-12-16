@@ -1997,7 +1997,7 @@ describe("VodWizard — the file-output flow", () => {
 		// It takes the whole job, and says so while another file is in another codec.
 		await user.click(screen.getByRole("button", { name: "Add file" }));
 		const WHOLE_JOB =
-			"HEVCv2 takes the whole job. Choose it for every file, and leave “BCF override” on in the Basics step.";
+			"Choose HEVCv2 for every file and enable HEVCv2 in Basics.";
 		const codecOf = (n: number) =>
 			within(screen.getByRole("group", { name: `File ${n}` })).getByRole(
 				"combobox",

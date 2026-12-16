@@ -22,9 +22,9 @@ def element(tag, payload):
     return bytes.fromhex(tag) + (0x4000 + len(payload)).to_bytes(2, "big") + payload
 
 
-def webm(pts, durations=None, *, repeat=False, inferred=False):
+def webm(pts, durations=None, *, repeat=False, inferred=False, tick_ns=1_000_000):
     header = element("1a45dfa3", element("4282", b"webm") + element("4287", b"\x04"))
-    info = element("1549a966", element("2ad7b1", (1_000_000).to_bytes(3, "big")) +
+    info = element("1549a966", element("2ad7b1", tick_ns.to_bytes(3, "big")) +
                    element("4d80", b"test") + element("5741", b"test"))
     video = element("b0", b"\x01\x40") + element("ba", b"\xb4")
     if inferred:  # Video.FrameRate alone carries no authored duration.
@@ -37,7 +37,7 @@ def webm(pts, durations=None, *, repeat=False, inferred=False):
     tracks = element("1654ae6b", element("ae", track))
     cluster = element("e7", b"\x00")
     for i, time in enumerate(pts):
-        block = b"\x81" + time.to_bytes(2, "big")
+        block = b"\x81" + time.to_bytes(2, "big", signed=True)
         if durations is None or durations[i] is None:
             cluster += element("a3", block + b"\x80" + BLACK)
         else:  # VP9 show_existing_frame reuses slot 0, referencing the first frame.
@@ -50,17 +50,18 @@ def webm(pts, durations=None, *, repeat=False, inferred=False):
 
 
 class WebmTimingTests(unittest.TestCase):
-    def score(self, pts, durations=None, *, reject=None, repeat=False, inferred=False):
+    def score(self, pts, durations=None, *, reject=None, repeat=False, inferred=False, tick_ns=1_000_000):
         with tempfile.TemporaryDirectory() as directory:
             source, output = Path(directory) / "input.webm", Path(directory) / "result.json"
-            source.write_bytes(webm(pts, durations, repeat=repeat, inferred=inferred))
+            source.write_bytes(webm(pts, durations, repeat=repeat, inferred=inferred, tick_ns=tick_ns))
             if args.strict_ffprobe:
                 probe = [args.strict_ffprobe, "-v", "error", "-err_detect", "explode", "-f", "matroska",
                          "-i", str(source), "-of", "json", "-show_entries"]
                 data = json.loads(subprocess.check_output([
                     *probe, "stream=time_base:frame=best_effort_timestamp,duration"], timeout=30))
-                self.assertEqual(data["streams"][0]["time_base"], "1/1000")
-                self.assertEqual([f["best_effort_timestamp"] for f in data["frames"]], pts)
+                self.assertEqual(data["streams"][0]["time_base"], f"1/{1_000_000_000 // tick_ns}")
+                if min(pts) >= 0:
+                    self.assertEqual([f["best_effort_timestamp"] for f in data["frames"]], pts)
                 expected = [41 if d is None else d for d in durations] if durations else [41] * 6
                 if repeat:
                     packets = json.loads(subprocess.check_output([*probe, "packet=pts,duration"], timeout=30))["packets"]
@@ -121,6 +122,20 @@ class WebmTimingTests(unittest.TestCase):
             self.skipTest("requires the deployment libav duration provenance flag")
         self.score(PTS, inferred=True, reject=("Standalone CAMBI requires an authored WebM duration",))
 
+    def test_invalid_block_time_cannot_be_reconstructed(self):
+        if not args.strict_ffprobe:
+            self.skipTest("requires the deployment demuxer")
+        # A signed block offset before cluster zero leaves no packet PTS.
+        # The default read path can invent the plausible value 83 from 42+41.
+        self.score([0, 42, -1, 125, 167, 208],
+                   reject=("Standalone CAMBI requires unambiguous VP9 packet timing",))
+
+    def test_one_nanosecond_overlap(self):
+        if not args.strict_ffprobe:
+            self.skipTest("requires the deployment demuxer")
+        # A floating-point 1 ns tolerance can admit 43 + 42 > 84.
+        self.score([0, 43, 84, 128, 172, 214], [41, 42, 41, 41, 41, 41], tick_ns=1, reject=(OVERLAP,))
+
     def test_explicit_durations(self):
         durations = [41, 40, 41, 41, 41, 41]
         result = self.score(PTS, durations)
@@ -144,4 +159,4 @@ if __name__ == "__main__":
     args, remaining = parser.parse_known_args()
     if args.strict_ffprobe is not None and not args.strict_ffprobe.strip():
         parser.error("--strict-ffprobe requires a nonempty executable path")
-    unittest.main(argv=[__file__, *remaining])
+    unittest.main(argv=["webm_timing_test", *remaining])

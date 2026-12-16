@@ -167,6 +167,7 @@ struct Decoder::Impl {
     bool attest_vp9 = false;
     struct PacketClock { std::int64_t pts, duration; };
     std::deque<PacketClock> vp9_clocks;
+    PacketClock last_vp9_clock{AV_NOPTS_VALUE, 0};
     bool experiment_input = false;
     int device_index = 0;
     Picture resident;
@@ -241,6 +242,16 @@ struct Decoder::Impl {
         if (threads > 256) throw std::invalid_argument("Decode thread count exceeds 256");
         try {
             open_video(path, attest_local_mov);
+            standalone_matroska = standalone_input && format->iformat &&
+                                  format->iformat == av_find_input_format("matroska");
+            // Set before probing: find_stream_info may buffer packets. For VP9
+            // we need to detect missing container PTS before libav guesses them
+            // from the preceding duration. Other codecs can require reordering.
+            if (standalone_matroska) {
+                for (unsigned i = 0; i < format->nb_streams; ++i)
+                    if (format->streams[i]->codecpar->codec_id == AV_CODEC_ID_VP9)
+                        format->flags |= AVFMT_FLAG_NOFILLIN;
+            }
             check(avformat_find_stream_info(format, nullptr), "read video streams");
             const AVCodec *decoder = nullptr;
             stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
@@ -248,8 +259,9 @@ struct Decoder::Impl {
             auto *video = format->streams[stream];
             if (experiment_input) validate_experiment_stream(video);
             if (standalone_input) {
-                standalone_matroska = format->iformat && format->iformat == av_find_input_format("matroska");
                 attest_vp9 = standalone_matroska && video->codecpar->codec_id == AV_CODEC_ID_VP9;
+                if (attest_vp9 && !(format->flags & AVFMT_FLAG_NOFILLIN))
+                    throw std::runtime_error("Standalone CAMBI could not establish original VP9 packet timing");
                 unsigned videos = 0;
                 for (unsigned i = 0; i < format->nb_streams; ++i)
                     videos += format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO;
@@ -413,7 +425,15 @@ struct Decoder::Impl {
                     // retained timing independently of input length (256 threads max).
                     if (packet->pts == AV_NOPTS_VALUE || packet->duration <= 0 || vp9_clocks.size() >= 512)
                         throw std::runtime_error("Standalone CAMBI requires unambiguous VP9 packet timing");
-                    vp9_clocks.push_back({packet->pts, packet->duration});
+                    // Check exact ticks before conversion to seconds. Subtract
+                    // unsigned values only after establishing signed PTS order.
+                    if (last_vp9_clock.pts != AV_NOPTS_VALUE &&
+                        (packet->pts <= last_vp9_clock.pts ||
+                         std::uint64_t(packet->pts) - std::uint64_t(last_vp9_clock.pts) <
+                             std::uint64_t(last_vp9_clock.duration)))
+                        throw std::runtime_error("Standalone CAMBI timestamps are nonmonotone or overlapping");
+                    last_vp9_clock = {packet->pts, packet->duration};
+                    vp9_clocks.push_back(last_vp9_clock);
                 }
                 const int sent = avcodec_send_packet(codec, packet);
                 av_packet_unref(packet);

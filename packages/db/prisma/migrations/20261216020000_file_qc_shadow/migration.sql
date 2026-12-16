@@ -58,6 +58,8 @@ ALTER TABLE "FileQcShadowPayload" ADD CONSTRAINT "FileQcShadowPayload_organizati
 
 ALTER TABLE "FileQcShadowPayload" ADD CONSTRAINT "FileQcShadowPayload_shadowRunId_fkey" FOREIGN KEY ("shadowRunId") REFERENCES "FileQcShadowRun"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+-- Cast the varchar operands before IN so pg_dump and pg_restore keep the
+-- same text-array expression in both CHECK definitions.
 ALTER TABLE "FileQcShadowRun"
   ADD CONSTRAINT "FileQcShadowRun_qcJobId_tenant_fkey"
     FOREIGN KEY ("organizationId","qcJobId") REFERENCES "FileQcJob"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED,
@@ -68,7 +70,7 @@ ALTER TABLE "FileQcShadowRun"
     "profileDigest" ~ '^[0-9a-f]{64}$' AND
     "detectorVersionsDigest" ~ '^[0-9a-f]{64}$' AND
     "payloadDigest" ~ '^[0-9a-f]{64}$' AND
-    "overallStatus" IN ('COMPLETE','TRUNCATED_AT_CAP','INVALID_OR_INCOMPLETE','NOT_APPLICABLE','NOT_SUPPORTED_BUILD') AND
+    "overallStatus"::text IN ('COMPLETE','TRUNCATED_AT_CAP','INVALID_OR_INCOMPLETE','NOT_APPLICABLE','NOT_SUPPORTED_BUILD') AND
     jsonb_typeof("detectorVersions") = 'object' AND
     jsonb_typeof("receiptsJson") = 'object' AND
     jsonb_typeof("reconciliationJson") = 'object' AND
@@ -79,7 +81,7 @@ ALTER TABLE "FileQcShadowPayload"
   ADD CONSTRAINT "FileQcShadowPayload_shadowRunId_tenant_fkey"
     FOREIGN KEY ("organizationId","shadowRunId") REFERENCES "FileQcShadowRun"("organizationId","id") ON DELETE NO ACTION ON UPDATE NO ACTION DEFERRABLE INITIALLY DEFERRED,
   ADD CONSTRAINT "FileQcShadowPayload_events_check" CHECK (
-    "detector" IN ('VIDEOQC','AUDIOQC') AND "streamIndex" >= 0 AND
+    "detector"::text IN ('VIDEOQC','AUDIOQC') AND "streamIndex" >= 0 AND
     "eventCount" BETWEEN 0 AND 3200 AND "rawBytes" BETWEEN 1 AND 2097152 AND "storedBytes" BETWEEN 1 AND 262144 AND (
       ("eventsJson" IS NOT NULL AND "eventsGzip" IS NULL AND "rawBytes" <= 32768 AND
        "rawBytes" = "storedBytes" AND jsonb_typeof("eventsJson") = 'array' AND jsonb_array_length("eventsJson") = "eventCount")

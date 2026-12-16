@@ -2,7 +2,6 @@ import {
 	type BroadcastTsMuxingConfiguration,
 	DOLBY_VISION_AUDIO_CODECS,
 	type EncodingPlan,
-	INTERNAL_HEVC_V2_BCF_VERSION,
 	MUXING_CODEC_MATRIX,
 	storageSummaries,
 	UNMEASURED_MUXING_KINDS,
@@ -41,7 +40,11 @@ import {
 	type WizardVideoRendition,
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
-import { AUDIO_CODECS, VIDEO_CODECS } from "./rendition-codecs";
+import {
+	AUDIO_CODECS,
+	initialHevcV2Profile,
+	VIDEO_CODECS,
+} from "./rendition-codecs";
 import { remapBifRenditions } from "./rendition-copy";
 import {
 	muxingWithKind,
@@ -643,9 +646,8 @@ export function hevcV2NotAlone(state: WizardState): boolean {
 }
 
 /**
- * "BCF override" is HEVCv2's switch, and a job that has it on with no file in HEVCv2
- * cannot be built into a plan. The format screen switches it with the codec; the
- * Basics step lets it be ticked alone, and says so there while it is.
+ * HEVCv2 profiles apply to every video in the job. The format screen selects a
+ * profile with the codec. Basics also allows selecting the profile first.
  */
 export function bcfOverrideAlone(
 	state: Pick<WizardState, "internal" | "videos">,
@@ -837,7 +839,7 @@ function internalFor(
 	if (uses(videos))
 		return state.internal || !activate
 			? {}
-			: { internal: { hevcV2: { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION } } };
+			: { internal: initialHevcV2Profile(state.encoderVersion) };
 	return uses(state.videos) ? { internal: undefined } : {};
 }
 

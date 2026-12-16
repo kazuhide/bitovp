@@ -293,3 +293,45 @@ it("requires the picture in an XDCAM muxing even when conditional omissions are 
 		"PLAN_MXF_CONDITIONAL_VIDEO",
 	);
 });
+
+it("blocks XDCAM video alongside encoder-default HEVCv2 before enqueue", async () => {
+	const base = xdcam(true);
+	const plan = encodingPlanSchema.parse({
+		...base,
+		internal: { hevcV2: { useEncoderDefault: true } },
+		bitmovin: { ...base.bitmovin, encoderVersion: "3.0.0" },
+		generation: { ...base.generation, encodingMode: undefined },
+		renditions: base.renditions.map((r) =>
+			r.codec === "H264"
+				? {
+						key: r.key,
+						ingestKey: r.ingestKey,
+						codec: "H265",
+						height: r.height,
+						bitrate: r.bitrate,
+						encodingMode: "SMART_PASS",
+					}
+				: r,
+		),
+	});
+	const createJob = vi.fn(async () => ({ id: "unexpected" }));
+	const enqueue = vi.fn(async () => {});
+	const outcome = await submitEncodingJob(plan, {
+		validationOptions: {},
+		internalHevcV2AccountId: plan.bitmovin.accountId,
+		loadAccountDefaults: async () => ({ defaults: {} }),
+		createJob,
+		enqueue,
+		recordEgress: vi.fn(async () => {}),
+		markEnqueueFailed: vi.fn(async () => {}),
+	});
+	expect(outcome).toMatchObject({ ok: false, code: "VALIDATION" });
+	expect(validatePlan(plan).filter((i) => i.level === "error")).toEqual([
+		expect.objectContaining({
+			code: "PLAN_INTERNAL_HEVC_V2_UNSUPPORTED",
+			path: "renditions.1",
+		}),
+	]);
+	expect(createJob).not.toHaveBeenCalled();
+	expect(enqueue).not.toHaveBeenCalled();
+});

@@ -998,6 +998,25 @@ describe("files in more than one video codec", () => {
 		expect([filesNeedOneMode(state), refused(state)]).toEqual([needs, needs]);
 	});
 
+	it("chooses the encoder default for a new 3.0.0 HEVCv2 file and keeps explicit overrides", () => {
+		const pinned = { ...started, encoderVersion: "3.0.0" };
+		const activate = (state: WizardState) =>
+			apply(
+				state,
+				editFile(state, 0, { codec: "H265V2", height: 720, bitrate: 1000000 }),
+			);
+		const file = activate(pinned);
+		expect(file.internal).toEqual({ hevcV2: { useEncoderDefault: true } });
+		expect(errorsOf(file)).toEqual([]);
+		expect(planOf(file).renditions[0]).toMatchObject({
+			codec: "H265",
+			encodingMode: "SMART_PASS",
+		});
+		const override = { hevcV2: { bcfVersion: "v2.325.0-462-test" } };
+		expect(activate({ ...pinned, internal: override }).internal).toEqual(
+			override,
+		);
+	});
 	it("are said to be no job for HEVCv2, which takes every file and its switch, where no plan is built", () => {
 		const v2 = (state: WizardState, index: number) =>
 			apply(state, editFile(state, index, { codec: "H265V2" }));

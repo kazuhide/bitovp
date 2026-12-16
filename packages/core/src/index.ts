@@ -1034,6 +1034,7 @@ export type { InternalHevcV2 } from "./plan/internal-hevc-v2";
 export {
 	checkInternalHevcV2Plan,
 	INTERNAL_HEVC_V2_BCF_VERSION,
+	INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION,
 	internalHevcV2Schema,
 	isInternalHevcV2Account,
 } from "./plan/internal-hevc-v2";

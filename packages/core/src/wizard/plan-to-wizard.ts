@@ -8,6 +8,7 @@ import {
 } from "../plan/dolby-digital-metadata";
 import { encodingCustomDataSchema } from "../plan/encoding-custom-data";
 import { isHeAac } from "../plan/he-aac";
+import { internalHevcV2Schema } from "../plan/internal-hevc-v2";
 import { jsonValuesEqual as plansDeepEqual } from "../plan/json-equality";
 import { mediaFilterSchema } from "../plan/media-filters";
 import { qcGateSchema } from "../plan/qc-gate";
@@ -2594,12 +2595,11 @@ export function planToWizardState(
 			(label): label is string => typeof label === "string",
 		);
 	}
-	if (
-		isRecord(raw.internal) &&
-		isRecord(raw.internal.hevcV2) &&
-		typeof raw.internal.hevcV2.bcfVersion === "string"
-	) {
-		state.internal = { hevcV2: { bcfVersion: raw.internal.hevcV2.bcfVersion } };
+	const profile = isRecord(raw.internal)
+		? internalHevcV2Schema.safeParse(raw.internal.hevcV2)
+		: undefined;
+	if (profile?.success) {
+		state.internal = { hevcV2: profile.data };
 		state.videos = state.videos.map((video) =>
 			video.codec === "H265" ? { ...video, codec: "H265V2" } : video,
 		);
@@ -3108,6 +3108,7 @@ export function tryImportPresetIntoWizard(
 	if (
 		isRecord(raw.internal) &&
 		isRecord(raw.internal.hevcV2) &&
+		typeof raw.internal.hevcV2.bcfVersion === "string" &&
 		isRecord(raw.generation) &&
 		raw.generation.encodingMode === "SMART_PASS" &&
 		Array.isArray(raw.renditions) &&

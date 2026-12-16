@@ -50,6 +50,21 @@ it("shows profile provenance only after current account capability is confirmed"
 	);
 	expect(screen.queryByText(/HEVCv2/)).toBeNull();
 });
+it("identifies the HEVCv2 encoder default without an empty BCF label", async () => {
+	apiFetch.mockResolvedValue([{ id: ACCOUNT, internalHevcV2: true }]);
+	renderWithQuery(
+		<InternalHevcV2Badge
+			plan={{
+				...plan,
+				bitmovin: { ...plan.bitmovin, encoderVersion: "3.0.0" },
+				internal: { hevcV2: { useEncoderDefault: true } },
+			}}
+		/>,
+	);
+	expect(await screen.findByText(/HEVCv2/)).toHaveTextContent(
+		/^HEVCv2 · Encoder default$/,
+	);
+});
 it("adds no metadata request for an ordinary plan", () => {
 	renderWithQuery(
 		<InternalHevcV2Badge plan={{ ...plan, internal: undefined }} />,

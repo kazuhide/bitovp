@@ -625,6 +625,11 @@ function mirrorOutputRefs(plan: {
 }
 
 export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
+	const hevcProfile = plan.internal?.hevcV2;
+	const bcfOverride =
+		hevcProfile && "bcfVersion" in hevcProfile
+			? { bcfVersion: hevcProfile.bcfVersion }
+			: {};
 	const ops: CompiledOperation[] = [];
 	const explicitPsnr = new Set(
 		(plan.supplements ?? []).flatMap((item) =>
@@ -938,9 +943,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 				...(plan.bitmovin.customData !== undefined
 					? { customData: plan.bitmovin.customData }
 					: {}),
-				...(plan.internal?.hevcV2
-					? { bcfVersion: plan.internal.hevcV2.bcfVersion }
-					: {}),
+				...bcfOverride,
 				...(enc.fallbackCloudRegions?.length
 					? { fallbackCloudRegions: enc.fallbackCloudRegions }
 					: {}),
@@ -1367,7 +1370,7 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 								? { width: rendition.width }
 								: {}),
 							internalHevcV2: true,
-							bcfVersion: plan.internal.hevcV2.bcfVersion,
+							...bcfOverride,
 							...(rendition.name ? { name: rendition.name } : {}),
 							height: rendition.height,
 							bitrate: rendition.bitrate,

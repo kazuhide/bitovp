@@ -547,9 +547,13 @@ const internalState: WizardState = {
 	internal: { hevcV2: { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION } },
 };
 const OTHER_ACCOUNT = "2f8edfe4-fc30-4a9a-89e3-a3e89d5245df";
-function mockInternalCopy(available: boolean, advanced = false) {
+function mockInternalCopy(
+	available: boolean,
+	advanced = false,
+	state = internalState,
+) {
 	const internalPlan = {
-		...buildPlan(internalState),
+		...buildPlan(state),
 		...(advanced ? { customData: "preserve verbatim" } : {}),
 	};
 	apiFetch.mockImplementation(async (url: string) =>
@@ -580,6 +584,234 @@ it.each([
 		false,
 	);
 });
+const encoderDefaultState: WizardState = {
+	...internalState,
+	encoderVersion: "3.0.0",
+	internal: { hevcV2: { useEncoderDefault: true } },
+};
+
+it("keeps a restored HEVCv2 start mode blocked through unrelated edits and opening Encoding until cleared", async () => {
+	const raw = mockInternalCopy(true, false, encoderDefaultState);
+	const key = draftKey(
+		["org", "user"],
+		"vod",
+		`job:${ID}:${draftFingerprint(raw)}`,
+	);
+	writeWizardDraft(
+		key,
+		"vod",
+		{
+			...encoderDefaultState,
+			name: "Draft",
+			startOptions: { encodingMode: "THREE_PASS" },
+		},
+		0,
+	);
+	renderWithQuery(<CopyVodJob source={ID} />);
+	fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	expect(screen.getByLabelText("Job name")).toHaveValue("Draft");
+	const go = (name: string) =>
+		fireEvent.click(screen.getByRole("button", { name }));
+	const start = () => screen.getByRole("button", { name: /Start encoding/ });
+	const region = screen.getByLabelText("Cloud region");
+	fireEvent.change(region, { target: { value: "AWS_AP_NORTHEAST_1" } });
+	expect(region).toHaveValue("AWS_AP_NORTHEAST_1");
+	const profile = screen.getByRole("combobox", { name: "HEVCv2" });
+	fireEvent.change(profile, { target: { value: "off" } });
+	fireEvent.change(profile, { target: { value: "default" } });
+	go("8. Review");
+	expect(start()).toBeDisabled();
+	go("6. Encoding");
+	expect(screen.getByLabelText("Encoding mode")).toHaveValue("THREE_PASS");
+	go("8. Review");
+	expect(start()).toBeDisabled();
+	go("6. Encoding");
+	go("Clear job encoding mode");
+	expect(screen.getByLabelText("Encoding mode")).toHaveValue("");
+	go("8. Review");
+	expect(start()).toBeEnabled();
+});
+
+it("requires explicit removal of H.265 Per-Title settings in both directions", async () => {
+	mockInternalCopy(true, false, {
+		...sourceState,
+		encoderVersion: "3.0.0",
+		timing: "POST_ENCODING",
+		videos: [
+			{
+				codec: "H265",
+				height: null,
+				bitrate: null,
+				extras: { mode: "PER_TITLE_TEMPLATE" },
+			},
+		],
+		startOptions: {
+			perTitle: {
+				h265: {
+					autoRepresentations: true,
+					targetQualityCrf: 17,
+					codecBufsizeFactor: 2,
+					minBitrate: 100000,
+				},
+			},
+		},
+	});
+	renderWithQuery(<CopyVodJob source={ID} />);
+	await screen.findByRole("combobox", { name: "HEVCv2" });
+	const go = (name: string) =>
+		fireEvent.click(screen.getByRole("button", { name }));
+	const start = () => screen.getByRole("button", { name: /Start encoding/ });
+	const codec = (value: string) => {
+		const [field] = screen.getAllByLabelText("Codec");
+		if (!field) throw new Error("Missing video codec");
+		fireEvent.change(field, { target: { value } });
+	};
+	const open = (name: string) => {
+		for (const summary of ["Per-Title configuration", name])
+			fireEvent.click(screen.getByText(summary, { selector: "summary" }));
+	};
+	go("3. Ladder");
+	codec("H265V2");
+	go("7. Manifests");
+	expect(screen.getAllByText(/Clear CRF/).length).toBeGreaterThan(0);
+	go("8. Review");
+	expect(start()).toBeDisabled();
+	go("3. Ladder");
+	open("HEVCv2 (on)");
+	expect(screen.getByLabelText("Target quality CRF")).toHaveValue(17);
+	expect(screen.getByLabelText("Codec bufsize factor")).toHaveValue(2);
+	fireEvent.change(screen.getByLabelText("Target quality QP"), {
+		target: { value: "18" },
+	});
+	go("Remove incompatible settings");
+	expect(screen.queryByLabelText("Target quality CRF")).toBeNull();
+	expect(screen.queryByLabelText("Codec bufsize factor")).toBeNull();
+	expect(screen.getByLabelText("Target quality QP")).toHaveValue(18);
+	go("8. Review");
+	expect(start()).toBeEnabled();
+	go("3. Ladder");
+	codec("H265");
+	go("7. Manifests");
+	expect(
+		screen.getAllByText(/Clear the HEVCv2 target QP/).length,
+	).toBeGreaterThan(0);
+	go("8. Review");
+	expect(start()).toBeDisabled();
+	go("3. Ladder");
+	open("H.265 (on)");
+	expect(screen.getByLabelText("Target quality QP")).toHaveValue(18);
+	fireEvent.change(screen.getByLabelText("Target quality QP"), {
+		target: { value: "" },
+	});
+	expect(screen.queryByLabelText("Target quality QP")).toBeNull();
+	go("8. Review");
+	expect(start()).toBeEnabled();
+});
+it("copies an allowed Encoder 3.0.0 HEVCv2 job, keeps the default during edits and submits without a BCF override", async () => {
+	mockInternalCopy(true, false, encoderDefaultState);
+	renderWithQuery(<CopyVodJob source={ID} />);
+	const profile = await screen.findByRole("combobox", { name: "HEVCv2" });
+	expect(profile).toHaveDisplayValue("Encoder default");
+	expect(screen.queryByLabelText("BCF version")).toBeNull();
+	fireEvent.change(screen.getByLabelText("Pinned encoder version"), {
+		target: { value: "2.325.0" },
+	});
+	expect(profile).toHaveDisplayValue("Encoder default");
+	expect(profile).toHaveAccessibleDescription(/3.0.0/);
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(
+		screen.getByRole("button", { name: /Start encoding$/ }),
+	).toBeDisabled();
+	fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+	fireEvent.change(screen.getByLabelText("Pinned encoder version"), {
+		target: { value: "3.0.0" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	expect(screen.getAllByLabelText("Codec")[0]).toHaveValue("H265V2");
+	fireEvent.change(screen.getByLabelText("Video 1 bitrate"), {
+		target: { value: "450000" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	const start = screen.getByRole("button", { name: /Start encoding$/ });
+	expect(start).toBeEnabled();
+	fireEvent.click(start);
+	const submission = () =>
+		apiFetch.mock.calls.find(([, init]) => init?.method === "POST");
+	await waitFor(() => expect(submission()).toBeDefined());
+	const submitted = JSON.parse(submission()?.[1].body).plan;
+	expect(submitted.bitmovin.encoderVersion).toBe("3.0.0");
+	expect(submitted.internal).toEqual(encoderDefaultState.internal);
+	expect(submitted.renditions[0]).toMatchObject({
+		codec: "H265",
+		bitrate: 450000,
+		encodingMode: "SMART_PASS",
+	});
+});
+
+it("enables the encoder default on the first HEVCv2 ladder selection for 3.0.0", async () => {
+	mockInternalCopy(true, false, {
+		...sourceState,
+		encoderVersion: "3.0.0",
+		videos: [
+			{
+				codec: "H265",
+				height: 360,
+				bitrate: 300000,
+				encodingMode: "THREE_PASS",
+			},
+		],
+	});
+	renderWithQuery(<CopyVodJob source={ID} />);
+	const profile = () => screen.getByRole("combobox", { name: "HEVCv2" });
+	expect(
+		await screen.findByRole("combobox", { name: "HEVCv2" }),
+	).toHaveDisplayValue("Off");
+	fireEvent.click(screen.getByRole("button", { name: "3. Ladder" }));
+	const [codec] = screen.getAllByLabelText("Codec");
+	if (!codec) throw new Error("Missing video codec");
+	const mode = screen.getByLabelText("Encoding mode");
+	expect(mode).toHaveValue("THREE_PASS");
+	fireEvent.change(codec, { target: { value: "H265V2" } });
+	expect(mode).toHaveValue("SMART_PASS");
+	fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
+	expect(profile()).toHaveDisplayValue("Encoder default");
+	expect(screen.queryByLabelText("BCF version")).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(screen.getByRole("button", { name: /Start encoding$/ })).toBeEnabled();
+});
+
+it("keeps an explicit override on version edits until the operator chooses the encoder default", async () => {
+	mockInternalCopy(true);
+	renderWithQuery(<CopyVodJob source={ID} />);
+	await screen.findByLabelText("BCF version");
+	fireEvent.change(screen.getByLabelText("Pinned encoder version"), {
+		target: { value: "3.0.0" },
+	});
+	const profile = screen.getByRole("combobox", { name: "HEVCv2" });
+	expect(profile).toHaveDisplayValue("BCF override");
+	expect(screen.getByLabelText("BCF version")).toHaveValue(
+		INTERNAL_HEVC_V2_BCF_VERSION,
+	);
+	fireEvent.change(profile, { target: { value: "default" } });
+	expect(profile).toHaveDisplayValue("Encoder default");
+	expect(screen.queryByLabelText("BCF version")).toBeNull();
+	fireEvent.change(profile, { target: { value: "off" } });
+	expect(countVodPlanIssues(/HEVCv2 requires every video rung/)).toBe(1);
+	fireEvent.change(profile, { target: { value: "override" } });
+	expect(screen.getByLabelText("BCF version")).toHaveValue(
+		INTERNAL_HEVC_V2_BCF_VERSION,
+	);
+});
+
+it("keeps the default profile hidden and submit blocked on a denied account", async () => {
+	mockInternalCopy(false, false, encoderDefaultState);
+	renderWithQuery(<CopyVodJob source={ID} />);
+	await screen.findByText(/HEVCv2 is unavailable/);
+	expect(screen.queryByRole("combobox", { name: "HEVCv2" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(screen.getByRole("button", { name: /Start encoding/ })).toBeDisabled();
+});
+
 it("preserves an authorized internal copied profile through submission", async () => {
 	const expected = mockInternalCopy(true);
 	renderWithQuery(<CopyVodJob source={ID} />);
@@ -970,4 +1202,37 @@ it.each([
 			})),
 		}),
 	);
+});
+
+it.each([
+	"THREE_PASS",
+	"TWO_PASS",
+] as const)("preserves ordinary H.265 job mode %s when trying both HEVCv2 profiles before editing any rung", async (encodingMode) => {
+	mockInternalCopy(true, false, {
+		...sourceState,
+		encoderVersion: "3.0.0",
+		videos: [{ codec: "H265", height: 360, bitrate: 300000 }],
+		startOptions: { encodingMode },
+	});
+	renderWithQuery(<CopyVodJob source={ID} />);
+	const profile = await screen.findByRole("combobox", { name: "HEVCv2" });
+	for (const value of ["default", "override", "off"]) {
+		fireEvent.change(profile, { target: { value } });
+		expect(profile).toHaveValue(value);
+	}
+	fireEvent.click(screen.getByRole("button", { name: "6. Encoding" }));
+	expect(screen.getByLabelText("Encoding mode")).toHaveValue(encodingMode);
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	fireEvent.click(screen.getByRole("button", { name: /Start encoding$/ }));
+	await waitFor(() =>
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(true),
+	);
+	const submission = apiFetch.mock.calls.find(
+		([, init]) => init?.method === "POST",
+	);
+	const plan = JSON.parse(submission?.[1].body).plan;
+	expect(plan.generation.encodingMode).toBe(encodingMode);
+	expect(plan.internal).toBeUndefined();
 });

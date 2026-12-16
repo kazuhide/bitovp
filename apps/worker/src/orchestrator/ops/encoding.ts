@@ -33,6 +33,7 @@ import {
 } from "@bitmovin/api-sdk";
 import {
 	encodingCustomDataSchema,
+	INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION,
 	publicStorageDiagnostic,
 	verificationKeyLabel,
 } from "@bitovp/core";
@@ -170,11 +171,19 @@ export function createEncodingLifecycleOps(
 					),
 			}),
 		createEncoding: async (p) => {
-			if (options.internalHevcV2)
+			if (options.internalHevcV2) {
 				assertInternalHevcV2Access(
 					options.bitmovinAccountId,
 					options.internalHevcV2,
 				);
+				if (
+					"useEncoderDefault" in options.internalHevcV2 &&
+					p.encoderVersion !== INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION
+				)
+					throw new Error(
+						`Internal HEVCv2 without a BCF override requires Encoder ${INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION}`,
+					);
+			}
 			const rawVerification = (
 				options.stamp as { verification?: unknown } | undefined
 			)?.verification;

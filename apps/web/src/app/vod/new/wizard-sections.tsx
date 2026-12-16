@@ -4,7 +4,6 @@ import type { CredentialSummaryWire } from "@bitovp/core";
 import {
 	filterFamily,
 	HE_AAC_MAX_BITRATE,
-	INTERNAL_HEVC_V2_BCF_VERSION,
 	isHeAac,
 	QC_GATE_METRICS,
 	qcRuleSeverity,
@@ -51,11 +50,15 @@ import type {
 } from "./build-plan";
 import {
 	audioKeys,
+	buildPlan,
 	DEFAULT_WIZARD_QC,
+	hevcPerTitleConflict,
+	hevcV2StartModeConflict,
 	isQcOnly,
 	subtitleKeys,
 	supportsWizardEncoderPsnr,
 	videoKeys,
+	WizardCodecError,
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
 import { AudioCutoffEditor } from "./codec-detail-editor";
@@ -86,7 +89,11 @@ import {
 	RenditionAddControls,
 	videoCopyLabel,
 } from "./rendition-add-controls";
-import { AUDIO_CODECS, VIDEO_CODECS } from "./rendition-codecs";
+import {
+	AUDIO_CODECS,
+	initialHevcV2Profile,
+	VIDEO_CODECS,
+} from "./rendition-codecs";
 import {
 	addVodAudio,
 	addVodVideo,
@@ -323,7 +330,7 @@ export function LadderSection({
 			internal: normalized.some((video) => video.codec === "H265V2")
 				? (state.internal ??
 					(activateHevcV2
-						? { hevcV2: { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION } }
+						? initialHevcV2Profile(state.encoderVersion)
 						: undefined))
 				: videos.some((video) => video.codec === "H265V2")
 					? undefined
@@ -1930,6 +1937,13 @@ function PerTitleCodecEditor({
 	const idBase = `wz-pt-${codec}`;
 	const name = hevcV2 ? "HEVCv2" : PER_TITLE_CODEC_NAMES[codec];
 	const automatic = t("wizard.perTitleAutoRepresentations");
+	const conflict =
+		codec === "h265" ? hevcPerTitleConflict(hevcV2, value) : undefined;
+	const qp: OptionFieldSpec = {
+		key: "targetQualityQp",
+		labelKey: "wizard.targetQualityQp",
+		control: "num",
+	};
 	return (
 		<Collapsible summary={`${name}${value ? t("wizardX.onSuffix") : ""}`}>
 			<label
@@ -1995,32 +2009,46 @@ function PerTitleCodecEditor({
 							/>
 						</Field>
 					) : null}
+					{conflict ? (
+						<div className="flex flex-wrap items-center gap-2 text-amber-400 text-xs">
+							<span role="alert">{t(`hevcV2.${conflict}`)}</span>
+							<Button
+								type="button"
+								variant="secondary"
+								size="sm"
+								onClick={() => {
+									const next = { ...value };
+									if (hevcV2) {
+										delete next.targetQualityCrf;
+										delete next.codecBufsizeFactor;
+									} else delete next.targetQualityQp;
+									onChange(next);
+								}}
+							>
+								{t("hevcV2.clearPerTitle")}
+							</Button>
+						</div>
+					) : null}
 					<OptionsGrid
 						idBase={idBase}
 						value={value}
-						fields={
-							hevcV2
-								? [
-										...PER_TITLE_FIELDS.filter(
-											(field) =>
-												field.key !== "targetQualityCrf" ||
-												value.targetQualityCrf !== undefined,
-										),
-										{
-											key: "targetQualityQp",
-											labelKey: "wizard.targetQualityQp",
-											control: "num",
-										},
-										...PER_TITLE_CODEC_FACTOR_FIELDS.filter(
-											(field) =>
-												field.key !== "codecBufsizeFactor" ||
-												value.codecBufsizeFactor !== undefined,
-										),
-									]
-								: codec === "vp9" || codec === "av1"
-									? PER_TITLE_FIELDS
-									: [...PER_TITLE_FIELDS, ...PER_TITLE_CODEC_FACTOR_FIELDS]
-						}
+						fields={[
+							...PER_TITLE_FIELDS.filter(
+								(field) =>
+									!hevcV2 ||
+									field.key !== "targetQualityCrf" ||
+									value.targetQualityCrf !== undefined,
+							),
+							...(hevcV2 || conflict === "incompatibleQp" ? [qp] : []),
+							...(codec === "vp9" || codec === "av1"
+								? []
+								: PER_TITLE_CODEC_FACTOR_FIELDS.filter(
+										(field) =>
+											!hevcV2 ||
+											field.key !== "codecBufsizeFactor" ||
+											value.codecBufsizeFactor !== undefined,
+									)),
+						]}
 						onChange={onChange}
 						twoColumns
 					/>
@@ -2093,7 +2121,20 @@ function JitPlacementField({
 export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 	const { t } = useT();
 	const manifests = state.manifests;
-	const detailResources = manifestResources(state);
+	// Share one validated plan across primary and extra manifests. Codec
+	// changes can leave incompatible Per-Title values until explicitly cleared.
+	let plan: ReturnType<typeof buildPlan>;
+	try {
+		plan = buildPlan(state);
+	} catch (error) {
+		if (!(error instanceof WizardCodecError)) throw error;
+		return (
+			<p role="alert" className="text-amber-400 text-xs">
+				{t(`hevcV2.${error.reason}`)}
+			</p>
+		);
+	}
+	const detailResources = manifestResources(plan);
 	const extra = manifests.extra ?? [];
 	const hasManifests = manifests.hls || manifests.dash || extra.length > 0;
 	const patchManifests = (partial: Partial<WizardState["manifests"]>) =>
@@ -2276,7 +2317,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 							</Collapsible>
 							<ManifestAdvancedEditor
 								kind="HLS"
-								defaultHlsConflicts={defaultHlsConflicts(state, "hls")}
+								defaultHlsConflicts={defaultHlsConflicts(plan, "hls")}
 								idBase="wz-hls-detail"
 								value={manifests.hlsOptions ?? {}}
 								onChange={(hlsOptions) => patchManifests({ hlsOptions })}
@@ -2602,7 +2643,7 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 											<ManifestAdvancedEditor
 												kind="HLS"
 												defaultHlsConflicts={defaultHlsConflicts(
-													state,
+													plan,
 													manifest.key,
 												)}
 												idBase={`wz-extra-${index}-detail`}
@@ -2878,12 +2919,17 @@ export function EncodingOptionsSection({
 	const { t, locale } = useT();
 	const startOptions = state.startOptions ?? {};
 	const usesCodecMode = wizardUsesCodecEncodingMode(state);
+	const conflictingMode = hevcV2StartModeConflict(state);
 	useEffect(() => {
-		if (usesCodecMode && state.startOptions?.encodingMode !== undefined)
+		if (
+			usesCodecMode &&
+			!conflictingMode &&
+			state.startOptions?.encodingMode !== undefined
+		)
 			onPatch({
 				startOptions: { ...state.startOptions, encodingMode: undefined },
 			});
-	}, [usesCodecMode, state.startOptions, onPatch]);
+	}, [usesCodecMode, conflictingMode, state.startOptions, onPatch]);
 	const patchStart = (partial: Partial<WizardStartOptions>) =>
 		onPatch({ startOptions: { ...startOptions, ...partial } });
 	const ai = startOptions.aiSceneAnalysis;
@@ -2958,6 +3004,19 @@ export function EncodingOptionsSection({
 			<Field
 				label={t("wizard.encodingMode")}
 				htmlFor="wz-encmode"
+				error={conflictingMode ? t("hevcV2.startModeConflict") : undefined}
+				trailing={
+					conflictingMode ? (
+						<Button
+							type="button"
+							size="sm"
+							variant="secondary"
+							onClick={() => patchStart({ encodingMode: undefined })}
+						>
+							{t("hevcV2.clearStartMode")}
+						</Button>
+					) : undefined
+				}
 				help={t(
 					usesCodecMode
 						? fileView
@@ -2969,7 +3028,11 @@ export function EncodingOptionsSection({
 				<SelectNative
 					id="wz-encmode"
 					disabled={usesCodecMode}
-					value={usesCodecMode ? "" : (startOptions.encodingMode ?? "")}
+					value={
+						usesCodecMode && !conflictingMode
+							? ""
+							: (startOptions.encodingMode ?? "")
+					}
 					onChange={(e) =>
 						patchStart({
 							encodingMode:
@@ -2988,11 +3051,19 @@ export function EncodingOptionsSection({
 								: "wizard.default",
 						)}
 					</option>
-					{["STANDARD", "SINGLE_PASS", "TWO_PASS", "THREE_PASS"].map((mode) => (
-						<option key={mode} value={mode}>
-							{mode}
+					{conflictingMode ? (
+						<option value={startOptions.encodingMode}>
+							{startOptions.encodingMode}
 						</option>
-					))}
+					) : (
+						["STANDARD", "SINGLE_PASS", "TWO_PASS", "THREE_PASS"].map(
+							(mode) => (
+								<option key={mode} value={mode}>
+									{mode}
+								</option>
+							),
+						)
+					)}
 				</SelectNative>
 			</Field>
 			<Collapsible summary={t("wizard.startOptionsAdvanced")}>

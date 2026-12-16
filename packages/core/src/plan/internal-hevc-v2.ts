@@ -4,12 +4,18 @@ import type { EncodingPlan } from "./schema";
 import type { PlanIssue } from "./validate";
 
 export const INTERNAL_HEVC_V2_BCF_VERSION = "v2.325.0-461-g85df7fd6c6";
-export const internalHevcV2Schema = z.strictObject({
-	bcfVersion: z
-		.string()
-		.max(128)
-		.regex(/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+)*$/),
-});
+export const INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION = "3.0.0";
+// Require an explicit choice. A missing or malformed override must never
+// change a saved experiment into an encoder-default run.
+export const internalHevcV2Schema = z.union([
+	z.strictObject({
+		bcfVersion: z
+			.string()
+			.max(128)
+			.regex(/^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+)*$/),
+	}),
+	z.strictObject({ useEncoderDefault: z.literal(true) }),
+]);
 export type InternalHevcV2 = z.infer<typeof internalHevcV2Schema>;
 
 /** Server configuration is an exact vault identity, never an editable label. */
@@ -93,6 +99,33 @@ export function checkInternalHevcV2Plan(plan: EncodingPlan): PlanIssue[] {
 			);
 		return issues;
 	}
+	if ("useEncoderDefault" in plan.internal.hevcV2) {
+		const requirePinnedVersion = (path: string, version: string) => {
+			if (version !== INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION)
+				issue(
+					path,
+					`HEVCv2 without a BCF override requires Encoder ${INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION}`,
+				);
+		};
+		requirePinnedVersion(
+			"bitmovin.encoderVersion",
+			plan.bitmovin.encoderVersion,
+		);
+		plan.encodings?.forEach((encoding, index) => {
+			if (encoding.encoderVersion !== undefined)
+				requirePinnedVersion(
+					`encodings.${index}.encoderVersion`,
+					encoding.encoderVersion,
+				);
+		});
+		// The worker also runs this guard on persisted plans, without the
+		// general preset-conflict validation used at submission time.
+		if (plan.generation.encodingMode !== undefined)
+			issue(
+				"generation.encodingMode",
+				"HEVCv2 requires SMART_PASS on the codec only. Leave the start encoding mode unset.",
+			);
+	}
 	if (
 		plan.perTitle &&
 		Object.keys(plan.perTitle).some((key) => key !== "h265V2Configuration")
@@ -101,8 +134,9 @@ export function checkInternalHevcV2Plan(plan: EncodingPlan): PlanIssue[] {
 			"perTitle",
 			"Internal HEVC v2 requires native h265V2Configuration; remove other codec configurations explicitly",
 		);
+	// XDCAM has no selectable pass mode, but still creates a video stream.
 	const video = plan.renditions.filter((r) =>
-		["H264", "H265", "VP9", "AV1"].includes(r.codec),
+		["H262", "H264", "H265", "VP9", "AV1"].includes(r.codec),
 	);
 	if (!video.length)
 		issue("renditions", "Internal HEVC v2 requires an H265 video rendition");

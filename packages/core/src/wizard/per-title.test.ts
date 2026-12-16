@@ -70,7 +70,19 @@ describe("wizard Per-Title authoring", () => {
 		});
 		const state = planToWizardState(plan);
 		expect(state.startOptions?.perTitle?.h265).toEqual(configuration);
-		const rebuilt = encodingPlanSchema.parse(buildPlan(state));
+		// The H.265 fixture supplies a job-wide THREE_PASS. Opting in to
+		// HEVCv2 must keep that conflict visible until explicitly removed.
+		expect(state.startOptions?.encodingMode).toBe("THREE_PASS");
+		expect(() => buildPlan(state)).toThrow(/Clear the saved job mode/);
+		const rebuilt = encodingPlanSchema.parse(
+			buildPlan({
+				...state,
+				startOptions: { ...state.startOptions, encodingMode: undefined },
+			}),
+		);
+		expect(rebuilt.generation.encodingMode).toBeUndefined();
+		for (const video of rebuilt.renditions.filter((r) => r.codec === "H265"))
+			expect(video.encodingMode).toBe("SMART_PASS");
 		expect(rebuilt.perTitle).toEqual(plan.perTitle);
 		expect(
 			compilePlan(rebuilt).find(

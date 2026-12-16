@@ -41,6 +41,7 @@ describe("internal HEVCv2 production SDK boundary", () => {
 		"BETA",
 		"LATEST",
 		"2.325.0",
+		"3.0.0",
 	])("sends encoder %s and independent BCF header together", async (encoderVersion) => {
 		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", account);
 		const { sdk, calls } = fixture();
@@ -62,6 +63,81 @@ describe("internal HEVCv2 production SDK boundary", () => {
 			profile.bcfVersion,
 		);
 		expect(calls[0]?.body).not.toHaveProperty("bcfVersion");
+	});
+	it("keeps encoder-default HEVCv2 header-free across the 3.0.0 Per-Title request sequence", async () => {
+		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", account);
+		const { sdk, calls } = fixture();
+		const ops = sdk({
+			apiKey: "test",
+			tenantOrgId: null,
+			bitmovinAccountId: account,
+			internalHevcV2: { useEncoderDefault: true },
+		});
+		const encodingId = await ops.createEncoding({
+			name: "encoder default",
+			cloudRegion: "AWS_AP_NORTHEAST_1",
+			encoderVersion: "3.0.0",
+		});
+		await ops.createH265Config({
+			internalHevcV2: true,
+			encodingMode: "SMART_PASS",
+			presetConfiguration: "VOD_HIGH_QUALITY",
+		});
+		const perTitle = { h265V2Configuration: { targetQualityQp: 18 } };
+		await ops.startEncoding(encodingId, { perTitle });
+		expect(calls).toHaveLength(3);
+		expect(calls[0]?.body.encoderVersion).toBe("3.0.0");
+		expect(calls[1]?.url).toMatch(/video\/h265v2$/);
+		expect(calls[1]?.body.encodingMode).toBe("SMART_PASS");
+		expect(calls[2]?.body.perTitle).toEqual(perTitle);
+		expect(calls[2]?.body).not.toHaveProperty("encodingMode");
+		for (const { headers, body } of calls) {
+			expect(headers.has("X-BITMOVIN-BCF-VERSION")).toBe(false);
+			expect(body).not.toHaveProperty("internalHevcV2");
+			expect(body).not.toHaveProperty("useEncoderDefault");
+			expect(body).not.toHaveProperty("bcfVersion");
+		}
+	});
+	it("refuses a different version or mode for encoder-default HEVCv2 before provider work", async () => {
+		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", account);
+		const { sdk, calls } = fixture();
+		const options = {
+			apiKey: "test",
+			tenantOrgId: null,
+			bitmovinAccountId: account,
+			internalHevcV2: { useEncoderDefault: true } as const,
+		};
+		const ops = sdk(options);
+		for (const encoderVersion of ["STABLE", "2.325.0", "3.0.1"]) {
+			await expect(
+				ops.createEncoding({
+					name: "wrong version",
+					cloudRegion: "AWS_AP_NORTHEAST_1",
+					encoderVersion,
+				}),
+			).rejects.toThrow(/3\.0\.0/);
+		}
+		await expect(
+			ops.createH265Config({
+				internalHevcV2: true,
+				encodingMode: "THREE_PASS",
+				presetConfiguration: "VOD_HIGH_QUALITY",
+			}),
+		).rejects.toThrow(/internal HEVCv2/i);
+		await expect(
+			ops.startEncoding("encoding-1", { encodingMode: "THREE_PASS" }),
+		).rejects.toThrow(/internal HEVCv2/i);
+		await expect(
+			ops.createNativeDeliveryCodec({
+				kind: "H262",
+				bitrate: 50000000,
+				rate: 25,
+				profile: "MPEG2_422",
+			}),
+		).rejects.toThrow(/internal HEVCv2/i);
+		vi.stubEnv("BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID", "");
+		expect(() => sdk(options)).toThrow(/internal HEVCv2/i);
+		expect(calls).toHaveLength(0);
 	});
 	it("fails closed before fetch for unallowed account and forged step flag", async () => {
 		const { sdk, calls } = fixture();

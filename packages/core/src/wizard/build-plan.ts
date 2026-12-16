@@ -1865,13 +1865,11 @@ export function hevcV2StartModeConflict(
 	const mode = state.startOptions?.encodingMode;
 	if (mode === undefined) return false;
 	const profile = state.internal?.hevcV2;
-	if (profile && "useEncoderDefault" in profile) return true;
-	// Keep an incompatible job mode visible while the operator changes
-	// profiles. Only the legacy BCF duplicate SMART_PASS is redundant.
-	return (
-		(!profile || mode !== "SMART_PASS") &&
-		state.videos.some((video) => video.codec === "H265V2")
-	);
+	// Profile selection and ladder edits can happen in either order. Only a
+	// legacy BCF job with an actual HEVCv2 rung has a redundant SMART_PASS.
+	const hasV2 = state.videos.some((video) => video.codec === "H265V2");
+	if (!profile) return hasV2;
+	return "useEncoderDefault" in profile || !hasV2 || mode !== "SMART_PASS";
 }
 
 // H.265 and HEVCv2 share a form slot. Switching codecs must not drop values

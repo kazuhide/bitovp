@@ -1203,3 +1203,36 @@ it.each([
 		}),
 	);
 });
+
+it.each([
+	"THREE_PASS",
+	"TWO_PASS",
+] as const)("preserves ordinary H.265 job mode %s when trying both HEVCv2 profiles before editing any rung", async (encodingMode) => {
+	mockInternalCopy(true, false, {
+		...sourceState,
+		encoderVersion: "3.0.0",
+		videos: [{ codec: "H265", height: 360, bitrate: 300000 }],
+		startOptions: { encodingMode },
+	});
+	renderWithQuery(<CopyVodJob source={ID} />);
+	const profile = await screen.findByRole("combobox", { name: "HEVCv2" });
+	for (const value of ["default", "override", "off"]) {
+		fireEvent.change(profile, { target: { value } });
+		expect(profile).toHaveValue(value);
+	}
+	fireEvent.click(screen.getByRole("button", { name: "6. Encoding" }));
+	expect(screen.getByLabelText("Encoding mode")).toHaveValue(encodingMode);
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	fireEvent.click(screen.getByRole("button", { name: /Start encoding$/ }));
+	await waitFor(() =>
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(true),
+	);
+	const submission = apiFetch.mock.calls.find(
+		([, init]) => init?.method === "POST",
+	);
+	const plan = JSON.parse(submission?.[1].body).plan;
+	expect(plan.generation.encodingMode).toBe(encodingMode);
+	expect(plan.internal).toBeUndefined();
+});

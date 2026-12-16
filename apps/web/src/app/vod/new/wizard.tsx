@@ -319,7 +319,9 @@ function patchWizardState(
 		next.startOptions?.encodingMode &&
 		!hevcV2StartModeConflict(next) &&
 		(wizardUsesCodecEncodingMode(next) ||
-			(prev.internal &&
+			(prev.internal?.hevcV2 &&
+				"bcfVersion" in prev.internal.hevcV2 &&
+				prev.videos.some((video) => video.codec === "H265V2") &&
 				!next.internal &&
 				next.startOptions.encodingMode === "SMART_PASS"))
 	) {

@@ -74,6 +74,7 @@ import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
 	hasInvalidHevcV2Ladder,
+	hevcV2StartModeConflict,
 	type WizardState,
 	wizardUsesCodecEncodingMode,
 } from "./build-plan";
@@ -316,6 +317,7 @@ function patchWizardState(
 	};
 	if (
 		next.startOptions?.encodingMode &&
+		!hevcV2StartModeConflict(next) &&
 		(wizardUsesCodecEncodingMode(next) ||
 			(prev.internal &&
 				!next.internal &&

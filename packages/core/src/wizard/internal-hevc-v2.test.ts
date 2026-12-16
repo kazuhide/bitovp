@@ -146,6 +146,42 @@ it("refuses contradictory HEVCv2 encoding modes in encoder-default wizard drafts
 		buildPlan({ ...draft, startOptions: { encodingMode: "THREE_PASS" } }),
 	).toThrow(/HEVCv2/);
 });
+it.each([
+	{ targetQualityCrf: 0 },
+	{ codecBufsizeFactor: 2 },
+])("blocks dropped H.265 fields in HEVCv2 Per-Title %j", (incompatible) => {
+	const draft: WizardState = {
+		...state,
+		encoderVersion: "3.0.0",
+		internal: { hevcV2: { useEncoderDefault: true } },
+		videos: [
+			{
+				codec: "H265V2",
+				height: null,
+				bitrate: null,
+				extras: { mode: "PER_TITLE_TEMPLATE" },
+			},
+		],
+		startOptions: {
+			perTitle: {
+				h265: {
+					autoRepresentations: true,
+					targetQualityQp: 18,
+					...incompatible,
+				},
+			},
+		},
+	};
+	expect(() => buildPlan(draft)).toThrow(/Per-Title/);
+});
+it("blocks a retained HEVCv2 Per-Title QP of zero on ordinary H.265", () => {
+	expect(() =>
+		buildPlan({
+			...state,
+			startOptions: { perTitle: { h265: { targetQualityQp: 0 } } },
+		}),
+	).toThrow(/Per-Title/);
+});
 it("keeps normal H265 opt-out and preserves unsupported options for explicit rejection", () => {
 	const normal = buildPlan(state);
 	expect(normal.internal).toBeUndefined();

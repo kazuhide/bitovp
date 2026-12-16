@@ -4251,6 +4251,14 @@ export const ja = {
 		evidenceMissing: "欠落",
 	},
 	hevcV2: {
+		startModeConflict:
+			"HEVCv2 では映像に SMART_PASS を指定します。「エンコード」でジョブ全体のモードを解除してください。",
+		clearStartMode: "ジョブ全体のモードを解除",
+		incompatibleCrf:
+			"HEVCv2 の Per-Title 設定から CRF とバッファサイズ係数を削除してください。",
+		incompatibleQp:
+			"H.265 の Per-Title 設定から HEVCv2 用の目標 QP を削除してください。",
+		clearPerTitle: "非対応の設定を削除",
 		incompatibleHeaders:
 			"HEVCv2 では H.265 の AUD と B ピラミッドを指定できません。設定を解除するか、H265 に戻してください。",
 		clearHeaders: "AUD と B ピラミッドの設定を解除",

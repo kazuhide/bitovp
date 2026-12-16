@@ -183,8 +183,8 @@ describe("catalogue parity", () => {
 		// SDK 1.292.0 includes DVR, Live channel and Nielsen guidance.
 		// Includes the File QC review and recovery labels.
 		// DVR confirmation and validation guidance for retired options, subtitles and watch rules.
-		// Encoder-default HEVCv2 help and two profile validation messages.
-		pinWithDriftAid(long.length, 1969, "long");
+		// HEVCv2 profile help, mode and Per-Title conflict messages.
+		pinWithDriftAid(long.length, 1972, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -258,8 +258,8 @@ describe("catalogue parity", () => {
 		// Counts normalized labels once, including the conditional active-area breakdown.
 		// Includes the File QC review and recovery labels.
 		// Includes the DVR confirmation and legacy template actions.
-		// Encoder default and BCF version labels. The Off label is shared.
-		pinWithDriftAid(short.size, 4498, "short");
+		// HEVCv2 mode, BCF version and two correction actions. Off is shared.
+		pinWithDriftAid(short.size, 4500, "short");
 	});
 
 	/**

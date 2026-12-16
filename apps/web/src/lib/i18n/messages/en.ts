@@ -4280,6 +4280,14 @@ export const en = {
 		evidenceMissing: "Missing",
 	},
 	hevcV2: {
+		startModeConflict:
+			"HEVCv2 uses SMART_PASS on the video stream. Clear the saved job mode in Encoding.",
+		clearStartMode: "Clear job encoding mode",
+		incompatibleCrf:
+			"Clear CRF and buffer size factor in the Per-Title settings for HEVCv2.",
+		incompatibleQp:
+			"Clear the HEVCv2 target QP in the H.265 Per-Title settings.",
+		clearPerTitle: "Remove incompatible settings",
 		incompatibleHeaders:
 			"HEVCv2 cannot use the H.265 AUD or B-pyramid settings. Clear them or switch back to H265.",
 		clearHeaders: "Clear AUD and B-pyramid settings",

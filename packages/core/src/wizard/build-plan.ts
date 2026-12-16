@@ -1845,27 +1845,59 @@ function buildPerTitleCodec(
 	});
 }
 
+const HEVC_V2_ERRORS = {
+	mixed:
+		"HEVCv2 requires every video rung to use HEVCv2 with SMART_PASS. In Basics, choose Encoder default or BCF override.",
+	startModeConflict:
+		"HEVCv2 uses SMART_PASS on the video stream. Clear the saved job mode in Encoding.",
+	incompatibleCrf:
+		"Clear CRF and buffer size factor in the Per-Title settings for HEVCv2.",
+	incompatibleQp: "Clear the HEVCv2 target QP in the H.265 Per-Title settings.",
+};
 export class WizardCodecError extends Error {
-	constructor() {
-		super(
-			"HEVCv2 requires every video rung to use HEVCv2 with SMART_PASS. In Basics, choose Encoder default or BCF override.",
-		);
+	constructor(readonly reason: keyof typeof HEVC_V2_ERRORS = "mixed") {
+		super(HEVC_V2_ERRORS[reason]);
 	}
 }
-export function hasInvalidHevcV2Ladder(state: WizardState): boolean {
+export function hevcV2StartModeConflict(
+	state: Pick<WizardState, "internal" | "startOptions">,
+): boolean {
+	return (
+		!!state.internal?.hevcV2 &&
+		"useEncoderDefault" in state.internal.hevcV2 &&
+		state.startOptions?.encodingMode !== undefined
+	);
+}
+
+// H.265 and HEVCv2 share a form slot. Switching codecs must not drop values
+// that cannot be sent in the other codec's API configuration.
+export function hevcPerTitleConflict(
+	hevcV2: boolean,
+	options: WizardPerTitleCodec | undefined,
+) {
+	if (hevcV2)
+		return options?.targetQualityCrf !== undefined ||
+			options?.codecBufsizeFactor !== undefined
+			? "incompatibleCrf"
+			: undefined;
+	return options?.targetQualityQp !== undefined ? "incompatibleQp" : undefined;
+}
+
+function hevcV2WizardIssue(
+	state: WizardState,
+): keyof typeof HEVC_V2_ERRORS | undefined {
+	if (hevcV2StartModeConflict(state)) return "startModeConflict";
 	// Explicit codec changes set SMART_PASS in the editor. A contradictory
 	// restored mode must not be silently rewritten when producing the plan.
 	if (
 		state.internal?.hevcV2 &&
 		"useEncoderDefault" in state.internal.hevcV2 &&
-		(state.startOptions?.encodingMode !== undefined ||
-			state.videos.some(
-				(video) =>
-					video.encodingMode !== undefined &&
-					video.encodingMode !== "SMART_PASS",
-			))
+		state.videos.some(
+			(video) =>
+				video.encodingMode !== undefined && video.encodingMode !== "SMART_PASS",
+		)
 	)
-		return true;
+		return "mixed";
 	if (
 		state.videos.some(
 			(video) =>
@@ -1875,12 +1907,19 @@ export function hasInvalidHevcV2Ladder(state: WizardState): boolean {
 					video.h265?.rateControlModeConfig !== undefined),
 		)
 	)
-		return true;
+		return "mixed";
 	const hasV2 = state.videos.some((video) => video.codec === "H265V2");
-	return hasV2
-		? !state.internal?.hevcV2 ||
+	if (
+		hasV2
+			? !state.internal?.hevcV2 ||
 				state.videos.some((video) => video.codec !== "H265V2")
-		: !!state.internal;
+			: !!state.internal
+	)
+		return "mixed";
+	return hevcPerTitleConflict(hasV2, state.startOptions?.perTitle?.h265);
+}
+export function hasInvalidHevcV2Ladder(state: WizardState): boolean {
+	return hevcV2WizardIssue(state) !== undefined;
 }
 export function wizardUsesCodecEncodingMode(
 	state: Pick<WizardState, "videos" | "internal">,
@@ -1991,7 +2030,8 @@ export function availableImplicitTrackKey(
 
 export function buildPlan(state: WizardState): EncodingPlanInput {
 	if (state.inputTimeline) return buildPlan(applyVodInputTimeline(state));
-	if (hasInvalidHevcV2Ladder(state)) throw new WizardCodecError();
+	const codecIssue = hevcV2WizardIssue(state);
+	if (codecIssue) throw new WizardCodecError(codecIssue);
 	const hevcV2 = state.videos.some((video) => video.codec === "H265V2");
 	const internal = hevcV2 ? state.internal : undefined;
 	const base = basePath(state);

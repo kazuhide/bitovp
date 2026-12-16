@@ -51,6 +51,8 @@ import type {
 import {
 	audioKeys,
 	DEFAULT_WIZARD_QC,
+	hevcPerTitleConflict,
+	hevcV2StartModeConflict,
 	isQcOnly,
 	subtitleKeys,
 	supportsWizardEncoderPsnr,
@@ -1933,6 +1935,13 @@ function PerTitleCodecEditor({
 	const idBase = `wz-pt-${codec}`;
 	const name = hevcV2 ? "HEVCv2" : PER_TITLE_CODEC_NAMES[codec];
 	const automatic = t("wizard.perTitleAutoRepresentations");
+	const conflict =
+		codec === "h265" ? hevcPerTitleConflict(hevcV2, value) : undefined;
+	const qp: OptionFieldSpec = {
+		key: "targetQualityQp",
+		labelKey: "wizard.targetQualityQp",
+		control: "num",
+	};
 	return (
 		<Collapsible summary={`${name}${value ? t("wizardX.onSuffix") : ""}`}>
 			<label
@@ -1998,32 +2007,46 @@ function PerTitleCodecEditor({
 							/>
 						</Field>
 					) : null}
+					{conflict ? (
+						<div className="flex flex-wrap items-center gap-2 text-amber-400 text-xs">
+							<span role="alert">{t(`hevcV2.${conflict}`)}</span>
+							<Button
+								type="button"
+								variant="secondary"
+								size="sm"
+								onClick={() => {
+									const next = { ...value };
+									if (hevcV2) {
+										delete next.targetQualityCrf;
+										delete next.codecBufsizeFactor;
+									} else delete next.targetQualityQp;
+									onChange(next);
+								}}
+							>
+								{t("hevcV2.clearPerTitle")}
+							</Button>
+						</div>
+					) : null}
 					<OptionsGrid
 						idBase={idBase}
 						value={value}
-						fields={
-							hevcV2
-								? [
-										...PER_TITLE_FIELDS.filter(
-											(field) =>
-												field.key !== "targetQualityCrf" ||
-												value.targetQualityCrf !== undefined,
-										),
-										{
-											key: "targetQualityQp",
-											labelKey: "wizard.targetQualityQp",
-											control: "num",
-										},
-										...PER_TITLE_CODEC_FACTOR_FIELDS.filter(
-											(field) =>
-												field.key !== "codecBufsizeFactor" ||
-												value.codecBufsizeFactor !== undefined,
-										),
-									]
-								: codec === "vp9" || codec === "av1"
-									? PER_TITLE_FIELDS
-									: [...PER_TITLE_FIELDS, ...PER_TITLE_CODEC_FACTOR_FIELDS]
-						}
+						fields={[
+							...PER_TITLE_FIELDS.filter(
+								(field) =>
+									!hevcV2 ||
+									field.key !== "targetQualityCrf" ||
+									value.targetQualityCrf !== undefined,
+							),
+							...(hevcV2 || conflict === "incompatibleQp" ? [qp] : []),
+							...(codec === "vp9" || codec === "av1"
+								? []
+								: PER_TITLE_CODEC_FACTOR_FIELDS.filter(
+										(field) =>
+											!hevcV2 ||
+											field.key !== "codecBufsizeFactor" ||
+											value.codecBufsizeFactor !== undefined,
+									)),
+						]}
 						onChange={onChange}
 						twoColumns
 					/>
@@ -2881,12 +2904,17 @@ export function EncodingOptionsSection({
 	const { t, locale } = useT();
 	const startOptions = state.startOptions ?? {};
 	const usesCodecMode = wizardUsesCodecEncodingMode(state);
+	const conflictingMode = hevcV2StartModeConflict(state);
 	useEffect(() => {
-		if (usesCodecMode && state.startOptions?.encodingMode !== undefined)
+		if (
+			usesCodecMode &&
+			!conflictingMode &&
+			state.startOptions?.encodingMode !== undefined
+		)
 			onPatch({
 				startOptions: { ...state.startOptions, encodingMode: undefined },
 			});
-	}, [usesCodecMode, state.startOptions, onPatch]);
+	}, [usesCodecMode, conflictingMode, state.startOptions, onPatch]);
 	const patchStart = (partial: Partial<WizardStartOptions>) =>
 		onPatch({ startOptions: { ...startOptions, ...partial } });
 	const ai = startOptions.aiSceneAnalysis;
@@ -2961,6 +2989,19 @@ export function EncodingOptionsSection({
 			<Field
 				label={t("wizard.encodingMode")}
 				htmlFor="wz-encmode"
+				error={conflictingMode ? t("hevcV2.startModeConflict") : undefined}
+				trailing={
+					conflictingMode ? (
+						<Button
+							type="button"
+							size="sm"
+							variant="secondary"
+							onClick={() => patchStart({ encodingMode: undefined })}
+						>
+							{t("hevcV2.clearStartMode")}
+						</Button>
+					) : undefined
+				}
 				help={t(
 					usesCodecMode
 						? fileView
@@ -2972,7 +3013,11 @@ export function EncodingOptionsSection({
 				<SelectNative
 					id="wz-encmode"
 					disabled={usesCodecMode}
-					value={usesCodecMode ? "" : (startOptions.encodingMode ?? "")}
+					value={
+						usesCodecMode && !conflictingMode
+							? ""
+							: (startOptions.encodingMode ?? "")
+					}
 					onChange={(e) =>
 						patchStart({
 							encodingMode:
@@ -2991,11 +3036,19 @@ export function EncodingOptionsSection({
 								: "wizard.default",
 						)}
 					</option>
-					{["STANDARD", "SINGLE_PASS", "TWO_PASS", "THREE_PASS"].map((mode) => (
-						<option key={mode} value={mode}>
-							{mode}
+					{conflictingMode ? (
+						<option value={startOptions.encodingMode}>
+							{startOptions.encodingMode}
 						</option>
-					))}
+					) : (
+						["STANDARD", "SINGLE_PASS", "TWO_PASS", "THREE_PASS"].map(
+							(mode) => (
+								<option key={mode} value={mode}>
+									{mode}
+								</option>
+							),
+						)
+					)}
 				</SelectNative>
 			</Field>
 			<Collapsible summary={t("wizard.startOptionsAdvanced")}>

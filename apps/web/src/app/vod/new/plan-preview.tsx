@@ -182,7 +182,9 @@ export function evaluateWizardState(
 		if (error instanceof WizardCodecError)
 			return {
 				ok: false,
-				zodMessage: translate ? translate("hevcV2.mixed") : error.message,
+				zodMessage: translate
+					? translate(`hevcV2.${error.reason}`)
+					: error.message,
 			};
 		throw error;
 	}

@@ -73,6 +73,14 @@ export async function createVmafWorkerServices({
 					...(process.env.VMAF_GPU_DEVICE?.trim()
 						? { device: env.VMAF_GPU_DEVICE }
 						: {}),
+					onPrepared: ({
+						sourceSha256,
+						binarySha256,
+						supervisorBinarySha256,
+					}) =>
+						console.info(
+							`[worker:vmaf] native-pair-ready source=${sourceSha256} scorer=${binarySha256} supervisor=${supervisorBinarySha256}`,
+						),
 					onDiagnostic: (message) => console.warn(`[worker:vmaf] ${message}`),
 					onInvalid: (failure) => {
 						automaticVmafSelectionState.failure = failure;

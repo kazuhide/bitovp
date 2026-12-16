@@ -571,3 +571,29 @@ it("still permits AUTO CPU fallback for a genuinely missing configured native ex
 	expect(f.run).not.toHaveBeenCalled();
 	expect(f.evalRedis).not.toHaveBeenCalled();
 });
+
+it("reports only the verified scorer and supervisor hashes after initialization", async () => {
+	const f = await fixture();
+	const onPrepared = vi.fn();
+	const deps = { ...f.deps, onPrepared };
+	expect(await createAvailableAutomaticVmafRuntime(deps)).toBeDefined();
+	expect(onPrepared.mock.calls).toEqual([
+		[
+			{
+				sourceSha256: "a".repeat(64),
+				binarySha256: createHash("sha256").update("native").digest("hex"),
+				supervisorBinarySha256: createHash("sha256")
+					.update("guardian")
+					.digest("hex"),
+			},
+		],
+	]);
+	onPrepared.mockClear();
+	f.run.mockRejectedValueOnce(new Error("init timeout"));
+	expect(await createAvailableAutomaticVmafRuntime(deps)).toBeUndefined();
+	expect(onPrepared).not.toHaveBeenCalled();
+	await rm(f.companion);
+	expect(await createAvailableAutomaticVmafRuntime(deps)).toBeUndefined();
+	expect(onPrepared).not.toHaveBeenCalled();
+	expect(f.evalRedis).not.toHaveBeenCalled();
+});

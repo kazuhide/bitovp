@@ -285,6 +285,7 @@ export const vodInputImagePrepareInputSchema = z.strictObject({
 export type VodInputImagePrepareInput = z.infer<
 	typeof vodInputImagePrepareInputSchema
 >;
+const cloudMode = z.literal("CLOUD_CONCATENATION").optional();
 export const vodInputTimelinePrepareRequestSchema = z.strictObject({
 	kind: z.literal("TIMELINE_PREPARE"),
 	probeId: z.uuid(),
@@ -296,6 +297,7 @@ export const vodInputTimelinePrepareRequestSchema = z.strictObject({
 		return duration > 0 && duration <= MAX_VOD_INPUT_PREPARATION_DURATION_MS;
 	}, "Preparation supports programs up to one hour"),
 	output: vodInputImagePrepareInputSchema.shape.output,
+	mode: cloudMode,
 });
 export type VodInputTimelinePrepareRequest = z.infer<
 	typeof vodInputTimelinePrepareRequestSchema
@@ -303,6 +305,7 @@ export type VodInputTimelinePrepareRequest = z.infer<
 export const vodInputTimelinePreparationReferenceSchema = z.strictObject({
 	taskId: z.uuid(),
 	requestHash: z.string().regex(/^[a-f0-9]{64}$/),
+	mode: cloudMode,
 });
 export const vodInputImagePrepareRequestSchema =
 	vodInputImagePrepareInputSchema.extend({
@@ -343,7 +346,30 @@ export const vodInputPreviewRequestSchema = z.discriminatedUnion("kind", [
 export type VodInputPreviewRequest = z.infer<
 	typeof vodInputPreviewRequestSchema
 >;
+const timelineMedia = z.strictObject({
+	source: vodInputTimelineSourceSchema,
+	facts: vodInputTimelineSourceFactsSchema,
+	durationMs: z
+		.number()
+		.int()
+		.positive()
+		.max(MAX_VOD_INPUT_PREPARATION_DURATION_MS),
+	sha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
 export const vodInputPreviewResultSchema = z.strictObject({
+	cloudConcatenation: z
+		.strictObject({
+			filler: timelineMedia
+				.refine(
+					({ source, facts }) =>
+						source.key === facts.key &&
+						facts.video !== null &&
+						facts.audio !== null,
+					"A timeline filler needs matching video and audio evidence",
+				)
+				.optional(),
+		})
+		.optional(),
 	preparationCleanup: z
 		.strictObject({
 			objectPrefix: z.string().min(1).max(1024),
@@ -351,16 +377,8 @@ export const vodInputPreviewResultSchema = z.strictObject({
 			remoteObjectMayRemain: z.literal(true),
 		})
 		.optional(),
-	preparation: z
-		.strictObject({
-			source: vodInputTimelineSourceSchema,
-			facts: vodInputTimelineSourceFactsSchema,
-			durationMs: z
-				.number()
-				.int()
-				.positive()
-				.max(MAX_VOD_INPUT_PREPARATION_DURATION_MS),
-			sha256: z.string().regex(/^[a-f0-9]{64}$/),
+	preparation: timelineMedia
+		.extend({
 			profile: z.enum(["H264_CRF12_AAC320_SDR8_V1", "AV1_CPU_AAC320_SDR8_V1"]),
 		})
 		.refine(
@@ -404,6 +422,9 @@ export const vodInputPreviewResultSchema = z.strictObject({
 		.optional(),
 });
 export type VodInputPreviewResult = z.infer<typeof vodInputPreviewResultSchema>;
+export type VodInputCloudConcatenation = NonNullable<
+	VodInputPreviewResult["cloudConcatenation"]
+>;
 export const vodInputPreviewTaskSchema = z.strictObject({
 	id: z.uuid(),
 	kind: z.enum(["PROBE", "PREVIEW", "IMAGE_PREPARE", "TIMELINE_PREPARE"]),

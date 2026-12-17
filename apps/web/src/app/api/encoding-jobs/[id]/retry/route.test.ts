@@ -12,6 +12,7 @@ import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 const findUnique = vi.fn();
 const findPreset = vi.fn();
+const findAccounts = vi.fn();
 const updateMany = vi.fn();
 const update = vi.fn();
 const queueAdd = vi.fn();
@@ -39,6 +40,7 @@ const transaction = vi.fn(async (run: (tx: unknown) => Promise<unknown>) =>
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
+			credential: { findMany: findAccounts },
 			watchedObject: { findFirst: inspectReceipt },
 			encodingJob: {
 				findUnique: async (args: unknown) => {
@@ -465,6 +467,83 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		["unstarted", false],
+		["attempted", false],
+		["completed", false],
+		["unstarted", true],
+		["attempted", true],
+		["completed", true],
+	] as const)("defers cloud input rechecks only for a retained START (%s, Azure pin changed: %s)", async (phase, changedPin) => {
+		const plan = independentConcatenationPlan();
+		plan.bitmovin.encoderVersion = "3.0.0";
+		plan.inputTimelinePreparation = {
+			taskId: ID,
+			requestHash: "a".repeat(64),
+			mode: "CLOUD_CONCATENATION",
+		};
+		if (changedPin) {
+			const input = plan.inputs[0];
+			if (!input) throw new Error("missing input");
+			const credentialId = "00000000-0000-4000-8000-0000000000bb";
+			plan.inputs[0] = {
+				kind: "AZURE",
+				key: input.key,
+				name: input.name,
+				credentialId,
+				container: "input",
+				expectedAccountName: "original",
+			};
+			findAccounts.mockResolvedValue([
+				{ id: credentialId, config: { accountName: "rotated" } },
+			]);
+		}
+		const stepLog = initStepLog(compilePlan(plan));
+		const start = stepLog.find((row) => row.kind === "START_ENCODING");
+		const create = stepLog.find((row) => row.kind === "CREATE_ENCODING");
+		if (!start || !create) throw new Error("missing lifecycle");
+		create.status = "DONE";
+		create.resourceId = "remote-encoding";
+		start.status = phase === "completed" ? "DONE" : "FAILED";
+		if (phase !== "unstarted") start.startedAt = "2026-12-17T00:00:00Z";
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			plan,
+			stepLog,
+			bitmovinEncodingId: create.resourceId,
+		});
+		const response = await POST(req(), params);
+		if (phase === "unstarted") {
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				details: {
+					code: changedPin
+						? "AZURE_OUTPUT_ACCOUNT_CHANGED"
+						: "INPUT_PREPARATION_INVALID",
+				},
+			});
+			expect(updateMany).not.toHaveBeenCalled();
+			expect(queueAdd).not.toHaveBeenCalled();
+		} else {
+			expect(response.status).toBe(200);
+			expect(findAccounts).not.toHaveBeenCalled();
+			expect(queueAdd).toHaveBeenCalledOnce();
+			expect(updateMany).toHaveBeenCalledWith(
+				expect.objectContaining({
+					data: expect.objectContaining({
+						stepLog: expect.arrayContaining([
+							expect.objectContaining({
+								kind: "START_ENCODING",
+								startedAt: start.startedAt,
+								status: phase === "completed" ? "DONE" : "PENDING",
+							}),
+						]),
+					}),
+				}),
+			);
+		}
+	});
 	it("does not reset steps or enqueue a prepared-input retry without current owned evidence", async () => {
 		const plan = nativeQcPlan();
 		plan.inputTimelinePreparation = { taskId: ID, requestHash: "a".repeat(64) };

@@ -11,6 +11,7 @@ import {
 	planToEncodingTemplateYaml,
 	validatePlan,
 } from "@bitovp/core";
+import { vodInputTimelineNeedsPreparation } from "@bitovp/core/vod-input-timeline";
 import { WizardInputTimelineError } from "@bitovp/core/wizard";
 import { type Ref, useEffect, useMemo, useState } from "react";
 import {
@@ -27,6 +28,7 @@ import {
 } from "@/lib/vod-azure-outputs";
 import type { WizardState } from "./build-plan";
 import { buildPlan, WizardCodecError } from "./build-plan";
+import { timelinePreparationMessage } from "./input-timeline/preparation-labels";
 
 type PreviewOptions = PlanValidationOptions & {
 	azureOutputAccounts?: ReadonlyMap<string, string>;
@@ -45,6 +47,7 @@ export type PlanEvaluation =
 	| {
 			ok: true;
 			plan: EncodingPlan;
+			needsTimelinePreparation?: boolean;
 			issues: PlanIssue[];
 			opCount: number;
 			/** The ordered Bitmovin calls the plan compiles to — the rail is
@@ -162,7 +165,16 @@ export function evaluateWizardState(
 	options: PreviewOptions = {},
 ): PlanEvaluation {
 	try {
-		return evaluatePlanDocument(buildPlan(state), translate, options);
+		const evaluation = evaluatePlanDocument(
+			buildPlan(state),
+			translate,
+			options,
+		);
+		return evaluation.ok &&
+			state.inputTimeline &&
+			vodInputTimelineNeedsPreparation(state.inputTimeline)
+			? { ...evaluation, needsTimelinePreparation: true }
+			: evaluation;
 	} catch (error) {
 		if (error instanceof WizardInputTimelineError)
 			return {
@@ -282,7 +294,7 @@ export function PlanPreview({
 	tabState?: readonly [PlanPreviewTab, (tab: PlanPreviewTab) => void];
 	previewRef?: Ref<HTMLElement>;
 }) {
-	const { t } = useT();
+	const { t, locale } = useT();
 	const localTabState = useState<PlanPreviewTab>("yaml");
 	const [tab, setTab] = tabState ?? localTabState;
 	const json = useMemo(
@@ -366,7 +378,14 @@ export function PlanPreview({
 					{evaluation.ok ? (
 						<WizardPlanIssues
 							issues={evaluation.issues}
-							formatIssue={(issue) => friendlyIssueMessage(issue, t)}
+							formatIssue={(issue) =>
+								issue.code === "PLAN_CONCATENATION_AV_UNQUALIFIED" &&
+								(evaluation.needsTimelinePreparation ||
+									evaluation.plan.inputTimelinePreparation?.mode ===
+										"CLOUD_CONCATENATION")
+									? timelinePreparationMessage(locale)
+									: friendlyIssueMessage(issue, t)
+							}
 						/>
 					) : !formErrorsInReview || !evaluation.inputIssues ? (
 						<p role="alert" className="wrap-anywhere text-amber-400 text-xs">

@@ -1044,6 +1044,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		let checkOutputs: ReturnType<typeof vodOutputCheck>;
 		let outputProvisioningChecked = false;
 		let checkIntake: ((beforeStart: boolean) => Promise<void>) | undefined;
+		let checkCloudTimeline: (() => Promise<void>) | undefined;
 		let stagedPublication:
 			| { io: QualifiedFileQcStaging; ownerAccountId: string }
 			| undefined;
@@ -1233,11 +1234,20 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 								beforeStart,
 							});
 					}
+					// The cloud graph references live object paths. Check their current
+					// identities again at each send, including after SDK retry backoff.
+					if (plan.inputTimelinePreparation?.mode === "CLOUD_CONCATENATION") {
+						checkCloudTimeline = async () => {
+							if (!deps.validateInputPreparation)
+								throw new Error("INPUT_PREPARATION_VALIDATOR_REQUIRED");
+							await deps.validateInputPreparation(plan);
+						};
+					}
 					// A crashed START can already be running. Reconcile its remote
 					// status first. Validate fresh work before provisioning and again
 					// immediately before a real START, including SDK retries.
 					if (
-						(checkWatchSource || checkIntake) &&
+						(checkWatchSource || checkIntake || checkCloudTimeline) &&
 						entries.some(
 							(entry) =>
 								entry.kind === "START_ENCODING" &&
@@ -1247,6 +1257,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					) {
 						await checkWatchSource?.();
 						await checkIntake?.(false);
+						await checkCloudTimeline?.();
 					}
 					checkOutputs = vodOutputCheck(plan, entries, deps.resolveCredential);
 					if (checkOutputs && needsVodOutputSetupCheck(entries)) {
@@ -1262,7 +1273,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				// capability can change without invalidating their recorded owner.
 				if (
 					!cleanupOnly &&
-					(plan.inputTimelinePreparation ||
+					((plan.inputTimelinePreparation && !checkCloudTimeline) ||
 						(!row.bitmovinEncodingId &&
 							plan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH")))
 				) {
@@ -1393,7 +1404,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							if (await checkCancel())
 								throw new CancelRequested(stampStep ?? "start", !attempted);
 						},
-						...((checkOutputs || checkWatchSource || checkIntake) && {
+						...((checkOutputs ||
+							checkWatchSource ||
+							checkIntake ||
+							checkCloudTimeline) && {
 							// The executor checks the first send. An SDK retry may follow
 							// a long backoff and its own CREATED status reconciliation.
 							beforeSend: async (attempted: boolean) => {
@@ -1665,6 +1679,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			if (activeEntry?.kind === "START_ENCODING") {
 				await checkWatchSource?.();
 				await checkIntake?.(true);
+				await checkCloudTimeline?.();
 			}
 			if (!(await renewLease())) throw new AttemptLeaseLostError(encodingJobId);
 			if (await checkCancel())
@@ -1887,6 +1902,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				checkOutputs ||
 				checkWatchSource ||
 				checkIntake ||
+				checkCloudTimeline ||
 				!isLocalGpuEnabled()
 					? () => {
 							// Manifest starts share this callback. Let already-started

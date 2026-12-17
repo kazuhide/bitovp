@@ -6,7 +6,10 @@ import type {
 } from "@bitovp/core/vod-input-timeline";
 import type { WizardInputFile } from "../build-plan";
 import type { ImageOutputLocation } from "./image-placement-dialog";
-import type { TimelinePreparation } from "./timeline-preparation";
+import type {
+	TimelinePreparation,
+	TimelinePreparationSettings,
+} from "./timeline-preparation";
 
 export type InputTimelineReadiness = {
 	ready: boolean;
@@ -28,5 +31,7 @@ export type VodInputTimelineEditorProps = {
 	previewNotice?: string;
 	disabled?: boolean;
 	onReadinessChange?: (state: InputTimelineReadiness) => void;
+	preparationSettings?: TimelinePreparationSettings;
+	preparationRejected?: boolean;
 	onPreparationChange?: (value: TimelinePreparation | null) => void;
 };

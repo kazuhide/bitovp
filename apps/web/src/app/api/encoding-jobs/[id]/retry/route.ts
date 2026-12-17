@@ -133,13 +133,41 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			const conflict = retainedVodOutputConflict(plan.data, saved.data);
 			if (conflict)
 				return jsonError(409, conflict.message, { code: conflict.code });
+		}
+		// A retained START can already be running at Bitmovin. Let the worker
+		// reconcile that exact encoding before checking mutable inputs. It
+		// revalidates Azure pins and the receipt before every actual send.
+		const cloud =
+			plan.success &&
+			plan.data.inputTimelinePreparation?.mode === "CLOUD_CONCATENATION";
+		const starts = saved.data.filter(
+			(entry) => entry.kind === "START_ENCODING",
+		);
+		const start = starts[0];
+		const reconcileCloudStart =
+			cloud &&
+			starts.length === 1 &&
+			start &&
+			(start.status === "DONE" || !!start.startedAt) &&
+			saved.data.some(
+				(entry) =>
+					entry.kind === "CREATE_ENCODING" &&
+					entry.status === "DONE" &&
+					entry.step === start.refs.encodingId &&
+					!!entry.resourceId,
+			);
+		if (plan.success && !reconcileCloudStart) {
 			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, plan.data);
 			if (!resolved.plan)
 				return jsonError(409, azureOutputAccountError, {
 					code: "AZURE_OUTPUT_ACCOUNT_CHANGED",
 				});
 		}
-		if (plan.success && plan.data.inputTimelinePreparation) {
+		if (
+			plan.success &&
+			plan.data.inputTimelinePreparation &&
+			!reconcileCloudStart
+		) {
 			try {
 				await validateVodInputPreparation(plan.data, true);
 			} catch {
@@ -152,7 +180,9 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		}
 		if (
 			plan.success &&
-			(plan.data.internal?.hevcV2 || plan.data.concatenationStreams.length > 0)
+			(cloud ||
+				plan.data.internal?.hevcV2 ||
+				plan.data.concatenationStreams.length > 0)
 		) {
 			const issues = validatePlan(plan.data, serverPlanValidationOptions());
 			const conflict = issues.find(

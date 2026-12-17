@@ -86,6 +86,35 @@ it("PBT discards cross-reset comparisons even after more receipts arrive", () =>
 			.registrations[0]?.verified,
 	).toBe(1);
 });
+it("bounds completion coverage at the first attempted removal even after a successful retry", () => {
+	const inspect = (
+		firstRemovalAttemptAt: unknown,
+		deletedAt: Date | null = null,
+	) =>
+		projectDeliveries(
+			at,
+			[],
+			[
+				{
+					...hook,
+					deletedAt,
+					configuration: { ...hook.configuration, firstRemovalAttemptAt },
+				},
+			],
+			[wait],
+		).registrations[0]?.pollOnly;
+	for (const marker of [null, "bad", false, 42])
+		expect(inspect(marker)).toBeNull();
+	fc.assert(
+		fc.property(fc.integer({ min: -200, max: 200 }), (delta) => {
+			const marker = new Date(Date.parse(wait.at) + delta).toISOString();
+			for (const deletion of [null, new Date(at - 1)]) {
+				expect(inspect(marker, deletion)).toBe(delta > 0 ? true : null);
+			}
+			expect(inspect(marker, new Date(at - 100))).toBeNull();
+		}),
+	);
+});
 it("does not attribute an earlier completion to a replacement subscription", () => {
 	for (const registeredAt of [null, new Date(at - 10), new Date(at + 1)]) {
 		const rotated = { ...hook, registeredAt, tokenHash: "replacement" };

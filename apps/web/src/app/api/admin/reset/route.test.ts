@@ -230,6 +230,8 @@ const KEEPS = [
 let activeMeasurementBlocker: string | null = null;
 const prisma: Record<string, unknown> = {
 	$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
+		if (query.join("").includes("clock_timestamp()"))
+			return [{ cutoff: new Date("2026-12-17T01:00:04.350Z") }];
 		if (
 			activeMeasurementBlocker &&
 			query.join("").includes('FROM "VmafJob" report')
@@ -814,8 +816,8 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 			const key = "webhooks.historyResetAt";
 			expect(historyCutoff).toHaveBeenCalledWith({
 				where: { key },
-				create: { key, value: expect.any(String) },
-				update: { value: expect.any(String) },
+				create: { key, value: "2026-12-17T01:00:04.350Z" },
+				update: { value: "2026-12-17T01:00:04.350Z" },
 			});
 			expect(table.count).toHaveBeenCalledWith({
 				where: {

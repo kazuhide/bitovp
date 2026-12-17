@@ -154,3 +154,6 @@ export function feederLeaseStaleWhere(nowMs: number): FeederLeaseStaleWhere {
 		ownerLeaseAt: { not: null, lt: new Date(nowMs - FEEDER_LEASE_TAKEOVER_MS) },
 	};
 }
+
+/** Shutdown won before the first ownership write. The queue still owns START. */
+export class FeederStartDeferred extends Error {}

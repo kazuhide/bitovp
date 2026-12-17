@@ -152,31 +152,29 @@ function contains(all: Observation, part: Observation): boolean {
 function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 	if (!observed(previous)) return next;
 	if (previous.conflicted || !observed(next)) return previous;
-	if (next.status === "partial") {
-		if (previous.status === "partial") {
-			// A page may be an unrelated subset. Do not erase a stronger
-			// lower bound or promote incomparable samples to a known gap.
-			if (contains(next, previous)) return next;
-			if (contains(previous, next)) return previous;
-			return { ...previous, conflicted: true };
-		}
+	if (next.status === "partial" && previous.status === "complete") {
 		return (next.total === null || next.total === previous.total) &&
 			contains(previous, next)
 			? previous
 			: { ...previous, conflicted: true };
 	}
-	if (!contains(next, previous)) return { ...previous, conflicted: true };
-	if (
-		previous.status === "complete" &&
-		previous.firstFiredAt &&
-		!next.firstFiredAt &&
-		previous.fired - previous.muted === next.fired - next.muted
-	)
+	// A partial page may be an unrelated subset. Only advance a known
+	// bound when the new observation is at least as informative.
+	if (!contains(next, previous)) {
+		if (next.status === "partial" && contains(previous, next)) return previous;
+		return { ...previous, conflicted: true };
+	}
+	if (previous.firstFiredAt && !next.firstFiredAt) {
+		// The old interval remains exact only if the number of eligible
+		// states is unchanged. Never erase a bound on an undated retry.
+		if (previous.fired - previous.muted !== next.fired - next.muted)
+			return { ...previous, conflicted: true };
 		return {
 			...next,
 			firstFiredAt: previous.firstFiredAt,
 			lastFiredAt: previous.lastFiredAt,
 		};
+	}
 	return next;
 }
 

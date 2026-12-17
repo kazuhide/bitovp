@@ -83,6 +83,7 @@ import {
 import {
 	FEEDER_LEASE_RENEWAL_MS,
 	FEEDER_LEASE_TAKEOVER_MS,
+	FeederStartDeferred,
 	feederLeaseStaleWhere,
 } from "./ownership";
 import { inspectSinglePassPackets } from "./packet-coverage";
@@ -1144,6 +1145,9 @@ export function createFeederProcessor(deps: FeederDeps) {
 			console.warn(`[feeder] session ${feederSessionId} not found — skipping`);
 			return "MISSING";
 		}
+		// Ownership admission and the session read can both span SIGTERM.
+		// Before submitting the CAS a new worker can still run the queued START.
+		if (row.status === "CREATED" && stopping()) throw new FeederStartDeferred();
 		// Atomic claim CREATED → DOWNLOADING — the transition is the lock
 		// (live-channel pattern): a stale duplicate start matches zero rows
 		// and skips instead of double-spawning ffmpeg.

@@ -11,7 +11,7 @@ import type { AppPrismaClient } from "@bitovp/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createShutdown } from "../lifecycle";
 import type { ResolvedCredential } from "../orchestrator/executor";
-import { FEEDER_LEASE_TAKEOVER_MS } from "./ownership";
+import { FEEDER_LEASE_TAKEOVER_MS, FeederStartDeferred } from "./ownership";
 import {
 	createFeederProcessor,
 	FEEDER_TAKEOVER_DRAIN_MS,
@@ -2537,13 +2537,30 @@ describe("feeder processor — stopAll (worker shutdown)", () => {
 			},
 		});
 		const late = s.makeProcessor({ stopping: () => true });
-		await expect(late.process(startJob)).resolves.toMatchObject({
-			status: "STOPPED",
-		});
-		expect(s.session.status).toBe("STOPPED");
+		await expect(late.process(startJob)).rejects.toBeInstanceOf(
+			FeederStartDeferred,
+		);
+		expect(s.feederSession.updateMany).not.toHaveBeenCalled();
+		expect(s.session.status).toBe("CREATED");
 		expect(s.spawned).toHaveLength(0);
 	});
 
+	it("returns an unclaimed START when shutdown interrupts the session read", async () => {
+		const s = setup();
+		const read = s.feederSession.findUnique.getMockImplementation();
+		if (!read) throw new Error("Missing session fixture");
+		s.feederSession.findUnique.mockImplementationOnce(async (args) => {
+			const row = await read(args);
+			s.processor.stopAll();
+			return row;
+		});
+		await expect(s.processor.process(startJob)).rejects.toBeInstanceOf(
+			FeederStartDeferred,
+		);
+		expect(s.feederSession.updateMany).not.toHaveBeenCalled();
+		expect(s.session.status).toBe("CREATED");
+		expect(s.spawned).toHaveLength(0);
+	});
 	it("signals every running supervisor so ffmpeg children do not outlive the worker", async () => {
 		const s = setup();
 		const run = s.processor.process(startJob);

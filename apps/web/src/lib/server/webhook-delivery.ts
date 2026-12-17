@@ -172,6 +172,11 @@ export function projectDeliveries(
 				: [];
 		const finish = candidates.length === 1 ? iso(candidates[0]?.at) : null;
 		const finished = finish ? Date.parse(finish) : null;
+		// A DELETE may have succeeded even if its response was lost.
+		// Only a completion strictly before that attempt is covered.
+		const marker = object(h.configuration).firstRemovalAttemptAt;
+		const removal =
+			marker === undefined ? at : Date.parse(iso(marker) ?? "") - 1;
 		const pollOnly = pollWithoutReceipt(
 			complete &&
 				coversCompletion(
@@ -179,7 +184,7 @@ export function projectDeliveries(
 					purgedAt,
 					h.registeredAt?.getTime() ?? null,
 					finished,
-					Math.min(at, h.deletedAt?.getTime() ?? at),
+					Math.min(at, h.deletedAt?.getTime() ?? at, removal),
 				),
 			finished,
 			first,

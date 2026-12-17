@@ -1,6 +1,7 @@
 import { QUEUE_NAMES } from "@bitovp/core";
 import { DelayedError, type Job } from "bullmq";
 import { describe, expect, it, vi } from "vitest";
+import { FeederStartDeferred } from "./feeder/ownership";
 import { createHandlers, HEARTBEAT_SWEEP_JOB } from "./handlers";
 import { ATTEMPT_LEASE_MS } from "./orchestrator/processor";
 
@@ -199,6 +200,24 @@ describe("createHandlers", () => {
 		expect(d.liveChannel).not.toHaveBeenCalled();
 	});
 
+	it("delays only an unclaimed feeder start, propagating ordinary failures", async () => {
+		const d = deps();
+		const handlers = createHandlers(d);
+		const moveToDelayed = vi.fn();
+		const job = {
+			data: { feederSessionId: "f", action: "start" },
+			token: "lease",
+			moveToDelayed,
+		} as unknown as Job;
+		d.feeder.mockRejectedValueOnce(new FeederStartDeferred());
+		await expect(handlers.feederManager(job)).rejects.toBeInstanceOf(
+			DelayedError,
+		);
+		expect(moveToDelayed).toHaveBeenCalledWith(expect.any(Number), "lease");
+		d.feeder.mockRejectedValueOnce(new Error("claimed"));
+		await expect(handlers.feederManager(job)).rejects.toThrow("claimed");
+		expect(moveToDelayed).toHaveBeenCalledOnce();
+	});
 	it("routes feeder jobs to the session dispatcher with job data", async () => {
 		const d = deps();
 		const handlers = createHandlers(d);

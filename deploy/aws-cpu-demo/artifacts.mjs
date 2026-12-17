@@ -92,6 +92,15 @@ export function lambdaBundle(destination) {
 	run("zip", "-q", "-X", destination, ...functions);
 }
 
+export function commitFor(ref) {
+	return run(
+		"git",
+		"rev-parse",
+		"--verify",
+		"--end-of-options",
+		`${ref}^{commit}`,
+	).trim();
+}
 export function releaseBundle(destination, args) {
 	if (args.length === 0 || (args[0] === "--local" && args.length === 1)) {
 		archiveLocal(destination);
@@ -99,13 +108,7 @@ export function releaseBundle(destination, args) {
 	}
 	let revision, images;
 	if (args[0] === "--branch" && args.length === 2) {
-		revision = run(
-			"git",
-			"rev-parse",
-			"--verify",
-			"--end-of-options",
-			`${args[1]}^{commit}`,
-		).trim();
+		revision = commitFor(args[1]);
 	} else if (args[0] === "--prebuilt" && args.length === 3) {
 		revision = run("git", "rev-parse", "--verify", "HEAD").trim();
 		const override = run(

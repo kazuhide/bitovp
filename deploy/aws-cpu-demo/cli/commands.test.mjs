@@ -682,3 +682,120 @@ test("a restrictive local umask does not prevent non-root containers from readin
 		rmSync(parent, { recursive: true, force: true });
 	}
 });
+
+async function startSetup(changeShared = (s) => s) {
+	const zoneId = "Z123",
+		base = "eval.example.org",
+		sharedName = "bitovp-eval-shared";
+	const created = new Map();
+	const { calls, env, invoke, printed, probes, stack } = fixture({
+		"get-caller-identity": () => ({ Account: account }),
+		"describe-stacks": (args) => {
+			const found = created.get(args[1]);
+			if (!found)
+				throw Object.assign(new Error("does not exist"), {
+					awsCode: "ValidationError",
+				});
+			return found;
+		},
+		"get-hosted-zone": () => ({
+			HostedZone: {
+				Id: zoneId,
+				Name: "example.org.",
+				Config: { PrivateZone: false },
+			},
+		}),
+		"list-resource-record-sets": () => ({ ResourceRecordSets: [] }),
+		"get-service-quota": (args) => ({
+			Quota: { QuotaCode: args.at(-1), Value: 5 },
+		}),
+		"describe-vpcs": () => ({ Vpcs: [] }),
+		"describe-internet-gateways": () => ({ InternetGateways: [] }),
+		"create-stack": (args) => {
+			const name = args[1];
+			const shared = name === sharedName;
+			const id = shared
+				? stackId
+						.replace("ap-northeast-1", "us-east-1")
+						.replace("bitovp-dev01", name)
+				: stackId;
+			assert.ok(
+				args.includes(
+					`file://deploy/aws-cpu-demo/${shared ? "shared-cert-us-east-1" : "tenant-stack-ap-northeast-1"}.yaml`,
+				),
+			);
+			const p = Object.fromEntries(
+				JSON.parse(args.at(-1)).map((x) => [x.ParameterKey, x.ParameterValue]),
+			);
+			assert.equal(p.HostedZoneId, zoneId);
+			assert.equal(p.EvalBaseDomain, base);
+			if (!shared) assert.equal(p.WildcardCertificateArn, "arn:acm");
+			const result = shared
+				? mockStack(name, { ...p, WildcardCertificateArn: "arn:acm" })
+				: stack;
+			result.Stacks[0].StackId = id;
+			result.Stacks[0].StackStatus = "CREATE_COMPLETE";
+			if (shared) changeShared(result.Stacks[0]);
+			created.set(name, result);
+			return { StackId: id };
+		},
+	});
+	Object.assign(env, {
+		HOSTED_ZONE_ID: zoneId,
+		EVAL_BASE_DOMAIN: base,
+		EXPECTED_AWS_ACCOUNT_ID: account,
+		ARTIFACT_BUCKET: "private-artifacts",
+	});
+	await invoke("setup", "--apply");
+	return { calls, created, printed, probes, sharedName };
+}
+test("setup refuses a replaced shared stack or a WAF change before creating the tenant", async () => {
+	await assert.rejects(
+		startSetup((s) => {
+			s.StackId += "-replaced";
+		}),
+		/Shared stack/,
+	);
+	await assert.rejects(
+		startSetup((s) => {
+			s.Parameters = [
+				{ ParameterKey: "AllowedUiCidrs", ParameterValue: "192.0.2.1/32" },
+			];
+		}),
+		/Shared stack/,
+	);
+});
+test("setup drives both create-only stacks through verified public readiness before handoff", async () => {
+	const { calls, created, printed, probes, sharedName } = await startSetup();
+	assert.deepEqual([...created.keys()], [sharedName, "bitovp-dev01"]);
+	assert.equal(calls.filter((c) => c.command === "wait").length, 2);
+	assert.equal(calls.filter((c) => c.command === "send-command").length, 1);
+	assert.equal(probes[0].url, "https://dev01.eval.example.org/api/health");
+	assert.ok(
+		!calls.some((c) =>
+			["deploy", "delete-parameter", "start-session"].includes(c.command),
+		),
+	);
+	assert.match(
+		printed.join("\n"),
+		/https:\/\/dev01\.eval\.example\.org\/setup/,
+	);
+});
+test("setup-code uses a separate interactive administrator session, never a logged Run Command", async () => {
+	const { invoke, calls, printed } = fixture({ "start-session": () => ({}) });
+	await invoke("setup-code");
+	const session = calls.at(-1);
+	assert.equal(session.command, "start-session");
+	assert.equal(session.mode, "session");
+	assert.deepEqual(session.args.slice(0, 4), [
+		"--target",
+		app,
+		"--document-name",
+		"AWS-StartInteractiveCommand",
+	]);
+	assert.match(
+		JSON.parse(session.args.at(-1)).command[0],
+		/logs --no-color web .*setup-code:.*tail -1/,
+	);
+	assert.deepEqual(printed, []);
+});

@@ -309,6 +309,7 @@ test("NAT signals readiness only after low-memory installation and verified forw
 		"oom",
 		"inactive",
 		"forwarding-off",
+		"ssh-active",
 		"missing-rule",
 	]) {
 		const dir = mkdtempSync(join(tmpdir(), "bitovp-nat-"));
@@ -334,7 +335,10 @@ dnf() {
 sysctl() {
   if [[ "$1" == "-n" && "$scenario" == forwarding-off ]]; then echo 0; else echo 1; fi
 }
-systemctl() { [[ "$1" != is-active || "$scenario" != inactive ]]; }
+systemctl() {
+  [[ "$1" != mask || ( "$*" == "mask --now sshd.service" && "$scenario" != ssh-active ) ]] || return 1
+  [[ "$1" != is-active || "$scenario" != inactive ]]
+}
 nft() { if [[ "$scenario" != missing-rule ]]; then cat nft.conf; fi; }
 ${boot}`,
 				],
@@ -383,4 +387,15 @@ test("both source releases include the Web option catalog and its license", asyn
 			assert.ok(!files.includes(`${catalog}/sdk-probe.cpp`));
 		});
 	}
+});
+
+test("SSM administration leaves no SSH service or Ubuntu socket enabled", () => {
+	assert.match(
+		script,
+		/snap start --enable amazon-ssm-agent\s+(?:#.*\s+)?systemctl mask --now ssh\.socket ssh\.service/,
+	);
+	assert.match(
+		resources.Nat.Properties.UserData["Fn::Base64"],
+		/systemctl mask --now sshd\.service/,
+	);
 });

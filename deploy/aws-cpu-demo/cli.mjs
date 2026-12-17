@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { withArtifact } from "./artifacts.mjs";
+import { createStack, setup } from "./cli/setup.mjs";
 import { watchRetirement } from "./cli/watch-retirement.mjs";
 
 const region = "ap-northeast-1";
@@ -10,6 +11,8 @@ const templates = "deploy/aws-cpu-demo";
 const scripts = `/opt/bitovp/${templates}/host-scripts/`;
 const stop = `${scripts}bitovp-aws-safe-stop.sh`;
 const help = `Usage: scripts/aws-demo.sh <command> [tenant] [options]
+  setup dev01 [--apply]                           Check prerequisites, optionally create a fresh deployment
+  setup-code dev01                                Read the registration code after opening /setup
   stack-shared                                     HOSTED_ZONE_ID, EVAL_BASE_DOMAIN
   stack-deploy dev01                               ARTIFACT_BUCKET, ALERT_EMAIL
   deploy dev01 [--local | --branch ref | --prebuilt webDigest workerDigest]
@@ -75,7 +78,7 @@ function formatStack(stack) {
 			item.ParameterValue,
 		]),
 	);
-	return { id: stack.StackId, output, params };
+	return { id: stack.StackId, status: stack.StackStatus, output, params };
 }
 
 export function selectZone(zones, preferred) {
@@ -149,6 +152,7 @@ export async function run(
 		health = fetch,
 		print = console.log,
 		pack = withArtifact,
+		createOnly = false,
 	} = {},
 ) {
 	const [command, tenant, ...options] = argv;
@@ -186,6 +190,15 @@ export async function run(
 	}
 	function deploy(stackName, target, file, params) {
 		const role = target === edge ? env.SHARED_CFN_ROLE_ARN : env.CFN_ROLE_ARN;
+		if (createOnly)
+			return createStack(aws, {
+				name: stackName,
+				target,
+				file,
+				role,
+				params,
+				tenant,
+			});
 		aws(
 			"cloudformation",
 			"deploy",
@@ -217,10 +230,34 @@ export async function run(
 		// Preserve WAF on subsequent updates unless an operator explicitly clears the allow-list.
 		if (env.ALLOWED_UI_CIDRS !== undefined)
 			params.AllowedUiCidrs = env.ALLOWED_UI_CIDRS;
-		deploy(sharedName, edge, "shared-cert-us-east-1.yaml", params);
-		return;
+		return deploy(sharedName, edge, "shared-cert-us-east-1.yaml", params);
 	}
 	validateTenant(tenant);
+	if (command === "setup") {
+		return setup({
+			options,
+			env,
+			aws,
+			stack,
+			name,
+			sharedName,
+			tenant,
+			required,
+			selectZone,
+			bucketName,
+			print,
+			run: (cmd, context) =>
+				run(cmd, {
+					env: context,
+					aws,
+					wait,
+					health,
+					print,
+					pack,
+					createOnly: true,
+				}),
+		});
+	}
 	if (
 		![
 			"stack-deploy",
@@ -232,6 +269,7 @@ export async function run(
 			"shell",
 			"stack-delete",
 			"launcher-code",
+			"setup-code",
 		].includes(command)
 	)
 		throw new Error(help);
@@ -323,6 +361,7 @@ export async function run(
 		const id = reply.Command?.CommandId;
 		check(id, "Missing SSM command acknowledgement");
 		print(`SSM command ${id}`);
+		let nextUpdate = Date.now() + 60_000;
 		let status;
 		await until(
 			() => {
@@ -337,9 +376,17 @@ export async function run(
 					if (error.awsCode === "InvocationDoesNotExist") return false;
 					throw error;
 				}
-				return !["Pending", "InProgress", "Delayed", "Cancelling"].includes(
-					status.Status,
-				);
+				const pending = [
+					"Pending",
+					"InProgress",
+					"Delayed",
+					"Cancelling",
+				].includes(status.Status);
+				if (pending && createOnly && Date.now() >= nextUpdate) {
+					print(`アプリの配備を待っています。Run Command  ${status.Status}`);
+					nextUpdate = Date.now() + 60_000;
+				}
+				return !pending;
 			},
 			Math.ceil((timeout + 150) / 5),
 			5000,
@@ -389,10 +436,28 @@ export async function run(
 		);
 	}
 	if (command === "stack-deploy") {
+		if (createOnly)
+			check(!current, "A tenant stack was created during setup. Check status.");
 		check(options.length === 0, help);
 		const bucket = bucketName(env.ARTIFACT_BUCKET ?? output.ArtifactBucket);
 		verifyBucket(bucket);
-		const shared = stack(sharedName, edge).output;
+		const sharedStack = stack(sharedName, edge);
+		const shared = sharedStack.output;
+		if (createOnly)
+			check(
+				sharedStack.id &&
+					sharedStack.id === env.BITOVP_SETUP_SHARED_ID &&
+					[
+						"CREATE_COMPLETE",
+						"UPDATE_COMPLETE",
+						"UPDATE_ROLLBACK_COMPLETE",
+					].includes(sharedStack.status) &&
+					(sharedStack.params.AllowedUiCidrs ?? "") === env.ALLOWED_UI_CIDRS &&
+					Boolean(shared.WebAclArn) === Boolean(env.ALLOWED_UI_CIDRS) &&
+					shared.HostedZoneId === env.HOSTED_ZONE_ID &&
+					shared.EvalBaseDomain === env.EVAL_BASE_DOMAIN,
+				"Shared stack identity changed during setup.",
+			);
 		const zones = aws("ec2", "describe-availability-zones").AvailabilityZones;
 		const zone = selectZone(
 			zones,
@@ -455,14 +520,22 @@ export async function run(
 				);
 			}
 		}
+		let created;
 		await pack(tenant, null, async (payload) => {
 			await upload(bucket, payload);
-			deploy(name, region, "tenant-stack-ap-northeast-1.yaml", {
+			created = deploy(name, region, "tenant-stack-ap-northeast-1.yaml", {
 				...values,
 				LambdaKey: payload.key,
 			});
 		});
 		const final = stack();
+		if (createOnly) {
+			check(
+				final.id === created && final.output.TenantCode === tenant,
+				"Tenant changed during setup.",
+			);
+			return final.id;
+		}
 		// A previous deployment may have committed the CloudFormation update but
 		// lost its Run Command. Explicit retries must also refresh the live gateway.
 		if (current && values.RotateSecretsVersion) {
@@ -645,6 +718,13 @@ ${scripts}wait-healthy.sh`);
 		return;
 	}
 	if (command === "deploy") {
+		if (createOnly)
+			check(
+				current?.id === env.BITOVP_SETUP_STACK_ID &&
+					output.AppUrl === `https://${tenant}.${env.EVAL_BASE_DOMAIN}` &&
+					output.ArtifactBucket === env.ARTIFACT_BUCKET,
+				"Deployment target changed during setup.",
+			);
 		check(
 			state(app) === "running",
 			"Start the application instance before deployment.",
@@ -664,6 +744,7 @@ ${scripts}wait-healthy.sh`);
 					payload.key,
 				]);
 			}
+			if (createOnly) await publicHealth(output.AppUrl);
 			print(output.AppUrl);
 		});
 	}
@@ -700,6 +781,26 @@ ${scripts}wait-healthy.sh`);
 		await publicHealth(output.AppUrl);
 		print(output.AppUrl);
 		print(output.LauncherUrl);
+		return;
+	}
+	if (command === "setup-code") {
+		check(/^i-[a-f0-9]+$/.test(app ?? ""), "Missing stack instance");
+		// Run in an administrator session. Do not return setup codes in Run Command history.
+		const showCode = `cd /opt/bitovp && docker compose -f docker-compose.yml -f ${templates}/docker-compose.aws.yml logs --no-color web | grep -F "[auth] setup-code:" | tail -1`;
+		aws(
+			"ssm",
+			"start-session",
+			[
+				"--target",
+				app,
+				"--document-name",
+				"AWS-StartInteractiveCommand",
+				"--parameters",
+				JSON.stringify({ command: [`sudo sh -c '${showCode}'`] }),
+			],
+			region,
+			"session",
+		);
 		return;
 	}
 	if (command === "shell") {

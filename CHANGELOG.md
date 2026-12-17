@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Check AWS account, DNS, bucket and network capacity before creating a CPU-only evaluation environment. Follow the [Japanese setup guide](docs/AWS-SETUP.ja.md) to deploy a dedicated VPC and register the first administrator.
+
 - Open detailed charts alongside the Live delivery timeline, drag the divider to resize them and compare measurements at the same time. A separate window stays on the selected broadcast. Viewer metrics are available with a configured production Analytics gateway.
 
 - Compare Bitmovin notification history with signed receipts in Webhook settings. Inspect delivery and processing percentiles, receiver outcomes and the time until new rows appear in the current tab.
@@ -42,6 +44,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Deliver verified provider notifications from the durable inbox. Use terminal VOD notifications to check the encoding state promptly, with reconciliation when delivery is missed.
 
 ### Fixed
+
+- Replay queued S3 Watch Folder events with AWS CLI v2 by passing the Lambda function name explicitly. A failed invocation leaves the message available for retry.
 
 - Keep signed Live Heartbeat samples on the monitoring timeline when PostgreSQL runs in a time zone other than UTC.
 

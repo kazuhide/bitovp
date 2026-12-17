@@ -363,3 +363,24 @@ ${boot}`,
 		}
 	}
 });
+
+test("both source releases include the Web option catalog and its license", async () => {
+	const catalog = "native/nvenc-experiments/catalog";
+	for (const args of [["--local"], ["--branch", "HEAD"]]) {
+		await withArtifact("dev01", args, ({ file }) => {
+			const files = execFileSync("tar", ["-tzf", file], {
+				encoding: "utf8",
+			}).split("\n");
+			for (const name of ["sdk-13.0.json", "LICENSE.nvEncodeAPI.txt"]) {
+				const path = `${catalog}/${name}`;
+				assert.ok(files.includes(path), `${args[0]} missing ${path}`);
+				const expected =
+					args[0] === "--local"
+						? readFileSync(path)
+						: execFileSync("git", ["show", `HEAD:${path}`]);
+				assert.deepEqual(execFileSync("tar", ["-xOzf", file, path]), expected);
+			}
+			assert.ok(!files.includes(`${catalog}/sdk-probe.cpp`));
+		});
+	}
+});

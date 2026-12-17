@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { verifyUploadPath } from "../artifacts.mjs";
 import { releaseCommand, run, selectZone, validateTenant } from "../cli.mjs";
@@ -637,5 +647,38 @@ test("delete refuses outdated hosts and rejects a legacy receipt even if the pre
 		await assert.rejects(invoke("stack-delete"), /shutdown protocol/);
 		assert.equal(sent, current ? 2 : 1);
 		assert(!calls.some((c) => c.command === "delete-stack"));
+	}
+});
+
+test("a restrictive local umask does not prevent non-root containers from reading source", () => {
+	const parent = mkdtempSync(join(tmpdir(), "bitovp-modes-"));
+	const stage = join(parent, "stage");
+	try {
+		mkdirSync(stage, { mode: 0o700 });
+		mkdirSync(join(stage, "src"), { mode: 0o700 });
+		for (const [path, mode] of [
+			[".env", 0o600],
+			["stage/src/index.ts", 0o600],
+			["stage/start.sh", 0o700],
+		]) {
+			writeFileSync(join(parent, path), "test");
+			chmodSync(join(parent, path), mode);
+		}
+		const script = releaseCommand("private-artifacts", payload)
+			.split("rm source.tgz\n")[1]
+			.split("./deploy/aws-cpu-demo/host-scripts/install.sh")[0];
+		const result = spawnSync("bash", ["-eu", "-c", script], {
+			cwd: stage,
+			encoding: "utf8",
+		});
+		assert.equal(result.status, 0, result.stderr);
+		const mode = (path) => statSync(join(parent, path)).mode & 0o777;
+		assert.equal(mode("stage/src/index.ts"), 0o644);
+		assert.equal(mode("stage/start.sh"), 0o755);
+		assert.equal(mode("stage/src"), 0o755);
+		assert.equal(mode("stage"), 0o700);
+		assert.equal(mode(".env"), 0o600);
+	} finally {
+		rmSync(parent, { recursive: true, force: true });
 	}
 });

@@ -273,7 +273,7 @@ Resources:
           EOF
           systemctl enable --now nftables
           systemctl is-active --quiet nftables
-          [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
+          [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]] || exit 1
           nft list chain ip bitovp postrouting | grep -F 'ip saddr 10.72.1.0/24 masquerade'
   Alerts:
     Type: AWS::SNS::Topic

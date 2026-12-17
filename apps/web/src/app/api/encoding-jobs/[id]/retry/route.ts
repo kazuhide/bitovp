@@ -121,15 +121,10 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			const conflict = retainedVodOutputConflict(plan.data, saved.data);
 			if (conflict)
 				return jsonError(409, conflict.message, { code: conflict.code });
-			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, plan.data);
-			if (!resolved.plan)
-				return jsonError(409, azureOutputAccountError, {
-					code: "AZURE_OUTPUT_ACCOUNT_CHANGED",
-				});
 		}
 		// A retained START can already be running at Bitmovin. Let the worker
 		// reconcile that exact encoding before checking mutable inputs. It
-		// revalidates the receipt before every actual send, including retries.
+		// revalidates Azure pins and the receipt before every actual send.
 		const cloud =
 			plan.success &&
 			plan.data.inputTimelinePreparation?.mode === "CLOUD_CONCATENATION";
@@ -149,6 +144,13 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					entry.step === start.refs.encodingId &&
 					!!entry.resourceId,
 			);
+		if (plan.success && !reconcileCloudStart) {
+			const resolved = await resolveAzureDeliveryPlan(ctx.prisma, plan.data);
+			if (!resolved.plan)
+				return jsonError(409, azureOutputAccountError, {
+					code: "AZURE_OUTPUT_ACCOUNT_CHANGED",
+				});
+		}
 		if (
 			plan.success &&
 			plan.data.inputTimelinePreparation &&

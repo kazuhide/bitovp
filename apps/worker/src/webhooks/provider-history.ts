@@ -244,9 +244,9 @@ function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 		fired,
 		muted,
 		...(!complete ? { resolvedOnPage: resolved } : {}),
-		...(times.length && (previous.firedTimesMs || next.firedTimesMs)
-			? { firedTimesMs: times }
-			: {}),
+		// Include occurrences reconstructed from legacy endpoints even
+		// when the new total grows and no exact new interval is known.
+		...(times.length ? { firedTimesMs: times } : {}),
 		firstFiredAt: dated ? new Date(Math.min(...interval)).toISOString() : null,
 		lastFiredAt: dated ? new Date(Math.max(...interval)).toISOString() : null,
 	};

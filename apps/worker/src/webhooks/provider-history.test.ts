@@ -412,6 +412,37 @@ describe("history capture under the exact registration lease", () => {
 		expect(configuration.providerHistory).toMatchObject({ conflicted: true });
 		const legacy = { ...full };
 		delete legacy.firedTimesMs;
+		// Expanding without dates cannot erase known endpoints or
+		// the multiplicity of a legacy single-instant interval.
+		for (const original of [
+			legacy,
+			{ ...legacy, lastFiredAt: legacy.firstFiredAt },
+		]) {
+			for (const totalCount of [undefined, 4]) {
+				const undated = Array.from({ length: 4 }, (_, i) => ({
+					...state(String(i)),
+					triggeredAt: undefined,
+				}));
+				const atMiddle = undated.map((s) => ({
+					...s,
+					triggeredAt: b.triggeredAt,
+				}));
+				configuration = { providerHistory: original };
+				await recordHistory(db, claim, page(undated, totalCount));
+				await recordHistory(db, claim, page(atMiddle, 4));
+				expect(configuration.providerHistory).toMatchObject({
+					conflicted: true,
+				});
+				configuration = { providerHistory: original };
+				await recordHistory(db, claim, page(undated, totalCount));
+				const compatible =
+					original === legacy
+						? [a, b, c, state("d")]
+						: [a, state("b"), state("c"), state("d", last)];
+				await recordHistory(db, claim, page(compatible, 4));
+				expect(configuration.providerHistory).toEqual(page(compatible, 4));
+			}
+		}
 		const d = new Date(+last + 1000);
 		for (const items of [
 			[state("x", d), state("y", d), state("z", d)],

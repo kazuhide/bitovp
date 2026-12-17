@@ -111,8 +111,10 @@ let pointerIdentityIds: {
 const pointerQueries: Record<string, unknown[]> = {};
 const feederQueries: unknown[] = [];
 
+const historyCutoff = vi.fn(async (_args: unknown) => ({}));
 function model(name: string) {
 	return {
+		...(name === "appSetting" ? { upsert: historyCutoff } : {}),
 		// : the pointer predicates compare the stamp against the
 		// row's own pointer through a field reference.
 		fields: fieldRefs(name.charAt(0).toUpperCase() + name.slice(1), [
@@ -809,6 +811,12 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 			);
 			expect(res.status).toBe(200);
 			expect((await res.json()).auditRecorded).toBe(false);
+			const key = "webhooks.historyResetAt";
+			expect(historyCutoff).toHaveBeenCalledWith({
+				where: { key },
+				create: { key, value: expect.any(String) },
+				update: { value: expect.any(String) },
+			});
 			expect(table.count).toHaveBeenCalledWith({
 				where: {
 					path: "/api/admin/reset",

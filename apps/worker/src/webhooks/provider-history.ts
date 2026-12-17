@@ -7,6 +7,9 @@ import { type AppPrismaClient, DB_NULL } from "@bitovp/db";
 export type HistorySummary = {
 	status: "complete" | "partial" | "unavailable";
 	total: number | null;
+	/** A partial page can prove a minimum number of RESOLVED states.
+	 * The full count only follows from total minus fired on a complete page. */
+	resolvedOnPage?: number;
 	fired: number | null;
 	muted: number | null;
 	firstFiredAt: string | null;
@@ -82,8 +85,10 @@ export function summarizeHistory(
 		}
 	}
 	const dated = times.length > 0 && times.length === fired - muted;
+	const complete = total === items.length && !page.next;
 	return {
-		status: total === items.length && !page.next ? "complete" : "partial",
+		status: complete ? "complete" : "partial",
+		...(!complete ? { resolvedOnPage: items.length - fired } : {}),
 		total: total ?? null,
 		fired,
 		muted,
@@ -107,18 +112,21 @@ function observed(value: unknown): value is Observation {
 	);
 }
 
+function resolvedFloor(page: Observation) {
+	return page.status === "complete" && page.total !== null
+		? page.total - page.fired
+		: (page.resolvedOnPage ?? 0);
+}
+
 // A complete retry can add states. It cannot lose muted, unmuted or resolved
 // states, or remove a known timestamp from the eligible FIRED interval.
 function contains(all: Observation, part: Observation): boolean {
 	const extra = all.fired - all.muted - (part.fired - part.muted);
 	if (
-		all.total === null ||
-		all.total < (part.total ?? 0) ||
+		(part.total !== null && (all.total === null || all.total < part.total)) ||
 		all.muted < part.muted ||
 		extra < 0 ||
-		(part.status === "complete" &&
-			part.total !== null &&
-			all.total - all.fired < part.total - part.fired)
+		resolvedFloor(all) < resolvedFloor(part)
 	)
 		return false;
 	if (
@@ -145,7 +153,13 @@ function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 	if (!observed(previous)) return next;
 	if (previous.conflicted || !observed(next)) return previous;
 	if (next.status === "partial") {
-		if (previous.status === "partial") return previous;
+		if (previous.status === "partial") {
+			// A page may be an unrelated subset. Do not erase a stronger
+			// lower bound or promote incomparable samples to a known gap.
+			if (contains(next, previous)) return next;
+			if (contains(previous, next)) return previous;
+			return { ...previous, conflicted: true };
+		}
 		return (next.total === null || next.total === previous.total) &&
 			contains(previous, next)
 			? previous

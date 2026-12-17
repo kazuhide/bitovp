@@ -73,8 +73,8 @@ function history(
 		count(fired) &&
 		count(muted) &&
 		muted <= fired &&
-		count(total) &&
-		total >= fired
+		((status === "partial" && total === null) ||
+			(count(total) && total >= fired))
 	)
 		return { history: status, fired, muted, capturedAt: at };
 	return { history: "unavailable", fired: null, muted: null, capturedAt: at };

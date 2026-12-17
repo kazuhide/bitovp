@@ -144,6 +144,21 @@ it("withholds counts for ambiguous identities, cut windows and incompatible wait
 		).registrations[0],
 	).toMatchObject({ verified: null });
 });
+it("shows a partial page even when the provider omits totalCount", () => {
+	const providerHistory = {
+		...hook.configuration.providerHistory,
+		status: "partial",
+		total: null,
+	};
+	expect(
+		projectDeliveries(
+			at,
+			[receipt],
+			[{ ...hook, configuration: { providerHistory } }],
+			[wait],
+		).registrations[0],
+	).toMatchObject({ history: "partial", verified: 1, fired: 1 });
+});
 it("withholds contradictory provider counts on a lost deletion response", () => {
 	const providerHistory = {
 		...hook.configuration.providerHistory,

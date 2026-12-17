@@ -251,6 +251,39 @@ describe("history capture under the exact registration lease", () => {
 		});
 	});
 
+	it.each([
+		true,
+		false,
+	])("retains RESOLVED as a lower bound when the partial page comes first=%s", async (partialFirst) => {
+		const summary = (items: NotificationStateEntry[]) => ({
+			...summarizeHistory(resourceId, notificationId, { items, totalCount: 2 }),
+			capturedAt: last.toISOString(),
+		});
+		const partial = summary([
+			{ ...state("x"), state: NotificationStates.RESOLVED },
+		]);
+		const full = summary([state("a"), state("b")]);
+		let configuration: Record<string, unknown> = {};
+		const db = {
+			webhookRegistration: {
+				findMany: async () => [{ configuration }],
+				updateMany: async ({
+					data,
+				}: {
+					data: { configuration: Record<string, unknown> };
+				}) => {
+					configuration = data.configuration;
+					return { count: 1 };
+				},
+			},
+		} as unknown as AppPrismaClient;
+		for (const snapshot of partialFirst ? [partial, full] : [full, partial])
+			await recordHistory(db, claim, snapshot);
+		expect(configuration.providerHistory).toEqual({
+			...(partialFirst ? partial : full),
+			conflicted: true,
+		});
+	});
 	it("only advances a complete snapshot on compatible evidence and keeps conflicts sticky", async () => {
 		await fc.assert(
 			fc.asyncProperty(

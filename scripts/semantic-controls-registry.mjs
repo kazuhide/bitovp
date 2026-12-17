@@ -37,7 +37,7 @@ const controls = [
 		workspace: "@bitovp/worker",
 		directory: "apps/worker",
 		files: {
-			"src/tenant/consumer.test.ts": 21,
+			"src/tenant/consumer.test.ts": 22,
 		},
 		source: "apps/worker/src/tenant/consumer.ts",
 		anchor: "await assertTenantJobOwned(deps.prisma, key, envelope.payload);",
@@ -57,6 +57,7 @@ const controls = [
 			"notify rejects foreign primary identity before processor",
 			"startup batch cannot use another tenant's saved configuration",
 			"trusted repeatables visit each organization without sharing mutable scope",
+			"returns unclaimed starts to BullMQ if SIGTERM wins tenant admission, while still admitting stops",
 			"reserves one feeder STOP slot globally, delays excess starts and releases capacity",
 			"fresh inactive metadata suppresses pending VOD before SDK execution and persists ERROR",
 			"inactive multi-encoding VOD that 'owns a durable STOP' follows scoped cleanup admission",
@@ -66,6 +67,7 @@ const controls = [
 			"inactive organization still accepts STOP and in-flight provider continuation",
 		],
 		failures: {
+			"returns unclaimed starts to BullMQ if SIGTERM wins tenant admission, while still admitting stops": `Error: promise resolved "'stop'" instead of rejecting`,
 			"tenant consumer admission unwraps only after checking the owning row and retains BullMQ identity":
 				'AssertionError: expected "vi.fn()" to be called with arguments: [ { …(2) } ]',
 			"tenant consumer admission a forged org/resource pair never reaches the processor or provider":

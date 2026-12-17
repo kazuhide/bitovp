@@ -33,6 +33,7 @@ const hook = {
 	liveChannelRunId: null,
 	configuration: {
 		historyEpoch: "initial",
+		historyStartedAt: new Date(at - 2000).toISOString(),
 		providerHistory: {
 			status: "complete",
 			capturedAt: new Date(at).toISOString(),
@@ -114,6 +115,26 @@ it("withholds API-first for an untracked pre-upgrade removal, including after a 
 			projectDeliveries(at, [], [legacy], [wait]).registrations[0],
 		).toMatchObject({ verified: null, pollOnly: null });
 	}
+});
+it("uses the fresh POST boundary for a reused row created in a legacy timezone", () => {
+	const old = at - 25 * 3600_000;
+	const inspect = (start: unknown, created: number, registered: number) => {
+		const reused = {
+			...hook,
+			createdAt: new Date(created),
+			registeredAt: new Date(registered),
+			configuration: { ...hook.configuration, historyStartedAt: start },
+		};
+		return projectDeliveries(at, [], [reused], []).registrations[0]?.verified;
+	};
+	for (const value of [
+		new Date(old).toISOString(),
+		undefined,
+		"bad",
+		new Date(at + 1).toISOString(),
+	])
+		expect(inspect(value, old + 9 * 3600_000, old + 500)).toBeNull();
+	expect(inspect(new Date(at - 1000).toISOString(), old, at - 500)).toBe(0);
 });
 it("requires the matching history epoch even if the registration clock is ahead", () => {
 	const cutoff = +hook.createdAt - 2;
@@ -214,7 +235,15 @@ it("withholds counts for ambiguous identities, cut windows and incompatible wait
 		projectDeliveries(
 			at,
 			[],
-			[{ ...hook, createdAt: new Date(at - 86400001) }],
+			[
+				{
+					...hook,
+					configuration: {
+						...hook.configuration,
+						historyStartedAt: new Date(at - 86400001).toISOString(),
+					},
+				},
+			],
 			[],
 		).registrations[0],
 	).toMatchObject({ verified: null });
@@ -232,7 +261,7 @@ it("shows a partial page even when the provider omits totalCount", () => {
 			[
 				{
 					...hook,
-					configuration: { historyEpoch: "initial", providerHistory },
+					configuration: { ...hook.configuration, providerHistory },
 				},
 			],
 			[wait],
@@ -246,7 +275,7 @@ it("withholds contradictory provider counts on a lost deletion response", () => 
 	};
 	const row = {
 		...hook,
-		configuration: { historyEpoch: "initial", providerHistory },
+		configuration: { ...hook.configuration, providerHistory },
 	};
 	expect(
 		projectDeliveries(at, [receipt], [row], [wait]).registrations[0],

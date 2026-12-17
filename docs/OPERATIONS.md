@@ -616,7 +616,8 @@ contains no HTTP delivery receipt. Check Live heartbeat samples separately on
 the run. A successful VOD wait without a matching receipt at completion is
 flagged only when the current subscription covered the completion time.
 Clearing webhook history while retaining registrations records a per-organization
-cutoff. New subscriptions record that cutoff before contacting the provider.
+cutoff. New subscriptions record that cutoff and their own start time before
+contacting the provider, even when the registrar reuses an older row.
 Comparisons spanning a reset or involving an older, untracked registration
 are withheld. A completion at or after the first attempted removal cannot
 prove API-first detection, even when a later retry confirms removal.

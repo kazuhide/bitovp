@@ -825,7 +825,14 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 								? {
 										configuration: {
 											createAttempted: true,
-											...(historyEpoch ? { historyEpoch } : {}),
+											// A reused row's createdAt can predate this subscription
+											// or carry the previous writer's local time.
+											...(historyEpoch
+												? {
+														historyEpoch,
+														historyStartedAt: now().toISOString(),
+													}
+												: {}),
 											resourceScopeVersion: candidate.resourceScopeVersion,
 										},
 									}

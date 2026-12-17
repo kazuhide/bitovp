@@ -367,6 +367,7 @@ async function checkLegacyTimeZone(
 				createAttempted: true,
 				resourceScopeVersion: rotated.resourceScopeVersion,
 				historyEpoch: epoch,
+				historyStartedAt: now.toISOString(),
 			},
 		});
 }

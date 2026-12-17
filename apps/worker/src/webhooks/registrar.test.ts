@@ -258,8 +258,38 @@ describe("tenant history epoch at subscription creation", () => {
 		for (const row of h.db.registrations) {
 			expect(row.createdAt).toEqual(T0);
 			expect((row.configuration as Row).historyEpoch).toBe(expected);
-			if (expected === undefined)
+			if (expected === undefined) {
 				expect(row.configuration).not.toHaveProperty("historyEpoch");
+				expect(row.configuration).not.toHaveProperty("historyStartedAt");
+			}
+		}
+	});
+	it("starts coverage before each fresh POST on a skipped row with a Tokyo-local creation time", async () => {
+		const h = harness(null);
+		job(h.db, "job", "enc", "RUNNING");
+		await h.registrar.tick();
+		const legacyTime = new Date(+T0 + 9 * 60 * 60_000);
+		for (const row of h.db.registrations) row.createdAt = legacyTime;
+		h.advance(3_000);
+		h.setIngress("https://a.trycloudflare.com");
+		const before: unknown[] = [];
+		const create = h.provider.api.create;
+		h.provider.api.create = async (...args) => {
+			const row = h.db.registrations.find((r) => r.kind === args[1]);
+			before.push((row?.configuration as Row).historyStartedAt);
+			h.advance(500);
+			return create(...args);
+		};
+		await h.registrar.tick();
+		expect(before).toEqual(
+			VOD_KINDS.map((_, i) => new Date(+T0 + 3_000 + i * 500).toISOString()),
+		);
+		for (const [i, row] of h.db.registrations.entries()) {
+			expect(row).toMatchObject({
+				createdAt: legacyTime,
+				configuration: { historyEpoch: "initial", historyStartedAt: before[i] },
+				registeredAt: new Date(+T0 + 3_500 + i * 500),
+			});
 		}
 	});
 	it.each([
@@ -289,9 +319,13 @@ describe("tenant history epoch at subscription creation", () => {
 		await h.registrar.tick();
 		expect(legacy.providerWebhookId).toBe("restored-error");
 		expect(legacy.configuration).not.toHaveProperty("historyEpoch");
+		expect(legacy.configuration).not.toHaveProperty("historyStartedAt");
 		expect(pending).toMatchObject({
 			providerWebhookId: "restored-finished",
-			configuration: { historyEpoch: T0.toISOString() },
+			configuration: {
+				historyEpoch: T0.toISOString(),
+				historyStartedAt: T0.toISOString(),
+			},
 		});
 	});
 	it("reads the current epoch again only for a new POST after a refusal", async () => {
@@ -2429,6 +2463,7 @@ describe("targeted pre-start registration and recovery", () => {
 			if (kind === "encodingStatusChanged") intent = structuredClone(row);
 			return create(id, kind, payload);
 		};
+		h.advance(2_000);
 		h.setIngress("https://b.trycloudflare.com");
 		await h.registrar.tick();
 		expect(intent).toMatchObject({
@@ -2442,6 +2477,7 @@ describe("targeted pre-start registration and recovery", () => {
 		expect(intent?.configuration).toEqual({
 			createAttempted: true,
 			historyEpoch: "initial",
+			historyStartedAt: new Date(+T0 + 2_000).toISOString(),
 			resourceScopeVersion: "one",
 		});
 		// Simulate a crash between POST and the successful DB update.
@@ -2453,6 +2489,7 @@ describe("targeted pre-start registration and recovery", () => {
 			status: "ACTIVE",
 			url: intent?.url,
 			providerWebhookId: "recovered",
+			configuration: { historyStartedAt: new Date(+T0 + 2_000).toISOString() },
 		});
 		expect(h.provider.created).toHaveLength(8);
 	});

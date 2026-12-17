@@ -36,7 +36,6 @@ type Hook = {
 	liveChannelRunId: string | null;
 	tokenHash: string | null;
 	providerWebhookId: string | null;
-	createdAt: Date;
 	registeredAt: Date | null;
 	deletedAt: Date | null;
 	configuration: unknown;
@@ -146,13 +145,17 @@ export function projectDeliveries(
 		const configuration = object(h.configuration);
 		const tracked =
 			expectedEpoch !== null && configuration.historyEpoch === expectedEpoch;
+		// Reusing an older row says nothing about the lifetime of this
+		// subscription. Bound coverage before CREATE can send a receipt.
+		const started = Date.parse(iso(configuration.historyStartedAt) ?? "");
 		let complete = Boolean(
 			tracked &&
-				+h.createdAt <= at &&
+				started <= at &&
+				(h.registeredAt === null || started <= +h.registeredAt) &&
 				h.tokenHash &&
 				h.providerWebhookId &&
-				+h.createdAt >= since &&
-				+h.createdAt > purgedAt &&
+				started >= since &&
+				started > purgedAt &&
 				!!h.encodingJobId !== !!h.liveChannelRunId,
 		);
 		let first: number | null = null;
@@ -196,7 +199,7 @@ export function projectDeliveries(
 			complete &&
 				coversRemoval(tracked, h.deletedAt !== null, finished, removal) &&
 				coversCompletion(
-					+h.createdAt,
+					started,
 					purgedAt,
 					h.registeredAt?.getTime() ?? null,
 					finished,
@@ -260,7 +263,6 @@ export async function readDeliveryOverview(
 						configuration: true,
 						encodingJobId: true,
 						liveChannelRunId: true,
-						createdAt: true,
 						registeredAt: true,
 						deletedAt: true,
 					},

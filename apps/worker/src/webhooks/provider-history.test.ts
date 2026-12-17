@@ -373,6 +373,64 @@ describe("history capture under the exact registration lease", () => {
 			});
 		}
 	});
+	it("uses a previous total as a floor when a later page omits its total", async () => {
+		const page = (items: NotificationStateEntry[], totalCount?: number) => ({
+			...summarizeHistory(resourceId, notificationId, { items, totalCount }),
+			capturedAt: last.toISOString(),
+		});
+		const a = state("a"),
+			b = state("b", new Date(+first + 1)),
+			c = state("c", last);
+		let configuration: Record<string, unknown> = {};
+		const db = {
+			webhookRegistration: {
+				findMany: async () => [{ configuration }],
+				updateMany: async ({
+					data,
+				}: {
+					data: { configuration: Record<string, unknown> };
+				}) => {
+					configuration = data.configuration;
+					return { count: 1 };
+				},
+			},
+		} as unknown as AppPrismaClient;
+		await recordHistory(db, claim, page([a, b], 2));
+		await recordHistory(db, claim, page([{ ...a, triggeredAt: undefined }, c]));
+		expect(configuration.providerHistory).toMatchObject({
+			status: "partial",
+			fired: 3,
+			total: null,
+		});
+		const full = page([a, b, c], 3);
+		await recordHistory(db, claim, full);
+		expect(configuration.providerHistory).toEqual(full);
+		configuration = {};
+		await recordHistory(db, claim, page([a], 6));
+		await recordHistory(db, claim, page([a, b]));
+		await recordHistory(db, claim, full);
+		expect(configuration.providerHistory).toMatchObject({ conflicted: true });
+		const legacy = { ...full };
+		delete legacy.firedTimesMs;
+		const d = new Date(+last + 1000);
+		for (const items of [
+			[state("x", d), state("y", d), state("z", d)],
+			[a, c, state("x", d)],
+		]) {
+			configuration = { providerHistory: legacy };
+			await recordHistory(
+				db,
+				claim,
+				page([{ ...a, triggeredAt: undefined }], 3),
+			);
+			expect(configuration.providerHistory).toMatchObject({
+				firstFiredAt: first.toISOString(),
+				lastFiredAt: last.toISOString(),
+			});
+			await recordHistory(db, claim, page(items, 3));
+			expect(configuration.providerHistory).toMatchObject({ conflicted: true });
+		}
+	});
 	it("does not let a malformed stored interval prevent a valid retry and cleanup", async () => {
 		const full = {
 			...summarizeHistory(resourceId, notificationId, {

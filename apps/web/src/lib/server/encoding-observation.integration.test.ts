@@ -470,6 +470,7 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 					updatedAt: at,
 					configuration: {
 						historyEpoch: "initial",
+						historyStartedAt: new Date(+at - 5000).toISOString(),
 						providerHistory: {
 							status: "complete",
 							fired: 2,

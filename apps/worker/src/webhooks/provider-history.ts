@@ -10,6 +10,10 @@ export type HistorySummary = {
 	/** A partial page can prove a minimum number of RESOLVED states.
 	 * The full count only follows from total minus fired on a complete page. */
 	resolvedOnPage?: number;
+	/** The greatest prior total if the current page omits its denominator. */
+	totalFloor?: number;
+	/** Older observations only retained endpoints, not interior times. */
+	legacySpan?: { first: number; last: number; count: number };
 	fired: number | null;
 	muted: number | null;
 	firstFiredAt: string | null;
@@ -116,6 +120,13 @@ function observed(value: unknown): value is Observation {
 		validCount(row.muted) &&
 		row.muted <= row.fired &&
 		validCount(row.resolvedOnPage ?? 0) &&
+		validCount(row.totalFloor ?? 0) &&
+		(row.legacySpan === undefined ||
+			(row.legacySpan != null &&
+				validCount(row.legacySpan.count) &&
+				Number.isSafeInteger(row.legacySpan.first) &&
+				Number.isSafeInteger(row.legacySpan.last) &&
+				row.legacySpan.first <= row.legacySpan.last)) &&
 		((validCount(row.total) &&
 			row.total >= row.fired + (row.resolvedOnPage ?? 0)) ||
 			(row.status === "partial" && row.total === null)) &&
@@ -153,6 +164,19 @@ function knownTimes(page: Observation): number[] {
 	);
 }
 
+// A legacy interval with N dated occurrences proves that N events
+// lie inside that interval, even if only its two endpoints are known.
+function legacyInterval(previous: Observation) {
+	if (previous.legacySpan) return previous.legacySpan;
+	if (previous.firedTimesMs || !previous.firstFiredAt || !previous.lastFiredAt)
+		return;
+	return {
+		first: Date.parse(previous.firstFiredAt),
+		last: Date.parse(previous.lastFiredAt),
+		count: previous.fired - previous.muted,
+	};
+}
+
 function mergeTimes(a: number[], b: number[]) {
 	const remaining = [...a];
 	const merged = [...a];
@@ -171,16 +195,18 @@ function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 	if (!observed(previous)) return next;
 	if (previous.conflicted || !observed(next)) return previous;
 	const conflict = { ...previous, conflicted: true } as const;
-	if (
-		previous.total !== null &&
-		next.total !== null &&
-		next.total < previous.total
-	)
-		return conflict;
-	const total = next.total ?? previous.total;
+	const priorTotal = previous.total ?? previous.totalFloor ?? 0;
+	const total = next.total;
+	if (total !== null && total < priorTotal) return conflict;
 	const times = mergeTimes(knownTimes(previous), knownTimes(next));
+	const span = legacyInterval(previous);
+	const outside = span
+		? times.filter((t) => t < span.first || t > span.last).length
+		: 0;
+	const unresolvedSpan = span && times.length - outside < span.count;
 	const eligible = Math.max(
 		times.length,
+		(span?.count ?? 0) + outside,
 		previous.fired - previous.muted,
 		next.fired - next.muted,
 	);
@@ -201,9 +227,19 @@ function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 				: null;
 	// A complete page already accounts for its entire total. A lower
 	// bound larger in any category would have failed the sum above.
-	const dated = times.length > 0 && times.length === eligible;
+	// Never shrink an earlier interval on an undated observation.
+	if (complete === previous && times.length === knownTimes(previous).length)
+		return previous;
+	const interval =
+		unresolvedSpan && span && span.count + outside === eligible
+			? [span.first, span.last, ...times]
+			: times;
+	const dated =
+		interval.length > 0 && (interval !== times || times.length === eligible);
 	return {
 		...(complete ?? next),
+		...(total === null && priorTotal > 0 ? { totalFloor: priorTotal } : {}),
+		...(unresolvedSpan ? { legacySpan: span } : {}),
 		total,
 		fired,
 		muted,
@@ -211,8 +247,8 @@ function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 		...(times.length && (previous.firedTimesMs || next.firedTimesMs)
 			? { firedTimesMs: times }
 			: {}),
-		firstFiredAt: dated ? new Date(Math.min(...times)).toISOString() : null,
-		lastFiredAt: dated ? new Date(Math.max(...times)).toISOString() : null,
+		firstFiredAt: dated ? new Date(Math.min(...interval)).toISOString() : null,
+		lastFiredAt: dated ? new Date(Math.max(...interval)).toISOString() : null,
 	};
 }
 

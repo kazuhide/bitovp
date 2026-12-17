@@ -1,13 +1,18 @@
 "use client";
 
 import { INGRESS_RESOLVE_INTERVAL_MS, type IngressMode } from "@bitovp/core";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+	type InfiniteData,
+	useInfiniteQuery,
+	useQuery,
+} from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DetailPopover } from "@/components/ui/detail-popover";
 import { Dialog } from "@/components/ui/dialog";
 import { HelpOverlay } from "@/components/ui/help-overlay";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatDateTime } from "@/lib/format";
@@ -72,12 +77,19 @@ function ingressIsStale(checkedAt: string, now: number): boolean {
 	return Number.isNaN(at) || now - at > 2 * INGRESS_RESOLVE_INTERVAL_MS;
 }
 
-function usePagedList<T>(
-	key: string,
-	path: string,
-	refetchInterval?: number,
-	enabled = true,
-) {
+const historyUpdates = {
+	...activityQuery("webhooks", {
+		// A v5 infinite refetch reads every cursor in sequence. Keep expanded
+		// history on the regular poll, focus and manual refresh paths.
+		watch: (data) =>
+			((data as InfiniteData<unknown> | undefined)?.pages.length ?? 0) <= 1,
+	}),
+	refetchOnWindowFocus: true,
+	refetchInterval: 15_000,
+};
+
+function usePagedList<T>(key: "webhook-events" | "audit-logs", enabled = true) {
+	const path = `/api/${key}`;
 	return useInfiniteQuery({
 		queryKey: [key],
 		queryFn: ({ pageParam }) =>
@@ -86,8 +98,8 @@ function usePagedList<T>(
 			),
 		initialPageParam: "",
 		getNextPageParam: (last: Page<T>) => last.nextCursor ?? null,
-		refetchInterval,
 		enabled,
+		...(key === "webhook-events" ? historyUpdates : {}),
 	});
 }
 
@@ -113,17 +125,8 @@ export function WebhooksClient({
 	const ingressDate = (iso: string) =>
 		renderedAt === null ? "—" : formatDateTime(iso);
 
-	const events = usePagedList<WebhookEventListItem>(
-		"webhook-events",
-		"/api/webhook-events",
-		15_000,
-	);
-	const audit = usePagedList<AuditLogListItem>(
-		"audit-logs",
-		"/api/audit-logs",
-		undefined,
-		canReadAudit,
-	);
+	const events = usePagedList<WebhookEventListItem>("webhook-events");
+	const audit = usePagedList<AuditLogListItem>("audit-logs", canReadAudit);
 
 	const payload = useQuery({
 		queryKey: ["webhook-event", payloadForId],

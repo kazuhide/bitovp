@@ -9,6 +9,7 @@ import {
 	pendingBitmovinWebhook,
 	WEBHOOK_RECOVERY_BATCH_SIZE,
 } from "@bitovp/db";
+import { notifyWebhookActivity } from "@bitovp/db/notifications";
 
 import {
 	observeRegisteredDelivery,
@@ -58,10 +59,16 @@ export function createInboundConsumer(deps: {
 		const row = await deps.prisma.webhookEvent.findFirst({ where });
 		if (!row) return;
 		await deps.deliver(row);
-		await deps.prisma.webhookEvent.updateMany({
+		const { count } = await deps.prisma.webhookEvent.updateMany({
 			where,
 			data: { processedAt: deps.now() },
 		});
+		await notifyWebhookActivity(
+			deps.prisma,
+			row.signatureValid,
+			row.eventType,
+			count,
+		);
 	};
 }
 

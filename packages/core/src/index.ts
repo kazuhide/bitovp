@@ -1905,6 +1905,7 @@ export {
 	webhookCounterWindow,
 	webhookOutcomes,
 } from "./webhooks/delivery-counters";
+export { shouldRefreshWebhooks } from "./webhooks/delivery-refresh";
 export {
 	canWaitForVodWebhooks,
 	compareStage,

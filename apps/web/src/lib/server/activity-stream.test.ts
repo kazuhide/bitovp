@@ -31,6 +31,16 @@ describe("organization activity stream", () => {
 		);
 		expect(a).toHaveBeenLastCalledWith("change", { area: "qc" });
 		expect(b).toHaveBeenLastCalledWith("ready");
+		callbacks?.message(
+			JSON.stringify({
+				organizationId: other,
+				area: "webhooks",
+				eventId: org,
+				raw: "private",
+			}),
+		);
+		expect(a).toHaveBeenLastCalledWith("change", { area: "qc" });
+		expect(b).toHaveBeenLastCalledWith("change", { area: "webhooks" });
 		callbacks?.unavailable();
 		callbacks?.message(JSON.stringify({ organizationId: org, area: "qc" }));
 		expect(a).toHaveBeenLastCalledWith("unavailable");

@@ -34,7 +34,7 @@ export const GROUPS = [
 		directory: "packages/db",
 		files: {
 			"src/runtime-role.integration.test.ts": 1,
-			"src/notifications.integration.test.ts": 3,
+			"src/notifications.integration.test.ts": 4,
 			"src/tenant-db.integration.test.ts": 10,
 			"src/file-qc.integration.test.ts": 40,
 			"src/file-qc-shadow.integration.test.ts": 6,

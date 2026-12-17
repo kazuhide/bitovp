@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type AppPrismaClient, createPrismaClient } from "./client";
 import {
 	listenForDatabaseNotifications,
+	notifyWebhookActivity,
 	parseActivityNotification,
 	parseInboundWebhookNotification,
 } from "./notifications";
@@ -79,6 +80,25 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				await stop();
 			}
 		}
+
+		it("sends tenant-scoped webhook invalidations without exposing receipt fields", async () => {
+			await observe("bitovp_activity", async (payloads, sync) => {
+				await notifyWebhookActivity(tenant, true, "ENCODING_FINISHED", 1);
+				await notifyWebhookActivity(tenant, true, "LIVE_ENCODING_HEARTBEAT", 1);
+				await notifyWebhookActivity(tenant, false, "ENCODING_FINISHED", 1);
+				await notifyWebhookActivity(tenant, true, "ENCODING_FINISHED", 0);
+				await sync();
+				const owned = payloads.filter((message) =>
+					message.includes(organizationId),
+				);
+				expect(owned.map((message) => JSON.parse(message))).toEqual([
+					{ organizationId, area: "webhooks" },
+				]);
+				expect(owned.map(parseActivityNotification)).toEqual([
+					{ organizationId, area: "webhooks" },
+				]);
+			});
+		});
 
 		it("emits only after commit, ignores rejected rows, and recovers records received while disconnected", async () => {
 			const offline = await tenant.webhookEvent.create({

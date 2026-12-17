@@ -6,6 +6,7 @@ import { useId } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HelpOverlay } from "@/components/ui/help-overlay";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
@@ -33,7 +34,7 @@ export function useDeliveryOverview() {
 			return report;
 		},
 		refetchInterval: 15_000,
-		refetchOnMount: "always",
+		...activityQuery("webhooks"),
 	});
 }
 

@@ -524,6 +524,8 @@ async function main() {
 				SELECT 'BitmovinAccount', to_jsonb(a) - 'resourceScopeVersion' - 'resourceScopeSince' - 'resetPriorTenantScopes' FROM "BitmovinAccount" a
 				UNION ALL SELECT 'EncodingJob', to_jsonb(j) - 'deliveryWarnings' - ARRAY[
 					'queueGeneration',
+					'confirmedTerminalEncodingIds',
+					'confirmedNeverStartedEncodingIds',
 					'watchHandoff',
 					'watchSourceDetached',
 					'watchContinuationId',
@@ -538,8 +540,14 @@ async function main() {
 				]::text[] FROM "EncodingJob" j
 				UNION ALL SELECT 'StorageInspection', to_jsonb(i) - 'verifyAudioCopy' - 'sourceIdentity' FROM "StorageInspection" i
 				UNION ALL SELECT 'PlatformSetting', to_jsonb(p) FROM "PlatformSetting" p WHERE p.key <> 'internal.encoding_resource_removal_epoch'
-				UNION ALL SELECT 'WatchRule', to_jsonb(r) - 'triggerMode' - 'eventEnabled' - 's3EventTokenHash' - 'azureAccountName' FROM "WatchRule" r
-				UNION ALL SELECT 'WatchedObject', to_jsonb(o) - 's3Event' - 'watchOutputPrefix' FROM "WatchedObject" o
+				UNION ALL SELECT 'WatchRule', to_jsonb(r) - 'triggerMode' - 'eventEnabled' - 's3EventTokenHash' - 'azureAccountName' - ARRAY[
+					'awsManagedEventRouting', 'tokenVersion', 'configRevision', 'syncVersion', 'syncedVersion',
+					'lastSyncedAt', 'lastSyncError', 'outputLocationPresetId', 'outputCredentialId',
+					'outputBucket', 'outputBasePrefix', 'outputAzureAccountName'
+				]::text[] FROM "WatchRule" r
+				UNION ALL SELECT 'WatchedObject', to_jsonb(o) - 's3Event' - 'watchOutputPrefix' - ARRAY[
+					'acceptedConfigRevision', 'acceptedEventTime', 'holdReason'
+				]::text[] FROM "WatchedObject" o
 			)
 			SELECT t.name, count(l.content)::int AS rows,
 				encode(sha256(convert_to(coalesce(jsonb_agg(l.content ORDER BY l.content::text) FILTER (WHERE l.content IS NOT NULL),'[]'::jsonb)::text,'UTF8')),'hex') AS sha256
@@ -549,7 +557,9 @@ async function main() {
 			SELECT EXISTS(SELECT 1 FROM "BitmovinAccount"
 				WHERE "resourceScopeVersion" IS NULL OR "resourceScopeSince" IS NOT NULL
 					OR "resetPriorTenantScopes" IS DISTINCT FROM ARRAY['']::text[])
-				OR EXISTS(SELECT 1 FROM "EncodingJob" WHERE "deliveryWarnings" IS NOT NULL)
+				OR EXISTS(SELECT 1 FROM "EncodingJob" WHERE "deliveryWarnings" IS NOT NULL
+					OR "confirmedTerminalEncodingIds" IS DISTINCT FROM ARRAY[]::text[]
+					OR "confirmedNeverStartedEncodingIds" IS DISTINCT FROM ARRAY[]::text[])
 				OR EXISTS(SELECT 1 FROM "StorageInspection" WHERE "verifyAudioCopy" OR "sourceIdentity" IS NOT NULL)
 				OR NOT EXISTS(SELECT 1 FROM "PlatformSetting" WHERE key='internal.encoding_resource_removal_epoch' AND value='null'::jsonb) AS bad`;
 		stage = "checking historical account, storage and delivery defaults";
@@ -605,6 +615,18 @@ async function main() {
 				eventEnabled: true,
 				s3EventTokenHash: true,
 				azureAccountName: true,
+				awsManagedEventRouting: true,
+				tokenVersion: true,
+				configRevision: true,
+				syncVersion: true,
+				syncedVersion: true,
+				lastSyncedAt: true,
+				lastSyncError: true,
+				outputLocationPresetId: true,
+				outputCredentialId: true,
+				outputBucket: true,
+				outputBasePrefix: true,
+				outputAzureAccountName: true,
 			},
 		});
 		assert.deepEqual(
@@ -616,14 +638,38 @@ async function main() {
 				eventEnabled: false,
 				s3EventTokenHash: null,
 				azureAccountName: null,
+				awsManagedEventRouting: false,
+				tokenVersion: 0,
+				configRevision: 1,
+				syncVersion: 0,
+				syncedVersion: 0,
+				lastSyncedAt: null,
+				lastSyncError: null,
+				outputLocationPresetId: null,
+				outputCredentialId: null,
+				outputBucket: null,
+				outputBasePrefix: null,
+				outputAzureAccountName: null,
 			})),
 		);
 		assert.deepEqual(
 			await current.watchedObject.findUniqueOrThrow({
 				where: { id: watchedObject.id },
-				select: { s3Event: true, watchOutputPrefix: true },
+				select: {
+					s3Event: true,
+					watchOutputPrefix: true,
+					acceptedConfigRevision: true,
+					acceptedEventTime: true,
+					holdReason: true,
+				},
 			}),
-			{ s3Event: null, watchOutputPrefix: null },
+			{
+				s3Event: null,
+				watchOutputPrefix: null,
+				acceptedConfigRevision: null,
+				acceptedEventTime: null,
+				holdReason: null,
+			},
 		);
 		for (const table of before.tables)
 			if (table.name !== "_prisma_migrations") {

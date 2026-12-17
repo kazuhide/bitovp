@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { vodInputPreviewJobSchema } from "@bitovp/core";
+import { isLocalGpuEnabled, vodInputPreviewJobSchema } from "@bitovp/core";
 import {
 	getCloudTimelineRequirements,
 	getVodInputTimelineTrack,
@@ -48,6 +48,7 @@ export function vodInputPreviewAttemptDirectory(
 }
 
 const errorMessages: Record<string, string> = {
+	LOCAL_GPU_DISABLED: "This operation requires a local GPU.",
 	TIMELINE_CLOUD_UNSUPPORTED:
 		"These edits or source formats cannot use cloud concatenation. Inspect the sources again or prepare the full timeline.",
 	PREPARATION_SOURCE_UNSUPPORTED:
@@ -263,6 +264,11 @@ export function createVodInputPreviewProcessor(deps: {
 		try {
 			if (!intent.success) throw intent.error;
 			const request = intent.data;
+			if (
+				!isLocalGpuEnabled() &&
+				(request.kind === "PREVIEW" || request.kind === "IMAGE_PREPARE")
+			)
+				throw new MediaOperationError("LOCAL_GPU_DISABLED");
 			if (
 				request.kind !== row.kind ||
 				createHash("sha256").update(JSON.stringify(request)).digest("hex") !==

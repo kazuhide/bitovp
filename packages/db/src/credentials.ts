@@ -43,7 +43,7 @@ const aadFor = (id: string, provider: CredentialProvider) =>
  * enforced client-wide in createPrismaClient).
  */
 export function createCredentialStore(
-	prisma: AppPrismaClient,
+	prisma: Pick<AppPrismaClient, "credential">,
 	cipher: SecretCipher,
 ) {
 	return {

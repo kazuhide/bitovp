@@ -2,6 +2,8 @@ import { extname } from "node:path";
 import {
 	avcDeviceArgs,
 	remediationStreamIndexSchema as indexSchema,
+	isGpuRemediationRecipe,
+	isLocalGpuEnabled,
 	type RemediationLoudnessRecipe as LoudnessRecipe,
 	remediationLoudnessRecipeSchema as loudnessRecipeSchema,
 	type RemediationRecipe,
@@ -521,6 +523,8 @@ export function buildRemediationCommand(options: {
 		threads = 2,
 	} = options;
 	const recipe = remediationRecipeSchema.parse(options.recipe);
+	if (!isLocalGpuEnabled() && isGpuRemediationRecipe(recipe.kind))
+		throw new Error("LOCAL_GPU_DISABLED");
 	const path = requireAbsoluteFileQcPath(input.path);
 	const output = requireAbsoluteFileQcPath(options.outputPath);
 	const secondary = audioSource && requireAbsoluteFileQcPath(audioSource.path);

@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createForwarder } from "../deploy/aws-cpu-demo/watch-forwarder/index.mjs";
+import {
+	configureBucket,
+	mergeNotifications,
+	replay,
+	routes,
+} from "./aws-demo-watch.mjs";
+
+const id = "00000000-0000-4000-a000-000000000001",
+	arn = "arn:aws:lambda:ap-northeast-1:000000000000:function:example";
+const tenant = "dev01",
+	bucket = "media-bucket";
+const other = {
+	QueueConfigurations: [
+		{
+			Id: "user",
+			QueueArn: "q",
+			Events: ["s3:ObjectCreated:Put"],
+			Filter: { Key: { FilterRules: [{ Name: "prefix", Value: "archive/" }] } },
+		},
+	],
+	EventBridgeConfiguration: {},
+};
+test("bucket operations preserve unrelated subscriptions and only revoke our own notification", () => {
+	assert.throws(
+		() => mergeNotifications(other, arn, tenant, "arc", false),
+		/Overlapping/,
+	);
+	const one = mergeNotifications(other, arn, tenant, "in dir/", false);
+	const both = mergeNotifications(one, arn, tenant, "new/", false);
+	assert.deepEqual(mergeNotifications(both, arn, tenant, "new/", true), one);
+	const detached = mergeNotifications(one, arn, tenant, undefined, true);
+	assert.deepEqual(detached, { ...other, LambdaFunctionConfigurations: [] });
+	assert.deepEqual(mergeNotifications(one, arn, tenant, "in dir/", false), one);
+});
+test("pre-write reread refuses concurrent edit and source ARN/account are always constrained", () => {
+	const calls = [];
+	let reads = 0;
+	const call = (_, cmd, input) => {
+		calls.push([cmd, input]);
+		if (cmd === "get-caller-identity") return { Account: "000000000000" };
+		if (cmd === "get-bucket-location")
+			return { LocationConstraint: "ap-northeast-1" };
+		if (cmd === "get-policy") return { Policy: '{"Statement":[]}' };
+		if (cmd === "get-bucket-notification-configuration")
+			return ++reads === 1 ? {} : other;
+	};
+	assert.throws(
+		() => configureBucket(call, { arn, tenant, bucket }),
+		/changed/,
+	);
+	const policy = calls.find(([op]) => op === "add-permission")[1];
+	assert.equal(policy.SourceAccount, "000000000000");
+	assert.equal(policy.SourceArn, `arn:aws:s3:::${bucket}`);
+	assert(!calls.some(([op]) => op.startsWith("put-")));
+	assert.equal(calls.at(-1)[0], "remove-permission");
+});
+test("routes never reads or decrypts the token subtree", () => {
+	routes((service, cmd, input) => {
+		assert.equal(service, "ssm");
+		assert.equal(cmd, "get-parameters-by-path");
+		assert.deepEqual(input, {
+			Path: "/bitovp/dev01/watch-routes/meta",
+			Recursive: false,
+			WithDecryption: false,
+		});
+		return { Parameters: [] };
+	}, tenant);
+});
+const event = {
+	requestPayload: {
+		Records: [
+			{
+				eventSource: "aws:s3",
+				eventName: "ObjectCreated:Put",
+				eventTime: new Date(100).toISOString(),
+				s3: { bucket: { name: bucket }, object: { key: "v.mp4", size: 2 } },
+			},
+		],
+	},
+};
+test("delete only after synchronous success including idempotent accepted:0", async () => {
+	const success = {
+		StatusCode: 200,
+		payload: { forwarded: 1, accepted: 0, complete: true },
+	};
+	let deleted = 0;
+	const deps = { retire: () => deleted++ };
+	for (const invalid of [
+		{ StatusCode: 202 },
+		{ FunctionError: "Unhandled" },
+		{ payload: {} },
+		{ payload: { forwarded: 1, accepted: 0, complete: false } },
+		{ payload: { forwarded: 0, accepted: 1, complete: true } },
+	])
+		await assert.rejects(
+			replay({ ...deps, invoke: () => ({ ...success, ...invalid }) }, event),
+		);
+	assert.equal(deleted, 0);
+	await replay({ ...deps, invoke: () => success }, event);
+	assert.equal(deleted, 1);
+});
+test("Lambda conflict receipt requires explicit approval, exact revision pair and a receipt for every record", async () => {
+	const origin = "https://dev01.eval.example";
+	const forward = createForwarder({
+		origin,
+		load: async () => [
+			{
+				id,
+				route: {
+					bucket,
+					prefix: "",
+					organizationId: id,
+					webhookUrl: `${origin}/api/webhooks/watch-folders/${id}/${id}`,
+					windows: [[0, null, 1]],
+					configRevision: 2,
+					extensions: ["mov"],
+				},
+			},
+		],
+		token: () => ({ current: "b".repeat(43) }),
+		fetch: async () => new Response(null, { status: 409 }),
+	});
+	const calls = [];
+	const deps = {
+		invoke: async (e) => ({ StatusCode: 200, payload: await forward(e) }),
+		api: async (_path, body) => {
+			if (!body)
+				return { enabled: true, from: { revision: 1 }, to: { revision: 2 } };
+			calls.push(body);
+			return { accepted: 1 };
+		},
+		display: () => calls.push("diff"),
+		retire: () => calls.push("deleted"),
+	};
+	await assert.rejects(forward(event.requestPayload));
+	await assert.rejects(replay(deps, event), /allow-current/);
+	assert.deepEqual(calls, ["diff"]);
+	await assert.rejects(
+		replay({ ...deps, confirm: async () => false }, event, true),
+		/approval/i,
+	);
+	assert.deepEqual(calls, ["diff", "diff"]);
+	await replay(
+		{
+			...deps,
+			confirm: async (approval) => {
+				assert.equal(approval[0].body.record.s3.object.key, "v.mp4");
+				assert.equal(approval[0].body.approvedConfigRevision, 2);
+				calls.push("confirmed");
+				return true;
+			},
+		},
+		event,
+		true,
+	);
+	assert.deepEqual(calls.slice(2), [
+		"diff",
+		"confirmed",
+		{
+			record: event.requestPayload.Records[0],
+			expectedAcceptedRevision: 1,
+			approvedConfigRevision: 2,
+		},
+		"deleted",
+	]);
+});

@@ -360,6 +360,11 @@ export const MUTATION_CONTROLS = {
 		source: "app/settings/bitmovin/bitmovin-client.tsx",
 		bindings: 4,
 	},
+	"settings.credential-watch": {
+		minRole: "OPERATOR",
+		source: "app/settings/credentials/credential-watch.tsx",
+		bindings: 1,
+	},
 	"settings.credentials": {
 		minRole: "ADMIN",
 		source: "app/settings/credentials/credentials-client.tsx",
@@ -459,7 +464,7 @@ export const MUTATION_CONTROLS = {
 	"settings.watch-folders": {
 		minRole: "OPERATOR",
 		source: "app/settings/watch-folders/watch-folders-client.tsx",
-		bindings: 5,
+		bindings: 6,
 	},
 	"settings.webhook-registration": {
 		minRole: "OPERATOR",
@@ -723,6 +728,10 @@ export const MUTATION_SOURCE_CENSUS = {
 		writeCalls: 4,
 		controls: ["settings.bitmovin"],
 	},
+	"app/settings/credentials/credential-watch.tsx": {
+		writeCalls: 1,
+		controls: ["settings.credential-watch"],
+	},
 	"app/settings/credentials/credentials-client.tsx": {
 		writeCalls: 3,
 		controls: ["settings.credentials"],
@@ -796,7 +805,7 @@ export const MUTATION_SOURCE_CENSUS = {
 		controls: ["settings.player"],
 	},
 	"app/settings/watch-folders/watch-folders-client.tsx": {
-		writeCalls: 5,
+		writeCalls: 7,
 		controls: ["settings.watch-folders"],
 	},
 	"app/settings/webhooks/registration-panel.tsx": {
@@ -1267,6 +1276,12 @@ export const MUTATION_WRITE_FAMILIES = {
 			controls: ["settings.bitmovin"],
 		},
 	],
+	"app/settings/credentials/credential-watch.tsx": [
+		{
+			write: "PATCH /api/watch-rules/x",
+			controls: ["settings.credential-watch"],
+		},
+	],
 	"app/settings/credentials/credentials-client.tsx": [
 		{ write: "POST /api/credentials", controls: ["settings.credentials"] },
 		{ write: "PATCH /api/credentials/x", controls: ["settings.credentials"] },
@@ -1432,6 +1447,11 @@ export const MUTATION_WRITE_FAMILIES = {
 	],
 	"app/settings/watch-folders/watch-folders-client.tsx": [
 		{ write: "POST /api/watch-rules", controls: ["settings.watch-folders"] },
+		{ write: "PATCH /api/watch-rules/x", controls: ["settings.watch-folders"] },
+		{
+			write: "POST /api/watch-rules/x/objects/x/approve-revision",
+			controls: ["settings.watch-folders"],
+		},
 		{ write: "PATCH /api/watch-rules/x", controls: ["settings.watch-folders"] },
 		{
 			write: "DELETE /api/watch-rules/x",

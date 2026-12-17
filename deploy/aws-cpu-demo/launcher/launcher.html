@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>評価環境の起動 · bitovp</title>
+<style nonce="NONCE_VALUE">
+:root{color-scheme:dark;font-family:system-ui,"Hiragino Sans",sans-serif;--paper:#f4f6f3;--ink:#102232;--muted:#486071;--aqua:#58e7c7;--line:#c6d2d4}
+*{box-sizing:border-box}
+body{margin:0;background:#0c1b27;color:#fafafa;min-height:100dvh;display:grid;place-items:center;padding:clamp(1rem,5vw,4rem)}
+main{max-width:33rem;width:100%}
+header,footer,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+header{margin:0 .25rem 1.25rem;font-size:1.7rem;font-weight:750;letter-spacing:-.05em}
+mark{background:none;color:var(--aqua)}
+small{font:600 .78rem ui-monospace,monospace;letter-spacing:.08em}
+article{border-radius:1rem;background:var(--paper);color:var(--ink);padding:clamp(1.3rem,6vw,2.6rem);box-shadow:0 1rem 5rem #0003}
+h1,h2,p{margin:0}
+h1{font-size:1.35rem;line-height:1.5}
+h2{margin:1.25rem 0 .6rem;font-size:2rem}
+p{font-size:.92rem;line-height:1.8;color:var(--muted);overflow-wrap:anywhere}
+label{font-size:.86rem;font-weight:600;display:block;margin:1.6rem 0 .6rem}
+button,a,input{font:inherit;border:0;border-radius:.5rem;min-height:3rem;padding:.75rem 1rem}
+input{width:100%;background:#fff;color:var(--ink);border:1px solid #7f919c;font-family:ui-monospace,monospace}
+button,a{font-weight:650;cursor:pointer;background:var(--ink);color:white;text-decoration:none;text-align:center}
+form button{width:100%;margin:1rem 0 .8rem}
+.actions{margin-top:1.5rem}
+.actions>*{flex:1 1 auto}
+a{background:#0c635b}
+#stop{color:#8c3420;background:transparent;border:1px solid currentColor}
+#logout{background:none;font-size:.9rem;color:#b6c8d5;padding:0 .25rem}
+input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #198bce;outline-offset:3px}
+button:hover,a:hover{text-decoration:underline}
+button:disabled{cursor:wait;opacity:.6}
+#alert{color:#9b2e16;margin-top:1rem}
+#alert:empty{display:none}
+footer{margin:.75rem .25rem;color:#b6c8d5;font-size:.82rem}
+dl{display:grid;grid-template-columns:1fr auto;row-gap:.6rem;padding:1rem 0;margin:1.25rem 0;border-block:1px solid var(--line);font-size:.9rem}
+dd{margin:0;font-weight:600}
+[data-state="ready"]{color:#0c635b}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><span><mark>▸</mark> bitovp</span><small>CPU ONLY · TOKYO</small></header>
+<article>
+<div class="row"><h1>評価環境の起動と停止</h1><small id="tenant"></small></div>
+<form id="login" hidden>
+<label for="code">アクセスコード</label>
+<input id="code" type="password" autocapitalize="none" spellcheck="false" required autocomplete="current-password" maxlength="64">
+<button>環境を確認</button>
+<p>管理者から届いたコードを入力してください。ログインの有効時間は 4 時間です。</p>
+</form>
+<section id="panel" hidden>
+<div aria-live="polite"><h2 id="state"></h2><p id="hint"></p></div>
+<dl><dt>アプリサーバー</dt><dd id="app">確認中</dd>
+<dt>外部接続</dt><dd id="nat">確認中</dd></dl>
+<div class="actions">
+<button id="start" hidden>起動する</button>
+<a id="enter" href="/" hidden>bitovp を開く　↗</a>
+<button id="stop" hidden>安全に停止</button>
+</div>
+</section>
+<p id="wait" role="status">状態を確認しています…</p>
+<p id="alert" role="alert"></p>
+</article>
+<footer>ご利用後は「安全に停止」を押してください。<button id="logout" hidden>ログアウト</button></footer>
+</main>
+<script nonce="NONCE_VALUE">
+const el = id => document.getElementById(id);
+const show = (id, on) => { el(id).hidden = !on; };
+const text = (id, message) => { el(id).textContent = message; };
+const labels = { pending:"起動中", running:"稼働中", stopping:"停止中", stopped:"停止済み", managed:"常時接続" };
+let ticket, timer, sequence = 0;
+async function api(action, payload) {
+  const opts = { headers:{}, cache:"no-store", redirect:"error" };
+  if (payload) {
+    opts.method = "POST";
+    opts.body = JSON.stringify(payload);
+    opts.headers["Content-Type"] = "application/json";
+    // Lambda Function URL with OAC requires the digest of the exact transmitted bytes.
+    const bytes = new TextEncoder().encode(opts.body);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    opts.headers["x-amz-content-sha256"] = Array.from(digest, b => b.toString(16).padStart(2,"0")).join("");
+  } else if (ticket) {
+    opts.headers["x-stop-proof"] = ticket.proof;
+    action += "?commandId=" + encodeURIComponent(ticket.commandId);
+  }
+  const response = await fetch("/_launcher/" + action, opts);
+  if (!response.ok) throw response.status;
+  return response.json();
+}
+function render(data) {
+  const ready = data.healthy && data.app === "running" && ["running","managed"].includes(data.nat);
+  const stopped = data.app === "stopped";
+  const idle = stopped && ["stopped","managed"].includes(data.nat);
+  const blocked = data.command && ["Failed","TimedOut","Cancelled"].includes(data.command.state);
+  if (blocked || stopped) ticket = undefined;
+  const closing = data.app === "stopping" || Boolean(ticket);
+  text("tenant", data.tenant);
+  for (const id of ["app","nat"]) text(id, labels[data[id]] || "要確認");
+  el("state").dataset.state = ready && !closing ? "ready" : "";
+  text("state", idle ? "停止済み" : stopped ? "外部接続の停止待ち" : closing ? "停止を確認中" :
+    ready ? "利用できます" : "起動を確認中");
+  text("hint", idle ? "起動するとサーバーの利用料金が発生します。" : stopped ? "アプリサーバーは停止済みです。" :
+    closing ? "処理が残っている場合は停止を見送ります。" :
+    ready ? "アプリでは専用のアカウントでログインしてください。" :
+    "準備に数分かかります。この画面は自動で更新されます。");
+  text("alert", blocked && !stopped ? "停止できませんでした。処理を確認してから再度お試しください。 " +
+    (data.command.blockers?.join("、") || data.command.code || data.command.state) : "");
+  show("panel", true);
+  show("logout", true);
+  show("login", false);
+  show("enter", ready && !closing);
+  show("start", idle);
+  show("stop", data.app === "running" && !closing);
+  return idle || (ready && !closing) ? 15000 : 4000;
+}
+function signedOut() {
+  ticket = undefined;
+  text("tenant", "");
+  show("login", true);
+  show("panel", false);
+  show("logout", false);
+  el("code").focus();
+}
+async function update(action="status", payload) {
+  const current = ++sequence;
+  clearTimeout(timer);
+  show("wait", !!payload);
+  if (payload) for (const button of document.querySelectorAll("button")) button.disabled = true;
+  try {
+    const result = await api(action, payload);
+    if (sequence !== current) return;
+    if (action === "logout") { text("alert",""); signedOut(); return; }
+    if (action === "stop") ticket = result;
+    const data = payload ? await api("status") : result;
+    if (current === sequence) timer = setTimeout(update, render(data));
+  } catch (status) {
+    if (current !== sequence) return;
+    if (status === 401) {
+      signedOut();
+      text("alert", action === "login" ? "コードをご確認ください。" : "");
+    } else {
+      if (status === 403) ticket = undefined;
+      for (const id of ["start","stop","enter"]) show(id,false);
+      text("state", "状態を取得できません");
+      text("hint", "");
+      text("alert", "操作結果を確認できません。状態を再取得します。");
+      timer = setTimeout(update, 6000);
+    }
+  } finally {
+    if (sequence === current) {
+      for (const button of document.querySelectorAll("button")) button.disabled = false;
+      show("wait", false);
+    }
+  }
+}
+el("login").addEventListener("submit", event => {
+  event.preventDefault();
+  const code = el("code").value.trim();
+  el("code").value = "";
+  update("login",{code});
+});
+for (const action of ["start","stop","logout"]) el(action).addEventListener("click", () => update(action,{}));
+update();
+</script>
+</body>
+</html>

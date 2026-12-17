@@ -1,0 +1,641 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { verifyUploadPath } from "../artifacts.mjs";
+import { releaseCommand, run, selectZone, validateTenant } from "../cli.mjs";
+import { watchRetirement } from "./watch-retirement.mjs";
+
+const tenant = "dev01";
+const account = "000000000000";
+const stackId = `arn:aws:cloudformation:ap-northeast-1:${account}:stack/bitovp-${tenant}/00000000-0000-0000-0000-000000000001`;
+const forwarder = `arn:aws:lambda:ap-northeast-1:${account}:function:bitovp-${tenant}-watch`;
+const queue = `https://sqs.ap-northeast-1.amazonaws.com/${account}/bitovp-${tenant}-watch-failures`;
+const retirementMs = 365 * 60000;
+const app = "i-aaa",
+	nat = "i-bbb";
+const sha = "3".repeat(64);
+const payload = {
+	sha,
+	key: `bitovp/dev01/releases/${sha}.tgz`,
+	file: "release.tgz",
+	installArgs: ["unknown"],
+};
+const zone = {
+	ZoneType: "availability-zone",
+	State: "available",
+	RegionName: "ap-northeast-1",
+	ZoneId: "apne1-az1",
+	ZoneName: "ap-northeast-1a",
+};
+const excluded = { ...zone, ZoneId: "apne1-az3", ZoneName: "ap-northeast-1c" };
+const enabledBlock = {
+	BlockPublicAcls: true,
+	BlockPublicPolicy: true,
+	IgnorePublicAcls: true,
+	RestrictPublicBuckets: true,
+};
+const mockStack = (StackName, values) => ({
+	Stacks: [
+		{
+			StackName,
+			Outputs: Object.entries(values).map(([OutputKey, OutputValue]) => ({
+				OutputKey,
+				OutputValue,
+			})),
+		},
+	],
+});
+function fixture(overrides = {}) {
+	const calls = [],
+		printed = [];
+	const states = { [app]: "running", [nat]: "running" };
+	const stack = mockStack("bitovp-dev01", {
+		TenantCode: tenant,
+		AppInstanceId: app,
+		NatInstanceId: nat,
+		AppUrl: "https://dev01.eval.example.org",
+		LauncherUrl: "https://dev01.eval.example.org/_launcher",
+		ArtifactBucket: "private-artifacts",
+		WatchForwarderLambdaArn: forwarder,
+		WatchFailureQueueUrl: queue,
+	});
+	stack.Stacks[0].StackId = stackId;
+	const clock = { now: Date.parse("2026-12-01T00:00:00Z") };
+	let marker;
+	stack.Stacks[0].Parameters = Object.entries({
+		WatchFolderLambdaEnabled: "true",
+		RotateSecretsVersion: "2",
+		AvailabilityZone: zone.ZoneName,
+		EvalBaseDomain: "eval.example.org",
+		HostedZoneId: "Z123",
+	}).map(([ParameterKey, ParameterValue]) => ({
+		ParameterKey,
+		ParameterValue,
+	}));
+	const env = { CONFIRM_STACK_DELETE: tenant, ALERT_EMAIL: "mail@example.org" };
+	const probes = [];
+	const health = (url, init) => {
+		probes.push({ url, init });
+		return overrides.health
+			? overrides.health(url, init)
+			: new Response(null, { headers: { "x-bitovp-launcher-ready": "1" } });
+	};
+	let sent;
+	const aws = (service, command, args = [], target, mode) => {
+		calls.push({ service, command, args, target, mode });
+		if (overrides[command]) return overrides[command](args, calls);
+		switch (command) {
+			case "describe-stacks":
+				if (target === "us-east-1")
+					return mockStack("bitovp-eval-shared", {
+						HostedZoneId: "Z123",
+						EvalBaseDomain: "eval.example.org",
+						WildcardCertificateArn: "arn:acm",
+					});
+				return stack;
+			case "describe-instances":
+				return {
+					Reservations: [
+						{
+							Instances: [
+								{ InstanceId: args[1], State: { Name: states[args[1]] } },
+							],
+						},
+					],
+				};
+			case "start-instances":
+				states[args[1]] = "running";
+				return {};
+			case "stop-instances":
+				states[args[1]] = "stopped";
+				return {};
+			case "describe-instance-information":
+				return {
+					InstanceInformationList: [{ InstanceId: app, PingStatus: "Online" }],
+				};
+			case "send-command":
+				sent = JSON.parse(args.at(-1)).commands[0];
+				return { Command: { CommandId: "command" } };
+			case "get-command-invocation":
+				if (sent.endsWith("--poweroff")) states[app] = states[nat] = "stopped";
+				return {
+					Status: "Success",
+					ResponseCode: 0,
+					StandardOutputContent:
+						'{"ok":true,"stopProtocol":1,"blockers":[],"poweroff":true}',
+				};
+			case "get-bucket-location":
+				return { LocationConstraint: "ap-northeast-1" };
+			case "get-public-access-block":
+				return { PublicAccessBlockConfiguration: enabledBlock };
+			case "get-parameter":
+				return {
+					Parameter: {
+						Value: args[1].startsWith("/aws/") ? "ami-abc" : "a".repeat(24),
+					},
+				};
+			case "get-policy":
+				throw Object.assign(new Error(), {
+					awsCode: "ResourceNotFoundException",
+				});
+			case "get-queue-attributes":
+				return {
+					Attributes: Object.fromEntries(
+						args.slice(3).map((key) => [key, "0"]),
+					),
+				};
+			case "describe-availability-zones":
+				return { AvailabilityZones: [excluded, zone] };
+			case "head-object":
+				if (!marker)
+					throw Object.assign(new Error("absent"), { awsCode: "403" });
+				return marker;
+			case "put-object": {
+				if (!args.includes("--metadata")) return {};
+				const arg = (key) => args[args.indexOf(key) + 1];
+				assert.equal(arg("--bucket"), "private-artifacts");
+				assert.equal(arg("--expected-bucket-owner"), account);
+				assert.equal(
+					arg("--key"),
+					`bitovp/dev01/watch-retirement/${stackId.split("/").at(-1)}`,
+				);
+				if (
+					marker
+						? arg("--if-match") !== marker.ETag
+						: arg("--if-none-match") !== "*"
+				)
+					throw new Error("PreconditionFailed");
+				const ETag = JSON.stringify(readFileSync(arg("--body"), "utf8"));
+				marker = {
+					ETag,
+					Metadata: JSON.parse(arg("--metadata")),
+					LastModified: new Date(clock.now).toISOString(),
+				};
+				return { ETag };
+			}
+			case "deploy":
+			case "delete-object":
+			case "delete-parameter":
+			case "delete-stack":
+			case "wait":
+				return {};
+			default:
+				assert.fail(command);
+		}
+	};
+	const invoke = (command, ...args) =>
+		run([command, tenant, ...args], {
+			aws,
+			wait: async () => {},
+			print: (value) => printed.push(value),
+			env,
+			health,
+			pack: async (code, options, use) => {
+				assert.equal(code, tenant);
+				return use(
+					options
+						? payload
+						: { key: `bitovp/dev01/${sha}.zip`, file: "code.zip" },
+				);
+			},
+		});
+	const watch = (recovery) =>
+		watchRetirement(
+			aws,
+			stackId,
+			Object.fromEntries(
+				stack.Stacks[0].Outputs.map(({ OutputKey, OutputValue }) => [
+					OutputKey,
+					OutputValue,
+				]),
+			),
+			recovery,
+		);
+	return { calls, printed, states, invoke, stack, env, probes, watch, clock };
+}
+test("CLI accepts only abstract tenant IDs and chooses a supported zone by ID, independent of account mapping", () => {
+	for (const name of ["dev01", "t11", "t000000"]) validateTenant(name);
+	for (const name of ["real", "x01", "dev1", "t1234567", "dev01/foo"])
+		assert.throws(() => validateTenant(name));
+	assert.equal(selectZone([excluded, zone]), zone.ZoneName);
+	assert.throws(() => selectZone([excluded, zone], excluded.ZoneName));
+	assert.throws(() => selectZone([{ ...zone, ZoneId: "" }]));
+	const check = spawnSync(
+		"bash",
+		["scripts/aws-demo.sh", "status", "customer"],
+		{ encoding: "utf8" },
+	);
+	assert.equal(check.status, 2);
+});
+test("stack deployment uses shared outputs and a private, same-region artifact bucket", async () => {
+	const { invoke, calls } = fixture();
+	await invoke("stack-deploy");
+	const deploy = calls.find((call) => call.command === "deploy");
+	assert.equal(deploy.mode, "deploy");
+	assert.equal(deploy.target, "ap-northeast-1");
+	assert.ok(deploy.args.includes(`AvailabilityZone=${zone.ZoneName}`));
+	assert.ok(deploy.args.includes("HostedZoneId=Z123"));
+	assert.equal(calls.filter((call) => call.command === "put-object").length, 1);
+	const bad = fixture({
+		"get-public-access-block": () => ({
+			PublicAccessBlockConfiguration: {
+				...enabledBlock,
+				BlockPublicPolicy: false,
+			},
+		}),
+	});
+	await assert.rejects(bad.invoke("stack-deploy"), /Block Public/);
+	assert.ok(!bad.calls.some((call) => call.command === "put-object"));
+});
+test("launcher-code does not burn the first access code unless requested", async () => {
+	const { invoke, calls, printed } = fixture();
+	await invoke("launcher-code");
+	assert.ok(!calls.some((item) => item.command === "delete-parameter"));
+	await invoke("launcher-code", "--burn");
+	assert.equal(calls.at(-1).command, "delete-parameter");
+	assert.deepEqual(printed, ["a".repeat(24), "a".repeat(24)]);
+});
+test("up waits for both instances and the host health script, down uses only safe shutdown", async () => {
+	const { invoke, states, calls } = fixture();
+	states[app] = states[nat] = "stopped";
+	await invoke("up");
+	assert.deepEqual(
+		calls.filter((c) => c.command === "start-instances").map((c) => c.args[1]),
+		[nat, app],
+	);
+	assert.match(
+		calls.find((c) => c.command === "send-command").args.at(-1),
+		/wait-healthy\.sh/,
+	);
+	await invoke("down");
+	assert.ok(!calls.some((c) => c.command === "stop-instances"));
+	assert.equal(states[app], "stopped");
+});
+test("stack-delete refuses remaining bucket, SQS, and active-job evidence and requires successful safe stop", async () => {
+	for (const fail of [
+		{
+			"get-policy": () => ({
+				Policy: JSON.stringify({ Statement: [{ Sid: "present" }] }),
+			}),
+		},
+		{
+			"get-queue-attributes": () => ({
+				Attributes: { ApproximateNumberOfMessages: "1" },
+			}),
+		},
+		{
+			"get-command-invocation": () => ({
+				Status: "Failed",
+				ResponseCode: 1,
+				StandardOutputContent: '{"ok":false}',
+			}),
+		},
+		{
+			"get-command-invocation": () => ({
+				Status: "Success",
+				ResponseCode: 0,
+				StandardOutputContent: '{"ok":true}',
+			}),
+		},
+	]) {
+		const { invoke, calls, watch, clock } = fixture(fail);
+		watch().edit(true, () => {});
+		clock.now += retirementMs;
+		await assert.rejects(invoke("stack-delete"));
+		assert.ok(
+			!calls.some((c) =>
+				["delete-stack", "stop-instances"].includes(c.command),
+			),
+		);
+	}
+	const { invoke, calls, watch, clock } = fixture();
+	watch().edit(true, () => {});
+	clock.now += retirementMs;
+	calls.length = 0;
+	await invoke("stack-delete");
+	assert.deepEqual(
+		calls.slice(-2).map((c) => c.command),
+		["delete-stack", "wait"],
+	);
+	assert.equal(calls.filter((c) => c.command === "get-policy").length, 2);
+});
+test("deployment sends a hash-checked source bundle, cleans it on failure and never passes credentials", async () => {
+	const { invoke, calls } = fixture({
+		"get-command-invocation": () => ({ Status: "Failed", ResponseCode: 1 }),
+	});
+	await assert.rejects(invoke("deploy", "--local"));
+	assert.equal(calls.at(-1).command, "delete-object");
+	const script = JSON.parse(
+		calls.find((c) => c.command === "send-command").args.at(-1),
+	).commands[0];
+	assert.ok(script.includes("sha256sum --check -"));
+	assert.equal(script, releaseCommand("private-artifacts", payload));
+	assert.doesNotMatch(script, /MASTER_KEY|AUTH_SESSION_SECRET|PASSWORD/);
+	assert.throws(() => releaseCommand("x;", payload));
+	for (const path of [
+		"apps/.env",
+		"scripts/test.pem",
+		"scripts/../../file",
+		"packages/key.p12",
+		"/tmp/foo",
+		"docs/private",
+	])
+		assert.throws(() => verifyUploadPath(path));
+});
+
+test("retrying a committed rotation reacquires both locks and checks the public gateway", async () => {
+	let attempts = 0;
+	const { invoke, calls, env, probes } = fixture({
+		"get-command-invocation": () =>
+			++attempts === 1
+				? { Status: "Failed", ResponseCode: 1 }
+				: { Status: "Success", ResponseCode: 0 },
+	});
+	env.ROTATE_SECRETS_VERSION = "2";
+	await assert.rejects(invoke("stack-deploy"), /ended with Failed/);
+	assert.equal(probes.length, 0);
+	await invoke("stack-deploy");
+	const sent = calls.filter((c) => c.command === "send-command");
+	assert.equal(sent.length, 2);
+	const script = JSON.parse(sent[1].args.at(-1)).commands[0];
+	assert.match(script, /bitovp-deploy\.lock\nflock -n 8/);
+	assert.match(script, /bitovp-safe-stop\.lock\nflock -n 9/);
+	assert.match(script, /test ! -e \/run\/bitovp-gateway\/draining/);
+	assert.match(script, /test ! -e \.deploy-pending\/journal\.json/);
+	assert.match(
+		script,
+		/refresh-origin\.sh\ndocker compose .*--no-deps --force-recreate -d gateway\n.*wait-healthy\.sh/,
+	);
+	assert.doesNotMatch(script, /ORIGIN_VERIFY|if test -x/);
+	assert.equal(probes.length, 1);
+	assert.equal(probes[0].url, "https://dev01.eval.example.org/api/health");
+	assert.equal(probes[0].init.redirect, "error");
+	assert.deepEqual(probes[0].init.headers, { "x-bitovp-launcher-probe": "1" });
+});
+test("public 403, missing readiness or network failure cannot confirm a rotated gateway", async () => {
+	for (const health of [
+		() => new Response(null, { status: 403 }),
+		() => new Response(null),
+		() => {
+			throw new Error("unreachable");
+		},
+	]) {
+		const { invoke, env, probes } = fixture({ health });
+		env.ROTATE_SECRETS_VERSION = "2";
+		await assert.rejects(invoke("stack-deploy"), /Public CloudFront health/);
+		assert.ok(probes.length > 1);
+	}
+});
+test("rotation on a stopped app defers verification to a deliberate start", async () => {
+	const { invoke, calls, env, probes, states, printed } = fixture();
+	states[app] = states[nat] = "stopped";
+	env.ROTATE_SECRETS_VERSION = "2";
+	await invoke("stack-deploy");
+	assert.ok(
+		!calls.some(({ command }) =>
+			["send-command", "start-instances"].includes(command),
+		),
+	);
+	assert.ok(printed.some((line) => line.includes("deferred")));
+	assert.equal(probes.length, 0);
+	await invoke("up");
+	assert.equal(probes.length, 1);
+});
+
+test("only the final detach starts the retirement window; a reattach invalidates it", async () => {
+	let grants = [{ Sid: "otherBucket" }];
+	const { watch, invoke, clock, calls } = fixture({
+		"get-policy": () => ({ Policy: JSON.stringify({ Statement: grants }) }),
+	});
+	const retirement = watch();
+	assert.equal(retirement.edit(true, () => {}).state, "open");
+	await assert.rejects(invoke("stack-delete"), /External permissions/);
+	const initial = retirement.edit(true, () => {
+		grants = [];
+	});
+	assert.equal(initial.deleteAfter, "2026-12-01T06:05:00.000Z");
+	const template = readFileSync(
+		"deploy/aws-cpu-demo/tenant-stack-ap-northeast-1.yaml",
+		"utf8",
+	);
+	const eventAge = Number(
+		template.match(
+			/WatchFailureRouting:[\s\S]*?MaximumEventAgeInSeconds: (\d+)/,
+		)?.[1],
+	);
+	const timeout = Number(
+		template.match(/WatchForwarder:[\s\S]*?Timeout: (\d+)/)?.[1],
+	);
+	assert.ok(
+		Date.parse(initial.deleteAfter) - clock.now >=
+			(eventAge + timeout + 180) * 1000,
+	);
+	clock.now += retirementMs - 1000;
+	await assert.rejects(invoke("stack-delete"), /06:05:00/);
+	assert.equal(
+		retirement.edit(false, () => {
+			grants = [{ Sid: "newBucket" }];
+		}).state,
+		"open",
+	);
+	clock.now += 1000;
+	const last = retirement.edit(true, () => {
+		grants = [];
+	});
+	assert.equal(last.deleteAfter, "2026-12-01T12:10:00.000Z");
+	await assert.rejects(invoke("stack-delete"), /12:10:00/);
+	assert.ok(
+		!calls.some(({ command }) =>
+			["send-command", "delete-stack"].includes(command),
+		),
+	);
+	clock.now += retirementMs;
+	await invoke("stack-delete");
+	assert.throws(
+		() => retirement.edit(false, () => assert.fail()),
+		/being deleted/,
+	);
+});
+test("a missing detach record starts a server-timed window without stopping or deleting", async () => {
+	const { invoke, clock, watch, calls } = fixture();
+	await assert.rejects(invoke("stack-delete"), /06:05:00/);
+	clock.now += 60 * 60 * 1000;
+	await assert.rejects(invoke("stack-delete"), /06:05:00/);
+	assert.ok(
+		!calls.some(({ command }) =>
+			["send-command", "delete-stack"].includes(command),
+		),
+	);
+	clock.now += retirementMs;
+	await invoke("stack-delete");
+	assert.equal(watch().describe().state, "deleting");
+	assert.equal(
+		calls.find(({ command }) => command === "delete-stack").args[1],
+		stackId,
+	);
+});
+test("an edit in progress or a complete attach/detach racing shutdown blocks deletion", async () => {
+	let race;
+	const { watch, invoke, clock, calls } = fixture({
+		"get-queue-attributes": (args) => {
+			race?.();
+			return {
+				Attributes: Object.fromEntries(args.slice(3).map((key) => [key, "0"])),
+			};
+		},
+	});
+	const control = watch();
+	control.edit(true, () => {
+		assert.throws(
+			() => watch().edit(false, () => assert.fail()),
+			/Watch edit in progress/,
+		);
+		assert.throws(() => watch().ready(), /Watch edit in progress/);
+	});
+	clock.now += retirementMs;
+	race = () => {
+		race = undefined;
+		watch().edit(false, () => {});
+		watch().edit(true, () => {});
+	};
+	await assert.rejects(invoke("stack-delete"), /PreconditionFailed/);
+	assert.equal(control.describe().state, "detached");
+	assert.ok(!calls.some(({ command }) => command === "delete-stack"));
+});
+test("late visible, delayed, in-flight or unknown failures retain the stack after safe stop", async () => {
+	for (const [key, value] of [
+		["ApproximateNumberOfMessages", "1"],
+		["ApproximateNumberOfMessagesDelayed", "1"],
+		["ApproximateNumberOfMessagesNotVisible", "1"],
+		["ApproximateNumberOfMessages", null],
+	]) {
+		let scans = 0;
+		const { watch, invoke, clock, calls } = fixture({
+			"get-queue-attributes": (args) => {
+				const Attributes = Object.fromEntries(
+					args.slice(3).map((k) => [k, "0"]),
+				);
+				if (++scans === 2) Attributes[key] = value;
+				return { Attributes };
+			},
+		});
+		watch().edit(true, () => {});
+		clock.now += retirementMs;
+		await assert.rejects(invoke("stack-delete"), /queue/);
+		assert.equal(scans, 2);
+		assert.ok(!calls.some(({ command }) => command === "delete-stack"));
+	}
+});
+test("Watch disabled requires explicit stack evidence; cross-tenant or missing outputs fail closed", async () => {
+	const f = fixture();
+	const s = f.stack.Stacks[0];
+	s.Outputs.find((o) => o.OutputKey === "WatchForwarderLambdaArn").OutputValue =
+		forwarder.replace("dev01", "dev02");
+	await assert.rejects(f.invoke("stack-delete"), /identity/);
+	s.Outputs = s.Outputs.filter((o) => !o.OutputKey.startsWith("Watch"));
+	await assert.rejects(f.invoke("stack-delete"), /identity/);
+	s.Parameters.find(
+		(o) => o.ParameterKey === "WatchFolderLambdaEnabled",
+	).ParameterValue = "false";
+	await f.invoke("stack-delete");
+	assert.ok(
+		!f.calls.some(({ command }) =>
+			["head-object", "get-policy", "get-queue-attributes"].includes(command),
+		),
+	);
+	assert.equal(f.calls.at(-2).command, "delete-stack");
+});
+
+test("stale or blank rotation parameters never refresh the live gateway", async () => {
+	for (const version of ["3", ""]) {
+		const { invoke, env, calls, probes } = fixture();
+		env.ROTATE_SECRETS_VERSION = version;
+		await assert.rejects(
+			invoke("stack-deploy"),
+			/rotation version|ROTATE_SECRETS_VERSION/,
+		);
+		assert.ok(!calls.some(({ command }) => command === "send-command"));
+		assert.equal(probes.length, 0);
+	}
+});
+test("unknown, interrupted, or replaced edit receipts cannot authorize stack deletion", async () => {
+	const { watch, invoke } = fixture();
+	// Simulate a dead process by snapshotting the live editor and reclaiming
+	// it. The original editor must not be able to release the new lease.
+	let token;
+	assert.throws(
+		() =>
+			watch().edit(true, () => {
+				assert.throws(
+					() => watch().edit(false, () => assert.fail()),
+					(error) => {
+						token = /WATCH_EDIT_RECOVERY=([a-f0-9]+)/.exec(error.message)?.[1];
+						return Boolean(token);
+					},
+				);
+				assert.throws(
+					() => watch("wrong").edit(true, () => assert.fail()),
+					/in progress/,
+				);
+				watch(token).edit(false, () => {});
+			}),
+		/PreconditionFailed/,
+	);
+	assert.equal(watch().describe().state, "open");
+	await assert.rejects(invoke("stack-delete"), /pending/);
+	assert.throws(
+		() =>
+			watch().edit(true, () => {
+				throw new Error("interrupted");
+			}),
+		/interrupted/,
+	);
+	assert.equal(watch().describe().state, "open");
+});
+test("new non-S3 invoke permissions during shutdown reset the recorded retirement", async () => {
+	let scans = 0;
+	const { watch, invoke, clock, calls } = fixture({
+		"get-policy": () => ({
+			Policy: JSON.stringify({
+				Statement:
+					++scans === 3
+						? [
+								{
+									Principal: { Service: "events.amazonaws.com" },
+									Action: "lambda:InvokeFunction",
+								},
+							]
+						: [],
+			}),
+		}),
+	});
+	watch().edit(true, () => {});
+	clock.now += retirementMs;
+	await assert.rejects(invoke("stack-delete"), /permissions changed/);
+	assert.equal(watch().describe().state, "open");
+	assert.ok(!calls.some(({ command }) => command === "delete-stack"));
+});
+
+test("delete refuses outdated hosts and rejects a legacy receipt even if the preflight was current", async () => {
+	for (const current of [false, true]) {
+		let sent = 0;
+		const { watch, clock, invoke, calls } = fixture({
+			"get-command-invocation": () => ({
+				Status: "Success",
+				ResponseCode: 0,
+				StandardOutputContent: JSON.stringify({
+					ok: true,
+					poweroff: true,
+					blockers: [],
+					...(++sent === 1 && current ? { stopProtocol: 1 } : {}),
+				}),
+			}),
+		});
+		watch().edit(true, () => {});
+		clock.now += retirementMs;
+		await assert.rejects(invoke("stack-delete"), /shutdown protocol/);
+		assert.equal(sent, current ? 2 : 1);
+		assert(!calls.some((c) => c.command === "delete-stack"));
+	}
+});

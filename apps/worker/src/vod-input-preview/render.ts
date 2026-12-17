@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, rm, stat, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { planLocalAvc } from "@bitovp/core";
+import { isLocalGpuEnabled, planLocalAvc } from "@bitovp/core";
 import {
 	MAX_VOD_INPUT_PREPARATION_BYTES,
 	resolveVodInputTimeline,
@@ -50,10 +51,13 @@ export async function renderVodInputPreview(
 	sha256: string;
 	durationMs: number;
 	bytesRead: number;
+	preparationProfile?: "AV1_CPU_AAC320_SDR8_V1";
 }> {
 	if (!isAbsolute(input.directory) || input.directory.includes("\0"))
 		throw new MediaOperationError("INVALID_LOCAL_PATH");
 	const preparing = input.request.kind === "TIMELINE_PREPARE";
+	const cpu = !isLocalGpuEnabled();
+	if (cpu && !preparing) throw new MediaOperationError("LOCAL_GPU_DISABLED");
 	const issues =
 		input.request.kind === "PREVIEW"
 			? validateVodInputPreview(input.request, input.facts)
@@ -138,7 +142,36 @@ export async function renderVodInputPreview(
 	const sources = input.sources.filter((source) => used.has(source.key));
 	if (sources.length !== used.size)
 		throw new MediaOperationError("SOURCE_NOT_READY");
-	const avc = planLocalAvc({ kind: preparing ? "preparation" : "preview" });
+	// SVT owns its own thread pool, so bound it as well as FFmpeg.
+	const threads = cpu ? Math.min(4, availableParallelism()) : 1;
+	const videoEncoder = cpu
+		? {
+				globalArgs: [],
+				filter: (chain: string) =>
+					chain +
+					",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+				codecArgs: [
+					"-c:v",
+					"libsvtav1",
+					"-preset",
+					"10",
+					"-crf",
+					"24",
+					"-pix_fmt",
+					"yuv420p",
+					"-g",
+					"60",
+					"-svtav1-params",
+					`lp=${threads}`,
+					"-color_primaries",
+					"bt709",
+					"-color_trc",
+					"bt709",
+					"-colorspace",
+					"bt709",
+				],
+			}
+		: planLocalAvc({ kind: preparing ? "preparation" : "preview" });
 	const bridge = await createVodRangeBridge({
 		sources: sources.map((source) => ({
 			source,
@@ -224,7 +257,7 @@ export async function renderVodInputPreview(
 		}
 		const args = [
 			...common,
-			...(media === "video" ? avc.globalArgs : []),
+			...(media === "video" ? videoEncoder.globalArgs : []),
 			...read,
 			"-t",
 			seconds,
@@ -240,12 +273,12 @@ export async function renderVodInputPreview(
 				? [
 						"-an",
 						"-vf",
-						avc.filter(
+						videoEncoder.filter(
 							`scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad=${canvas.width}:${canvas.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps}`,
 						),
-						...avc.codecArgs,
+						...videoEncoder.codecArgs,
 						"-threads",
-						"1",
+						String(threads),
 						"-f",
 						"mp4",
 						"-video_track_timescale",
@@ -400,7 +433,7 @@ export async function renderVodInputPreview(
 			streams.some(
 				(stream) =>
 					stream.codec_type === "video" &&
-					(stream.codec_name !== "h264" ||
+					(stream.codec_name !== (cpu ? "av1" : "h264") ||
 						Number(stream.width) !== canvas.width ||
 						Number(stream.height) !== canvas.height),
 			) ||
@@ -452,6 +485,7 @@ export async function renderVodInputPreview(
 			sha256: hash.digest("hex"),
 			durationMs: program.durationMs,
 			bytesRead: bridge.bytesRead,
+			...(cpu ? { preparationProfile: "AV1_CPU_AAC320_SDR8_V1" as const } : {}),
 		};
 	} catch (error) {
 		bridge.throwIfFailed();

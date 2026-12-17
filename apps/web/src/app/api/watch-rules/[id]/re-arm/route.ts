@@ -68,9 +68,14 @@ export async function POST(req: Request, { params }: RouteParams) {
 				// The receiver and worker acquire this rule lock as well. Each
 				// request checks for pending work after the prior writer commits.
 				const [rule] = await tx.$queryRaw<
-					{ enabled: boolean; extensions: string[] }[]
+					{
+						enabled: boolean;
+						extensions: string[];
+						awsManagedEventRouting: boolean;
+						configRevision: number;
+					}[]
 				>`SELECT CASE WHEN "triggerMode" <> 'POLL' THEN "eventEnabled"
-					ELSE enabled END AS enabled, extensions
+					ELSE enabled END AS enabled, extensions,"awsManagedEventRouting","configRevision"
 					FROM "WatchRule" WHERE id = ${id}::uuid FOR UPDATE`;
 				if (!rule) {
 					return jsonError(404, "Not found");
@@ -88,6 +93,21 @@ export async function POST(req: Request, { params }: RouteParams) {
 				if (!source) {
 					return jsonError(404, "Not found");
 				}
+				if (
+					rule.awsManagedEventRouting &&
+					(source.holdReason === "WATCH_CONFIG_REVISION_CHANGED" ||
+						(await tx.watchedObject.findFirst({
+							where: {
+								watchRuleId: id,
+								objectKey: source.objectKey,
+								holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+							},
+							select: { id: true },
+						})))
+				)
+					return jsonError(409, "WATCH_REVISION_APPROVAL_REQUIRED", {
+						code: "WATCH_REVISION_APPROVAL_REQUIRED",
+					});
 				const extension = watchObjectExtension(source.objectKey);
 				if (
 					rule.extensions.length > 0 &&
@@ -138,6 +158,12 @@ export async function POST(req: Request, { params }: RouteParams) {
 						size: source.size,
 						mtimeMs: source.mtimeMs,
 						stableCount: source.stableCount,
+						...(rule.awsManagedEventRouting
+							? {
+									acceptedConfigRevision: rule.configRevision,
+									acceptedEventTime: source.acceptedEventTime,
+								}
+							: {}),
 						...(source.s3Event === null ? {} : { s3Event: source.s3Event }),
 					},
 				});

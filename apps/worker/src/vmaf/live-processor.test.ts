@@ -2288,3 +2288,25 @@ describe("picture sizes that libvmaf cannot score with a VMAF v1 model", () => {
 		expect(scoringRuns(t).length).toBeGreaterThan(0);
 	});
 });
+
+it("CPU-only fails a saved Live measurement without claiming compute or overwriting a terminal result", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const t = setup();
+	expect(await t.processor.process({ vmafJobId: VMAF_JOB_ID })).toMatchObject({
+		status: "ERROR",
+		results: 0,
+	});
+	expect(t.job).toMatchObject({ status: "ERROR", error: "LOCAL_GPU_DISABLED" });
+	expect(t.vmafJob.update).not.toHaveBeenCalled();
+	expect(t.results).toHaveLength(0);
+	Object.assign(t.job, { status: "FINISHED", error: null });
+	expect(await t.processor.process({ vmafJobId: VMAF_JOB_ID })).toMatchObject({
+		status: "FINISHED",
+	});
+	expect(t.job.error).toBeNull();
+});

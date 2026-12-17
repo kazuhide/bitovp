@@ -8,6 +8,7 @@ import type { Translator } from "@/lib/i18n/context";
  * and API clients; browser UI must render catalogue copy from this code.
  */
 export const CUSTOMER_ERROR_CODES = [
+	"LOCAL_GPU_DISABLED",
 	"AUTH_NOT_CONFIGURED",
 	"AUTH_PROVIDER_UNAVAILABLE",
 	"AUTH_INVALID_CREDENTIALS",
@@ -37,6 +38,11 @@ export const CUSTOMER_ERROR_CODES = [
 	"RESET_AISA_SNAPSHOT_REQUIRED",
 	"RESET_LIBRARY_EDITING_REFERENCES",
 	"RESET_CMAF_OPERATION_PENDING",
+	"WATCH_RULE_CYCLE",
+	"WATCH_OUTPUT_UNAVAILABLE",
+	"WATCH_CONFIG_REVISION_CHANGED",
+	"WATCH_REVISION_APPROVAL_REQUIRED",
+	"WATCH_ROUTE_SYNC_FAILED",
 	"WATCH_S3_HANDOFF_PENDING",
 	"VMAF_MEASUREMENT_ACTIVE",
 	"VMAF_REPORT_REQUIRED",
@@ -228,6 +234,8 @@ export function localizedCustomerError(
 		return t(fallbackKey);
 	}
 	switch (code) {
+		case "LOCAL_GPU_DISABLED":
+			return t("localGpu.disabled");
 		case "AUTH_NOT_CONFIGURED":
 			return t("customerError.authNotConfigured");
 		case "AUTH_PROVIDER_UNAVAILABLE":
@@ -292,6 +300,16 @@ export function localizedCustomerError(
 			return t("customerError.vmafMeasurementActive");
 		case "VMAF_REPORT_REQUIRED":
 			return t("customerError.vmafReportRequired");
+		case "WATCH_RULE_CYCLE":
+			return t("customerError.awsCycle");
+		case "WATCH_OUTPUT_UNAVAILABLE":
+			return t("customerError.awsMissingOutput");
+		case "WATCH_CONFIG_REVISION_CHANGED":
+			return t("customerError.awsChanged");
+		case "WATCH_REVISION_APPROVAL_REQUIRED":
+			return t("customerError.awsApprovalRequired");
+		case "WATCH_ROUTE_SYNC_FAILED":
+			return t("customerError.awsSyncError");
 		case "WATCH_S3_HANDOFF_PENDING":
 			return t("customerError.watchS3HandoffPending");
 		case "JOB_LIBRARY_EVIDENCE_REFERENCES":

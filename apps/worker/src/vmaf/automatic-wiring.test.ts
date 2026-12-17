@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadEnv, QUEUE_NAMES, vmafJobSchema } from "@bitovp/core";
+import {
+	isLocalGpuEnabled,
+	loadEnv,
+	QUEUE_NAMES,
+	vmafJobSchema,
+} from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { DelayedError, type Job } from "bullmq";
 import ts from "typescript";
@@ -57,6 +62,7 @@ it("awaits compatibility on native Linux and skips it when only producing QC job
 		const loaded = await loadAsync(
 			["automaticVmafSelectionState", "automaticVmafRuntime"],
 			{
+				isLocalGpuEnabled,
 				process: { platform, env: { VMAF_GPU_DEVICE: rawDevice } },
 				mode,
 				env: {
@@ -119,6 +125,44 @@ it("refuses the dedicated process when it cannot activate shared host reservatio
 	).rejects.toThrow("VMAF_DEDICATED_SHARED_RUNTIME_REQUIRED");
 });
 
+it("skips native preflight and refuses saved Live work when the local GPU is disabled", async () => {
+	const create = vi.fn();
+	const refuse = vi.fn();
+	const live = vi.fn();
+	const env = {
+		BITOVP_LOCAL_GPU_ENABLED: "false",
+		VMAF_NATIVE_PATH: "/native",
+	};
+	const loaded = await loadAsync(
+		[
+			"automaticVmafSelectionState",
+			"automaticVmafRuntime",
+			"localVmafExecution",
+			"dispatchVmaf",
+		],
+		{
+			isLocalGpuEnabled,
+			env,
+			mode: "worker",
+			process: { platform: "linux", env },
+			createAvailableAutomaticVmafRuntime: create,
+			createLocalExecutionGate,
+			vmafJobSchema,
+			prisma: {
+				vmafJob: { findUnique: async () => ({ mode: "LIVE", params: {} }) },
+			},
+			liveVmafProcessor: { process: live, refuseGpuDisabled: refuse },
+		},
+	);
+	expect(loaded.automaticVmafRuntime).toBeUndefined();
+	expect(create).not.toHaveBeenCalled();
+	await (loaded.dispatchVmaf as (data: unknown) => Promise<unknown>)({
+		vmafJobId: id(2),
+	});
+	expect(refuse).toHaveBeenCalledWith(id(2));
+	expect(live).not.toHaveBeenCalled();
+});
+
 it("retains the legacy gate when optional compatibility preflight is unavailable", async () => {
 	const hold = barrier();
 	const create = vi.fn(async () => {
@@ -133,6 +177,7 @@ it("retains the legacy gate when optional compatibility preflight is unavailable
 			"localVmafExecution",
 		],
 		{
+			isLocalGpuEnabled,
 			process: { platform: "linux", env: {} },
 			mode: "worker",
 			env: {
@@ -654,6 +699,8 @@ it.each([
 		live = vi.fn(async () => hold.wait);
 	const gate = vi.fn(createLocalExecutionGate);
 	const loaded = load(["localVmafExecution", "dispatchVmaf"], {
+		isLocalGpuEnabled,
+		env: {},
 		automaticVmafRuntime: automatic ? {} : undefined,
 		createLocalExecutionGate: gate,
 		vmafJobSchema,
@@ -691,6 +738,7 @@ it("retains invalid native preflight separately for AUTO selection", async () =>
 	const loaded = await loadAsync(
 		["automaticVmafSelectionState", "automaticVmafRuntime"],
 		{
+			isLocalGpuEnabled,
 			process: { platform: "linux", env: {} },
 			mode: "worker",
 			env: {

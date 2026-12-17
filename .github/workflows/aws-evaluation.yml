@@ -1,0 +1,56 @@
+name: AWS evaluation
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/aws-evaluation.yml
+      - deploy/aws-cpu-demo/**
+      - verification/lean/aws-evaluation/**
+      - scripts/aws-demo*
+      - tools/s3-watch-folder/**
+      - apps/worker/src/orchestrator/**
+      - apps/worker/src/watch/**
+      - apps/web/src/lib/watch/**
+      - packages/core/src/queues.ts
+      - packages/db/prisma/**
+      - docker-compose.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-evaluation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evaluation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-workspace
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
+        with:
+          lake-package-directory: verification/lean/aws-evaluation
+          auto-config: "false"
+          build: "true"
+          test: "false"
+          lint: "false"
+          use-github-cache: "false"
+          use-mathlib-cache: "false"
+      - name: Check control plane, event forwarding and recovery
+        run: |
+          npm ci --prefix deploy/aws-cpu-demo/host-scripts --ignore-scripts --no-audit --no-fund
+          shellcheck scripts/aws-demo.sh deploy/aws-cpu-demo/host-scripts/*.sh
+          pnpm test:aws-demo
+          pnpm --filter @bitovp/db build
+          pnpm test:aws-demo:services
+      - name: Validate CloudFormation locally without an AWS account
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cfn-lint"
+          "$RUNNER_TEMP/cfn-lint/bin/pip" install cfn-lint==1.63.0
+          "$RUNNER_TEMP/cfn-lint/bin/cfn-lint" -r us-east-1 -t deploy/aws-cpu-demo/shared-cert-us-east-1.yaml
+          "$RUNNER_TEMP/cfn-lint/bin/cfn-lint" -r ap-northeast-1 -t deploy/aws-cpu-demo/tenant-stack-ap-northeast-1.yaml

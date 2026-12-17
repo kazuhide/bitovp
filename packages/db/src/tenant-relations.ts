@@ -16,6 +16,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		inspections: "storageInspection",
 		notificationChannels: "notificationChannel",
 		watchRules: "watchRule",
+		outputWatchRules: "watchRule",
 		libraryMediaVersions: "libraryMediaVersion",
 		outputLibraryMediaVersions: "libraryMediaVersion",
 		renderOutputRuns: "renderRun",
@@ -42,6 +43,7 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		usageSweepCursors: "usageSweepCursor",
 	},
 	storageLocationPreset: {
+		outputWatchRules: "watchRule",
 		organization: "organization",
 		credential: "credential",
 	},
@@ -370,7 +372,19 @@ export const TENANT_MODEL_RELATIONS: Readonly<
 		organization: "organization",
 		liveChannel: "liveChannel",
 	},
+	watchRuleEventWindow: {
+		organization: "organization",
+		watchRule: "watchRule",
+	},
+	watchRuleConfigRevision: {
+		organization: "organization",
+		watchRule: "watchRule",
+	},
 	watchRule: {
+		outputCredential: "credential",
+		outputLocationPreset: "storageLocationPreset",
+		configRevisions: "watchRuleConfigRevision",
+		eventWindows: "watchRuleEventWindow",
 		organization: "organization",
 		credential: "credential",
 		preset: "preset",

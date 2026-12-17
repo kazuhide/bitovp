@@ -1,0 +1,63 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { getServerContext } from "@/lib/server/context";
+import {
+	invalidIdResponse,
+	jsonError,
+	routeError,
+	validationError,
+} from "@/lib/server/http";
+import { windowFor } from "@/lib/watch/managed-events";
+import { watchOperator } from "@/lib/watch/replay";
+import { watchEventTime } from "@/lib/watch/s3-events";
+
+const query = z.union([
+	z.strictObject({ eventTime: watchEventTime }),
+	z.strictObject({
+		from: z.coerce.number().int().positive(),
+		to: z.coerce.number().int().positive(),
+	}),
+]);
+export async function GET(
+	req: Request,
+	{ params }: { params: Promise<{ id: string }> },
+) {
+	const { id } = await params;
+	const invalid = invalidIdResponse(id);
+	if (invalid) return invalid;
+	const input = query.safeParse(
+		Object.fromEntries(new URL(req.url).searchParams),
+	);
+	if (!input.success) return validationError(input.error);
+	try {
+		const ctx = await getServerContext(req.headers);
+		const denied = watchOperator(ctx);
+		if (denied) return denied;
+		return await ctx.prisma.$transaction(async (tx) => {
+			const rule = await tx.watchRule.findFirst({
+				where: { id, awsManagedEventRouting: true },
+				select: { eventEnabled: true, configRevision: true },
+			});
+			if (!rule) return jsonError(404, "Watch rule not found");
+			const from =
+				"from" in input.data
+					? input.data.from
+					: (await windowFor(tx, id, input.data.eventTime))?.configRevision;
+			const to = "to" in input.data ? input.data.to : rule.configRevision;
+			if (!from) return jsonError(404, "No active window for this upload");
+			const load = (revision: number) =>
+				tx.watchRuleConfigRevision.findUnique({
+					where: { watchRuleId_revision: { watchRuleId: id, revision } },
+					omit: { id: true, organizationId: true },
+				});
+			const [previous, current] = await Promise.all([load(from), load(to)]);
+			if (!previous || !current) return jsonError(404, "Revision not found");
+			return NextResponse.json(
+				{ from: previous, to: current, enabled: rule.eventEnabled },
+				{ headers: { "Cache-Control": "private, no-store" } },
+			);
+		});
+	} catch (e) {
+		return routeError(e);
+	}
+}

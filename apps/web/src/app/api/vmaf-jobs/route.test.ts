@@ -905,6 +905,25 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		expect(vmafCreate).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
+	it("CPU-only refuses a new local automatic measurement", async ({
+		onTestFinished,
+	}) => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const res = await post({
+			encodingJobId: JOB,
+			execution: { backend: "LOCAL", localMode: "AUTO" },
+		});
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "LOCAL_GPU_DISABLED" },
+		});
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
 	it("measures an existing QC mirror with a retired video preset", async () => {
 		const plan = {
 			...qcPlan,

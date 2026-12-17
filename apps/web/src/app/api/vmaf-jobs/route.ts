@@ -7,6 +7,7 @@ import {
 	HDR_VMAF_SCORING_VERSION,
 	historicalEncodingPlanSchema,
 	isHdrVmafModel,
+	isLocalGpuEnabled,
 	qcMirrorOutputCollisions,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	VMAF_SCORING_VERSION,
@@ -31,7 +32,12 @@ import {
 import { hasBanding, isBandingOnly } from "@/lib/qc-kind";
 import { getServerContext } from "@/lib/server/context";
 import { requireQcVmafEnabled } from "@/lib/server/feature-flags";
-import { jsonError, routeError, validationError } from "@/lib/server/http";
+import {
+	jsonError,
+	localGpuDisabledResponse,
+	routeError,
+	validationError,
+} from "@/lib/server/http";
 import { getVmafQueue } from "@/lib/server/queue";
 import {
 	vmafAccountConflict,
@@ -237,6 +243,12 @@ export async function POST(req: Request) {
 		if (!parsed.success) {
 			return validationError(parsed.error);
 		}
+		if (
+			parsed.data.execution?.backend === "LOCAL" &&
+			parsed.data.execution.localMode === "AUTO" &&
+			!isLocalGpuEnabled()
+		)
+			return localGpuDisabledResponse();
 		const { encodingJobId } = parsed.data;
 		const bandingOnly = parsed.data.kind === "BANDING";
 		const banding = bandingOnly || parsed.data.banding === true;

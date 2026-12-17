@@ -158,6 +158,33 @@ describe("work order route", () => {
 			Response.json({ id: jobId }, { status: 201 }),
 		);
 	});
+	it("CPU-only blocks work order preview and direct submission of saved automatic local QC", async () => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		mocks.findTemplates.mockResolvedValue([
+			{
+				...template,
+				body: {
+					...template.body,
+					qc: {
+						vmaf: true,
+						execution: { backend: "LOCAL", localMode: "AUTO" },
+					},
+				},
+			},
+		]);
+		const row = (await (await post()).json()).rows[0];
+		expect(row.errors).toContain("LOCAL_GPU_DISABLED");
+		expect(row.launchDigest).toBeUndefined();
+		const rejected = await post(
+			{ submit: { id: "wo-1", digest: "0".repeat(64) } },
+			true,
+		);
+		expect(rejected.status).toBe(409);
+		expect(await rejected.json()).toMatchObject({
+			details: { code: "LOCAL_GPU_DISABLED" },
+		});
+		expect(mocks.jobCreate).not.toHaveBeenCalled();
+	});
 	it("pins omitted ACLs before preview, binds the test label and refuses stale public intent", async () => {
 		const body = structuredClone(template.body);
 		for (const m of body.muxings) Reflect.deleteProperty(m.destination, "acl");

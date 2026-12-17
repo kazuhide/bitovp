@@ -288,3 +288,11 @@ describe("liveNextAction — the page's first layer (ledger #103)", () => {
 		expect(fromWeb).toEqual([...LIVE_CHANNEL_STATUS_VALUES]);
 	});
 });
+
+it("targets the ingest coordinates instead of a hidden feeder panel on CPU-only deployments", () => {
+	for (const localGpuEnabled of [undefined, true, false])
+		expect(at({ ingestConnected: false, localGpuEnabled })).toMatchObject({
+			code: "CONNECT_INPUT",
+			section: localGpuEnabled === false ? "sec-ingest" : "sec-feeders",
+		});
+});

@@ -1914,3 +1914,26 @@ it("records a WARN delivery deviation on the job and returns it on an idempotent
 	expect(create).toHaveBeenCalledOnce();
 	expect(queueAdd).toHaveBeenCalledOnce();
 });
+
+it("CPU-only refuses automatic local QC before job creation", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const res = await POST(
+		postRequest({
+			plan: {
+				...planWithAccount(),
+				qc: { vmaf: true, execution: { backend: "LOCAL", localMode: "AUTO" } },
+			},
+		}),
+	);
+	expect(res.status).toBe(409);
+	expect(await res.json()).toMatchObject({
+		details: { code: "LOCAL_GPU_DISABLED" },
+	});
+	expect(create).not.toHaveBeenCalled();
+	expect(queueAdd).not.toHaveBeenCalled();
+});

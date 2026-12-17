@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes both channel measurements and the scene meter in native File QC.
-const EXPECTED_PLAIN_WORKER_SKIPS = 417;
+const EXPECTED_PLAIN_WORKER_SKIPS = 420;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -229,18 +229,18 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
-		["@bitovp/db", 150],
+		["@bitovp/db", 151],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the
 		// retained export, generation history, export re-edit and recorded
 		// provider-resource removal cases, 21 managed codec lifecycle cases and
 		// two VOD start and two clip export recovery cases. Cloud watch-folder
-		// events and history reset add seven PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips and three proxy fixtures.
+		// events, managed replay and history reset add eight PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips and three proxy fixtures.
 		// The retired output and audio families still require deletion guards.
 		// Seven signed webhook round trips run against the PostgreSQL fixture.
 		// Five Live monitoring tests exercise real PostgreSQL receipts and isolation.
-		["@bitovp/web", 458],
+		["@bitovp/web", 459],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],
@@ -5873,6 +5873,7 @@ test("the three jobs that need the image's FFmpeg reuse a build only under the k
 		.sort();
 	assert.deepEqual(others, [
 		"aisa-insights.yml",
+		"aws-evaluation.yml",
 		"bombadil.yml",
 		"encoding-experiments.yml",
 		"encoding-resource-proofs.yml",

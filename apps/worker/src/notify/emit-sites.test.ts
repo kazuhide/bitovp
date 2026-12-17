@@ -206,10 +206,13 @@ const EXPECTATIONS: Expectation[] = [
 		emitCount: 2,
 	},
 	{
+		// Normal completion and the pending-only CPU-mode rejection each
+		// emit once after claiming their own terminal transition.
 		file: "vmaf/live-processor.ts",
-		writes: /data:\s*\{\s*\n?\s*status,/g,
-		writeCount: 1,
-		emitCount: 1,
+		writes:
+			/data:\s*\{\s*status(?:,|:\s*"ERROR",\s*error:\s*"LOCAL_GPU_DISABLED")/g,
+		writeCount: 2,
+		emitCount: 2,
 	},
 	{
 		//  (rewritten with review-190): row transitions now flow
@@ -282,7 +285,8 @@ const EXPECTATIONS: Expectation[] = [
 		// pre-admission error and lost-claim reaper have distinct writes.
 		// Initial enqueue and source or queue failures share a rollback.
 		// A lost manual handoff rolls back the job without changing the
-		// receipt. All five error paths notify after the database write.
+		// receipt. Revision-aware holds and legacy failures call the same
+		// error notifier only after their respective database writes.
 		// Polling and event handoffs have distinct WATCH_SUBMITTED emitters.
 		file: "watch/sweep.ts",
 		writes:
@@ -389,7 +393,7 @@ describe("every terminal transition emits a product event (ledger #88)", () => {
 
 	it("retains each caller when Watch Folder transitions share a notifier", () => {
 		const src = readFileSync(join(WORKER_SRC, "watch/sweep.ts"), "utf8");
-		expect(src.match(/await notifyWatchError\(/g)).toHaveLength(5);
+		expect(src.match(/await notifyWatchError\(/g)).toHaveLength(6);
 		// Both the first submission and recovery after a crash can notify.
 		expect(src.match(/await notifyPollSubmission\(/g)).toHaveLength(2);
 	});

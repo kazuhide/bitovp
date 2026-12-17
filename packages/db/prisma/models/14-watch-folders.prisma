@@ -14,7 +14,7 @@ model WatchRule {
   id                   String           @id @default(uuid()) @db.Uuid
   name                 String
   credentialId         String           @db.Uuid
-  credential           Credential       @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  credential           Credential       @relation("WatchSourceCredential", fields: [credentialId], references: [id], onDelete: Restrict)
   bucket               String
   prefix               String           @default("")
   /// Lowercased extension allowlist, e.g. ["mp4","mov"]. Empty = all.
@@ -40,6 +40,23 @@ model WatchRule {
   eventEnabled         Boolean          @default(false)
   /// Digest of the rule-scoped event bearer token, returned only at issuance.
   s3EventTokenHash     String?
+  awsManagedEventRouting Boolean @default(false)
+  tokenVersion         Int @default(0)
+  configRevision       Int @default(1)
+  syncVersion          Int @default(0)
+  syncedVersion        Int @default(0)
+  lastSyncedAt         DateTime?
+  lastSyncError        String?
+  /// Keep the approved storage snapshot even if the shortcut is removed.
+  outputLocationPresetId String? @db.Uuid
+  outputLocationPreset StorageLocationPreset? @relation(fields: [outputLocationPresetId], references: [id], onDelete: SetNull)
+  outputCredentialId   String? @db.Uuid
+  outputCredential     Credential? @relation("WatchOutputCredential", fields: [outputCredentialId], references: [id], onDelete: Restrict)
+  outputBucket         String?
+  outputBasePrefix     String?
+  outputAzureAccountName String?
+  configRevisions      WatchRuleConfigRevision[]
+  eventWindows         WatchRuleEventWindow[]
   pollIntervalSec      Int              @default(120)
   /// Consecutive identical sightings before submission ("still being
   /// written" guard).
@@ -92,6 +109,9 @@ model WatchedObject {
   encodingJob   EncodingJob?       @relation(fields: [encodingJobId], references: [id], onDelete: SetNull)
   /// Exact directory rendered for this admission. A mutable rule cannot reconstruct it later.
   watchOutputPrefix String?
+  acceptedConfigRevision Int?
+  acceptedEventTime DateTime? @db.Timestamp(3)
+  holdReason String?
   error         String?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
@@ -101,4 +121,41 @@ model WatchedObject {
   @@index([watchRuleId, state])
   @@index([encodingJobId])
   @@index([organizationId])
+}
+
+/// Half-open time intervals. An OFF/ON cycle can reopen the same configuration.
+model WatchRuleEventWindow {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id String @id @default(uuid()) @db.Uuid
+  watchRuleId String @db.Uuid
+  watchRule WatchRule @relation(fields: [watchRuleId], references: [id], onDelete: Cascade)
+  configRevision Int
+  enabledAt DateTime @db.Timestamp(3)
+  disabledAt DateTime? @db.Timestamp(3)
+
+  @@unique([organizationId, id])
+  @@index([watchRuleId, enabledAt])
+}
+
+/// Unchanging historical identifiers deliberately have no FK to editable resources.
+model WatchRuleConfigRevision {
+  organizationId String @default(dbgenerated("(NULLIF(current_setting('bitovp.organization_id', true), '')::uuid)")) @db.Uuid
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  id String @id @default(uuid()) @db.Uuid
+  watchRuleId String @db.Uuid
+  watchRule WatchRule @relation(fields: [watchRuleId], references: [id], onDelete: Cascade)
+  revision Int
+  presetId String @db.Uuid
+  presetRevision Int
+  presetName String
+  extensions String[] @default([])
+  outputCredentialId String? @db.Uuid
+  outputBucket String?
+  outputBasePrefix String?
+  outputPrefixTemplate String
+  createdAt DateTime @default(now())
+
+  @@unique([organizationId, id])
+  @@unique([watchRuleId, revision])
 }

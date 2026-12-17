@@ -1,0 +1,1 @@
+{"name":"bitovp-evaluation-host","private":true,"type":"module","engines":{"node":">=24"},"dependencies":{"@aws-sdk/client-ssm":"3.1192.0","ioredis":"5.10.1","pg":"8.23.1","tsx":"4.22.5","zod":"4.6.7"}}

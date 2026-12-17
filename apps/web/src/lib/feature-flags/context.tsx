@@ -13,20 +13,27 @@ import { createContext, type ReactNode, useContext } from "react";
  * storybook-style harness) behave like a fresh deployment rather than throw.
  */
 const FeatureFlagsContext = createContext<
-	FeatureFlags & { encodingExperiments: boolean; vodClipping: boolean }
+	FeatureFlags & {
+		encodingExperiments: boolean;
+		vodClipping: boolean;
+		localGpuEnabled: boolean;
+	}
 >({
 	...DEFAULT_FEATURE_FLAGS,
+	localGpuEnabled: true,
 	encodingExperiments: false,
 	vodClipping: false,
 });
 
 export function FeatureFlagsProvider({
 	flags,
+	localGpuEnabled = true,
 	encodingExperiments = false,
 	vodClipping = false,
 	children,
 }: {
 	flags: Partial<FeatureFlags>;
+	localGpuEnabled?: boolean;
 	encodingExperiments?: boolean;
 	vodClipping?: boolean;
 	children: ReactNode;
@@ -36,6 +43,7 @@ export function FeatureFlagsProvider({
 			value={{
 				...DEFAULT_FEATURE_FLAGS,
 				...flags,
+				localGpuEnabled,
 				encodingExperiments,
 				vodClipping,
 			}}
@@ -60,4 +68,8 @@ export function useEncodingExperimentsEnabled(): boolean {
 
 export function useVodClippingEnabled(): boolean {
 	return useContext(FeatureFlagsContext).vodClipping;
+}
+
+export function useLocalGpuEnabled(): boolean {
+	return useContext(FeatureFlagsContext).localGpuEnabled;
 }

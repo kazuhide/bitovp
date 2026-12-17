@@ -1,0 +1,120 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Shared evaluation certificate and optional edge filtering (us-east-1).
+Parameters:
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+  EvalBaseDomain:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$'
+  AllowedUiCidrs:
+    Description: Comma-separated IPv4 CIDRs without spaces. Leave empty to skip WAF.
+    Type: String
+    Default: ''
+    AllowedPattern: '^([0-9./]+(,[0-9./]+)*)?$'
+Conditions:
+  FilterUI: !Not [!Equals [!Ref AllowedUiCidrs, '']]
+Resources:
+  Issuers:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref EvalBaseDomain
+      Type: CAA
+      TTL: '300'
+      ResourceRecords:
+        - '0 issue "amazon.com"'
+        - '0 issuewild "amazon.com"'
+  Wildcard:
+    Type: AWS::CertificateManager::Certificate
+    DependsOn: Issuers
+    Properties:
+      DomainName: !Sub '*.${EvalBaseDomain}'
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Sub '*.${EvalBaseDomain}'
+          HostedZoneId: !Ref HostedZoneId
+  AllowedAddresses:
+    Type: AWS::WAFv2::IPSet
+    Condition: FilterUI
+    Properties:
+      Scope: CLOUDFRONT
+      IPAddressVersion: IPV4
+      Addresses: !Split [',', !Ref AllowedUiCidrs]
+  EdgeFilter:
+    Type: AWS::WAFv2::WebACL
+    Condition: FilterUI
+    Properties:
+      Scope: CLOUDFRONT
+      DefaultAction: { Allow: {} }
+      VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: bitovpEdge, SampledRequestsEnabled: false }
+      Rules:
+        - Name: SignedWebhookIngress
+          Priority: 10
+          Action: { Allow: {} }
+          Statement:
+            AndStatement:
+              Statements:
+                - ByteMatchStatement:
+                    FieldToMatch: { Method: {} }
+                    PositionalConstraint: EXACTLY
+                    SearchString: POST
+                    TextTransformations: [{ Priority: 0, Type: NONE }]
+                - ByteMatchStatement:
+                    FieldToMatch: { UriPath: {} }
+                    PositionalConstraint: STARTS_WITH
+                    SearchString: /api/webhooks/
+                    TextTransformations: [{ Priority: 0, Type: NONE }]
+          VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: Webhook, SampledRequestsEnabled: false }
+        - Name: Health
+          Priority: 20
+          Action: { Allow: {} }
+          Statement:
+            AndStatement:
+              Statements:
+                - RegexMatchStatement:
+                    FieldToMatch: { Method: {} }
+                    RegexString: '^(GET|HEAD)$'
+                    TextTransformations: [{ Priority: 0, Type: NONE }]
+                - ByteMatchStatement:
+                    FieldToMatch: { UriPath: {} }
+                    PositionalConstraint: EXACTLY
+                    SearchString: /api/health
+                    TextTransformations: [{ Priority: 0, Type: NONE }]
+          VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: Health, SampledRequestsEnabled: false }
+        - Name: RestrictUI
+          Priority: 30
+          Action: { Block: {} }
+          Statement:
+            NotStatement:
+              Statement:
+                IPSetReferenceStatement: { Arn: !GetAtt AllowedAddresses.Arn }
+          VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: RestrictUI, SampledRequestsEnabled: false }
+        - Name: Common
+          Priority: 40
+          OverrideAction: { None: {} }
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+              RuleActionOverrides:
+                - Name: SizeRestrictions_BODY
+                  ActionToUse: { Count: {} }
+          VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: Common, SampledRequestsEnabled: false }
+        - Name: KnownBad
+          Priority: 50
+          OverrideAction: { None: {} }
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+          VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: KnownBad, SampledRequestsEnabled: false }
+Outputs:
+  WildcardCertificateArn:
+    Value: !Ref Wildcard
+  WebAclArn:
+    Condition: FilterUI
+    Value: !GetAtt EdgeFilter.Arn
+  HostedZoneId:
+    Value: !Ref HostedZoneId
+  EvalBaseDomain:
+    Value: !Ref EvalBaseDomain

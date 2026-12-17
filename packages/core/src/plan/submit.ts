@@ -61,6 +61,7 @@ export type SubmitRefusal = {
 		| "NO_ACCOUNT_ID"
 		| "ACCOUNT_MISSING"
 		| "INTERNAL_FEATURE_DISABLED"
+		| "LOCAL_GPU_DISABLED"
 		| "QC_DISABLED"
 		| "FILE_QC_UNAVAILABLE"
 		| "QC_CLOUD_UNAVAILABLE"
@@ -128,7 +129,30 @@ const fileQcUnavailable: SubmitRefusal = {
 	message: FILE_QC_UNAVAILABLE_MESSAGE,
 };
 
+/** Only automatic local measurements require GPU selection. A dormant setting
+ * on a plan with no requested measurement does not block submission. */
+export function planLocalGpuDisabledIssue(
+	{ qc }: Pick<EncodingPlan, "qc">,
+	localGpuEnabled = true,
+) {
+	if (
+		!localGpuEnabled &&
+		(qc?.vmaf || qc?.psnr || qc?.banding) &&
+		qc.execution?.backend === "LOCAL" &&
+		qc.execution.localMode === "AUTO"
+	) {
+		return {
+			ok: false,
+			code: "LOCAL_GPU_DISABLED",
+			message: "LOCAL_GPU_DISABLED",
+		} as const;
+	}
+	return null;
+}
+
 export type SubmitEncodingJobDeps = {
+	/** Absent preserves the existing GPU-enabled submission contract. */
+	localGpuEnabled?: boolean;
 	/** Prepared inputs are admitted only after an owned, current storage receipt is checked. */
 	/** Missing verifier refuses gated plans on any submission path. */
 	validateIntakeQc?: (plan: EncodingPlan) => Promise<boolean>;
@@ -397,6 +421,8 @@ async function submitEncodingJobWithPersistence(
 		};
 	}
 	const rawPlan = parsed.data;
+	const gpuIssue = planLocalGpuDisabledIssue(rawPlan, deps.localGpuEnabled);
+	if (gpuIssue) return gpuIssue;
 	const skipDeliveryCommitment =
 		persistence.kind === "ordinary" && deps.skipDeliveryCommitment;
 	if (persistence.kind === "fileQc") {

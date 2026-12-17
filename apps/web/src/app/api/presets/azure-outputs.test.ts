@@ -27,6 +27,11 @@ vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		tenant: { organizationId: "org" },
 		prisma: {
+			$transaction<T>(run: (tx: unknown) => Promise<T>) {
+				return run(this);
+			},
+			$executeRaw: vi.fn(async () => 0),
+			$queryRaw: vi.fn(async () => []),
 			credential: { findMany: credentialLookup },
 			preset: { findFirst: existing, create: createPreset, updateMany: edit },
 			watchRule: { findMany: watchers },

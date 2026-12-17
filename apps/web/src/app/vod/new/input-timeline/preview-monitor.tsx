@@ -4,6 +4,8 @@ import type { VodInputPreviewTask } from "@bitovp/core/vod-input-timeline";
 import { useEffect, useRef } from "react";
 import { useDocumentOrganization } from "@/components/providers";
 import { Button } from "@/components/ui/button";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import { useTimelineLabels } from "./labels";
 import { formatTime } from "./timeline-state";
@@ -37,12 +39,17 @@ export function PreviewMonitor({
 	onWhole: (whole: boolean) => void;
 	onError: () => void;
 }) {
+	const localGpuEnabled = useLocalGpuEnabled();
 	const l = useTimelineLabels();
 	const video = useRef<HTMLVideoElement>(null);
-	const range = task?.result?.preview;
+	const { t } = useT();
+	const range = localGpuEnabled ? task?.result?.preview : undefined;
 	const organizationId = useDocumentOrganization();
 	const contentUrl =
-		task?.kind === "PREVIEW" && task.status === "SUCCEEDED" && organizationId
+		localGpuEnabled &&
+		task?.kind === "PREVIEW" &&
+		task.status === "SUCCEEDED" &&
+		organizationId
 			? bindPassiveRequestUrl(
 					`/api/vod/input-previews/${task.id}/content`,
 					organizationId,
@@ -95,7 +102,15 @@ export function PreviewMonitor({
 					</Button>
 				</div>
 				<span role="status" className="text-xs text-zinc-400">
-					{pending ? l.updating : stale ? l.stale : range ? l.ready : ""}
+					{!localGpuEnabled
+						? ""
+						: pending
+							? l.updating
+							: stale
+								? l.stale
+								: range
+									? l.ready
+									: ""}
 				</span>
 			</div>
 			<div className="relative flex aspect-video items-center justify-center overflow-hidden rounded border border-zinc-800 bg-zinc-950">
@@ -116,12 +131,18 @@ export function PreviewMonitor({
 							);
 					}}
 				/>
-				{!task && (
-					<span className="pointer-events-none absolute text-xs text-zinc-400">
-						{pending ? l.updating : l.preview}
-					</span>
+				{!localGpuEnabled ? (
+					<p className="absolute max-w-sm px-4 text-center text-sm text-zinc-300">
+						{t("localGpu.preview")}
+					</p>
+				) : (
+					!task && (
+						<span className="pointer-events-none absolute text-xs text-zinc-400">
+							{pending ? l.updating : l.preview}
+						</span>
+					)
 				)}
-				{stale && (
+				{localGpuEnabled && stale && (
 					<span className="pointer-events-none absolute top-2 left-2 rounded bg-zinc-950/90 px-2 py-1 text-xs text-amber-300">
 						{l.stale}
 					</span>
@@ -137,7 +158,7 @@ export function PreviewMonitor({
 						max={Math.max(0, durationMs - 1)}
 						step={1}
 						value={Math.min(positionMs, Math.max(0, durationMs - 1))}
-						disabled={!durationMs}
+						disabled={!localGpuEnabled || !durationMs}
 						className="mt-1 block w-full accent-emerald-400"
 						onChange={(event) => onSeek(Number(event.target.value))}
 					/>
@@ -156,7 +177,7 @@ export function PreviewMonitor({
 					<input
 						type="checkbox"
 						checked={whole && fullAllowed}
-						disabled={!fullAllowed}
+						disabled={!localGpuEnabled || !fullAllowed}
 						onChange={(event) => onWhole(event.target.checked)}
 						className="accent-emerald-500"
 					/>

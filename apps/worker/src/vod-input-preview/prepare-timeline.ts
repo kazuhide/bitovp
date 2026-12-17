@@ -92,7 +92,7 @@ export async function prepareVodInputTimeline(
 		vodInputPreviewResultSchema.parse({
 			preparation: {
 				...receipt,
-				profile: "H264_CRF12_AAC320_SDR8_V1",
+				profile: receipt.profile ?? "H264_CRF12_AAC320_SDR8_V1",
 			},
 		}).preparation ?? fail("OUTPUT_INVALID")
 	);
@@ -238,6 +238,9 @@ async function publishPreparedInput(
 			facts,
 			durationMs: rendered.durationMs,
 			sha256: rendered.sha256,
+			...("preparationProfile" in rendered && rendered.preparationProfile
+				? { profile: rendered.preparationProfile }
+				: {}),
 		};
 	} finally {
 		browser.dispose?.();

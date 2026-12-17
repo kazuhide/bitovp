@@ -89,7 +89,8 @@ const historyUpdates = {
 };
 
 function usePagedList<T>(key: "webhook-events" | "audit-logs", enabled = true) {
-	const path = `/api/${key}`;
+	const path =
+		key === "webhook-events" ? "/api/webhook-events" : "/api/audit-logs";
 	return useInfiniteQuery({
 		queryKey: [key],
 		queryFn: ({ pageParam }) =>

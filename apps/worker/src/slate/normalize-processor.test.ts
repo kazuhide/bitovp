@@ -454,3 +454,16 @@ it("inactive organization never promotes a fresh slate normalization", async () 
 	expect(findMany).not.toHaveBeenCalled();
 	expect(enqueue).not.toHaveBeenCalled();
 });
+
+it("CPU-only persists the capability error after a WAITING_FOR_INPUT promotion", async () => {
+	const { row, deps, sdk } = makeWorld({
+		row: { status: "WAITING_FOR_INPUT" },
+		prepared: { kind: "REFUSED", reason: "LOCAL_GPU_DISABLED" },
+	});
+	const result = await createSlateNormalizeProcessor(deps)({
+		slateNormalizationId: ROW_ID,
+	});
+	expect(result.status).toBe("ERROR");
+	expect(row).toMatchObject({ status: "ERROR", error: "LOCAL_GPU_DISABLED" });
+	expect(sdk.createLiveInsertableContent).not.toHaveBeenCalled();
+});

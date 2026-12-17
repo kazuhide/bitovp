@@ -455,7 +455,10 @@ async function registerAndLink(
 				return { outcome: "RELEASED", reason };
 			}
 			if (prepared.kind === "REFUSED") {
-				const reason = `slate cannot be prepared: ${publicStorageDiagnostic(prepared.reason)}`;
+				const reason =
+					prepared.reason === "LOCAL_GPU_DISABLED"
+						? prepared.reason
+						: `slate cannot be prepared: ${publicStorageDiagnostic(prepared.reason)}`;
 				await deps.prisma.liveSchedule.updateMany({
 					where: { id: args.scheduleId, status: "ARMED" },
 					data: { error: reason },

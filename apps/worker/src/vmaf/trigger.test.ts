@@ -758,3 +758,28 @@ it("does not create automatic VMAF work for an inactive organization", async () 
 	expect(f.created).toEqual([]);
 	expect(f.added).toEqual([]);
 });
+
+it("CPU-only rejects automatic LOCAL/AUTO before creating or queuing a measurement", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const h = setup();
+	const run = (localMode: "AUTO" | "CPU") =>
+		h.trigger({
+			encodingJobId: ENCODING_JOB_ID,
+			plan: plan({
+				vmaf: true,
+				model: "vmaf_v0.6.1",
+				execution: { backend: "LOCAL", localMode },
+			}),
+		});
+	await expect(run("AUTO")).rejects.toThrow("LOCAL_GPU_DISABLED");
+	expect(h.created).toHaveLength(0);
+	expect(h.added).toHaveLength(0);
+	await run("CPU");
+	expect(h.created).toHaveLength(1);
+	expect(h.added).toHaveLength(1);
+});

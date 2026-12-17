@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
 import type { FileQcDetail } from "../file-qc-shared";
 
@@ -417,4 +418,27 @@ it.each([
 		expect(screen.queryByText("Output file created")).toBeNull();
 		expect(screen.queryByText(/LUFS/)).toBeNull();
 	}
+});
+
+it("CPU-only lists exactly the three remediations that leave video unchanged", async () => {
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/auth/session" ? OPERATOR_SESSION : { jobs: [] },
+	);
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<FileQcRemediationPanel id={id} allowStart audioIndexes={[3]} />
+		</FeatureFlagsProvider>,
+	);
+	const select =
+		await screen.findByLabelText<HTMLSelectElement>("Remediation recipe");
+	expect(
+		Array.from(select.options)
+			.map((option) => option.value)
+			.filter(Boolean)
+			.sort(),
+	).toEqual([
+		"LOUDNESS_2PASS_NORMALIZE",
+		"REMUX_AUDIO_PASSTHROUGH",
+		"REMUX_TIMECODE",
+	]);
 });

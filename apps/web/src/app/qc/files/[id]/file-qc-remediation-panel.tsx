@@ -1,6 +1,7 @@
 "use client";
 
 import {
+	isGpuRemediationRecipe,
 	type RemediationLoudnessRecipe,
 	type RemediationRecipe,
 	remediationLoudnessRecipeSchema,
@@ -17,6 +18,7 @@ import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useMutationAccess } from "@/lib/auth/use-role-access";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 
@@ -135,6 +137,7 @@ function RemediationForm({
 				}
 			: initialDraft,
 	);
+	const localGpuEnabled = useLocalGpuEnabled();
 	const [invalid, setInvalid] = useState(false);
 	const indexesHint = audioIndexes.length
 		? t("fileQc.remediation.audioIndexes", { indices: audioIndexes.join(", ") })
@@ -317,11 +320,15 @@ function RemediationForm({
 						}
 					>
 						<option value="">{t("fileQc.remediation.select")}</option>
-						{kinds.map((kind) => (
-							<option key={kind} value={kind}>
-								{t(`fileQc.remediation.recipe.${kind}`)}
-							</option>
-						))}
+						{kinds
+							.filter(
+								(kind) => localGpuEnabled || !isGpuRemediationRecipe(kind),
+							)
+							.map((kind) => (
+								<option key={kind} value={kind}>
+									{t(`fileQc.remediation.recipe.${kind}`)}
+								</option>
+							))}
 					</SelectNative>
 				</Field>
 				{options}

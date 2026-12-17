@@ -111,3 +111,23 @@ it.each([
 		expect(screen.queryByRole("link")).toBeNull();
 	}
 });
+
+it.each([
+	"en",
+	"ja",
+] as const)("CPU-only links to available ingest controls in %s", (locale) => {
+	const action = liveNextAction({
+		...running,
+		ingestConnected: false,
+		localGpuEnabled: false,
+	});
+	renderLocalized(<NextActionPanel action={action} />, locale);
+	expect(
+		screen.getByRole("link", {
+			name: translate(messagesFor(locale), "live.ingestCoordinates"),
+		}),
+	).toHaveAttribute("href", "#sec-ingest");
+	expect(
+		screen.getByText(translate(messagesFor(locale), "localGpu.connectInput")),
+	).toBeVisible();
+});

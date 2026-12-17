@@ -1,4 +1,8 @@
-import { DEFAULT_BRANDING_SETTINGS, vodClipEnabled } from "@bitovp/core";
+import {
+	DEFAULT_BRANDING_SETTINGS,
+	isLocalGpuEnabled,
+	vodClipEnabled,
+} from "@bitovp/core";
 import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
@@ -84,6 +88,7 @@ export default async function RootLayout({
 				>
 					<FeatureFlagsProvider
 						flags={flags}
+						localGpuEnabled={isLocalGpuEnabled()}
 						encodingExperiments={
 							Boolean(process.env.BITOVP_EXPERIMENTS_ROOT) &&
 							process.env.AUTH_MODE !== "none"

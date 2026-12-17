@@ -373,3 +373,27 @@ describe("POST /api/encoding-jobs/[id]/re-run-as-new", () => {
 		);
 	});
 });
+
+it("CPU-only refuses automatic local QC on re-run", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	findUnique.mockResolvedValueOnce({
+		id: SOURCE_ID,
+		status: "ERROR",
+		plan: {
+			...planWithAccount(),
+			qc: { vmaf: true, execution: { backend: "LOCAL", localMode: "AUTO" } },
+		},
+	});
+	const res = await POST(req(), params);
+	expect(res.status).toBe(409);
+	expect(await res.json()).toMatchObject({
+		details: { code: "LOCAL_GPU_DISABLED" },
+	});
+	expect(create).not.toHaveBeenCalled();
+	expect(queueAdd).not.toHaveBeenCalled();
+});

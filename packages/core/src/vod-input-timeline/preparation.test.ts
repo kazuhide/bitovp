@@ -66,3 +66,31 @@ describe("durable full quality timeline preparation", () => {
 		).toBe(false);
 	});
 });
+
+it.each([
+	"H264_CRF12_AAC320_SDR8_V1",
+	"AV1_CPU_AAC320_SDR8_V1",
+	"UNKNOWN",
+])("recognizes only verified preparation profiles (%s)", (profile) => {
+	const result = vodInputPreviewResultSchema.safeParse({
+		preparation: {
+			source: {
+				key: "prepared",
+				credentialId: randomUUID(),
+				bucket: "out",
+				objectKey: "prepared.mp4",
+			},
+			facts: {
+				key: "prepared",
+				durationMs: 1000,
+				identity: { size: 1200, etag: "etag" },
+				video: { streamIndex: 0, width: 960, height: 540 },
+				audio: null,
+			},
+			durationMs: 1000,
+			sha256: "a".repeat(64),
+			profile,
+		},
+	});
+	expect(result.success).toBe(profile !== "UNKNOWN");
+});

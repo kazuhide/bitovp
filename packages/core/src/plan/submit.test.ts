@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import type { FileQcPublicationAdmission } from "../file-qc/publication-fence";
 import fixture from "./__fixtures__/fixed-bitrate-hls-on-aws.plan.json";
@@ -10,6 +11,7 @@ import {
 } from "./schema";
 import {
 	type EncodingJobCreateData,
+	planLocalGpuDisabledIssue,
 	type SubmitEncodingJobDeps,
 	submitEncodingJob,
 	submitFileQcEncodingJob,
@@ -915,5 +917,69 @@ describe("submitFileQcEncodingJob", () => {
 		expect(createAdmittedJob).toHaveBeenCalledOnce();
 		expect(t.created).toEqual([]);
 		expect(t.enqueued).toEqual([]);
+	});
+});
+
+describe("LOCAL/AUTO submission guard", () => {
+	it("blocks exactly the active local automatic measurements", () => {
+		const executions = [
+			undefined,
+			{ backend: "LOCAL" },
+			{ backend: "LOCAL", localMode: "AUTO" },
+			{ backend: "LOCAL", localMode: "CPU" },
+			{ backend: "CLOUD", profileId: "test", budgetUsd: 3 },
+		] as const;
+		fc.assert(
+			fc.property(
+				fc.constantFrom(undefined, false, true),
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				fc.constantFrom(...executions),
+				(gpu, vmaf, psnr, banding, execution) => {
+					const plan = {
+						qc: { vmaf, psnr, banding, execution, model: "vmaf_v0.6.1" },
+					};
+					const refused =
+						gpu === false &&
+						(vmaf || psnr || banding) &&
+						execution === executions[2];
+					const issue = planLocalGpuDisabledIssue(plan, gpu);
+					expect(issue?.code).toBe(refused ? "LOCAL_GPU_DISABLED" : undefined);
+				},
+			),
+			{ numRuns: 256 },
+		);
+	});
+	it.each([
+		undefined,
+		true,
+		false,
+	])("applies the same gate before egress for new, preset, rerun and Watch admissions (gpu %s)", async (localGpuEnabled) => {
+		const plan = {
+			...PLAN,
+			qc: { vmaf: true, execution: { backend: "LOCAL", localMode: "AUTO" } },
+		};
+		for (const mode of [
+			{},
+			{ skipDeliveryCommitment: true },
+			{ provenance: { presetId: ACCOUNT_ID, presetRevision: 3 } },
+		]) {
+			const t = makeDeps({ ...mode, localGpuEnabled });
+			const outcome = await submitEncodingJob(plan, t.deps);
+			if (localGpuEnabled === false) {
+				expect(outcome).toMatchObject({
+					ok: false,
+					code: "LOCAL_GPU_DISABLED",
+				});
+				expect(t.deps.recordEgress).not.toHaveBeenCalled();
+				expect(t.created).toHaveLength(0);
+				expect(t.enqueued).toHaveLength(0);
+			} else {
+				expect(outcome.ok).toBe(true);
+				expect(t.created).toHaveLength(1);
+				expect(t.enqueued).toHaveLength(1);
+			}
+		}
 	});
 });

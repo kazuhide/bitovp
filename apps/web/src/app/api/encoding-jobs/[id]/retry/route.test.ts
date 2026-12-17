@@ -912,3 +912,30 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(update).not.toHaveBeenCalled();
 	});
 });
+
+it("CPU-only refuses a GPU-era saved job before claiming retry or changing any row", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	findUnique.mockResolvedValueOnce({
+		id: ID,
+		status: "ERROR",
+		plan: {
+			...nativeQcPlan(),
+			qc: { vmaf: true, execution: { backend: "LOCAL", localMode: "AUTO" } },
+		},
+		stepLog: failedStart,
+	});
+	const res = await POST(req(), params);
+	expect(res.status).toBe(409);
+	expect(await res.json()).toMatchObject({
+		details: { code: "LOCAL_GPU_DISABLED" },
+	});
+	expect(transaction).not.toHaveBeenCalled();
+	expect(updateMany).not.toHaveBeenCalled();
+	expect(update).not.toHaveBeenCalled();
+	expect(queueAdd).not.toHaveBeenCalled();
+});

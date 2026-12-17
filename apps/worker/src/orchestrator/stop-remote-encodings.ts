@@ -1,6 +1,7 @@
-import { stepLogSchema } from "@bitovp/core";
+import { isLocalGpuEnabled, stepLogSchema } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import type { SdkOps } from "./sdk-ops";
+import { createEvidenceReconciler } from "./stop-evidence";
 
 /**
  * Stop the Bitmovin encodings of a job whose worker died —
@@ -57,6 +58,7 @@ export type StopRemoteDeps = {
 	revealBitmovinAccount: (accountId: string) => Promise<{
 		apiKey: string;
 		tenantOrgId: string | null;
+		resourceScopeVersion?: string;
 	}>;
 	makeSdk: (args: {
 		apiKey: string;
@@ -468,11 +470,14 @@ function parseCursor(value: Prisma.JsonValue): StopCursor {
  * The 30s budget stops NEW checks; DB/audit waits are not hard-time-bounded. */
 export function createUnstoppedEncodingReconciler(deps: StopRemoteDeps) {
 	let active = false;
+	const refreshEvidence = createEvidenceReconciler(deps);
 	return async (): Promise<number> => {
 		if (active) return 0;
 		active = true;
 		try {
-			return await reconcileUnstoppedEncodings(deps);
+			const count = await reconcileUnstoppedEncodings(deps);
+			if (!isLocalGpuEnabled()) await refreshEvidence();
+			return count;
 		} finally {
 			active = false;
 		}

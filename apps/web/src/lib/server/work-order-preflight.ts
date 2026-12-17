@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
 	applyAccountDefaultsToPlan,
 	type EncodingPlan,
+	isLocalGpuEnabled,
 	planHasErrors,
 	submitEncodingJob,
 	validatePlan,
@@ -195,6 +196,7 @@ export async function prepareWorkOrders(
 		if (row.errors.length > 0) return { order, row };
 
 		const result = await submitEncodingJob(plan, {
+			localGpuEnabled: isLocalGpuEnabled(),
 			validationOptions,
 			internalHevcV2AccountId: process.env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
 			qcVmafEnabled: async () => flags.qcVmaf,

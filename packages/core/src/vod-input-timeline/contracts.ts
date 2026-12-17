@@ -379,7 +379,7 @@ export const vodInputPreviewResultSchema = z.strictObject({
 		.optional(),
 	preparation: timelineMedia
 		.extend({
-			profile: z.literal("H264_CRF12_AAC320_SDR8_V1"),
+			profile: z.enum(["H264_CRF12_AAC320_SDR8_V1", "AV1_CPU_AAC320_SDR8_V1"]),
 		})
 		.refine(
 			(value) =>

@@ -19,6 +19,7 @@ import {
 	heartbeatSampleFresh,
 	INGEST_CONNECTED_MAX_AGE_MS,
 	ingestConnectedFromHeartbeat,
+	isLocalGpuEnabled,
 	loopProfileSchema,
 	persistedHeartbeatAtMs,
 	providerEffectIdentityRefusal,
@@ -1898,6 +1899,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 			}
 		}
 		try {
+			if (!isLocalGpuEnabled()) throw new Error("LOCAL_GPU_DISABLED");
 			const running = await waitForChannelRunning(
 				row.liveChannelId,
 				controller,
@@ -3000,7 +3002,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 	 * sessions at once, on top of its own.
 	 */
 	async function takeOverStale(): Promise<string[]> {
-		if (stopping()) return [];
+		if (!isLocalGpuEnabled() || stopping()) return [];
 		const nowMs = Date.parse(deps.now());
 		if (!Number.isFinite(nowMs)) {
 			return [];

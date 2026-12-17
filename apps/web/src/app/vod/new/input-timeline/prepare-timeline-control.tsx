@@ -10,6 +10,8 @@ import {
 } from "@bitovp/core/vod-input-timeline";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useT } from "@/lib/i18n/context";
 import type { ImageOutputLocation } from "./image-placement-dialog";
 import { usePreparationLabels } from "./preparation-labels";
 import {
@@ -56,6 +58,8 @@ function PreparationActions({
 	onChange,
 }: Props) {
 	const labels = usePreparationLabels();
+	const localGpuEnabled = useLocalGpuEnabled();
+	const { t } = useT();
 	const required = vodInputTimelineNeedsPreparation(document);
 	const pinned = settings?.encoderVersion === "3.0.0";
 	const cloudEnabled = required && ready && pinned && settings.cloudSupported;
@@ -164,7 +168,9 @@ function PreparationActions({
 				)}
 				<details className="text-xs text-zinc-400">
 					<summary className="cursor-pointer">{labels.details}</summary>
-					<p className="max-w-xl whitespace-normal pt-1">{labels.bakeHelp}</p>
+					<p className="max-w-xl whitespace-normal pt-1">
+						{localGpuEnabled ? labels.bakeHelp : t("localGpu.preparation")}
+					</p>
 				</details>
 			</div>
 			{settings &&

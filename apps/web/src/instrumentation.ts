@@ -11,6 +11,10 @@ export async function register(): Promise<void> {
 	if (process.env.NEXT_RUNTIME !== "nodejs") {
 		return;
 	}
+	if (process.env.BITOVP_LOCAL_GPU_ENABLED !== undefined) {
+		const { validateLocalGpuEnvironment } = await import("@bitovp/core");
+		validateLocalGpuEnvironment();
+	}
 	if (process.env.AUTH_MODE !== "users") {
 		return;
 	}

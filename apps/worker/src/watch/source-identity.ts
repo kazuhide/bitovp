@@ -15,6 +15,8 @@ const CHANGED =
 	"The watched upload has been replaced. Check the newer upload before submitting another job.";
 
 type Rule = {
+	awsManagedEventRouting?: boolean;
+	configRevision?: number;
 	id: string;
 	triggerMode: string;
 	credential: { provider: string };
@@ -26,6 +28,8 @@ type Rule = {
 };
 
 type Observation = {
+	acceptedEventTime?: Date | null;
+	acceptedConfigRevision?: number | null;
 	objectKey: string;
 	size: bigint | null;
 	s3Event: Prisma.JsonValue;
@@ -86,7 +90,16 @@ export async function verifyEventCandidate(
 	candidate: Observation,
 	head?: HeadWatchObject,
 ) {
-	if (!inRule(rule, candidate.objectKey))
+	// A managed receipt was already admitted against the upload-time allowlist.
+	// A reviewed replay can have a different current extension. Keep every other
+	// scope and immutable upload-identity check, including the second HEAD.
+	const approved =
+		rule.awsManagedEventRouting &&
+		candidate.acceptedEventTime &&
+		candidate.acceptedConfigRevision === rule.configRevision;
+	if (
+		!inRule(approved ? { ...rule, extensions: [] } : rule, candidate.objectKey)
+	)
 		return {
 			state: "SKIPPED" as const,
 			reason: "The object is outside this watch rule.",
@@ -140,10 +153,14 @@ export async function verifyLinkedWatchSource(
 			createdAt: true,
 			contentId: true,
 			s3Event: true,
+			acceptedConfigRevision: true,
+			acceptedEventTime: true,
 			watchRule: {
 				select: {
 					id: true,
 					triggerMode: true,
+					awsManagedEventRouting: true,
+					configRevision: true,
 					credentialId: true,
 					credential: { select: { provider: true } },
 					bucket: true,

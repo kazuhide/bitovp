@@ -51,13 +51,43 @@ tests):
 - **Watch folder deliveries** use a separate token per rule. See the
   [S3 Lambda example](./user-guide/LIBRARY-AND-ADMIN.md#s3-events-with-aws-lambda)
   and [GCS and Azure forwarder instructions](./user-guide/LIBRARY-AND-ADMIN.md#gcs-pubsub-and-azure-event-grid).
+- **Managed S3 watch folders** use the same OPERATOR or ADMIN permissions as
+  watch settings. Create with `POST /api/watch-rules` and `triggerMode: "AWS_S3_EVENT"`.
+  When the managed route service is configured, the server sets
+  `awsManagedEventRouting` on new S3 rules and keeps event tokens on the server.
+  Existing manual rules retain their delivery contract. An optional
+  `outputLocationPresetId` selects a registered OUTPUT location. The saved
+  bucket, credential and prefix survive removal of that shortcut.
+  `PATCH /api/watch-rules/{id}` accepts `presetId`, `extensions`,
+  `outputPrefixTemplate`, `outputLocationPresetId` (null restores template
+  destinations) and `enabled`. A cycle returns 422. A failed transition before
+  activation returns 503. Check `lastSyncError`, `syncVersion` and
+  `syncedVersion` for publication after a successful write.
+- **Managed delivery and approval** require the original S3 eventTime in UTC
+  with millisecond precision. A paused upload returns 202 with zero accepted.
+  An eligible upload from an earlier configuration returns 409
+  `WATCH_CONFIG_REVISION_CHANGED`. Use an OPERATOR or ADMIN session or API
+  token to GET `/api/watch-rules/{id}/revisions?eventTime=<ISO-UTC>`
+  or `/api/watch-rules/{id}/revisions?from=<revision>&to=<revision>`.
+  Review both snapshots before authorizing the current billable configuration.
+  GET `/api/watch-rules/{id}?held=1` lists up to 100 outstanding holds.
+  Pass `nextHeldCursor` as `after` with `held=1` to read the next page.
+  POST `{"expectedAcceptedRevision":1,"approvedConfigRevision":2}` to
+  `/api/watch-rules/{id}/objects/{objectId}/approve-revision` for an existing
+  hold. Approval returns 422 when the current rule excludes the file extension.
+  For a queued delivery POST those fields and `record` (one original
+  S3 record) to `/api/watch-rules/{id}/replay-event`. Verify HTTP 202 and the
+  receipt for every affected record before deleting the queue message.
+  A conflicting revision requires a
+  fresh review. Ordinary re-arm cannot bypass a hold.
 - **After a detection history reset**, `PATCH /api/watch-rules/{id}` with
   `{"enabled":true}` returns 409 even for a previously paused rule. Reload the
   rule and review the input prefix or pending events against existing jobs.
   Previously processed inputs can start billable encodings again. Only after
   explicit approval, send `{"enabled":true,"acknowledgeRedetection":true}`.
-  Never add that acknowledgement to an automatic retry. For event rules,
+  Never add that acknowledgement to an automatic retry. For manual event rules,
   issue a fresh token and update the forwarder before resuming deliveries.
+  Managed S3 rules rotate the token automatically on reactivation.
 - A database outage during verification is a
   `503 {"error":"Token verification is unavailable (database)"}` — your
   credential is fine; retry.

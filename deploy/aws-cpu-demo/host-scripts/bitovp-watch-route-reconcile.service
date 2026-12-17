@@ -1,0 +1,16 @@
+[Unit]
+Description=bitovp watch route reconcile
+Requires=bitovp-watch-route-sync.socket
+After=network-online.target bitovp-watch-route-sync.socket
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/bitovp
+EnvironmentFile=/opt/bitovp/.env
+ExecStart=/usr/bin/node deploy/aws-cpu-demo/host-scripts/bitovp-watch-route-sync.mjs --reconcile
+TimeoutStartSec=70
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+CapabilityBoundingSet=
+UMask=0077

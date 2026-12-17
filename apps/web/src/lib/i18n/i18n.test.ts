@@ -187,7 +187,8 @@ describe("catalogue parity", () => {
 		// Webhook and Poll guidance measured with stage progress and registration coverage.
 		// Webhook latency, matching and activity window guidance.
 		// Run measurements, time selection, keyboard navigation and source guidance.
-		pinWithDriftAid(long.length, 1986, "long");
+		// CPU-only capability guidance and AWS Watch Folder controls.
+		pinWithDriftAid(long.length, 2005, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -267,7 +268,8 @@ describe("catalogue parity", () => {
 		// Webhook delivery intervals, counters and matching labels.
 		// Distinct processing-unconfirmed label for provisional heartbeats.
 		// Includes the measured compact chart, split controls and observation labels.
-		pinWithDriftAid(short.size, 4622, "short");
+		// Includes the CPU-only and AWS Watch Folder labels.
+		pinWithDriftAid(short.size, 4641, "short");
 	});
 
 	/**

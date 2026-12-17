@@ -79,6 +79,10 @@ function mockApi(
 	over: {
 		rules?: (typeof RULE)[];
 		objects?: unknown[];
+		heldPage?: (after: string | null) => {
+			objects: unknown[];
+			nextHeldCursor?: string;
+		};
 		reArmError?: Error;
 		templateIssues?: unknown[];
 		createError?: ApiError;
@@ -125,6 +129,38 @@ function mockApi(
 		if (path === "/api/watch-rules") {
 			return over.rules ?? [RULE];
 		}
+		if (path === "/api/storage-presets")
+			return [
+				{
+					id: RULE.id,
+					role: "OUTPUT",
+					bucket: "delivery",
+					prefix: "out/",
+					label: "Delivery",
+				},
+				{
+					id: RULE.credentialId,
+					role: "INPUT",
+					bucket: "inbox",
+					prefix: "in/",
+					label: "Input only",
+				},
+			];
+		if (path.includes("/revisions?")) {
+			const snapshot = {
+				presetName: "Show",
+				presetId: RULE.presetId,
+				presetRevision: 1,
+				extensions: ["mp4"],
+				outputBasePrefix: "out/",
+				outputPrefixTemplate: "{uuid}",
+			};
+			return {
+				from: { ...snapshot, revision: 2, outputBucket: "old" },
+				to: { ...snapshot, revision: 3, outputBucket: "new" },
+				enabled: true,
+			};
+		}
 		if (path === "/api/presets") {
 			return [{ id: "00000000-0000-4000-8000-0000000000e1", name: "mezz" }];
 		}
@@ -141,6 +177,10 @@ function mockApi(
 				...RULE,
 				...over.rules?.find((rule) => path.endsWith(rule.id)),
 				objects: over.objects ?? [],
+				...(path.includes("?held=1") &&
+					over.heldPage?.(
+						new URL(path, "http://test").searchParams.get("after"),
+					)),
 				webhookPath: WEBHOOK_PATH,
 				eventTokenConfigured: tokenConfigured,
 			};
@@ -334,6 +374,156 @@ describe("WatchFoldersClient", () => {
 		).toBeUndefined();
 	});
 
+	it("only offers registered outputs and edits the template settings without replacing the source", async () => {
+		mockApi();
+		renderWithQuery(<WatchFoldersClient />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Edit rule" }),
+		);
+		const dialog = within(await screen.findByRole("dialog"));
+		await dialog.findByRole("option", { name: /Delivery/ });
+		expect(dialog.queryByRole("option", { name: /Input only/ })).toBeNull();
+		await userEvent.selectOptions(
+			dialog.getByLabelText("Output location"),
+			RULE.id,
+		);
+		const input = dialog.getByDisplayValue("mp4");
+		await userEvent.clear(input);
+		await userEvent.type(input, "MOV, mp4");
+		await userEvent.click(dialog.getByRole("button", { name: "Save rule" }));
+		await waitFor(() =>
+			expect(apiFetch).toHaveBeenCalledWith(
+				"/api/watch-rules/" + RULE.id,
+				expect.objectContaining({ method: "PATCH" }),
+			),
+		);
+		const payload = apiFetch.mock.calls.find(
+			([, init]) => init?.method === "PATCH",
+		)?.[1].body;
+		expect(JSON.parse(payload)).toEqual({
+			presetId: RULE.presetId,
+			extensions: ["mov", "mp4"],
+			outputPrefixTemplate: RULE.outputPrefixTemplate,
+			outputLocationPresetId: RULE.id,
+		});
+	});
+	it("shows the managed ARN and requires a reviewed in-place approval instead of re-arming a held object", async () => {
+		const rule = {
+			...RULE,
+			triggerMode: "AWS_S3_EVENT" as const,
+			awsManagedEventRouting: true,
+			watchLambdaArn: "arn:fixture",
+			configRevision: 3,
+			syncVersion: 4,
+			syncedVersion: 4,
+		};
+		mockApi({
+			rules: [rule],
+			eventTokenConfigured: true,
+			objects: [
+				{
+					id: "held",
+					objectKey: "in/show.mp4",
+					state: "ERROR",
+					error: "internal",
+					holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+					acceptedConfigRevision: 2,
+				},
+			],
+		});
+		renderWithQuery(<WatchFoldersClient />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Events & objects" }),
+		);
+		await screen.findByDisplayValue("arn:fixture");
+		expect(screen.getByText("Synced")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Re-encode" })).toBeNull();
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Review changes" }),
+		);
+		const dialog = within(await screen.findByRole("dialog"));
+		await dialog.findByText(/old\/out/);
+		expect(dialog.getByText(/new\/out/)).toBeInTheDocument();
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(false);
+		await userEvent.click(
+			dialog.getByRole("button", { name: "Approve revision 3 and resume" }),
+		);
+		await waitFor(() =>
+			expect(apiFetch).toHaveBeenCalledWith(
+				"/api/watch-rules/" + RULE.id + "/objects/held/approve-revision",
+				expect.objectContaining({
+					method: "POST",
+					body: JSON.stringify({
+						expectedAcceptedRevision: 2,
+						approvedConfigRevision: 3,
+					}),
+				}),
+			),
+		);
+	});
+	it("finds a receipt beyond the first 100 held rows and opens the matching review", async () => {
+		const managed = {
+			...RULE,
+			triggerMode: "AWS_S3_EVENT" as const,
+			awsManagedEventRouting: true,
+			configRevision: 3,
+		};
+		const held = (id: string) => ({
+			id,
+			objectKey: `in/${id}.mp4`,
+			state: "ERROR",
+			error: "Review",
+			holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+			acceptedConfigRevision: 2,
+		});
+		mockApi({
+			rules: [managed],
+			objects: [],
+			heldPage: (after) =>
+				after === RULE.id
+					? { objects: [held("last")] }
+					: { objects: [held("first")], nextHeldCursor: RULE.id },
+		});
+		renderWithQuery(<WatchFoldersClient />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Events & objects" }),
+		);
+		const only = screen.getByRole("checkbox", {
+			name: "Show only uploads awaiting approval",
+		});
+		await userEvent.click(only);
+		await screen.findByText("in/first.mp4");
+		expect(
+			screen.getByRole("button", { name: "Previous page" }),
+		).toBeDisabled();
+		await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+		await screen.findByText("in/last.mp4");
+		expect(screen.queryByText("in/first.mp4")).toBeNull();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Previous page" }),
+		);
+		await screen.findByText("in/first.mp4");
+		await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+		await screen.findByText("in/last.mp4");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Review changes" }),
+		);
+		const dialog = within(await screen.findByRole("dialog"));
+		await dialog.findByText("in/last.mp4");
+		await userEvent.click(
+			await dialog.findByRole("button", {
+				name: "Approve revision 3 and resume",
+			}),
+		);
+		await waitFor(() =>
+			expect(apiFetch).toHaveBeenCalledWith(
+				`/api/watch-rules/${RULE.id}/objects/last/approve-revision`,
+				expect.objectContaining({ method: "POST" }),
+			),
+		);
+	});
 	it("expanding a rule shows objects with job links; re-arm posts", async () => {
 		mockApi({
 			objects: [

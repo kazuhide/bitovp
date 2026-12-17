@@ -2,6 +2,7 @@ import { MAX_RUN_CAP_MARGIN_MINUTES } from "@bitovp/core";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { LOCALES, messagesFor, translate } from "@/lib/i18n";
 import { renderWithQuery } from "@/test/render";
 
@@ -596,4 +597,14 @@ describe("ScheduleSection — auto-shutdown vs the slot", () => {
 			),
 		).toBeInTheDocument();
 	});
+});
+
+it("CPU-only keeps scheduling without the feeder link", () => {
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<ScheduleSection draft={{ ...DRAFT, enabled: true }} onPatch={() => {}} />
+		</FeatureFlagsProvider>,
+	);
+	expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0);
+	expect(document.querySelector('a[href="/live/feeders"]')).toBeNull();
 });

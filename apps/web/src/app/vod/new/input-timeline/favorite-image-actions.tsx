@@ -1,6 +1,8 @@
 import type { VodInputFavoriteWire } from "@bitovp/core/vod-input-timeline";
 import { FileImage } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useT } from "@/lib/i18n/context";
 import { useFavoriteLabels } from "./favorite-labels";
 
 export function FavoriteImageActions({
@@ -20,7 +22,9 @@ export function FavoriteImageActions({
 	onLogo: () => void;
 	onClip: () => void;
 }) {
+	const localGpuEnabled = useLocalGpuEnabled();
 	const l = useFavoriteLabels();
+	const { t } = useT();
 	const unavailable = item.availability !== "AVAILABLE";
 	return (
 		<div className="min-w-0 flex-1">
@@ -43,7 +47,7 @@ export function FavoriteImageActions({
 								? l.cap
 								: l.imageClip(item.label)
 					}
-					disabled={blocked || unavailable || !canUseMedia}
+					disabled={!localGpuEnabled || blocked || unavailable || !canUseMedia}
 					onClick={onClip}
 				>
 					{l.placeImage}
@@ -66,6 +70,9 @@ export function FavoriteImageActions({
 					{l.logoAction}
 				</Button>
 			</div>
+			{!localGpuEnabled && (
+				<p className="px-1 text-xs text-zinc-400">{t("localGpu.still")}</p>
+			)}
 			{unavailable && reason && (
 				<p className="px-1 text-xs text-zinc-400">{reason}</p>
 			)}

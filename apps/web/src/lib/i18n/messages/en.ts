@@ -2828,6 +2828,7 @@ export const en = {
 		stageSource: "Webhook stage",
 		downloadStage: "Input file download",
 		analysisStage: "Input file analysis",
+		generalAnalysisStage: "Analysis",
 		perTitleStage: "Per-Title analysis",
 		encodeStage: "Encoding",
 		muxingStage: "Progressive Muxing",

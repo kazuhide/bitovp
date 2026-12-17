@@ -36,6 +36,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Show analysis separately from input file analysis. Keep a reported stage completion visible when a later progress sample says it is running at 100%. Verify the manifest and event before removing each manifest notification.
+
 - Enable signed Live heartbeats for stable Encoder 3.x releases. Separate deliveries from the same subscription and preserve newer progress when notifications arrive out of order.
 
 - Confirm DVR resets that discard playback history and prevent a reset from following the operator into a different broadcast. Keep upload details readable on narrow screens and use the selected time zone.

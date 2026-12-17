@@ -261,7 +261,8 @@ describe("catalogue parity", () => {
 		// Includes the DVR confirmation and legacy template actions.
 		// HEVCv2 mode, BCF version and two correction actions. Off is shared.
 		// Stage, receipt, registration and encoder replacement labels (runtime measured).
-		pinWithDriftAid(short.size, 4533, "short");
+		// The general Analysis stage has its own Japanese label.
+		pinWithDriftAid(short.size, 4534, "short");
 	});
 
 	/**

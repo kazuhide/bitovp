@@ -19,6 +19,7 @@ export type EncoderSummaryView = Pick<
 const STAGES = new Map<string, MessageKey>([
 	["Input file download", "jobs.downloadStage"],
 	["Input file analysis", "jobs.analysisStage"],
+	["Analysis", "jobs.generalAnalysisStage"],
 	["Per-Title analysis", "jobs.perTitleStage"],
 	["Encoding", "jobs.encodeStage"],
 	["Progressive Muxing", "jobs.muxingStage"],

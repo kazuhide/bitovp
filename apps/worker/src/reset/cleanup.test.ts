@@ -419,9 +419,24 @@ it("resumes a partial account list from the encrypted receipt without acknowledg
 it("retains both recorded IDs when a registrar append races a successful DELETE", async () => {
 	const f = await unresolvedWebhook("manifestError");
 	const calls: string[] = [];
+	let removed = false;
 	const transport = async (url: string, init: RequestInit) => {
 		const id = new URL(url).pathname.split("/").at(-1);
 		calls.push(`${init.method} ${id}`);
+		if (init.method === "GET" && id !== "notifications") {
+			if (id === "remote" && removed)
+				return Response.json({ data: { code: 1001 } }, { status: 404 });
+			return Response.json({
+				data: {
+					result: {
+						id,
+						type: "WEBHOOK",
+						eventType: "MANIFEST_ERROR",
+						resourceId: "encoding",
+					},
+				},
+			});
+		}
 		if (init.method === "GET")
 			return Response.json({
 				data: {
@@ -441,8 +456,7 @@ it("retains both recorded IDs when a registrar append races a successful DELETE"
 				},
 			});
 		if (id === "remote") {
-			if (calls.length > 2)
-				return Response.json({ data: { code: 1001 } }, { status: 404 });
+			removed = true;
 			await recordResetCleanupWebhookResult(
 				f.prisma,
 				f.cipher,
@@ -470,8 +484,10 @@ it("retains both recorded IDs when a registrar append races a successful DELETE"
 		await tick();
 		expect(calls).toEqual([
 			"GET notifications",
+			"GET remote",
 			"DELETE remote",
-			"DELETE remote",
+			"GET remote",
+			"GET late",
 			"DELETE late",
 		]);
 		expect(f.exists()).toBe(false);

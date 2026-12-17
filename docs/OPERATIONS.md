@@ -588,6 +588,10 @@ terminal registrations exist and a recent signed stage has been processed.
 During that period of coverage, a terminal event wakes the status check,
 with a scheduled readback within 60 seconds. A stage percentage never
 finishes a job. Manifest events wake the corresponding manifest wait.
+Manifest cleanup checks the notification ID, type, event and manifest ID
+before deleting the individual notification. An identity mismatch leaves the
+subscription pending for investigation. A missing entry on a manifest-specific
+route alone cannot establish that the notification is gone.
 Cleanup retains the subscription summary for the tombstone period. Historical
 timestamps shared across multiple notification kinds are suppressed until
 the worker can attribute a delivery.

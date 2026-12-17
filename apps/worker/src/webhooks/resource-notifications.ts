@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { SignatureType, WebhookHttpMethod } from "@bitmovin/api-sdk";
+import {
+	type Notification,
+	SignatureType,
+	WebhookHttpMethod,
+} from "@bitmovin/api-sdk";
 import {
 	isWebhookRegistrationKind,
 	type ManagedWebhookKind,
@@ -10,6 +14,58 @@ import type { Prisma } from "@bitovp/db";
 import type { BitmovinApi } from "../bitmovin/sdk-ctor";
 
 type ExtendedKind = Exclude<ManagedWebhookKind, WebhookRegistrationKind>;
+
+type NotificationRequest = <T>(
+	method: "GET" | "DELETE",
+	path: string,
+	send: () => Promise<T>,
+) => Promise<T>;
+
+// The per-kind manifest DELETE can return 404 while the registration is
+// still active. The generic endpoint covers every subscription in the account,
+// so check the saved ID against the manifest and event before deleting it.
+async function removeManifestNotification(
+	api: BitmovinApi,
+	manifestId: string,
+	eventType: "MANIFEST_FINISHED" | "MANIFEST_ERROR",
+	hookId: string,
+	request: NotificationRequest = (_method, _path, send) => send(),
+) {
+	const path = `/notifications/${hookId}`;
+	const present = async () => {
+		let entry: Notification;
+		try {
+			entry = await request("GET", path, () => api.notifications.get(hookId));
+		} catch (error) {
+			const failure = error as {
+				httpStatusCode?: number;
+				errorCode?: number;
+			} | null;
+			if (failure?.httpStatusCode === 404 && failure.errorCode === 1001)
+				return false;
+			throw new Error("Manifest notification lookup failed");
+		}
+		if (
+			entry?.id !== hookId ||
+			entry.type !== "WEBHOOK" ||
+			entry.resourceId !== manifestId ||
+			entry.eventType !== eventType
+		)
+			throw new Error("Manifest notification ownership mismatch");
+		return true;
+	};
+	if (!(await present())) return;
+	try {
+		await request("DELETE", path, () => api.notifications.delete(hookId));
+	} catch (error) {
+		if (
+			(error as { httpStatusCode?: number } | null)?.httpStatusCode === 404 &&
+			!(await present())
+		)
+			return;
+		throw new Error("Manifest notification deletion unconfirmed");
+	}
+}
 
 /** One explicit no-send/refusal is retryable. An attempted CREATE with
  * no ID is unresolved until a unique remote registration is observed. */
@@ -86,8 +142,16 @@ export function resourceNotification(
 			return {
 				create,
 				path: `${base}/manifest/${id}/${label}`,
-				deletePath: `${base}/manifest/${label}`,
-				remove: (hookId: string) => group.manifest[label].delete(hookId),
+				removeVerified: (hookId: string, request?: NotificationRequest) =>
+					removeManifestNotification(
+						api,
+						id,
+						kind === "manifestFinished"
+							? "MANIFEST_FINISHED"
+							: "MANIFEST_ERROR",
+						hookId,
+						request,
+					),
 			};
 		}
 	}

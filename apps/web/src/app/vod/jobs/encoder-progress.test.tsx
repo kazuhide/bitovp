@@ -30,6 +30,35 @@ const stage = {
 
 describe("Encoder progress", () => {
 	it.each([
+		["en", "Analysis", "Input file analysis"],
+		["ja", "解析", "入力ファイルの解析"],
+	] as const)("distinguishes both analysis stages in the %s list and detail", (locale, analysisLabel, inputLabel) => {
+		const analysis = { ...stage, type: "Analysis", progress: 12 };
+		const input = { ...stage, type: "Input file analysis", progress: 75 };
+		const view = renderLocalized(
+			<EncoderSummary view={{ ...empty, stage: analysis }} />,
+			locale,
+		);
+		expect(screen.getByText(analysisLabel)).toBeVisible();
+		view.rerender(<EncoderSummary view={{ ...empty, stage: input }} />);
+		expect(screen.getByText(inputLabel)).toBeVisible();
+		view.rerender(
+			<EncoderProgress
+				active
+				observation={{ ...empty, stages: [analysis, input] }}
+			/>,
+		);
+		expect(screen.getByText(analysisLabel)).toBeVisible();
+		expect(screen.getByText(inputLabel)).toBeVisible();
+		expect(
+			screen.getByRole("progressbar", { name: analysisLabel }),
+		).toHaveValue(12);
+		expect(screen.getByRole("progressbar", { name: inputLabel })).toHaveValue(
+			75,
+		);
+	});
+
+	it.each([
 		0, 1, 2,
 	])("shows exact coverage for %i out of two progress webhooks independently from receipts", (active) => {
 		const observation = {

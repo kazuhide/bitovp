@@ -221,6 +221,10 @@ export function resetCleanupProvider(
 						hook.encodingId,
 					);
 					for (const id of ownedIds) {
+						if (notification.removeVerified) {
+							await notification.removeVerified(id);
+							continue;
+						}
 						try {
 							await notification.remove(id);
 						} catch (error) {

@@ -1905,6 +1905,7 @@ export {
 	type EncodingObservation,
 	type EncodingStage,
 	mergeEncodingStages,
+	mergeStageEvidence,
 	notificationResource,
 	readEncodingStage,
 	storedEncodingStages,

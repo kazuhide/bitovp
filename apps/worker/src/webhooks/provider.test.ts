@@ -345,6 +345,19 @@ describe("per-resource subscription wires with the real SDK", () => {
 		})("test-account");
 		return { provider, entries };
 	}
+	const manifestHook = {
+		id: "notification",
+		type: "WEBHOOK",
+		eventType: "MANIFEST_FINISHED",
+		resourceId: "resource",
+		resourceType: "NONE",
+		customData: { secret: "test-secret", url: endpoint },
+	};
+	const missing = (code?: number, status = 404) =>
+		Response.json(
+			{ status: "ERROR", data: { code, message: "test-secret" } },
+			{ status },
+		);
 	it.each([
 		[
 			"encodingStatusChanged",
@@ -356,30 +369,31 @@ describe("per-resource subscription wires with the real SDK", () => {
 			"/encodings/resource/live-input-stream-changed",
 			"/notification",
 		],
-		[
-			"manifestFinished",
-			"/manifest/resource/finished",
-			"/webhooks/encoding/manifest/finished/notification",
-		],
-		[
-			"manifestError",
-			"/manifest/resource/error",
-			"/webhooks/encoding/manifest/error/notification",
-		],
+		["manifestFinished", "/manifest/resource/finished", "/notification"],
+		["manifestError", "/manifest/resource/error", "/notification"],
 	] as const)("creates and deletes %s by the correct identifier without exposing the signing material", async (kind, creation, removal) => {
 		const requests: { url: string; init: RequestInit }[] = [];
+		const manifest = kind === "manifestFinished" || kind === "manifestError";
 		const f = setup(async (url, init) => {
 			requests.push({ url: new URL(String(url)).pathname, init: init ?? {} });
-			return Response.json({
-				status: "SUCCESS",
-				data: { result: { id: "notification" } },
-			});
+			const result =
+				init?.method === "GET"
+					? {
+							...manifestHook,
+							eventType:
+								kind === "manifestFinished"
+									? "MANIFEST_FINISHED"
+									: "MANIFEST_ERROR",
+						}
+					: { id: "notification" };
+			return Response.json({ status: "SUCCESS", data: { result } });
 		});
 		const api = await f.provider;
 		const { id } = await api.create("resource", kind, payload);
 		await api.remove("resource", kind, id);
 		expect(requests.map(({ url, init }) => [url, init.method])).toEqual([
 			[`/v1/notifications/webhooks/encoding${creation}`, "POST"],
+			...(manifest ? [[`/v1/notifications${removal}`, "GET"]] : []),
 			[`/v1/notifications${removal}`, "DELETE"],
 		]);
 		expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
@@ -387,19 +401,142 @@ describe("per-resource subscription wires with the real SDK", () => {
 			method: "POST",
 			insecureSsl: false,
 		});
-		expect(f.entries).toHaveLength(2);
-		expect(f.entries[0]).toMatchObject({
-			method: "POST",
-			path: requests[0]?.url.slice(3),
-			bitmovinAccountId: "test-account",
-		});
-		expect(f.entries[1]).toMatchObject({
-			method: "DELETE",
-			path: requests[1]?.url.slice(3),
-			bitmovinAccountId: "test-account",
-		});
+		expect(f.entries).toMatchObject(
+			requests.map(({ url, init }) => ({
+				method: init.method,
+				path: url.slice(3),
+				bitmovinAccountId: "test-account",
+			})),
+		);
 		expect(JSON.stringify(f.entries)).not.toContain("test-secret");
 		expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+	});
+	it.each([
+		{ id: "foreign" },
+		{ type: "EMAIL" },
+		{ resourceId: "foreign" },
+		{ eventType: "MANIFEST_ERROR" },
+		{ resourceId: undefined },
+	])("refuses to delete a mismatched manifest notification %o", async (override) => {
+		const fetch = vi.fn(async () =>
+			Response.json({
+				data: { result: { ...manifestHook, ...override } },
+			}),
+		);
+		const f = setup(fetch);
+		await expect(
+			(await f.provider).remove("resource", "manifestFinished", "notification"),
+		).rejects.toThrow("Manifest notification");
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(f.entries).toMatchObject([{ method: "GET", statusCode: 200 }]);
+		expect(JSON.stringify(f.entries)).not.toContain("test-secret");
+	});
+	it.each([
+		[404, undefined],
+		[404, 1002],
+		[403, 1001],
+		[503, 1001],
+	])("retains the ID after ambiguous GET %i/%s", async (status, code) => {
+		const fetch = vi.fn(async () => missing(code, status));
+		const f = setup(fetch);
+		await expect(
+			(await f.provider).remove("resource", "manifestFinished", "notification"),
+		).rejects.toThrow("Manifest notification");
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(f.entries).toMatchObject([{ method: "GET", statusCode: status }]);
+		expect(JSON.stringify(f.entries)).not.toContain("test-secret");
+	});
+	it.each([
+		1, 2,
+	])("stops after %i calls if the budget or claim runs out", async (limit) => {
+		const f = setup(async (_url, init) =>
+			init?.method === "DELETE"
+				? missing(1001)
+				: Response.json({ data: { result: manifestHook } }),
+		);
+		const api = await f.provider;
+		let remaining = limit - 1;
+		await expect(
+			api.remove(
+				"resource",
+				"manifestFinished",
+				"notification",
+				() => remaining-- > 0,
+			),
+		).rejects.toThrow("Manifest notification");
+		expect(f.entries).toEqual([
+			expect.objectContaining({ method: "GET", statusCode: 200 }),
+			...(limit === 2
+				? [expect.objectContaining({ method: "DELETE", statusCode: 404 })]
+				: []),
+		]);
+	});
+	it.each([
+		"GET",
+		"DELETE",
+	])("reconciles a lost manifest %s on the next pass instead of repeating it", async (lostMethod) => {
+		const calls: string[] = [];
+		const transport = registrarFetch(async (_url, init) => {
+			const method = init?.method ?? "GET";
+			calls.push(method);
+			if (method === lostMethod) throw new Error("response lost");
+			return Response.json({ data: { result: manifestHook } });
+		});
+		const f = setup(async (url, init) => transport(String(url), init));
+		const api = await f.provider;
+		await expect(
+			api.remove("resource", "manifestFinished", "notification", () => true),
+		).rejects.toThrow("Manifest notification");
+		expect(calls).toEqual(lostMethod === "GET" ? ["GET"] : ["GET", "DELETE"]);
+		expect(f.entries).toHaveLength(calls.length);
+	});
+	it("does not trust DELETE 404 until GET confirms absence, including on retry", async () => {
+		let gone = false;
+		const f = setup(async (_url, init) => {
+			if (init?.method === "DELETE" || gone) return missing(1001);
+			return Response.json({ data: { result: manifestHook } });
+		});
+		const api = await f.provider;
+		const remove = () =>
+			api.remove("resource", "manifestFinished", "notification");
+		await expect(remove()).rejects.toThrow("Manifest notification");
+		gone = true;
+		await expect(remove()).resolves.toBeUndefined();
+		expect(f.entries).toMatchObject([
+			{ method: "GET", statusCode: 200 },
+			{ method: "DELETE", statusCode: 404 },
+			{ method: "GET", statusCode: 200 },
+			{ method: "GET", statusCode: 404 },
+		]);
+		expect(JSON.stringify(f.entries)).not.toContain("test-secret");
+	});
+	it("rechecks ownership after an ambiguous DELETE response before retrying", async () => {
+		let attempt = 0;
+		const f = setup(async (_url, init) => {
+			if (init?.method === "DELETE") {
+				attempt++;
+				return missing(1001, 503);
+			}
+			return Response.json({
+				data: {
+					result: {
+						...manifestHook,
+						resourceId: attempt ? "foreign" : "resource",
+					},
+				},
+			});
+		});
+		const api = await f.provider;
+		const remove = () =>
+			api.remove("resource", "manifestFinished", "notification");
+		await expect(remove()).rejects.toThrow("deletion unconfirmed");
+		await expect(remove()).rejects.toThrow("ownership mismatch");
+		expect(f.entries).toMatchObject([
+			{ method: "GET", statusCode: 200 },
+			{ method: "DELETE", statusCode: 503 },
+			{ method: "GET", statusCode: 200 },
+		]);
+		expect(JSON.stringify(f.entries)).not.toContain("test-secret");
 	});
 	it.each([
 		["finished", "finished"],

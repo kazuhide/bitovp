@@ -6,6 +6,7 @@ import {
 	deliveryIdentity,
 	type EncodingStage,
 	mergeEncodingStages,
+	mergeStageEvidence,
 	notificationResource,
 	readEncodingStage,
 	storedEncodingStages,
@@ -16,6 +17,7 @@ const stage = fc.record({
 	type: fc.constantFrom(
 		"Input file download",
 		"Input file analysis",
+		"Analysis",
 		"Per-Title analysis",
 		"Encoding",
 		"Progressive Muxing",
@@ -249,5 +251,42 @@ it("never reduces polling for a partial ingress or signing key rotation, stale r
 			},
 		),
 		{ numRuns: 1000 },
+	);
+});
+
+it("keeps a bounded, order-independent stage projection across completion, 100% and restart", () => {
+	fc.assert(
+		fc.property(fc.array(stage, { minLength: 1, maxLength: 28 }), (samples) => {
+			const parsed = samples.map((s) => {
+				const row = readEncodingStage(
+					{ triggeredAt: s.observedAt, encodingStatus: s },
+					new Date(0),
+				);
+				if (!row) throw new Error("Unexpected invalid stage");
+				return row;
+			});
+			const fold = (rows: EncodingStage[]) =>
+				rows.reduce<ReturnType<typeof mergeStageEvidence>>(
+					(cfg, row) =>
+						mergeStageEvidence(JSON.parse(JSON.stringify(cfg)), row),
+					{ stages: [], stageAlternates: [] },
+				);
+			const result = fold(parsed);
+			expect(fold([...parsed].reverse())).toEqual(result);
+			expect(fold([...parsed, ...parsed])).toEqual(result);
+			const types = new Set(parsed.map((s) => s.type));
+			expect(result.stages).toHaveLength(types.size);
+			expect(result.stageAlternates.length).toBeLessThanOrEqual(types.size);
+			for (const type of types) {
+				const group = parsed.filter((s) => s.type === type).sort(compareStage);
+				const decisive = group.find(
+					(s) => s.status !== "RUNNING" || s.progress !== 100,
+				);
+				const expected =
+					decisive && decisive.status !== "RUNNING" ? decisive : group[0];
+				expect(result.stages.find((s) => s.type === type)).toEqual(expected);
+			}
+		}),
+		{ numRuns: 500, seed: 61217 },
 	);
 });

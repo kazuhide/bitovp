@@ -206,3 +206,48 @@ it("retains the registration intent, ignores exact projections and sends only a 
 		area: "vod",
 	});
 });
+
+it("keeps completion over a trailing 100% sample and restores it as progress on a reordered restart", async () => {
+	const { act, reg, update, query } = setup();
+	update.mockImplementation(({ data }) =>
+		Object.assign(reg, structuredClone(data)),
+	);
+	const submit = (type: string, status: string, progress: number, ns: string) =>
+		act({
+			eventType: "ENCODING_STATUS_CHANGED",
+			triggeredAt: `2026-12-17T00:00:01.${ns}Z`,
+			encodingStatus: { type, status, progress },
+		});
+	await submit("Analysis", "FINISHED", 100, "045");
+	await submit("Encoding", "FINISHED", 100, "001");
+	query.mockClear();
+	await submit("Encoding", "RUNNING", 100, "018");
+	expect(query).toHaveBeenCalledTimes(1);
+	expect(reg.configuration.stages).toMatchObject([
+		{ type: "Analysis", status: "FINISHED" },
+		{ type: "Encoding", status: "FINISHED" },
+	]);
+	expect(reg.configuration.stageAlternates).toMatchObject([
+		{ type: "Encoding", status: "RUNNING", progress: 100 },
+	]);
+	update.mockClear();
+	await submit("Encoding", "RUNNING", 100, "018");
+	expect(update).not.toHaveBeenCalled();
+	query.mockClear();
+	await submit("Encoding", "RUNNING", 0, "010");
+	expect(query).toHaveBeenCalledTimes(2);
+	expect(reg.configuration.stages).toMatchObject([
+		{ type: "Analysis", status: "FINISHED" },
+		{
+			type: "Encoding",
+			status: "RUNNING",
+			progress: 100,
+			observedAt: "2026-12-17T00:00:01.018Z",
+		},
+	]);
+	await submit("Encoding", "RUNNING", 0, "022");
+	expect(reg.configuration.stages).toMatchObject([
+		{ type: "Analysis", status: "FINISHED" },
+		{ type: "Encoding", status: "RUNNING", progress: 0 },
+	]);
+});

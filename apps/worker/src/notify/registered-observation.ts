@@ -1,8 +1,9 @@
 import {
 	compareStage,
+	type EncodingStage,
 	isManifestWebhookKind,
 	isWebhookRegistrationKind,
-	mergeEncodingStages,
+	mergeStageEvidence,
 	notificationResource,
 	readEncodingStage,
 	storedEncodingStages,
@@ -11,6 +12,14 @@ import type { AppPrismaClient, Prisma, WebhookEvent } from "@bitovp/db";
 
 import { legacyRotation } from "../webhooks/resource-notifications";
 import { vodWebhookResources } from "../webhooks/vod-resources";
+
+function sameStages(a: EncodingStage[], b: EncodingStage[]) {
+	return (
+		a.length === b.length &&
+		a.every((s, i) => b[i] && compareStage(s, b[i]) === 0)
+	);
+}
+
 export type ProviderWake = {
 	encodingId: string;
 	vodTerminal: boolean;
@@ -170,13 +179,16 @@ export async function observeRegisteredDelivery(
 			channelId = run.liveChannelId;
 		}
 
-		const previous = storedEncodingStages(cfg);
-		const stages = stage ? mergeEncodingStages(previous, stage) : previous;
-		const changed = Boolean(
-			stage &&
-				stages.includes(stage) &&
-				!previous.some((x) => compareStage(x, stage) === 0),
-		);
+		const evidence = stage ? mergeStageEvidence(cfg, stage) : null;
+		const changed =
+			evidence && !sameStages(evidence.stages, storedEncodingStages(cfg));
+		const saveEvidence =
+			evidence &&
+			(changed ||
+				!sameStages(
+					evidence.stageAlternates,
+					storedEncodingStages({ stages: cfg.stageAlternates }),
+				));
 		const mark = isWebhookRegistrationKind(kind) && cfg.deliveredKind !== kind;
 		// A legacy shared token stamped every sibling. Only use the previous
 		// timestamp for ordering after the first exact-kind receipt is confirmed.
@@ -184,17 +196,24 @@ export async function observeRegisteredDelivery(
 			!reg.lastDeliveryAt ||
 			reg.lastDeliveryAt < receivedAt ||
 			(mark && reg.lastDeliveryAt > receivedAt);
-		if (mark || changed || stamp)
+		if (mark || saveEvidence || stamp)
 			await tx.webhookRegistration.update({
 				where: { id: reg.id },
 				data: {
 					...(stamp ? { lastDeliveryAt: receivedAt } : {}),
-					...(changed || mark
+					...(saveEvidence || mark
 						? {
 								configuration: {
 									...cfg,
 									...(mark ? { deliveredKind: kind } : {}),
-									...(changed ? { stages } : {}),
+									...(saveEvidence && evidence
+										? {
+												stages: evidence.stages,
+												...(evidence.stageAlternates.length
+													? { stageAlternates: evidence.stageAlternates }
+													: {}),
+											}
+										: {}),
 								} as Prisma.InputJsonObject,
 							}
 						: {}),

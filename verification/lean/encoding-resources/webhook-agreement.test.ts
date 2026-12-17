@@ -5,12 +5,20 @@ import { classifyProviderStatusWord } from "../../../packages/core/src/live/prov
 import {
 	canWaitForVodWebhooks,
 	compareStage,
-	webhookRouteIdentity,
 	deliveryIdentity,
 	mergeEncodingStages,
+	mergeStageEvidence,
 	readEncodingStage,
+	webhookRouteIdentity,
 } from "../../../packages/core/src/webhooks/encoding-observation.ts";
 import { resolveHeartbeatMode } from "../../../packages/core/src/webhooks/heartbeat-registration.ts";
+
+type StageFixture = {
+	observedNs: number;
+	status: string;
+	progress: number | null;
+	name: string;
+};
 
 type Cases = {
 	coverage: { age: number; key: string; keys: string[]; accepted: boolean }[];
@@ -23,11 +31,11 @@ type Cases = {
 		payload: string;
 	}[];
 	same: boolean[][];
-	stages: {
-		observedNs: number;
-		status: string;
-		progress: number | null;
-		name: string;
+	stages: StageFixture[];
+	traces: {
+		input: StageFixture[];
+		stages: StageFixture[];
+		stageAlternates: StageFixture[];
 	}[];
 	prefer: boolean[][];
 	signals: { api: boolean; status: string }[];
@@ -85,19 +93,61 @@ test("different progress events survive a shared notification ID", () => {
 	);
 });
 
+function fromLean({ observedNs, status, progress, name }: StageFixture) {
+	const stage = readEncodingStage(
+		{
+			triggeredAt: `2026-12-16T10:00:00.${String(observedNs).padStart(9, "0")}Z`,
+			encodingStatus: { status, progress, type: name },
+		},
+		new Date(0),
+	);
+	assert.ok(stage);
+	assert.equal(stage.type, name);
+	assert.equal(stage.status, status);
+	assert.equal(stage.progress, progress);
+	return stage;
+}
+
+function* permutations<T>(items: T[]): Generator<T[]> {
+	if (!items.length) {
+		yield [];
+		return;
+	}
+	for (const [index, item] of items.entries()) {
+		for (const rest of permutations(items.filter((_, i) => i !== index)))
+			yield [item, ...rest];
+	}
+}
+
+test("explicit stage completion survives running 100% until a restart, in every delivery order", () => {
+	assert.equal(checks.traces.length, 482);
+	let orders = 0;
+	for (const { input, stages, stageAlternates } of checks.traces) {
+		const expected = {
+			stages: stages.map(fromLean),
+			stageAlternates: stageAlternates.map(fromLean),
+		};
+		for (const order of permutations(input.map(fromLean))) {
+			orders++;
+			const result = order.reduce<ReturnType<typeof mergeStageEvidence>>(
+				mergeStageEvidence,
+				{ stages: [], stageAlternates: [] },
+			);
+			assert.deepEqual(result, expected);
+			// A stored projection must survive both a reload and a replay.
+			assert.deepEqual(
+				order.reduce(mergeStageEvidence, JSON.parse(JSON.stringify(result))),
+				expected,
+			);
+		}
+	}
+	assert.equal(orders, 3_432);
+});
+
 test("the stage projection agrees with Lean, including sub-millisecond ordering", () => {
-	const stages = checks.stages.map(({ observedNs, status, progress, name }) => {
-		const stage = readEncodingStage(
-			{
-				triggeredAt: `2026-12-16T10:00:00.${String(observedNs).padStart(9, "0")}Z`,
-				encodingStatus: { status, progress, type: name },
-			},
-			new Date(0),
-		);
-		assert.ok(stage);
-		return stage;
-	});
-	assert.equal(stages.length, 72);
+	const stages = checks.stages.map(fromLean);
+	assert.equal(stages.length, 108);
+	assert.ok(stages.some((s) => s.type === "Analysis"));
 	for (const [i, a] of stages.entries()) {
 		for (const [j, b] of stages.entries()) {
 			const preferA = checks.prefer[i]?.[j];

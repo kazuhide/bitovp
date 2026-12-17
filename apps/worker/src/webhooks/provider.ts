@@ -20,9 +20,8 @@ import {
  * request Bitmovin receives and is redacted from the audit snapshot: an
  * audit row is readable by every ADMIN and a key in a log is a key.
  *
- * `remove` treats a 404 as success: the hook is already gone, which is the
- * state the caller wants. Every other failure propagates so the registrar
- * records it on the row and backs off.
+ * For manifests, only the verified notification lookup can establish absence.
+ * Other removal paths accept 404. Failures propagate for registrar backoff.
  */
 export const WEBHOOK_REGISTRAR_ACTOR = "worker:webhook-registrar";
 
@@ -337,7 +336,7 @@ export function createRegistrarProvider(deps: {
 				}
 				return { id: created.id };
 			},
-			async remove(encodingId, kind, webhookId) {
+			async remove(encodingId, kind, webhookId, allowAdditionalCall) {
 				const adapter = isWebhookRegistrationKind(kind)
 					? {
 							deletePath: encodingNotificationPath(encodingId, kind),
@@ -348,6 +347,19 @@ export function createRegistrarProvider(deps: {
 								),
 						}
 					: resourceNotification(api, kind, encodingId);
+				if ("removeVerified" in adapter && adapter.removeVerified) {
+					// The registrar reserved the first GET. Recheck the lease and
+					// charge the DELETE and any subsequent confirmation separately.
+					let first = true;
+					return adapter.removeVerified(webhookId, (method, path, send) => {
+						if (!first && allowAdditionalCall && !allowAdditionalCall())
+							throw new Error("Manifest notification call deferred");
+						first = false;
+						return audited(method, path, undefined, send, () => ({
+							id: webhookId,
+						}));
+					});
+				}
 				try {
 					await audited(
 						"DELETE",
@@ -381,7 +393,7 @@ export function createRegistrarProvider(deps: {
 	};
 }
 
-/** A lost POST response must be reconciled, never replayed on transport failure. */
+/** Let the next sweep reconcile lost creates and recheck ownership on individual notifications. */
 export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 	const retrying = createRetryingFetch({
 		fetchImpl: (url, init) => fetchImpl(url, init as RequestInit),
@@ -394,7 +406,13 @@ export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 			redirect: "error" as const,
 			signal: request?.signal ?? AbortSignal.timeout(10_000),
 		};
-		return request?.method?.toUpperCase() === "POST"
+		// Each call against an individual notification consumes a separate
+		// slot. Retrying a lost DELETE here would skip the next ownership GET.
+		const method = request?.method?.toUpperCase() ?? "GET";
+		const individual =
+			(method === "GET" || method === "DELETE") &&
+			/\/notifications\/[^/]+\/?$/.test(new URL(url).pathname);
+		return method === "POST" || individual
 			? fetchImpl(url, guarded)
 			: retrying(url, guarded);
 	};

@@ -98,11 +98,12 @@ export type RegistrarProviderApi = PerEncodingHeartbeatProvider & {
 		kind: ManagedWebhookKind,
 		payload: { url: string; signature: { type: "HMAC"; key: string } },
 	): Promise<{ id: string }>;
-	/** Resolves on 404 too — an already-gone hook is the desired state. */
+	/** Manifests use a separate ownership lookup before deletion. */
 	remove(
 		encodingId: string,
 		kind: ManagedWebhookKind,
 		webhookId: string,
+		allowAdditionalCall?: () => boolean,
 	): Promise<void>;
 	/** Resolves on 404 too. */
 	removeHeartbeat(webhookId: string): Promise<void>;
@@ -511,7 +512,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							if (!recorded.count) continue;
 							if (!more()) throw new Error("Deletion budget exhausted");
 						}
-						await api.remove(row.encodingId, row.kind, providerWebhookId);
+						await api.remove(row.encodingId, row.kind, providerWebhookId, more);
 					}
 				}
 				await deps.prisma.webhookRegistration.updateMany({

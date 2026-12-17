@@ -173,21 +173,140 @@ def deliveries : List Delivery :=
     ids.flatMap fun event => ids.flatMap fun id =>
       ["one", "two"].map fun body => ⟨scope, event, id, body⟩
 
+inductive StageStatus where
+  | RUNNING | FINISHED | ERROR
+  deriving DecidableEq, ToJson
+
 structure Stage where
   observedNs : Nat
-  status : String
+  status : StageStatus
   progress : Option Nat
   name : String
   deriving ToJson
 
 def Stage.rank (s : Stage) : Rank :=
-  (s.observedNs, s.status != "RUNNING", s.progress, s.status == "ERROR", s.name)
+  (s.observedNs, s.status != .RUNNING, s.progress, s.status == .ERROR, s.name)
+
+def unrank : Rank → Stage
+  | (ns, done, progress, error, name) =>
+    ⟨ns, if error then .ERROR else if done then .FINISHED else .RUNNING, progress, name⟩
+
+theorem rankPreservesStage (s : Stage) : unrank s.rank = s := by
+  rcases s with ⟨_, status, _, _⟩
+  cases status <;> rfl
+
+/-- A running 100% sample and an explicit completion can arrive in either order.
+    Keep one maximum for running 100% and one for all other samples of this type. -/
+abbrev Evidence := Option Rank × Option Rank
+
+def keep : Option Rank → Rank → Option Rank
+  | none, b => some b
+  | some a, b => some (choose a b)
+
+theorem keepSwap (start : Option Rank) (a b : Rank) :
+    keep (keep start a) b = keep (keep start b) a := by
+  cases start <;> simp only [keep, associative, commutative a b]
+
+def hundred (s : Stage) : Bool := s.status == .RUNNING && s.progress == some 100
+
+def recordStage (e : Evidence) (s : Stage) : Evidence :=
+  if hundred s then (e.1, keep e.2 s.rank) else (keep e.1 s.rank, e.2)
+
+theorem evidencePerm (start : Evidence) {xs ys : List Stage} (h : xs.Perm ys) :
+    xs.foldl recordStage start = ys.foldl recordStage start := by
+  induction h generalizing start with
+  | nil => rfl
+  | cons x _ ih => exact ih (recordStage start x)
+  | swap x y tail =>
+    simp only [List.foldl_cons]
+    cases hx : hundred x <;> cases hy : hundred y <;>
+      simp only [recordStage, hx, hy, Bool.false_eq_true, ↓reduceIte, keepSwap _ y.rank x.rank]
+  | trans _ _ ih jh => exact (ih start).trans (jh start)
+
+/-- The first element is visible. The other maximum survives for a late restart. -/
+def present : Evidence → Evidence
+  | (none, full) => (full, none)
+  | (some other, none) => (some other, none)
+  | (some other, some full) =>
+    if other.2.1 then (some other, some full)
+    else if compare other full = .lt then (some full, some other)
+    else (some other, some full)
+
+/-- Reloading the winner and alternate reconstructs both groups, whichever was visible. -/
+theorem reloadBoth (other full : Stage)
+    (ordinary : hundred other = false) (atLimit : hundred full = true) :
+    let saved := present (some other.rank, some full.rank)
+    ((saved.1.toList ++ saved.2.toList).map unrank).foldl recordStage (none, none) =
+      (some other.rank, some full.rank) := by
+  simp only [present]
+  split
+  · simp [rankPreservesStage, recordStage, ordinary, atLimit, keep]
+  · split <;> simp [rankPreservesStage, recordStage, ordinary, atLimit, keep]
+
+theorem completionProtected (done full : Stage) (previous : Option Rank)
+    (explicit : done.status = .FINISHED ∨ done.status = .ERROR) (atLimit : hundred full) :
+    present (recordStage (some done.rank, previous) full) =
+      (some done.rank, keep previous full.rank) := by
+  cases previous <;> rcases explicit with h | h <;>
+    simp [recordStage, atLimit, present, keep, Stage.rank, h]
+
+theorem restartRestoresChronology (prior restart full : Stage)
+    (later : prior.observedNs < restart.observedNs)
+    (running : restart.status = .RUNNING) (below : restart.progress ≠ some 100) :
+    (present (recordStage (some prior.rank, some full.rank) restart)).1 =
+      some (choose restart.rank full.rank) := by
+  have partialSample : hundred restart = false := by simp [hundred, below]
+  have active : restart.rank.2.1 = false := by simp [Stage.rank, running]
+  simp only [recordStage, partialSample, Bool.false_eq_true, ↓reduceIte,
+    keep, newerWins prior.rank restart.rank later, present, active]
+  unfold choose
+  split <;> rfl
+
+def projection (xs : List Stage) (name : String) : Evidence :=
+  present ((xs.filter (·.name == name)).foldl recordStage (none, none))
+
+theorem projectionPerm {xs ys : List Stage} (h : xs.Perm ys) :
+    projection xs = projection ys := by
+  funext name
+  exact congrArg present (evidencePerm _ (h.filter (·.name == name)))
+
+def names := ["Encoding", "Per-Title analysis", "Analysis"]
 
 def stages : List Stage :=
   [0, 1, 1000000].flatMap fun ns =>
-    ["RUNNING", "FINISHED", "ERROR"].flatMap fun status =>
+    [StageStatus.RUNNING, .FINISHED, .ERROR].flatMap fun status =>
       [none, some 0, some 42, some 100].flatMap fun progress =>
-        ["Encoding", "Per-Title analysis"].map fun name => ⟨ns, status, progress, name⟩
+        names.map fun name => ⟨ns, status, progress, name⟩
+
+structure Trace where
+  input : List Stage
+  stages : List Stage
+  stageAlternates : List Stage
+  deriving ToJson
+
+def trace (input : List Stage) : Trace :=
+  let results := names.map (projection input)
+  let sorted (select : Evidence → Option Rank) :=
+    ((results.filterMap select).mergeSort (fun a b => compare a b != .lt)).map unrank
+  ⟨input, sorted Prod.fst, sorted Prod.snd⟩
+
+/-- Tied observations, late completions and starts either side of a completion. -/
+def traces : List Trace :=
+  let byType := names.flatMap fun name =>
+    [StageStatus.FINISHED, .ERROR].flatMap fun status =>
+      [none, some 100].flatMap fun completed =>
+        [0, 1, 2, 3].flatMap fun fullNs =>
+          let done : Stage := ⟨1, status, completed, name⟩
+          let full : Stage := ⟨fullNs, .RUNNING, some 100, name⟩
+          trace [done, full] :: [0, 1, 2].flatMap fun restartNs =>
+            [none, some 0, some 42].map fun progress =>
+              trace [done, full, ⟨restartNs, .RUNNING, progress, name⟩]
+  byType ++ [
+    trace [⟨3, .FINISHED, some 100, "Encoding"⟩, ⟨4, .RUNNING, some 100, "Encoding"⟩,
+      ⟨2, .ERROR, none, "Analysis"⟩, ⟨5, .RUNNING, some 100, "Analysis"⟩,
+      ⟨1, .RUNNING, none, "Per-Title analysis"⟩, ⟨6, .RUNNING, some 100, "Per-Title analysis"⟩],
+    trace [⟨1, .FINISHED, none, "Analysis"⟩, ⟨2, .RUNNING, some 100, "Analysis"⟩,
+      ⟨3, .RUNNING, none, "Analysis"⟩, ⟨4, .RUNNING, some 100, "Analysis"⟩]]
 
 def signals : List Signal :=
   [false, true].flatMap fun api =>
@@ -227,6 +346,7 @@ def vectors : Json := Json.mkObj [
   ("deliveries", toJson deliveries),
   ("same", toJson (deliveries.map fun a => deliveries.map fun b => decide (key a = key b))),
   ("stages", toJson stages),
+  ("traces", toJson traces),
   ("prefer", toJson (stages.map fun a => stages.map fun b => decide (choose a.rank b.rank = a.rank))),
   ("signals", toJson signals),
   ("confirmed", toJson (signals.map fun s => confirmed [s]))]

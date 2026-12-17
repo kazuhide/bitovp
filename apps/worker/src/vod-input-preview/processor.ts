@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { vodInputPreviewJobSchema } from "@bitovp/core";
+import { isLocalGpuEnabled, vodInputPreviewJobSchema } from "@bitovp/core";
 import {
 	MAX_VOD_INPUT_IMAGE_PIXELS,
 	VOD_INPUT_IMAGE_OUTPUT_PROVIDERS,
@@ -43,6 +43,7 @@ export function vodInputPreviewAttemptDirectory(
 }
 
 const errorMessages: Record<string, string> = {
+	LOCAL_GPU_DISABLED: "This operation requires a local GPU.",
 	PREPARATION_SOURCE_UNSUPPORTED:
 		"Preparation requires measured 8-bit BT.709 SDR video, square pixels and a known frame rate. Inspect the sources again or use a supported source.",
 	PREPARATION_OUTPUT_UNSUPPORTED:
@@ -194,6 +195,11 @@ export function createVodInputPreviewProcessor(deps: {
 		let adopted = false;
 		try {
 			const request = vodInputPreviewRequestSchema.parse(row.request);
+			if (
+				!isLocalGpuEnabled() &&
+				(request.kind === "PREVIEW" || request.kind === "IMAGE_PREPARE")
+			)
+				throw new MediaOperationError("LOCAL_GPU_DISABLED");
 			if (
 				request.kind !== row.kind ||
 				createHash("sha256").update(JSON.stringify(request)).digest("hex") !==

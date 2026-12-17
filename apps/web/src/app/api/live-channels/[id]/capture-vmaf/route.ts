@@ -3,6 +3,7 @@ import {
 	effectiveLivePlanForRun,
 	enumerateLiveCaptureTargets,
 	historicalLiveChannelPlanSchema,
+	isLocalGpuEnabled,
 	masterKeyFromEnv,
 	VMAF_SCORING_VERSION,
 	vmafModelNameSchema,
@@ -17,6 +18,7 @@ import { requireQcVmafEnabled } from "@/lib/server/feature-flags";
 import {
 	invalidIdResponse,
 	jsonError,
+	localGpuDisabledResponse,
 	readJson,
 	routeError,
 	validationError,
@@ -90,6 +92,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 	if (!parsed.success) {
 		return validationError(parsed.error);
 	}
+	if (!isLocalGpuEnabled()) return localGpuDisabledResponse();
 	const { windowSeconds, model } = parsed.data;
 	try {
 		// Fail fast: the worker must decrypt the output + source credentials to

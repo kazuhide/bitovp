@@ -182,6 +182,8 @@ model EncodingJob {
   /// Exempts only the current bitmovinEncodingId; every (re)start clears it.
   /// Unknown/ambiguous reads remain blocking. Absence never changes lifecycle.
   encoderStoppedConfirmedFor String?
+  confirmedTerminalEncodingIds String[] @default([])
+  confirmedNeverStartedEncodingIds String[] @default([])
   /// Irreversible orphan STOP intent, not proof the provider stopped. Retry
   /// must not reuse this job's resources once set; re-run-as-new starts clear.
   /// Never expired with the attempt lease or cleared by reconciliation.

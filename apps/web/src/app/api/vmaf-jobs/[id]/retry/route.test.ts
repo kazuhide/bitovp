@@ -990,3 +990,23 @@ it("retains a future absolute deadline across retry", async () => {
 		}),
 	);
 });
+
+it("CPU-only refuses to retry a saved automatic measurement before claiming", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	findUnique.mockResolvedValue(
+		row({ params: { execution: { backend: "LOCAL", localMode: "AUTO" } } }),
+	);
+	const res = await post();
+	expect(res.status).toBe(409);
+	expect(await res.json()).toMatchObject({
+		details: { code: "LOCAL_GPU_DISABLED" },
+	});
+	expect(create).not.toHaveBeenCalled();
+	expect(claim).not.toHaveBeenCalled();
+	expect(add).not.toHaveBeenCalled();
+});

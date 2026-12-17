@@ -125,6 +125,38 @@ function mockApi(
 		if (path === "/api/watch-rules") {
 			return over.rules ?? [RULE];
 		}
+		if (path === "/api/storage-presets")
+			return [
+				{
+					id: RULE.id,
+					role: "OUTPUT",
+					bucket: "delivery",
+					prefix: "out/",
+					label: "Delivery",
+				},
+				{
+					id: RULE.credentialId,
+					role: "INPUT",
+					bucket: "inbox",
+					prefix: "in/",
+					label: "Input only",
+				},
+			];
+		if (path.includes("/revisions?")) {
+			const snapshot = {
+				presetName: "Show",
+				presetId: RULE.presetId,
+				presetRevision: 1,
+				extensions: ["mp4"],
+				outputBasePrefix: "out/",
+				outputPrefixTemplate: "{uuid}",
+			};
+			return {
+				from: { ...snapshot, revision: 2, outputBucket: "old" },
+				to: { ...snapshot, revision: 3, outputBucket: "new" },
+				enabled: true,
+			};
+		}
 		if (path === "/api/presets") {
 			return [{ id: "00000000-0000-4000-8000-0000000000e1", name: "mezz" }];
 		}
@@ -334,6 +366,95 @@ describe("WatchFoldersClient", () => {
 		).toBeUndefined();
 	});
 
+	it("only offers registered outputs and edits the template settings without replacing the source", async () => {
+		mockApi();
+		renderWithQuery(<WatchFoldersClient />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Edit rule" }),
+		);
+		const dialog = within(await screen.findByRole("dialog"));
+		await dialog.findByRole("option", { name: /Delivery/ });
+		expect(dialog.queryByRole("option", { name: /Input only/ })).toBeNull();
+		await userEvent.selectOptions(
+			dialog.getByLabelText("Output location"),
+			RULE.id,
+		);
+		const input = dialog.getByDisplayValue("mp4");
+		await userEvent.clear(input);
+		await userEvent.type(input, "MOV, mp4");
+		await userEvent.click(dialog.getByRole("button", { name: "Save rule" }));
+		await waitFor(() =>
+			expect(apiFetch).toHaveBeenCalledWith(
+				"/api/watch-rules/" + RULE.id,
+				expect.objectContaining({ method: "PATCH" }),
+			),
+		);
+		const payload = apiFetch.mock.calls.find(
+			([, init]) => init?.method === "PATCH",
+		)?.[1].body;
+		expect(JSON.parse(payload)).toEqual({
+			presetId: RULE.presetId,
+			extensions: ["mov", "mp4"],
+			outputPrefixTemplate: RULE.outputPrefixTemplate,
+			outputLocationPresetId: RULE.id,
+		});
+	});
+	it("shows the managed ARN and requires a reviewed in-place approval instead of re-arming a held object", async () => {
+		const rule = {
+			...RULE,
+			triggerMode: "AWS_S3_EVENT" as const,
+			awsManagedEventRouting: true,
+			watchLambdaArn: "arn:fixture",
+			configRevision: 3,
+			syncVersion: 4,
+			syncedVersion: 4,
+		};
+		mockApi({
+			rules: [rule],
+			eventTokenConfigured: true,
+			objects: [
+				{
+					id: "held",
+					objectKey: "in/show.mp4",
+					state: "ERROR",
+					error: "internal",
+					holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+					acceptedConfigRevision: 2,
+				},
+			],
+		});
+		renderWithQuery(<WatchFoldersClient />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Events & objects" }),
+		);
+		await screen.findByDisplayValue("arn:fixture");
+		expect(screen.getByText("Synced")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Re-encode" })).toBeNull();
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Review changes" }),
+		);
+		const dialog = within(await screen.findByRole("dialog"));
+		await dialog.findByText(/old\/out/);
+		expect(dialog.getByText(/new\/out/)).toBeInTheDocument();
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(false);
+		await userEvent.click(
+			dialog.getByRole("button", { name: "Approve revision 3 and resume" }),
+		);
+		await waitFor(() =>
+			expect(apiFetch).toHaveBeenCalledWith(
+				"/api/watch-rules/" + RULE.id + "/objects/held/approve-revision",
+				expect.objectContaining({
+					method: "POST",
+					body: JSON.stringify({
+						expectedAcceptedRevision: 2,
+						approvedConfigRevision: 3,
+					}),
+				}),
+			),
+		);
+	});
 	it("expanding a rule shows objects with job links; re-arm posts", async () => {
 		mockApi({
 			objects: [

@@ -27,6 +27,25 @@ const PROVISIONS_AT_CREATE =
 	"The channel begins starting up as soon as it is created, and charges may accrue before the planned feed time, depending on your Live Encoding pricing plan";
 
 export const en = {
+	localGpu: {
+		timelineHelp:
+			"Select a source to set a range or replace a clip. You can prepare the input on the CPU without generating an MP4 preview.",
+		slateWait:
+			"Compatibility will be checked when the live input connects. Only matching clips can be registered without a local GPU.",
+		disabled:
+			"This action requires a local GPU. This environment is configured for CPU only.",
+		connectInput:
+			"Connect an external encoder to the ingest URL. Output and slate insertion require a connected input.",
+		auto: "This saved setting uses automatic GPU selection. Choose local CPU or an available cloud profile before submitting.",
+		slate:
+			"Automatic conversion needs a local GPU. Choose a matching MPEG-TS clip or a still image.",
+		preview:
+			"MP4 preview requires a local GPU. You can still edit the timeline and prepare the input.",
+		still:
+			"Placing an image on V1 requires a local GPU. You can still use the image as a logo.",
+		preparation:
+			"V1 and A1 are saved to output storage using CPU encoding at the main video’s resolution and frame rate. Video uses AV1 CRF 24, 8-bit BT.709 SDR. Audio uses AAC at 320 kbps. Maximum 1 hour and 4 GiB. Prepare again after editing.",
+	},
 	encodingNative: {
 		title: "Bitmovin Encoding resources",
 		caption: "Browse resources in a Bitmovin Encoding account.",
@@ -2235,6 +2254,15 @@ export const en = {
 		requestFailed: "Request failed. Try again.",
 	},
 	customerError: {
+		awsSyncError:
+			"Could not sync the watch folder. Check the host connection and try again.",
+		awsApprovalRequired:
+			"Open the held upload and review its settings to continue.",
+		awsChanged:
+			"The rule changed after upload. Review the changes before resuming.",
+		awsMissingOutput: "Choose a registered output location.",
+		awsCycle:
+			"A watch folder would process its own output. Use a different bucket or folder to break the loop.",
 		tenantIpDenied:
 			"This IP address is not allowed for this organization. Contact an administrator.",
 		tenantChanged:
@@ -9413,6 +9441,34 @@ export const en = {
 		nextFire: "Next: {action} {time}",
 	},
 	watch: {
+		awsOutput: "Output location",
+		awsTemplateOutput: "Use the template destinations",
+		awsSnapshot: "Keep the saved destination",
+		awsOutputHelp:
+			"The output folder template is appended to this location. This replaces all template destinations.",
+		awsEdit: "Edit rule",
+		awsSave: "Save rule",
+		awsReady: "Synced",
+		awsSyncing: "Sync pending",
+		awsArn: "Forwarder Lambda ARN",
+		awsTokenInfo:
+			"The server manages the event token. Connect the bucket to this Lambda once.",
+		awsApproval: "Review changes",
+		awsApprove: "Approve revision {version} and resume",
+		awsBefore: "At upload",
+		awsAfter: "Current settings",
+		awsCharge:
+			"Resuming starts a billable encoding with the approved settings.",
+		awsRevision: "Revision {version}",
+		awsEnable: "Enable watch folder for {name}",
+		awsDisable: "Disable watch folder for {name}",
+		awsNew: "Add watch folder",
+		awsReset:
+			"The reset cleared upload history for {name}. Enabling it issues a new token. Replayed uploads can start billable jobs again.",
+		awsAll: "All extensions",
+		awsTokenRotated: "The server updated the event token.",
+		awsNoOutput: "Register an output location",
+		awsSyncFailed: "Sync failed",
 		presetUnavailable:
 			"Reload the page and choose an available FULL_PLAN preset.",
 		credentialUnavailable:

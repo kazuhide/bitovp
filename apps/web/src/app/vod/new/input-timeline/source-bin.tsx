@@ -7,6 +7,7 @@ import {
 } from "@bitovp/core/vod-input-timeline";
 import { FileAudio2, FileVideo2, Plus, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import { baseName } from "@/lib/format";
 import type { WizardInputFile } from "../build-plan";
 import { FavoriteBin } from "./favorite-bin";
@@ -42,6 +43,7 @@ export function SourceBin({
 	canUseMedia?: boolean;
 	onPrepareImage?: (favorite: VodInputFavoriteWire) => void;
 }) {
+	const localGpuEnabled = useLocalGpuEnabled();
 	const l = useTimelineLabels();
 	const f = useFavoriteLabels(),
 		favorites = useInputFavorites(!!onUseFavorite);
@@ -81,7 +83,10 @@ export function SourceBin({
 								<button
 									type="button"
 									aria-pressed={selectedKey === source.key}
-									aria-label={l.previewNamed.replace("{name}", name)}
+									aria-label={(localGpuEnabled
+										? l.previewNamed
+										: l.selectNamed
+									).replace("{name}", name)}
 									onClick={() => onSelect(source.key)}
 									className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-2 text-left text-xs hover:bg-zinc-900 focus-visible:outline-2 focus-visible:outline-emerald-400"
 								>

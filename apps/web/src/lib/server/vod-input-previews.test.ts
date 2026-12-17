@@ -416,3 +416,18 @@ describe("manual VOD preview service", () => {
 		expect(toVodInputPreviewDto(row)).not.toHaveProperty("artifactPath");
 	});
 });
+
+it("CPU-only denies preview but submits source probing", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	await expect(
+		createVodInputPreviewTask(longSourceAudition().request),
+	).rejects.toMatchObject({ status: 409, code: "LOCAL_GPU_DISABLED" });
+	expect(add).not.toHaveBeenCalled();
+	expect((await createVodInputPreviewTask(probeRequest)).kind).toBe("PROBE");
+	expect(add).toHaveBeenCalledOnce();
+});

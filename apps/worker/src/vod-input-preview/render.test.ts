@@ -320,3 +320,87 @@ describe("independent preview resource and identity guards", () => {
 		expect(execute).not.toHaveBeenCalled();
 	});
 });
+
+it.for([
+	"av1",
+	"h264",
+])("CPU-only prepares a bounded AV1/AAC MP4 and checks the actual stream (%s)", async (codec, {
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const execute = vi.fn<typeof runMediaProcess>(async (_binary, argv) => {
+		if (argv.includes("-show_streams"))
+			return {
+				stdout: JSON.stringify({
+					format: { duration: "1" },
+					streams: [
+						{ codec_type: "video", codec_name: codec, width: 320, height: 180 },
+						{
+							codec_type: "audio",
+							codec_name: "aac",
+							sample_rate: 48000,
+							channels: 2,
+						},
+					],
+				}),
+				stderr: "",
+			};
+		const output = argv.at(-1);
+		if (output && output !== "-") await writeFile(output, "mock media");
+		return { stdout: "", stderr: "" };
+	});
+	const { probeId, document } = request();
+	const work = renderVodInputPreview({
+		request: {
+			kind: "TIMELINE_PREPARE",
+			probeId,
+			document,
+			output: {
+				credentialId: source.credentialId,
+				bucket: "out",
+				prefix: "cpu/",
+			},
+		},
+		sources: [source],
+		directory,
+		facts: [
+			{
+				...facts,
+				video: {
+					...facts.video,
+					pixelFormat: "yuv420p",
+					colorSpace: "bt709",
+					colorTransfer: "bt709",
+					colorPrimaries: "bt709",
+					frameRate: { num: 30, den: 1 },
+				},
+			},
+		],
+		browserFor: vi.fn(),
+		signal: new AbortController().signal,
+		execute,
+	});
+	if (codec === "av1")
+		await expect(work).resolves.toMatchObject({
+			preparationProfile: "AV1_CPU_AAC320_SDR8_V1",
+		});
+	else await expect(work).rejects.toMatchObject({ code: "OUTPUT_INVALID" });
+	const video =
+		execute.mock.calls.find(([, args]) => args.includes("-frames:v"))?.[1] ??
+		[];
+	const mux =
+		execute.mock.calls.find(([, args]) => args.includes("-movflags"))?.[1] ??
+		[];
+	expect(video.join(" ")).toContain(
+		"-c:v libsvtav1 -preset 10 -crf 24 -pix_fmt yuv420p -g 60",
+	);
+	expect(video.join(" ")).toMatch(/-svtav1-params lp=[1-4] /);
+	expect(video.join(" ")).toContain(
+		"-color_primaries bt709 -color_trc bt709 -colorspace bt709",
+	);
+	expect(mux.join(" ")).toContain("-c:a aac -b:a 320k -ar 48000 -ac 2");
+	expect(mux).toContain("+faststart");
+});

@@ -31,6 +31,13 @@ import {
 	type WatchRuleCreate,
 	watchRuleCreateSchema,
 } from "@/lib/watch/schemas";
+import {
+	OutputDestination,
+	type Review,
+	RevisionDialog,
+	type RuleEdit,
+	RuleEditDialog,
+} from "./rule-edit";
 
 /**
  * Watch folders : the hot-folder rules — list with state
@@ -40,6 +47,15 @@ import {
  */
 
 type RuleRow = {
+	awsManagedEventRouting?: boolean;
+	outputBucket?: string | null;
+	outputBasePrefix?: string | null;
+	outputLocationPresetId?: string | null;
+	watchLambdaArn?: string;
+	syncedVersion?: number;
+	syncVersion?: number;
+	configRevision?: number;
+	lastSyncError?: string | null;
 	id: string;
 	name: string;
 	credentialId: string;
@@ -69,6 +85,8 @@ type RuleDetail = RuleRow & {
 };
 
 type ObjectRow = {
+	holdReason?: string | null;
+	acceptedConfigRevision?: number | null;
 	id: string;
 	objectKey: string;
 	state: "SEEN" | "STABLE" | "SUBMITTED" | "SKIPPED" | "ERROR";
@@ -103,6 +121,7 @@ const templateIssueMessages: Record<WatchTemplateIssue["code"], MessageKey> = {
 	UNSUPPORTED_SOURCE: "watch.templateSource",
 	OUTPUT_PATH: "watch.templateOutputPath",
 	SELF_INTERSECTION: "watch.templateOverlap",
+	WATCH_RULE_CYCLE: "customerError.awsCycle",
 	INPUT_KIND: "watch.templateInputKind",
 	CREDENTIAL_PROVIDER: "watch.templateCredential",
 };
@@ -114,6 +133,8 @@ function watchRuleValidationError(t: Translator, error: unknown) {
 	if (!details || typeof details !== "object") return t("watch.ruleInvalid");
 	if (!("issues" in details)) {
 		switch ("code" in details ? details.code : undefined) {
+			case "WATCH_OUTPUT_UNAVAILABLE":
+				return t("customerError.awsMissingOutput");
 			case "WATCH_PRESET_UNAVAILABLE":
 				return t("watch.presetUnavailable");
 			case "WATCH_CREDENTIAL_UNAVAILABLE":
@@ -158,7 +179,13 @@ function watchRuleValidationError(t: Translator, error: unknown) {
 	);
 }
 
-export function WatchFoldersClient() {
+export function WatchFoldersClient({
+	initialCredentialId,
+	initialRuleId,
+}: {
+	initialCredentialId?: string;
+	initialRuleId?: string;
+} = {}) {
 	const { t } = useT();
 	const queryClient = useQueryClient();
 	const nameId = useId();
@@ -167,7 +194,12 @@ export function WatchFoldersClient() {
 	const templateId = useId();
 	const triggerId = useId();
 
-	const [pickerOpen, setPickerOpen] = useState(false);
+	const [pickerOpen, setPickerOpen] = useState(
+		!!initialCredentialId && !initialRuleId,
+	);
+	const [output, setOutput] = useState("");
+	const [editing, setEditing] = useState<RuleRow | null>(null);
+	const [review, setReview] = useState<Review | null>(null);
 	const [location, setLocation] = useState<StoragePickerSelection | null>(null);
 	const [name, setName] = useState("");
 	const [preset, setPreset] = useState("");
@@ -178,7 +210,9 @@ export function WatchFoldersClient() {
 		"watch/{rule}/{date}/{basename}-{uuid}",
 	);
 	const [issues, setIssues] = useState<string[]>([]);
-	const [expanded, setExpanded] = useState<string | null>(null);
+	const [expanded, setExpanded] = useState<string | null>(
+		initialRuleId ?? null,
+	);
 
 	const rulesKey = ["watch-rules"];
 	const rules = useQuery({
@@ -236,6 +270,35 @@ export function WatchFoldersClient() {
 			if (payload.triggerMode !== "POLL") setExpanded(rule.id);
 			invalidate();
 		},
+	});
+	const edit = useMutation({
+		mutationFn: ({ id, changes }: { id: string; changes: RuleEdit }) =>
+			apiFetch(`/api/watch-rules/${id}`, {
+				method: "PATCH",
+				body: JSON.stringify(changes),
+			}),
+		onSuccess: () => {
+			setEditing(null);
+			invalidate();
+		},
+	});
+	const approve = useMutation({
+		mutationFn: ({ ruleId, objectId, from, to }: Review) =>
+			apiFetch(
+				`/api/watch-rules/${ruleId}/objects/${objectId}/approve-revision`,
+				{
+					method: "POST",
+					body: JSON.stringify({
+						expectedAcceptedRevision: from,
+						approvedConfigRevision: to,
+					}),
+				},
+			),
+		onSuccess: () => {
+			setReview(null);
+			invalidate();
+		},
+		onError: invalidate,
 	});
 	const toggle = useMutation({
 		mutationFn: ({
@@ -304,6 +367,7 @@ export function WatchFoldersClient() {
 				.map((item) => item.trim().toLowerCase())
 				.filter((item) => item.length > 0),
 			presetId: preset,
+			...(output && { outputLocationPresetId: output }),
 			outputPrefixTemplate: template,
 		});
 		if (!parsed.success) {
@@ -391,6 +455,7 @@ export function WatchFoldersClient() {
 								onChange={(e) => setExtensionsCsv(e.target.value)}
 							/>
 						</Field>
+						<OutputDestination value={output} onChange={setOutput} />
 						<Field
 							label={t("watch.outputTemplate")}
 							htmlFor={templateId}
@@ -442,7 +507,9 @@ export function WatchFoldersClient() {
 						<div role="alert" className="mt-2 text-red-400 text-xs">
 							{watchRuleValidationError(t, create.error) ??
 								(create.error instanceof ApiError
-									? create.error.message
+									? create.error.status === 503
+										? t("customerError.awsSyncError")
+										: create.error.message
 									: t("watch.createFailed"))}
 						</div>
 					) : null}
@@ -514,6 +581,25 @@ export function WatchFoldersClient() {
 								<Badge tone={rule.enabled ? "ok" : "neutral"}>
 									{rule.enabled ? t("watch.enabled") : t("watch.disabled")}
 								</Badge>
+								{rule.awsManagedEventRouting ? (
+									<Badge
+										tone={
+											rule.lastSyncError
+												? "error"
+												: rule.syncVersion === rule.syncedVersion
+													? "ok"
+													: "neutral"
+										}
+									>
+										{t(
+											rule.lastSyncError
+												? "watch.awsSyncFailed"
+												: rule.syncVersion === rule.syncedVersion
+													? "watch.awsReady"
+													: "watch.awsSyncing",
+										)}
+									</Badge>
+								) : null}
 								{rule.lastError ? (
 									<Badge tone="error">
 										{t(
@@ -584,6 +670,19 @@ export function WatchFoldersClient() {
 									<Button
 										type="button"
 										variant="secondary"
+										disabled={
+											toggle.isPending || edit.isPending || remove.isPending
+										}
+										onClick={() => {
+											edit.reset();
+											setEditing(rule);
+										}}
+									>
+										{t("watch.awsEdit")}
+									</Button>
+									<Button
+										type="button"
+										variant="secondary"
 										disabled={toggle.isPending || remove.isPending}
 										onClick={() => {
 											if (
@@ -613,6 +712,8 @@ export function WatchFoldersClient() {
 												key={rule.id}
 												ruleId={rule.id}
 												webhookPath={detail.data.webhookPath}
+												managed={rule.awsManagedEventRouting}
+												arn={rule.watchLambdaArn}
 												tokenConfigured={
 													detail.data.eventTokenConfigured === true
 												}
@@ -665,11 +766,43 @@ export function WatchFoldersClient() {
 													) : null}
 													{object.error ? (
 														<span className="break-words text-red-400 text-xs">
-															{object.error}
+															{object.holdReason
+																? t("customerError.awsChanged")
+																: object.error}
 														</span>
 													) : null}
-													{object.state === "SUBMITTED" ||
-													object.state === "ERROR" ? (
+													{object.holdReason ===
+													"WATCH_CONFIG_REVISION_CHANGED" ? (
+														<RoleAccess control="settings.watch-folders">
+															<Button
+																type="button"
+																variant="secondary"
+																disabled={
+																	!rule.enabled ||
+																	!object.acceptedConfigRevision ||
+																	!rule.configRevision
+																}
+																onClick={() => {
+																	if (
+																		rule.configRevision &&
+																		object.acceptedConfigRevision
+																	) {
+																		approve.reset();
+																		setReview({
+																			ruleId: rule.id,
+																			objectId: object.id,
+																			objectKey: object.objectKey,
+																			from: object.acceptedConfigRevision,
+																			to: rule.configRevision,
+																		});
+																	}
+																}}
+															>
+																{t("watch.awsApproval")}
+															</Button>
+														</RoleAccess>
+													) : object.state === "SUBMITTED" ||
+														object.state === "ERROR" ? (
 														<RoleAccess control="settings.watch-folders">
 															<Button
 																type="button"
@@ -745,14 +878,51 @@ export function WatchFoldersClient() {
 			)}
 
 			<RoleAccess control="settings.watch-folders">
+				{editing ? (
+					<RuleEditDialog
+						rule={editing}
+						presets={presets.data ?? []}
+						onSave={(changes) => edit.mutate({ id: editing.id, changes })}
+						pending={edit.isPending}
+						onClose={() => setEditing(null)}
+						error={
+							edit.isError
+								? (watchRuleValidationError(t, edit.error) ??
+									localizedCustomerError(t, edit.error, "watch.ruleInvalid"))
+								: null
+						}
+					/>
+				) : null}
+				{review ? (
+					<RevisionDialog
+						review={review}
+						onClose={() => setReview(null)}
+						pending={approve.isPending}
+						onApprove={() => approve.mutate(review)}
+						error={
+							approve.isError
+								? localizedCustomerError(
+										t,
+										approve.error,
+										"common.requestFailed",
+									)
+								: null
+						}
+					/>
+				) : null}
 				<StoragePicker
+					initialCredentialId={location?.credentialId ?? initialCredentialId}
 					open={pickerOpen}
 					mode="prefix"
 					providers={[...BROWSABLE_CREDENTIAL_PROVIDERS]}
 					onClose={() => setPickerOpen(false)}
 					onSelect={(selection) => {
 						if (selection.credentialId !== location?.credentialId)
-							setTriggerMode("POLL");
+							setTriggerMode(
+								initialCredentialId === selection.credentialId
+									? "AWS_S3_EVENT"
+									: "POLL",
+							);
 						setLocation(selection);
 						setPickerOpen(false);
 					}}
@@ -770,9 +940,11 @@ export function WatchFoldersClient() {
 							: "watch.redetectConfirmTitle",
 					)}
 					description={t(
-						confirmEnable?.triggerMode !== "POLL"
-							? "watch.eventResetBody"
-							: "watch.redetectConfirmBody",
+						confirmEnable?.awsManagedEventRouting
+							? "watch.awsReset"
+							: confirmEnable?.triggerMode !== "POLL"
+								? "watch.eventResetBody"
+								: "watch.redetectConfirmBody",
 						{ name: confirmEnable?.name ?? "" },
 					)}
 				>
@@ -813,6 +985,8 @@ export function WatchFoldersClient() {
 }
 
 function WatchEventSetup({
+	managed,
+	arn,
 	ruleId,
 	webhookPath,
 	tokenConfigured,
@@ -820,6 +994,8 @@ function WatchEventSetup({
 }: {
 	ruleId: string;
 	webhookPath: string;
+	managed?: boolean;
+	arn?: string;
 	tokenConfigured: boolean;
 	onChange(): void;
 }) {
@@ -845,7 +1021,7 @@ function WatchEventSetup({
 					body: JSON.stringify({ rotate }),
 				},
 			);
-			setToken(response.token);
+			setToken(response.token ?? null);
 			setStatus("idle");
 			onChange();
 		} catch {
@@ -886,17 +1062,22 @@ function WatchEventSetup({
 				</Button>
 			</div>
 			<Field
-				label={t("watch.eventWebhookPath")}
+				label={t(managed ? "watch.awsArn" : "watch.eventWebhookPath")}
 				htmlFor={pathId}
-				help={t("watch.eventWebhookPathHelp")}
+				help={t(managed ? "watch.awsTokenInfo" : "watch.eventWebhookPathHelp")}
 				trailing={
 					<CopyButton
-						value={webhookPath}
-						label={t("watch.copyEventWebhookPath")}
+						value={managed ? (arn ?? "") : webhookPath}
+						label={t(managed ? "watch.awsArn" : "watch.copyEventWebhookPath")}
 					/>
 				}
 			>
-				<Input id={pathId} readOnly value={webhookPath} className="font-mono" />
+				<Input
+					id={pathId}
+					readOnly
+					value={managed ? (arn ?? "") : webhookPath}
+					className="font-mono"
+				/>
 			</Field>
 			{token !== null ? (
 				<Field

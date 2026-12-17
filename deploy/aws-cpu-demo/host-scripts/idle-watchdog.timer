@@ -1,0 +1,10 @@
+[Unit]
+Description=Check bitovp activity every ten minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=10min
+AccuracySec=30
+
+[Install]
+WantedBy=timers.target

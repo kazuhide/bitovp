@@ -1,3 +1,7 @@
+import {
+	completeWatchSync,
+	resetWatchRoutes,
+} from "@/lib/watch/aws-route-sync";
 import "server-only";
 import {
 	feederOccupancyWhere,
@@ -141,6 +145,8 @@ export const RESET_KEEPS = [
 	"preset",
 	"qcProfile",
 	"watchRule",
+	"watchRuleEventWindow",
+	"watchRuleConfigRevision",
 	"notificationChannel",
 	"notificationRule",
 	"apiToken",
@@ -250,6 +256,7 @@ export const enabledWatchFolderRules = {
 
 /** Hold the rule updates in the transaction that removes detection history. */
 export async function disarmWatchFoldersForReset(tx: AppTransactionClient) {
+	const watchRoutes = await resetWatchRoutes(tx, false);
 	const disarm = {
 		enabled: false,
 		eventEnabled: false,
@@ -271,7 +278,7 @@ export async function disarmWatchFoldersForReset(tx: AppTransactionClient) {
 		where: enabledWatchFolderRules,
 		data: disarm,
 	});
-	return { count, disarmed };
+	return { count, disarmed, watchRoutes };
 }
 
 export type ResetModel = (typeof RESET_DELETES)[number];
@@ -1466,7 +1473,8 @@ export async function deleteOperationalData(
 						})
 					).count;
 				};
-				const { count, disarmed } = await disarmWatchFoldersForReset(tx);
+				const { count, disarmed, watchRoutes } =
+					await disarmWatchFoldersForReset(tx);
 				counts[RESET_DISARMS[0].countKey] = count;
 				for (const model of RESET_DELETES) {
 					// After this model's own children, before its parent — the
@@ -1483,7 +1491,7 @@ export async function deleteOperationalData(
 					).deleteMany({});
 					counts[model] = count;
 				}
-				return { counts, disarmed, encoders };
+				return { counts, disarmed, encoders, watchRoutes };
 			},
 			// Prisma's DEFAULT interactive-transaction timeout is 5 SECONDS, and
 			// this deletes fourteen tables including EncodingJob's plan/stepLog/
@@ -1512,6 +1520,8 @@ export async function deleteOperationalData(
 				await assertNoJobEvidenceReferences(prisma);
 			throw error;
 		});
+	const { watchRoutes, ...result } = outcome;
+	await completeWatchSync(prisma, watchRoutes);
 	await cleanupDeletedMoqArchives(moqArchives);
-	return outcome;
+	return result;
 }

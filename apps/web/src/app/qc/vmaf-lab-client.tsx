@@ -29,6 +29,7 @@ import {
 	bulkSummary,
 	MAX_BULK_IDS,
 } from "@/lib/bulk-ops";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import { CloudProgress } from "./cloud-progress";
@@ -527,6 +528,7 @@ function MeasureExistingSection() {
 	const bandingOnly = metric === "BANDING";
 	const hdr = !bandingOnly && isHdrVmafModel(model);
 	const [profileId, setProfileId] = useState("");
+	const localGpuEnabled = useLocalGpuEnabled();
 	const [localMode, setLocalMode] = useState<"CPU" | "AUTO">("CPU");
 	const [budgetUsd, setBudgetUsd] = useState("");
 	const [source, setSource] = useState<
@@ -807,7 +809,9 @@ function MeasureExistingSection() {
 								}}
 							>
 								<option value="">{t("qc.executionLocalCpu")}</option>
-								<option value=":auto">{t("qc.executionLocalAuto")}</option>
+								{localGpuEnabled && (
+									<option value=":auto">{t("qc.executionLocalAuto")}</option>
+								)}
 								{missingProfile ? (
 									<option value={profileId} disabled>
 										{t("qc.measureProfileMissing")}
@@ -889,7 +893,8 @@ function MeasureExistingSection() {
 								finished.isError ||
 								measure.isPending ||
 								invalidCloud ||
-								invalidBandingCloud
+								invalidBandingCloud ||
+								(!localGpuEnabled && localMode === "AUTO" && !profileId)
 							}
 							onClick={() => measure.mutate()}
 						>

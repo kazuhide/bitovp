@@ -1,0 +1,10 @@
+[Unit]
+Description=bitovp route synchronization socket
+[Socket]
+ListenStream=/run/bitovp-watch-route-sync/sync.sock
+DirectoryMode=0755
+SocketMode=0660
+SocketGroup=1000
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

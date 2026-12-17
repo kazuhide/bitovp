@@ -361,7 +361,7 @@ export const vodInputPreviewResultSchema = z.strictObject({
 				.positive()
 				.max(MAX_VOD_INPUT_PREPARATION_DURATION_MS),
 			sha256: z.string().regex(/^[a-f0-9]{64}$/),
-			profile: z.literal("H264_CRF12_AAC320_SDR8_V1"),
+			profile: z.enum(["H264_CRF12_AAC320_SDR8_V1", "AV1_CPU_AAC320_SDR8_V1"]),
 		})
 		.refine(
 			(value) =>

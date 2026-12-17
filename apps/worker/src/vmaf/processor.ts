@@ -25,6 +25,7 @@ import {
 	hdrInputFromProbe,
 	historicalEncodingPlanSchema,
 	isHdrVmafModel,
+	isLocalGpuEnabled,
 	isPerTitleRendition,
 	matchesExpectedAzureAccount,
 	type OrchestratorJob,
@@ -1856,6 +1857,12 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			const execution = vmafExecutionSchema.parse(
 				paramsAcc.execution ?? { backend: "LOCAL" },
 			);
+			if (
+				execution.backend === "LOCAL" &&
+				execution.localMode === "AUTO" &&
+				!isLocalGpuEnabled()
+			)
+				throw new Error("LOCAL_GPU_DISABLED");
 			assertExecutionActive(signal, execution);
 			const hdr = isHdrVmafModel(row.model);
 			if (hdr !== (row.scoringVersion === HDR_VMAF_SCORING_VERSION))

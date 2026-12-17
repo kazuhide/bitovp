@@ -1,0 +1,805 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Isolated bitovp CPU-only evaluation stack (Tokyo). One stack per abstract tenant code.
+Parameters:
+  TenantCode:
+    Type: String
+    AllowedPattern: '^(dev|t)[0-9]{2,6}$'
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+  EvalBaseDomain:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$'
+  WildcardCertificateArn:
+    Type: String
+    AllowedPattern: '^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[a-f0-9-]+$'
+  WebAclArn:
+    Type: String
+    Default: ''
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+  InstanceType:
+    Type: String
+    Default: t4g.xlarge
+    AllowedValues: [t4g.xlarge, t4g.2xlarge, m7g.xlarge, m7g.2xlarge]
+  EgressMode:
+    Type: String
+    Default: nat-instance
+    AllowedValues: [nat-instance, nat-gateway]
+  IdleShutdownMinutes:
+    Type: Number
+    Default: 60
+    MinValue: 10
+    MaxValue: 1440
+  NightlyStopCronJst:
+    Type: String
+    Default: 'cron(0 22 * * ? *)'
+  AlertEmail:
+    Type: String
+    AllowedPattern: '^[^@ ]+@[^@ ]+\.[^@ ]+$'
+  WatchFolderLambdaEnabled:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+  RotateSecretsVersion:
+    Type: String
+    Default: '1'
+  ArtifactBucket:
+    Type: String
+    Description: Existing private artifact bucket in ap-northeast-1.
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+  LambdaKey:
+    Type: String
+    AllowedPattern: '^bitovp/(dev|t)[0-9]{2,6}/[0-9a-f]{64}\.zip$'
+  AppAmi:
+    Type: AWS::EC2::Image::Id
+    Description: Canonical Ubuntu 24.04 LTS arm64 (preserve across updates).
+  NatAmi:
+    Type: AWS::EC2::Image::Id
+    Description: Amazon Linux 2023 arm64.
+Conditions:
+  FilterUI: !Not [!Equals [!Ref WebAclArn, '']]
+  UseNatInstance: !Equals [!Ref EgressMode, nat-instance]
+  UseNatGateway: !Equals [!Ref EgressMode, nat-gateway]
+  WatchEnabled: !Equals [!Ref WatchFolderLambdaEnabled, 'true']
+Resources:
+  BootstrapLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/bitovp-${TenantCode}-bootstrap'
+      RetentionInDays: 14
+  BootstrapRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Bootstrap
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BootstrapLogs.Arn
+              - Effect: Allow
+                Action: [ec2:DescribeSecurityGroups, ec2:DescribeAvailabilityZones]
+                Resource: '*'
+              - Effect: Allow
+                Action: [ssm:PutParameter, ssm:GetParameter, ssm:GetParametersByPath, ssm:DeleteParameter, ssm:DeleteParameters]
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/bootstrap'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/bootstrap/*'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/launcher'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/launcher/*'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/*'
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: ssm.ap-northeast-1.amazonaws.com
+                  StringLike:
+                    kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/*'
+  Bootstrap:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'bitovp-${TenantCode}-bootstrap'
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Code: { S3Bucket: !Ref ArtifactBucket, S3Key: !Ref LambdaKey }
+      Handler: deploy/aws-cpu-demo/bootstrap/index.handler
+      Role: !GetAtt BootstrapRole.Arn
+      Timeout: 240
+      Environment:
+        Variables:
+          TENANT_CODE: !Ref TenantCode
+  ValidateZone:
+    Type: Custom::BitovpAvailabilityZone
+    Properties:
+      ServiceToken: !GetAtt Bootstrap.Arn
+      ServiceTimeout: 270
+      AvailabilityZone: !Ref AvailabilityZone
+  Secrets:
+    Type: Custom::BitovpSecrets
+    Properties:
+      ServiceToken: !GetAtt Bootstrap.Arn
+      ServiceTimeout: 270
+      RotateSecretsVersion: !Ref RotateSecretsVersion
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.72.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Tenant, Value: !Ref TenantCode }]
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  Internet:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref Gateway
+  Public:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.72.0.0/24
+      AvailabilityZone: !GetAtt ValidateZone.Zone
+      MapPublicIpOnLaunch: true
+  Private:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.72.1.0/24
+      AvailabilityZone: !GetAtt ValidateZone.Zone
+      MapPublicIpOnLaunch: false
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: Internet
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Gateway
+  PublicBinding:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      SubnetId: !Ref Public
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !If [UseNatInstance, !Ref Nat, !Ref 'AWS::NoValue']
+      NatGatewayId: !If [UseNatGateway, !Ref ManagedNat, !Ref 'AWS::NoValue']
+  PrivateBinding:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRoutes
+      SubnetId: !Ref Private
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds: [!Ref PrivateRoutes]
+  Address:
+    Type: AWS::EC2::EIP
+    Condition: UseNatGateway
+    DependsOn: Internet
+    Properties:
+      Domain: vpc
+  ManagedNat:
+    Type: AWS::EC2::NatGateway
+    Condition: UseNatGateway
+    Properties:
+      AllocationId: !GetAtt Address.AllocationId
+      SubnetId: !Ref Public
+  NatGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: UseNatInstance
+    Properties:
+      GroupDescription: HTTP and TLS egress from private subnet
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 10.72.1.0/24 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 10.72.1.0/24 }
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+  Nat:
+    Type: AWS::EC2::Instance
+    Condition: UseNatInstance
+    DependsOn: [PublicRoute, PublicBinding]
+    Properties:
+      InstanceType: t4g.nano
+      ImageId: !Ref NatAmi
+      SourceDestCheck: false
+      SubnetId: !Ref Public
+      SecurityGroupIds: [!Ref NatGroup]
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      Tags: [{ Key: Tenant, Value: !Ref TenantCode }, { Key: Name, Value: !Sub 'bitovp-${TenantCode}-nat' }]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeType: gp3, Encrypted: true, VolumeSize: 8, DeleteOnTermination: true }
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euo pipefail
+          dnf -y install nftables
+          echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-nat.conf
+          sysctl -p /etc/sysctl.d/99-nat.conf
+          cat >/etc/sysconfig/nftables.conf <<'EOF'
+          table ip bitovp {
+            chain postrouting {
+              type nat hook postrouting priority srcnat; policy accept;
+              ip saddr 10.72.1.0/24 masquerade
+            }
+          }
+          EOF
+          systemctl enable --now nftables
+  Alerts:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+  AppLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/bitovp/${TenantCode}/host'
+      RetentionInDays: 14
+  AppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: HostAgent
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ssm:GetDocument
+                  - ssm:DescribeDocument
+                  - ssm:ListInstanceAssociations
+                  - ssm:ListAssociations
+                  - ssm:UpdateAssociationStatus
+                  - ssm:UpdateInstanceAssociationStatus
+                Resource: '*'
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/bootstrap/origin-verify'
+              - !If
+                - WatchEnabled
+                - Effect: Allow
+                  Action: [ssm:GetParameter, ssm:GetParametersByPath, ssm:PutParameter, ssm:DeleteParameter]
+                  Resource:
+                    - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes'
+                    - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/*'
+                - !Ref AWS::NoValue
+              - Effect: Deny
+                Action: ['ssm:GetParameter*', ssm:PutParameter, ssm:DeleteParameter]
+                NotResource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/*'
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: ssm.ap-northeast-1.amazonaws.com
+                  StringLike:
+                    kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/*'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt AppLogs.Arn
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref Alerts
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::${ArtifactBucket}/bitovp/${TenantCode}/releases/*'
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref AppRole]
+  WatchLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: WatchEnabled
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/bitovp-${TenantCode}-watch'
+      RetentionInDays: 14
+  WatchFailureQueue:
+    Type: AWS::SQS::Queue
+    Condition: WatchEnabled
+    Properties:
+      QueueName: !Sub 'bitovp-${TenantCode}-watch-failures'
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 300
+  WatchRole:
+    Type: AWS::IAM::Role
+    Condition: WatchEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Forward
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WatchLogs.Arn
+              - Effect: Allow
+                Action: [ssm:GetParameter, ssm:GetParametersByPath]
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/meta'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/meta/*'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/token'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/token/*'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: ssm.ap-northeast-1.amazonaws.com
+                  StringLike:
+                    kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/token/*'
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt WatchFailureQueue.Arn
+  WatchForwarder:
+    Type: AWS::Lambda::Function
+    Condition: WatchEnabled
+    Properties:
+      FunctionName: !Sub 'bitovp-${TenantCode}-watch'
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: deploy/aws-cpu-demo/watch-forwarder/index.handler
+      Code: { S3Bucket: !Ref ArtifactBucket, S3Key: !Ref LambdaKey }
+      Role: !GetAtt WatchRole.Arn
+      Timeout: 120
+      MemorySize: 256
+      ReservedConcurrentExecutions: 5
+      Environment:
+        Variables:
+          TENANT_CODE: !Ref TenantCode
+          PUBLIC_BASE_URL: !Sub 'https://${TenantCode}.${EvalBaseDomain}'
+  WatchFailureRouting:
+    Type: AWS::Lambda::EventInvokeConfig
+    Condition: WatchEnabled
+    Properties:
+      FunctionName: !Ref WatchForwarder
+      Qualifier: '$LATEST'
+      MaximumRetryAttempts: 2
+      MaximumEventAgeInSeconds: 21600
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt WatchFailureQueue.Arn
+  AppGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow only the CloudFront VPC origins service by group reference
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+  AppEc2:
+    Type: AWS::EC2::Instance
+    DependsOn: [Secrets, PrivateRoute, PrivateBinding, S3Endpoint]
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref AppAmi
+      InstanceInitiatedShutdownBehavior: stop
+      IamInstanceProfile: !Ref Profile
+      PrivateIpAddress: 10.72.1.10
+      SubnetId: !Ref Private
+      SecurityGroupIds: [!Ref AppGroup]
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      Tags:
+        - { Key: Tenant, Value: !Ref TenantCode }
+        - { Key: Name, Value: !Sub 'bitovp-${TenantCode}-app' }
+      PropagateTagsToVolumeOnCreation: true
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: { VolumeType: gp3, VolumeSize: 80, Encrypted: true, DeleteOnTermination: true }
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            set -euo pipefail
+            retry() {
+              local delay
+              for delay in 2 4 8 16 32 64 128 256 300; do
+                if "$@"; then return 0; fi
+                sleep "$delay"
+              done
+              "$@"
+            }
+            export DEBIAN_FRONTEND=noninteractive AWS_REGION=ap-northeast-1
+            retry apt-get -o APT::Update::Error-Mode=any update
+            retry apt-get -y install docker.io docker-compose-v2 postgresql-client curl ca-certificates unzip openssl xz-utils
+            systemctl enable --now docker
+            snap list amazon-ssm-agent >/dev/null || retry snap install amazon-ssm-agent --classic
+            retry snap refresh amazon-ssm-agent
+            version=$(snap list amazon-ssm-agent | awk 'NR==2{print $2}')
+            dpkg --compare-versions "$version" ge 3.3.40.0
+            snap start --enable amazon-ssm-agent
+            cd /root
+            if ! command -v aws; then
+              retry curl --fail -sS https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip -o cli.zip
+              unzip -qo cli.zip
+              ./aws/install
+              rm -rf aws cli.zip
+            fi
+            # Use the same Node major as the Lambda runtime, independent of distribution packages.
+            retry curl -fsS https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt -o SHASUMS
+            archive=$(awk '/-linux-arm64.tar.xz$/ { print $2 }' SHASUMS)
+            retry curl -fsS "https://nodejs.org/dist/latest-v24.x/$archive" -o "$archive"
+            grep -F "  $archive" SHASUMS | sha256sum --check -
+            tar -xJf "$archive" -C /usr/local --strip-components=1
+            ln -sf /usr/local/bin/node /usr/bin/node
+            rm -f "$archive" SHASUMS
+            umask 077
+            install -d -m 0750 /opt/bitovp
+            cd /opt/bitovp
+            if [[ ! -f .env && ! -f .env.migrate ]]; then
+              admin=$(openssl rand -hex 32)
+              runtime=$(openssl rand -hex 32)
+              cat > .env.migrate <<EOF
+            POSTGRES_USER=bitovp
+            POSTGRES_DB=bitovp
+            POSTGRES_PASSWORD=$admin
+            MIGRATION_DATABASE_URL=postgresql://bitovp:$admin@postgres:5432/bitovp
+            COMPOSE_MIGRATION_DATABASE_URL=postgresql://bitovp:$admin@postgres:5432/bitovp
+            RUNTIME_DATABASE_ROLE=bitovp_runtime
+            RUNTIME_DATABASE_PASSWORD=$runtime
+            EOF
+              cat > .env <<EOF
+            COMPOSE_PROJECT_NAME=bitovp
+            COMPOSE_PROFILES=
+            MASTER_KEY=$(openssl rand -base64 32)
+            AUTH_SESSION_SECRET=$(openssl rand -base64 48)
+            AUTH_MODE=users
+            DATABASE_URL=postgresql://bitovp_runtime:$runtime@127.0.0.1:5432/bitovp
+            COMPOSE_DATABASE_URL=postgresql://bitovp_runtime:$runtime@postgres:5432/bitovp
+            REDIS_URL=redis://127.0.0.1:6379
+            AWS_REGION=ap-northeast-1
+            TENANT_CODE=${TenantCode}
+            PUBLIC_BASE_URL=https://${TenantCode}.${EvalBaseDomain}
+            PUBLIC_HOST=${TenantCode}.${EvalBaseDomain}
+            INGRESS_MODE=static
+            BITOVP_LOCAL_GPU_ENABLED=false
+            BITOVP_AWS_WATCH_LAMBDA_ARN=${WatchArn}
+            BITOVP_AWS_WATCH_SYNC_SOCKET=${Socket}
+            ALERT_TOPIC_ARN=${Alerts}
+            IDLE_SHUTDOWN_MINUTES=${IdleShutdownMinutes}
+            EOF
+            fi
+            test -s .env && test -s .env.migrate
+            secret=$(retry aws ssm get-parameter --name /bitovp/${TenantCode}/bootstrap/origin-verify --with-decryption --query Parameter.Value --output text)
+            [[ "$secret" =~ ^[a-zA-Z0-9_-]{43}$ ]]
+            printf 'ORIGIN_VERIFY=%s\n' "$secret" > .env.gateway
+            chmod 0600 .env .env.migrate .env.gateway
+            touch /var/lib/bitovp-bootstrap-ready
+          - WatchArn: !If [WatchEnabled, !GetAtt WatchForwarder.Arn, '']
+            Socket: !If [WatchEnabled, /run/bitovp-watch-route-sync/sync.sock, '']
+  LauncherLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/bitovp-${TenantCode}-launcher'
+      RetentionInDays: 14
+  LauncherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: Launcher
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt LauncherLogs.Arn
+              - Effect: Allow
+                Action: [ec2:DescribeInstances, ssm:GetCommandInvocation, ssm:ListCommandInvocations]
+                Resource: '*'
+              - Effect: Allow
+                Action: [ec2:StartInstances]
+                Resource:
+                  - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${AppEc2}'
+                  - !If [UseNatInstance, !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Nat}', !Ref 'AWS::NoValue']
+              - !If
+                - UseNatInstance
+                - Effect: Allow
+                  Action: ec2:StopInstances
+                  Resource: !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Nat}'
+                - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript'
+                  - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${AppEc2}'
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/launcher/access-code-hash'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/launcher/cookie-signing-key'
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub 'arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: ssm.ap-northeast-1.amazonaws.com
+                  StringLike:
+                    kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/launcher/*'
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref Alerts
+  Launcher:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'bitovp-${TenantCode}-launcher'
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: deploy/aws-cpu-demo/launcher/index.handler
+      Code: { S3Bucket: !Ref ArtifactBucket, S3Key: !Ref LambdaKey }
+      Role: !GetAtt LauncherRole.Arn
+      Timeout: 25
+      MemorySize: 256
+      Environment:
+        Variables:
+          TENANT_CODE: !Ref TenantCode
+          PUBLIC_BASE_URL: !Sub 'https://${TenantCode}.${EvalBaseDomain}'
+          APP_INSTANCE_ID: !Ref AppEc2
+          NAT_INSTANCE_ID: !If [UseNatInstance, !Ref Nat, '']
+          TOPIC_ARN: !Ref Alerts
+  LauncherUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      AuthType: AWS_IAM
+      TargetFunctionArn: !GetAtt Launcher.Arn
+  CloudFrontUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunctionUrl
+      Principal: cloudfront.amazonaws.com
+      FunctionName: !Ref Launcher
+      SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+      FunctionUrlAuthType: AWS_IAM
+  CloudFrontInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      Principal: cloudfront.amazonaws.com
+      FunctionName: !Ref Launcher
+      SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+      InvokedViaFunctionUrl: true
+  LauncherAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub 'bitovp-${TenantCode}-launcher'
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  AppOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: !Sub 'bitovp-${TenantCode}'
+        Arn: !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${AppEc2}'
+        HTTPPort: 80
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+        OriginSSLProtocols: [TLSv1.2]
+  CloudFrontGroup:
+    Type: Custom::BitovpOriginGroup
+    Properties:
+      ServiceToken: !GetAtt Bootstrap.Arn
+      ServiceTimeout: 270
+      VpcId: !Ref Vpc
+      VpcOriginId: !GetAtt AppOrigin.Id
+  CloudFrontIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref AppGroup
+      SourceSecurityGroupId: !GetAtt CloudFrontGroup.SecurityGroupId
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    DependsOn: CloudFrontIngress
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2and3
+        Aliases: [!Sub '${TenantCode}.${EvalBaseDomain}']
+        WebACLId: !If [FilterUI, !Ref WebAclArn, !Ref 'AWS::NoValue']
+        ViewerCertificate:
+          AcmCertificateArn: !Ref WildcardCertificateArn
+          MinimumProtocolVersion: TLSv1.2_2021
+          SslSupportMethod: sni-only
+        Origins:
+          - Id: App
+            DomainName: !GetAtt AppEc2.PrivateDnsName
+            ConnectionTimeout: 5
+            VpcOriginConfig:
+              VpcOriginId: !GetAtt AppOrigin.Id
+              OriginReadTimeout: 60
+            OriginCustomHeaders:
+              - HeaderName: X-Bitovp-Origin-Verify
+                HeaderValue: !GetAtt Secrets.OriginVerify
+          - Id: Launcher
+            DomainName: !Select [2, !Split ['/', !GetAtt LauncherUrl.FunctionUrl]]
+            OriginAccessControlId: !Ref LauncherAccess
+            CustomOriginConfig:
+              HTTPSPort: 443
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        DefaultCacheBehavior:
+          TargetOriginId: App
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+        CacheBehaviors:
+          - PathPattern: /_launcher
+            TargetOriginId: Launcher
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+          - PathPattern: /_launcher/*
+            TargetOriginId: Launcher
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+        CustomErrorResponses:
+          - { ErrorCode: 403, ErrorCachingMinTTL: 0 }
+          - { ErrorCode: 500, ErrorCachingMinTTL: 0 }
+          - { ErrorCode: 502, ErrorCachingMinTTL: 0 }
+          - { ErrorCode: 503, ErrorCachingMinTTL: 0 }
+          - { ErrorCode: 504, ErrorCachingMinTTL: 0 }
+  Alias:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub '${TenantCode}.${EvalBaseDomain}'
+      Type: A
+      AliasTarget:
+        HostedZoneId: Z2FDTNDATAQYW2
+        DNSName: !GetAtt Distribution.DomainName
+  StateRule:
+    Type: AWS::Events::Rule
+    Condition: UseNatInstance
+    Properties:
+      EventPattern:
+        source: [aws.ec2]
+        detail-type: [EC2 Instance State-change Notification]
+        detail:
+          instance-id: [!Ref AppEc2]
+          state: [pending, stopped]
+      Targets:
+        - Id: Reconcile
+          Arn: !GetAtt Launcher.Arn
+  StateRulePermission:
+    Type: AWS::Lambda::Permission
+    Condition: UseNatInstance
+    Properties:
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt StateRule.Arn
+      FunctionName: !Ref Launcher
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref 'AWS::AccountId' }
+      Policies:
+        - PolicyName: Run
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Launcher.Arn
+  Nightly:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      ScheduleExpression: !Ref NightlyStopCronJst
+      ScheduleExpressionTimezone: Asia/Tokyo
+      Target:
+        Arn: !GetAtt Launcher.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        Input: '{"action":"nightly-stop"}'
+        RetryPolicy: { MaximumEventAgeInSeconds: 600, MaximumRetryAttempts: 2 }
+  ReconcileNat:
+    Type: AWS::Scheduler::Schedule
+    Condition: UseNatInstance
+    Properties:
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      ScheduleExpression: rate(15 minutes)
+      Target:
+        Arn: !GetAtt Launcher.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        Input: '{"action":"reconcile"}'
+        RetryPolicy: { MaximumEventAgeInSeconds: 600, MaximumRetryAttempts: 2 }
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub 'bitovp-${TenantCode}'
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: 50, Unit: USD }
+        CostFilters:
+          TagKeyValue: [!Join ['$', ['user:Tenant', !Ref TenantCode]]]
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 25, ThresholdType: ABSOLUTE_VALUE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: ABSOLUTE_VALUE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+Outputs:
+  AppInstanceId:
+    Value: !Ref AppEc2
+  NatInstanceId:
+    Condition: UseNatInstance
+    Value: !Ref Nat
+  AppUrl:
+    Value: !Sub 'https://${TenantCode}.${EvalBaseDomain}'
+  LauncherUrl:
+    Value: !Sub 'https://${TenantCode}.${EvalBaseDomain}/_launcher'
+  LauncherCodeParameter:
+    Value: !Sub '/bitovp/${TenantCode}/launcher/initial-access-code'
+  WatchForwarderLambdaArn:
+    Condition: WatchEnabled
+    Value: !GetAtt WatchForwarder.Arn
+  WatchFailureQueueUrl:
+    Condition: WatchEnabled
+    Value: !Ref WatchFailureQueue
+  ArtifactBucket:
+    Value: !Ref ArtifactBucket
+  TenantCode:
+    Value: !Ref TenantCode

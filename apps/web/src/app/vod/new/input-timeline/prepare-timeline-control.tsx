@@ -7,6 +7,7 @@ import {
 } from "@bitovp/core/vod-input-timeline";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 import type { ImageOutputLocation } from "./image-placement-dialog";
 import type { TimelinePreparation } from "./timeline-preparation";
@@ -29,7 +30,8 @@ export function PrepareTimelineControl({
 	disabled: boolean;
 	onChange?: (value: TimelinePreparation | null) => void;
 }) {
-	const { locale } = useT();
+	const localGpuEnabled = useLocalGpuEnabled();
+	const { t, locale } = useT();
 	const ja = locale === "ja";
 	const [armed, setArmed] = useState<string | null>(null);
 	const request =
@@ -131,9 +133,11 @@ export function PrepareTimelineControl({
 					{ja ? "準備の仕様" : "Preparation details"}
 				</summary>
 				<p className="max-w-xl whitespace-normal pt-1">
-					{ja
-						? "V1とA1を結合し、出力ストレージへ保存します。主映像の解像度とFPSを保ち、8bit・BT.709 SDRをH.264 CRF12／AAC 320kbpsで再エンコードします（ロスレスではありません）。最大1時間かつ4GiB。編集を変更すると再準備が必要です。"
-						: "Combines V1 and A1 in output storage at the primary video's resolution and FPS. Supports 8-bit BT.709 SDR, re-encoded as H.264 CRF12 / AAC 320kbps (not lossless). Maximum 1 hour and 4GiB. Editing invalidates this preparation."}
+					{!localGpuEnabled
+						? t("localGpu.preparation")
+						: ja
+							? "V1とA1を結合し、出力ストレージへ保存します。主映像の解像度とFPSを保ち、8bit・BT.709 SDRをH.264 CRF12／AAC 320kbpsで再エンコードします（ロスレスではありません）。最大1時間かつ4GiB。編集を変更すると再準備が必要です。"
+							: "Combines V1 and A1 in output storage at the primary video's resolution and FPS. Supports 8-bit BT.709 SDR, re-encoded as H.264 CRF12 / AAC 320kbps (not lossless). Maximum 1 hour and 4GiB. Editing invalidates this preparation."}
 				</p>
 			</details>
 		</div>

@@ -97,13 +97,18 @@ export async function getWatchDeliveryContext(
 			triggerMode: { not: "POLL" },
 			s3EventTokenHash: tokenHash,
 		},
-		select: { eventEnabled: true, triggerMode: true },
+		select: {
+			eventEnabled: true,
+			triggerMode: true,
+			awsManagedEventRouting: true,
+		},
 	});
 	return rule
 		? {
 				prisma,
 				organizationId: organization.id,
 				enabled: rule.eventEnabled,
+				awsManagedEventRouting: rule.awsManagedEventRouting,
 				triggerMode: rule.triggerMode,
 			}
 		: null;

@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { FEATURE_FLAGS_KEY } from "@bitovp/core";
 import { samplePresetPlan } from "@bitovp/core/presets";
 import {
@@ -23,15 +26,22 @@ import {
 } from "@/app/api/admin/reset/route";
 import { POST as overrideQc } from "@/app/api/encoding-jobs/[id]/qc-override/route";
 import { POST as retry } from "@/app/api/encoding-jobs/[id]/retry/route";
+import { PATCH as editPreset } from "@/app/api/presets/[id]/route";
 import { POST as retryMeasurement } from "@/app/api/vmaf-jobs/[id]/retry/route";
 import { POST as startMeasurement } from "@/app/api/vmaf-jobs/route";
 import { POST as issue } from "@/app/api/watch-rules/[id]/event-token/route";
+import { POST as approve } from "@/app/api/watch-rules/[id]/objects/[objectId]/approve-revision/route";
 import { POST as reArm } from "@/app/api/watch-rules/[id]/re-arm/route";
+import { POST as replay } from "@/app/api/watch-rules/[id]/replay-event/route";
+import { GET as revisions } from "@/app/api/watch-rules/[id]/revisions/route";
 import {
 	DELETE as remove,
 	GET as ruleDetails,
 	PATCH as updateRule,
 } from "@/app/api/watch-rules/[id]/route";
+import { POST as createRule } from "@/app/api/watch-rules/route";
+import { disarmWatchFoldersForReset } from "@/lib/server/reset";
+import { completeWatchSync } from "@/lib/watch/aws-route-sync";
 import { blockedVmafFixture } from "@/test/blocked-vmaf";
 import { POST as receive } from "./[organizationId]/[id]/route";
 
@@ -1575,6 +1585,309 @@ describe.runIf(appUrl && adminUrl)(
 			await checkPollRetryOrder();
 			await checkWatchQcAndDeletion();
 			await checkFinishedMeasurementOwnership();
+		});
+		it("classifies managed uploads by time and revision, rolls back failed transitions and resumes only the reviewed receipt", async () => {
+			assert(scope.app);
+			const path = join(tmpdir(), "s3-" + randomUUID().slice(0, 8) + ".sock");
+			const operations: string[] = [];
+			let rejectBegin = false;
+			const socket = createServer((client) => {
+				let text = "";
+				client.setEncoding("utf8");
+				client.on("data", (data) => {
+					text += data;
+					if (!text.includes("\n")) return;
+					const request = JSON.parse(text);
+					operations.push(request.operation);
+					if (request.operation === "stageToken") token = request.newToken;
+					client.end(
+						JSON.stringify({
+							ok: !(rejectBegin && request.operation === "beginTransition"),
+							retryAfter: 3,
+						}) + "\n",
+					);
+				});
+			});
+			await new Promise<void>((resolve, reject) =>
+				socket.on("error", reject).listen(path, resolve),
+			);
+			vi.stubEnv("BITOVP_AWS_WATCH_SYNC_SOCKET", path);
+			try {
+				const request = (body: unknown, method = "POST") =>
+					new Request("http://test/watch", {
+						method,
+						body: JSON.stringify(body),
+					});
+				const params = () => ({ params: Promise.resolve({ id }) });
+				const patch = (body: unknown) =>
+					updateRule(request(body, "PATCH"), params());
+				// Old registrations keep their manual delivery and token behavior even with a socket.
+				const legacy = { ...mainRecord, eventTime: new Date().toISOString() };
+				expect(await (await send({ Records: [legacy] })).json()).toEqual({
+					accepted: 1,
+				});
+				expect(
+					await prisma.watchedObject.findFirstOrThrow({
+						where: { watchRuleId: id },
+					}),
+				).toMatchObject({
+					acceptedConfigRevision: null,
+					acceptedEventTime: null,
+				});
+				expect((await patch({ enabled: false })).status).toBe(200);
+				expect((await send({ Records: [mainRecord] })).status).toBe(409);
+				expect(operations).toEqual([]);
+				const storage = { kind: "S3", credentialId, bucket: "source-bucket" };
+				const body = {
+					...samplePresetPlan("fixed-bitrate-hls-on-aws"),
+					inputs: [{ ...storage, key: "main" }],
+					outputs: [{ ...storage, key: "origin" }],
+				};
+				const preset = await prisma.preset.create({
+					data: { kind: "FULL_PLAN", name: "Managed events", body },
+				});
+				const location = await prisma.storageLocationPreset.create({
+					data: {
+						credentialId,
+						role: "OUTPUT",
+						bucket: "delivery",
+						prefix: "assets/",
+						label: "Destination",
+					},
+				});
+				const created = await createRule(
+					request({
+						name: randomUUID(),
+						credentialId,
+						bucket: "source-bucket",
+						prefix: "in",
+						triggerMode: "AWS_S3_EVENT",
+						extensions: ["mp4"],
+						presetId: preset.id,
+						outputPrefixTemplate: "out/{uuid}",
+						outputLocationPresetId: location.id,
+					}),
+				);
+				const payload = await created.json();
+				expect(payload).toMatchObject({
+					awsManagedEventRouting: true,
+					outputBucket: "delivery",
+					outputBasePrefix: "assets/",
+				});
+				id = payload.id;
+				expect(JSON.stringify(payload)).not.toContain(token);
+				expect(operations).toEqual([
+					"beginTransition",
+					"stageToken",
+					"promoteToken",
+					"syncMeta",
+				]);
+				await prisma.storageLocationPreset.delete({
+					where: { id: location.id },
+				});
+				const where = { watchRuleId: id };
+				const first = await prisma.watchRuleEventWindow.findFirstOrThrow({
+					where,
+				});
+				expect(first.configRevision).toBe(1);
+				const other = createTenantPrismaClient(scope.app, otherOrgId);
+				expect(await other.watchRuleEventWindow.count({ where })).toBe(0);
+				expect(await other.watchRuleConfigRevision.count({ where })).toBe(0);
+				expect((await send({ Records: [mainRecord] })).status).toBe(400);
+				const record = (time: Date, key: string) => ({
+					...mainRecord,
+					eventTime: time.toISOString(),
+					s3: { ...mainRecord.s3, object: { ...mainRecord.s3.object, key } },
+				});
+				const upload = record(first.enabledAt, "in/original.mp4");
+				const deliver = (item: typeof upload) => send({ Records: [item] });
+				expect(await (await deliver(upload)).json()).toEqual({ accepted: 1 });
+				expect(await (await deliver(upload)).json()).toEqual({ accepted: 0 });
+				const receipt = await prisma.watchedObject.findFirstOrThrow({ where });
+				expect(receipt).toMatchObject({
+					acceptedConfigRevision: 1,
+					acceptedEventTime: first.enabledAt,
+				});
+				expect((await patch({ enabled: false })).status).toBe(200);
+				const { disabledAt } =
+					await prisma.watchRuleEventWindow.findFirstOrThrow({ where });
+				assert(disabledAt);
+				const paused = record(disabledAt, "in/paused.mp4");
+				expect(await (await deliver(paused)).json()).toEqual({ accepted: 0 });
+				const delayed = record(first.enabledAt, "in/delayed.mp4");
+				expect((await deliver(delayed)).status).toBe(409);
+				rejectBegin = true;
+				const rejected = await patch({ enabled: true, extensions: ["mov"] });
+				expect(rejected.status).toBe(503);
+				expect(rejected.headers.get("retry-after")).toBe("3");
+				expect(operations.at(-1)).toBe("abortTransition");
+				expect(
+					await prisma.watchRule.findUnique({ where: { id } }),
+				).toMatchObject({
+					eventEnabled: false,
+					configRevision: 1,
+					outputLocationPresetId: null,
+					outputBucket: "delivery",
+				});
+				rejectBegin = false;
+				expect(
+					(await patch({ enabled: true, extensions: ["mov"] })).status,
+				).toBe(200);
+				expect(await (await deliver(paused)).json()).toEqual({ accepted: 0 });
+				const ineligible = record(first.enabledAt, "in/ineligible.mov");
+				expect(await (await deliver(ineligible)).json()).toEqual({
+					accepted: 0,
+				});
+				expect(await (await deliver(delayed)).json()).toMatchObject({
+					details: { code: "WATCH_CONFIG_REVISION_CHANGED" },
+				});
+				const diff = await revisions(
+					new Request("http://test/revisions?eventTime=" + upload.eventTime),
+					params(),
+				);
+				expect(await diff.json()).toMatchObject({
+					from: { revision: 1, extensions: ["mp4"] },
+					to: { revision: 2, extensions: ["mov"] },
+					enabled: true,
+				});
+				const decision = {
+					expectedAcceptedRevision: 1,
+					approvedConfigRevision: 2,
+				};
+				const rerun = (record: typeof upload) =>
+					replay(request({ ...decision, record }), params());
+				scope.role = "VIEWER";
+				expect((await rerun(delayed)).status).toBe(403);
+				scope.role = "OPERATOR";
+				expect((await rerun(ineligible)).status).toBe(422);
+				expect((await rerun(paused)).status).toBe(422);
+				expect(await (await rerun(delayed)).json()).toEqual({ accepted: 1 });
+				expect(await (await rerun(delayed)).json()).toEqual({ accepted: 0 });
+				await prisma.watchedObject.update({
+					where: { id: receipt.id },
+					data: {
+						state: "ERROR",
+						holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+						error: "Review",
+					},
+				});
+				const resume = (approvedConfigRevision: number) =>
+					approve(request({ ...decision, approvedConfigRevision }), {
+						params: Promise.resolve({ id, objectId: receipt.id }),
+					});
+				expect(
+					await (
+						await reArm(request({ objectId: receipt.id }), params())
+					).json(),
+				).toMatchObject({
+					details: { code: "WATCH_REVISION_APPROVAL_REQUIRED" },
+				});
+				expect((await resume(2)).status).toBe(422);
+				expect((await patch({ extensions: ["mp4", "mov"] })).status).toBe(200);
+				scope.head.mockResolvedValue({
+					size: 2048,
+					versionId: "sample-version",
+					etag: '"abcdef-2"',
+				});
+				expect((await resume(2)).status).toBe(409);
+				const [approved, duplicate] = await Promise.all([
+					resume(3),
+					reArm(request({ objectId: receipt.id }), params()),
+				]);
+				expect(approved.status).toBe(202);
+				expect(duplicate.status).toBe(409);
+				expect((await resume(3)).status).toBe(409);
+				expect(await prisma.watchedObject.count({ where })).toBe(2);
+				expect(
+					await prisma.watchedObject.findUnique({ where: { id: receipt.id } }),
+				).toMatchObject({
+					state: "STABLE",
+					holdReason: null,
+					error: null,
+					acceptedConfigRevision: 3,
+				});
+				// A disabled downstream rule still participates in cycle validation.
+				const sibling = await prisma.preset.create({
+					data: {
+						name: "Downstream",
+						kind: "FULL_PLAN",
+						body: {
+							...body,
+							outputs: [{ ...storage, key: "origin", bucket: "archive" }],
+						},
+					},
+				});
+				const downstream = await prisma.watchRule.create({
+					data: {
+						name: randomUUID(),
+						credentialId,
+						bucket: "delivery",
+						prefix: "assets/",
+						presetId: sibling.id,
+						outputPrefixTemplate: "in/{uuid}",
+						enabled: false,
+					},
+				});
+				const edit = (bucket: string) =>
+					editPreset(
+						request(
+							{
+								expectedUpdatedAt: sibling.updatedAt.toISOString(),
+								plan: {
+									...body,
+									outputs: [{ ...storage, key: "origin", bucket }],
+								},
+							},
+							"PATCH",
+						),
+						{ params: Promise.resolve({ id: sibling.id }) },
+					);
+				const blocked = await edit("source-bucket");
+				expect(await blocked.json()).toMatchObject({
+					details: { code: "WATCH_RULE_CYCLE" },
+				});
+				expect((await edit("archive-next")).status).toBe(200);
+				expect(
+					await prisma.watchRuleConfigRevision.findFirstOrThrow({
+						where: { watchRuleId: downstream.id },
+					}),
+				).toMatchObject({ revision: 2, presetRevision: 2 });
+				const version = await prisma.watchRule.findUniqueOrThrow({
+					where: { id },
+				});
+				const action = await prisma.$transaction((tx) =>
+					disarmWatchFoldersForReset(tx),
+				);
+				expect(action.watchRoutes).toEqual([
+					{
+						operation: "revokeTokenAndSyncMeta",
+						organizationId: orgId,
+						ruleId: id,
+						resetTokenVersion: version.tokenVersion + 1,
+					},
+				]);
+				await completeWatchSync(prisma, action.watchRoutes);
+				expect(operations.at(-1)).toBe("revokeTokenAndSyncMeta");
+				expect(
+					await prisma.watchRuleEventWindow.count({
+						where: { watchRuleId: id, disabledAt: null },
+					}),
+				).toBe(0);
+				expect(
+					await prisma.watchRule.findUnique({ where: { id } }),
+				).toMatchObject({
+					tokenVersion: version.tokenVersion + 1,
+					eventEnabled: false,
+					s3EventTokenHash: null,
+				});
+				expect((await send({ Records: [upload] })).status).toBe(404);
+				expect((await removeRule()).status).toBe(200);
+				expect(operations.at(-1)).toBe("deleteRoute");
+				expect(await prisma.watchRuleConfigRevision.count({ where })).toBe(0);
+			} finally {
+				vi.unstubAllEnvs();
+				await new Promise<void>((resolve) => socket.close(() => resolve()));
+			}
 		});
 	},
 );

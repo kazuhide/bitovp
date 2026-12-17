@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input } from "@/components/ui/input";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 
 /**
@@ -190,6 +191,7 @@ export function ScheduleSection({
 	onPatch: (partial: Partial<ScheduleDraft>) => void;
 	autoShutdown?: ScheduleAutoShutdown | null;
 }) {
+	const localGpuEnabled = useLocalGpuEnabled();
 	const { t } = useT();
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const verdict = scheduleFromDraft(draft, autoShutdown);
@@ -220,16 +222,18 @@ export function ScheduleSection({
 				</label>
 				<HelpOverlay labelFor={t("schedule.enableAtCreation")}>
 					{!draft.enabled ? <p>{t("schedule.disabledHint")}</p> : null}
-					<p>{t("schedule.feederPointer")}</p>
+					{localGpuEnabled && <p>{t("schedule.feederPointer")}</p>}
 				</HelpOverlay>
-				<Link
-					href="/live/feeders"
-					target="_blank"
-					rel="noopener noreferrer"
-					className="ml-2 text-emerald-400 text-xs hover:underline"
-				>
-					{t("nav.pseudoLiveFeeds")}
-				</Link>
+				{localGpuEnabled && (
+					<Link
+						href="/live/feeders"
+						target="_blank"
+						rel="noopener noreferrer"
+						className="ml-2 text-emerald-400 text-xs hover:underline"
+					>
+						{t("nav.pseudoLiveFeeds")}
+					</Link>
+				)}
 			</div>
 			{/* ALWAYS visible, enabled or not — the one
 			 * sentence that separates "planned input feed time" from "channel

@@ -40,6 +40,7 @@ export const watchRuleCreateSchema = z.strictObject({
 		.max(20)
 		.default([]),
 	presetId: z.uuid(),
+	outputLocationPresetId: z.uuid().nullable().optional(),
 	outputPrefixTemplate: watchOutputPrefixTemplateSchema,
 	labels: z.array(z.string().min(1).max(64)).max(10).default([]),
 	triggerMode: z

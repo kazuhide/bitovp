@@ -1,6 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery as wrap } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -641,4 +642,38 @@ describe("row #330: a picked file is converted, not refused", () => {
 			).toBeEnabled(),
 		);
 	});
+});
+
+it.each([
+	"REGISTER_AS_IS",
+	"NORMALIZE",
+	"WAIT_FOR_INPUT",
+])("CPU-only handles %s after preflight", async (action) => {
+	mockApis({
+		preflight: {
+			...OK_VERDICT,
+			preparation: { action, reasons: ["container"] },
+		},
+	});
+	wrap(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<SlateRegisterForm
+				channelId={CHANNEL_ID}
+				bitmovinAccountId={ACCOUNT_ID}
+				onRegistered={vi.fn()}
+			/>
+		</FeatureFlagsProvider>,
+	);
+	const user = userEvent.setup();
+	await pickFile(user);
+	await user.click(screen.getByRole("button", { name: "Check compatibility" }));
+	const register = screen.getByRole("button", { name: "Register content" });
+	if (action === "NORMALIZE") {
+		await screen.findByText(/Automatic conversion needs a local GPU/);
+		expect(register).toBeDisabled();
+	} else {
+		await waitFor(() => expect(register).toBeEnabled());
+		if (action === "WAIT_FOR_INPUT")
+			expect(screen.getByText(/Only matching clips/)).toBeVisible();
+	}
 });

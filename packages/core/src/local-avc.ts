@@ -1,3 +1,26 @@
+/** CPU-only is an explicit opt-out. Invalid configuration is rejected at boot. */
+export function isLocalGpuEnabled(
+	env: { BITOVP_LOCAL_GPU_ENABLED?: string } | NodeJS.ProcessEnv = process.env,
+): boolean {
+	return (
+		env.BITOVP_LOCAL_GPU_ENABLED !== "false" &&
+		env.BITOVP_LOCAL_GPU_ENABLED !== "0"
+	);
+}
+
+export const FILE_QC_GPU_REMEDIATION_KINDS = [
+	"INVERSE_TELECINE",
+	"HARD_TELECINE",
+	"PILLARBOX_SCALE_PAD",
+	"NORMALIZE_INTERMEDIATE_CODEC",
+] as const;
+
+export function isGpuRemediationRecipe(
+	kind: string,
+): kind is (typeof FILE_QC_GPU_REMEDIATION_KINDS)[number] {
+	return FILE_QC_GPU_REMEDIATION_KINDS.some((recipe) => recipe === kind);
+}
+
 /** Local 8-bit 4:2:0 AVC. Only the operator selects a hardware device.
  * A failed encoder must fail the job instead of changing its processing path. */
 export const AVC_ENCODERS = [

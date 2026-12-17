@@ -180,6 +180,34 @@ describe("POST /api/encoding-jobs/bulk-re-run", () => {
 		});
 	}
 
+	it("CPU-only returns 409 when all saved plans require GPU, and isolates partial failures", async () => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		const blocked = {
+			...planWithAccount(),
+			qc: { vmaf: true, execution: { backend: "LOCAL", localMode: "AUTO" } },
+		};
+		findUnique.mockImplementation(
+			async ({ where }: { where: { id: string } }) => ({
+				id: where.id,
+				plan: where.id === id(1) ? blocked : planWithAccount(),
+			}),
+		);
+		const rejected = await POST(postRequest({ ids: [id(1)] }));
+		expect(rejected.status).toBe(409);
+		expect(await rejected.json()).toMatchObject({
+			details: { code: "LOCAL_GPU_DISABLED" },
+		});
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+		const mixed = await POST(postRequest({ ids: [id(1), id(2)] }));
+		expect(mixed.status).toBe(201);
+		expect(await mixed.json()).toMatchObject({
+			created: [{ sourceId: id(2) }],
+			failed: [{ sourceId: id(1), error: "LOCAL_GPU_DISABLED" }],
+		});
+		expect(create).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
 	it("rejects an empty id list", async () => {
 		const res = await POST(postRequest({ ids: [] }));
 		expect(res.status).toBe(400);

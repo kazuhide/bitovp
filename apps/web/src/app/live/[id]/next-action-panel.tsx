@@ -144,7 +144,14 @@ export function NextActionPanel({
 	onJump?: (event: LiveJumpEvent, section: LiveSectionId) => void;
 }) {
 	const { t } = useT();
-	const copy = COPY[action.code];
+	const copy =
+		action.code === "CONNECT_INPUT" && action.section === "sec-ingest"
+			? ({
+					title: "nextAction.connectInputTitle",
+					body: "localGpu.connectInput",
+					cta: "live.ingestCoordinates",
+				} as const)
+			: COPY[action.code];
 	const tone =
 		TONE[readOnly ? "idle" : inputUnconfirmed ? "wait" : action.tone];
 	const target = readOnly

@@ -11,6 +11,10 @@ export function jsonError(status: number, error: string, details?: unknown) {
 	);
 }
 
+export function localGpuDisabledResponse() {
+	return jsonError(409, "LOCAL_GPU_DISABLED", { code: "LOCAL_GPU_DISABLED" });
+}
+
 export function validationError(error: z.ZodError) {
 	return jsonError(400, "Validation failed", z.flattenError(error));
 }

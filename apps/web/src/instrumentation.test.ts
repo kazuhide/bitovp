@@ -58,3 +58,10 @@ describe("register() TLS boot rail", () => {
 		await expect(register()).resolves.toBeUndefined();
 	});
 });
+
+it("CPU-only validates deployment settings before any auth-mode-specific boot checks", async () => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	vi.stubEnv("AUTH_MODE", "password");
+	vi.stubEnv("VMAF_SCORING_BACKEND", "cuda");
+	await expect(register()).rejects.toThrow("VMAF_SCORING_BACKEND");
+});

@@ -1,6 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ClipAvailability } from "@/app/library/clip-availability";
 import { SESSION_QUERY_KEY } from "@/lib/auth/use-session";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery as wrap } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -330,4 +332,17 @@ describe("SettingsAreas — category panels", () => {
 				.map((a) => a.getAttribute("href")),
 		).toEqual(["/settings/branding", "/settings/tokens"]);
 	});
+});
+
+it("CPU-only hides the unavailable clip banner and its settings card", async () => {
+	session({ mode: "users", role: "ADMIN" });
+	wrap(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<SettingsAreas />
+			<ClipAvailability />
+		</FeatureFlagsProvider>,
+	);
+	await screen.findByText("Users");
+	expect(areaHrefs()).not.toContain("/settings/clip-editing");
+	expect(document.querySelector('a[href="/settings/clip-editing"]')).toBeNull();
 });

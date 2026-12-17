@@ -82,6 +82,7 @@ export type LiveNextAction = {
 	/** Which accordion card answers this action, for a "take me there" link. */
 	section:
 		| "sec-actions"
+		| "sec-ingest"
 		| "sec-feeders"
 		| "sec-schedule"
 		| "sec-alerts"
@@ -91,6 +92,7 @@ export type LiveNextAction = {
 };
 
 export type LiveNextActionInput = {
+	localGpuEnabled?: boolean;
 	status: LiveChannelStatus | "IDLE";
 	/** From the composed #127 predicate: active status AND
 	 * `ingestConnectedFresh` — a frozen sample no longer vouches (review-260
@@ -185,7 +187,11 @@ export function liveNextAction(input: LiveNextActionInput): LiveNextAction {
 			return { code: "PROVIDER_UNKNOWN", tone: "act", section: "sec-actions" };
 		}
 		if (!ingestConnected) {
-			return { code: "CONNECT_INPUT", tone: "act", section: "sec-feeders" };
+			return {
+				code: "CONNECT_INPUT",
+				tone: "act",
+				section: input.localGpuEnabled === false ? "sec-ingest" : "sec-feeders",
+			};
 		}
 		// Unread alerts take priority over delivery evidence. It is
 		// deliberately an `act` tone — the page must not paint an

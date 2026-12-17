@@ -1,0 +1,87 @@
+# Overlay only. The project's base file supplies health checks and the 120s Worker grace period.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+services:
+  migrate:
+    build: !reset null
+    image: "${BITOVP_WORKER_IMAGE:-bitovp-worker:latest}"
+    platform: linux/arm64
+    command:
+      - sh
+      - -ec
+      - |
+        pnpm --filter @bitovp/db db:runtime:prepare --admin-env /tmp/admin.env --app-env /tmp/runtime.env
+        exec pnpm --filter @bitovp/db db:migrate:deploy
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+  web:
+    # The pnpm wrapper translates a clean SIGTERM to exit 1. Signal the
+    # ingress supervisor directly so its own shutdown status is observable.
+    init: true
+    working_dir: /app/apps/web
+    command: ["node", "--import", "tsx", "runtime/ingress.ts"]
+    build: !reset null
+    image: "${BITOVP_WEB_IMAGE:-bitovp-web:latest}"
+    platform: linux/arm64
+    environment:
+      AUTH_MODE: users
+      ALLOWED_ORIGIN_HOSTS: "${PUBLIC_HOST:?required},web,localhost,127.0.0.1"
+      TRUSTED_PROXY_CIDRS: "172.30.0.0/24,10.72.1.0/24"
+      TRUSTED_PROXY_HOPS: "1"
+      INGRESS_MODE: static
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:?required}"
+      BITOVP_LOCAL_GPU_ENABLED: "false"
+      BITOVP_AWS_WATCH_SYNC_SOCKET: "${BITOVP_AWS_WATCH_SYNC_SOCKET:-}"
+      BITOVP_AWS_WATCH_LAMBDA_ARN: "${BITOVP_AWS_WATCH_LAMBDA_ARN:-}"
+    volumes:
+      - /run/bitovp-watch-route-sync:/run/bitovp-watch-route-sync:ro
+  worker:
+    build: !reset null
+    image: "${BITOVP_WORKER_IMAGE:-bitovp-worker:latest}"
+    platform: linux/arm64
+    environment:
+      INGRESS_MODE: static
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:?required}"
+      BITOVP_LOCAL_GPU_ENABLED: "false"
+  gateway:
+    image: nginx:stable-alpine
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    memswap_limit: 64m
+    depends_on:
+      web:
+        condition: service_healthy
+    ports: ["80:8080"]
+    env_file:
+      - path: .env.gateway
+        required: true
+        format: raw
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /var/cache/nginx:rw,noexec,nosuid,size=32m,uid=101,gid=101,mode=0700
+      - /run/nginx:rw,noexec,nosuid,size=32m,uid=101,gid=101,mode=0700
+    volumes:
+      - ./deploy/aws-cpu-demo/nginx/default.conf.template:/etc/bitovp/nginx.template:ro
+      - /run/bitovp-gateway:/run/bitovp-gateway:ro
+      - /run/bitovp-activity:/run/bitovp-activity
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        [ "$${#ORIGIN_VERIFY}" = 43 ]
+        umask 077
+        envsubst '$$ORIGIN_VERIFY' </etc/bitovp/nginx.template >/tmp/nginx.conf
+        unset ORIGIN_VERIFY
+        exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null --header=\"X-Bitovp-Origin-Verify: $$ORIGIN_VERIFY\" http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped

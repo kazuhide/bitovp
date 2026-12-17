@@ -6886,3 +6886,29 @@ describe("single-pass feeder processor", () => {
 		expect(s.session.status).toBe("ERROR");
 	});
 });
+
+it("CPU-only refuses new pushes and stale takeovers, and still accepts STOP", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const h = setup();
+	await expect(h.processor.process(startJob)).rejects.toThrow(
+		"LOCAL_GPU_DISABLED",
+	);
+	expect(h.session).toMatchObject({
+		status: "ERROR",
+		error: "LOCAL_GPU_DISABLED",
+	});
+	expect(h.spawned).toHaveLength(0);
+	const stale = setup({
+		session: { status: "PUSHING", ownerLeaseAt: new Date(0) },
+	});
+	expect(await stale.processor.takeOverStale()).toEqual([]);
+	expect(stale.spawned).toHaveLength(0);
+	const pending = setup();
+	await pending.processor.process(stopJob);
+	expect(pending.session.status).toBe("STOPPED");
+});

@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { createSync, routeMeta } from "./route-sync.mjs";
+
+const org = "00000000-0000-4000-a000-000000000003";
+const ruleId = "00000000-0000-4000-a000-000000000001";
+const transitionId = "00000000-0000-4000-a000-000000000002";
+const url = "https://t01.eval.example";
+const token = "A".repeat(43);
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+function setup() {
+	const row = {
+		organizationId: org,
+		id: ruleId,
+		awsManagedEventRouting: true,
+		bucket: "input",
+		prefix: "",
+		extensions: ["mp4"],
+		configRevision: 1,
+		syncVersion: 2,
+		tokenVersion: 2,
+		windows: [],
+		eventEnabled: false,
+		s3EventTokenHash: null,
+	};
+	const params = new Map();
+	let locked = false;
+	const db = {
+		rule: async (_, lock, fn) => {
+			if (lock && locked) throw Object.assign(new Error(), { code: "55P03" });
+			return fn(row, async () => {});
+		},
+	};
+	const store = {
+		get: async (k) => params.get(k),
+		put: async (k, _, v) => {
+			params.set(k, v);
+		},
+		remove: async (k) => {
+			params.delete(k);
+		},
+	};
+	const sync = createSync({ db, store, origin: url });
+	return {
+		row,
+		params,
+		lock: (v) => {
+			locked = v;
+		},
+		send: (operation, fields = {}) =>
+			sync.request({ organizationId: org, ruleId, operation, ...fields }),
+	};
+}
+test("commit gap preserves delivery on delayed OFF or concurrent reconciliation", async () => {
+	const { row, params, send, lock } = setup();
+	await send("syncMeta", { expectedSyncVersion: 2 });
+	lock(true);
+	await send("beginTransition", {
+		transitionId,
+		targetSyncVersion: 3,
+		bucket: "input",
+		prefix: "",
+		configRevision: 1,
+		extensions: [],
+	});
+	await send("syncMeta", { expectedSyncVersion: 2 });
+	await assert.rejects(send("repair"));
+	assert.equal(params.get("meta").pendingTransition.transitionId, transitionId);
+	row.syncVersion = 3;
+	row.eventEnabled = true;
+	lock(false);
+	await send("syncMeta", { expectedSyncVersion: 3, transitionId });
+	await send("syncMeta", { expectedSyncVersion: 2 });
+	assert.equal(params.get("meta").enabled, true);
+	assert.equal(params.get("meta").pendingTransition, null);
+});
+test("delayed reset and reconciler cannot revoke a token being re-issued", async () => {
+	const { row, params, send, lock } = setup();
+	await send("revokeTokenAndSyncMeta", { resetTokenVersion: 2 });
+	assert.equal(params.get("token").revoked, true);
+	lock(true);
+	await send("stageToken", {
+		tokenVersion: 3,
+		newToken: token,
+		oldTokenHash: null,
+	});
+	await assert.rejects(send("repair"));
+	row.tokenVersion = 3;
+	row.s3EventTokenHash = hash(token);
+	lock(false);
+	await send("promoteToken", { tokenVersion: 3 });
+	await send("revokeTokenAndSyncMeta", { resetTokenVersion: 2 });
+	assert.equal(params.get("token").current, token);
+	assert.equal(params.get("token").revoked, false);
+	const another = "B".repeat(43);
+	await send("stageToken", {
+		tokenVersion: 4,
+		newToken: another,
+		oldTokenHash: hash(token),
+	});
+	await send("promoteToken", { tokenVersion: 3 });
+	assert.equal(params.get("token").next, another);
+	row.tokenVersion = 4;
+	row.s3EventTokenHash = hash(another);
+	await send("repair");
+	assert.equal(params.get("token").current, another);
+	assert.equal(params.get("token").next, null);
+});
+test("unmanaged rules never write SSM even when socket is present", async () => {
+	const { row, params, send } = setup();
+	row.awsManagedEventRouting = false;
+	await send("repair");
+	await send("syncMeta", { expectedSyncVersion: 2 });
+	assert.equal(params.size, 0);
+});
+test("bounded history delegates older events and counts UTF8 bytes", () => {
+	const { row } = setup();
+	row.windows = Array.from({ length: 21 }, (_, i) => [i * 2, i * 2 + 1, i + 1]);
+	const meta = routeMeta(row, url);
+	assert.equal(meta.windows.length, 20);
+	assert.equal(meta.windowOverflowBeforeMs, 2);
+	assert.throws(() => routeMeta({ ...row, prefix: "あ".repeat(1450) }, url));
+});

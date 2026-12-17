@@ -7,6 +7,7 @@ import {
 	FEEDER_MAX_ACTIVE_SESSIONS,
 	feederJobId,
 	feederOccupancyWhere,
+	isLocalGpuEnabled,
 	masterKeyFromEnv,
 	redactSecrets,
 } from "@bitovp/core";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/server/create-request";
 import {
 	jsonError,
+	localGpuDisabledResponse,
 	readJson,
 	routeError,
 	validationError,
@@ -504,6 +506,7 @@ async function replaySinglePass(
 export async function POST(req: Request) {
 	const body = createFeederSessionSchema.safeParse(await readJson(req));
 	if (!body.success) return validationError(body.error);
+	if (!isLocalGpuEnabled()) return localGpuDisabledResponse();
 	const data = body.data;
 	const singlePass = data.playbackMode === "ONCE";
 	let identity: CreateRequestIdentity | undefined;

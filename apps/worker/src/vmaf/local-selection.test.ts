@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	type NativeLocalSelection,
+	resolveBandingSelection,
 	resolveLocalSelection,
 	type SelectLocalNative,
 } from "./local-selection";
@@ -319,4 +320,23 @@ it("rejects non-string persisted reason values", async () => {
 			},
 		),
 	).rejects.toThrow("VMAF_LOCAL_SELECTION_INVALID");
+});
+
+it("CPU-only refuses VMAF and CAMBI AUTO before any hardware discovery", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "0");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const selectNative = select();
+	for (const resolve of [resolveLocalSelection, resolveBandingSelection]) {
+		await expect(resolve({ selectNative }, request("AUTO"))).rejects.toThrow(
+			"LOCAL_GPU_DISABLED",
+		);
+		await expect(
+			resolve({ selectNative }, request("CPU")),
+		).resolves.toMatchObject({ backend: "cpu" });
+	}
+	expect(selectNative).not.toHaveBeenCalled();
 });

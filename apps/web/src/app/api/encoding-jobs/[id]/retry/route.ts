@@ -1,7 +1,9 @@
 import {
 	encodingPlanSchema,
 	FILE_QC_UNAVAILABLE_MESSAGE,
+	isLocalGpuEnabled,
 	masterKeyFromEnv,
+	planLocalGpuDisabledIssue,
 	planRequestsFileQc,
 	retainedVodOutputConflict,
 	stepLogSchema,
@@ -10,7 +12,12 @@ import {
 import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { getServerContext } from "@/lib/server/context";
-import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
+import {
+	invalidIdResponse,
+	jsonError,
+	localGpuDisabledResponse,
+	routeError,
+} from "@/lib/server/http";
 import {
 	resolveAzureDeliveryPlan,
 	serverPlanValidationOptions,
@@ -98,6 +105,11 @@ export async function POST(_req: Request, { params }: RouteParams) {
 		// and unqualified paired AV concatenation, without migrating or rejecting
 		// saved jobs for unrelated historical configuration rules.
 		const plan = encodingPlanSchema.safeParse(row.plan);
+		if (
+			plan.success &&
+			planLocalGpuDisabledIssue(plan.data, isLocalGpuEnabled())
+		)
+			return localGpuDisabledResponse();
 		if (plan.success && planRequestsFileQc(plan.data.qc))
 			return jsonError(409, FILE_QC_UNAVAILABLE_MESSAGE, {
 				code: "FILE_QC_UNAVAILABLE",
@@ -174,6 +186,8 @@ export async function POST(_req: Request, { params }: RouteParams) {
 			error: null,
 			// A retry may resume the same encoding. Discard stale STOP evidence.
 			encoderStoppedConfirmedFor: null,
+			confirmedTerminalEncodingIds: [],
+			confirmedNeverStartedEncodingIds: [],
 			stepLog: entries as unknown as Prisma.InputJsonValue,
 		});
 		if ("conflict" in claimed)

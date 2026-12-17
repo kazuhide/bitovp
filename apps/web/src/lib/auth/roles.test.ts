@@ -614,7 +614,15 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			expect(evaluateRole("OPERATOR", shadow, method).allowed).toBe(false);
 			expect(evaluateRole("ADMIN", shadow, method).allowed).toBe(true);
 		}
-		expect(guarded.length).toBe(252);
-		expect(methods.length).toBe(353);
+		for (const [path, method] of [
+			["/api/watch-rules/id/revisions", "GET"],
+			["/api/watch-rules/id/replay-event", "POST"],
+			["/api/watch-rules/id/objects/object/approve-revision", "POST"],
+		] as const) {
+			expect(evaluateRole("VIEWER", path, method).allowed).toBe(false);
+			expect(evaluateRole("OPERATOR", path, method).allowed).toBe(true);
+		}
+		expect(guarded.length).toBe(255);
+		expect(methods.length).toBe(356);
 	});
 });

@@ -12,6 +12,7 @@ import {
 	hashEditingEvidence,
 	INGRESS_RESOLVE_INTERVAL_MS,
 	incrementWebhookCounter,
+	isLocalGpuEnabled,
 	type LiveChannelJob,
 	LOCAL_SEMANTIC_INVENTORY_TTL_MS,
 	type LocalSemanticTarget,
@@ -632,6 +633,7 @@ const watchSweep = tenantService(() =>
 			watchQueueState(orchestratorProducerQueue, jobId, generation),
 		submitPlan: async (plan, provenance, objectId, mode, watchOutputPrefix) =>
 			submitEncodingJob(plan, {
+				localGpuEnabled: isLocalGpuEnabled(),
 				loadDeliveryPreset: (presetId) =>
 					findOrganizationDeliveryPreset(
 						prisma,

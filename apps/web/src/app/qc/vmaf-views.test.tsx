@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { hdrMeasurementFixture } from "@/test/hdr-measurement";
 import { renderWithQuery as wrap } from "@/test/render";
 
@@ -1211,4 +1212,19 @@ it("keeps skipped bulk deletions selected and exposes their reasons", async () =
 	await screen.findByText("Film B: Cleanup is pending");
 	expect(screen.getByLabelText("Select report Film B")).toBeChecked();
 	expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+it("CPU-only VMAF Lab keeps the CPU target without the auto GPU option", async () => {
+	apiFetch.mockResolvedValue({ items: [] });
+	wrap(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<VmafLabClient />
+		</FeatureFlagsProvider>,
+	);
+	await userEvent.click(
+		await screen.findByRole("button", { name: "Measure an existing job…" }),
+	);
+	const select = await screen.findByLabelText("Run on");
+	expect(select).toHaveValue("");
+	expect(select.querySelector('option[value=":auto"]')).toBeNull();
 });

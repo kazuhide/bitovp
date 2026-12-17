@@ -7590,3 +7590,82 @@ describe("trusted File QC delivery continuation", () => {
 		expect(h.emitted).toEqual([]);
 	});
 });
+
+describe("CPU-only VOD admission and recovery", () => {
+	const plan = {
+		...basePlan,
+		bitmovin: { ...basePlan.bitmovin, accountId: ACCOUNT_ID },
+		qc: {
+			vmaf: true,
+			model: "vmaf_v0.6.1",
+			execution: { backend: "LOCAL", localMode: "AUTO" },
+		},
+	};
+	it("rejects queued AUTO work before any provider CREATE", async () => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		const h = setup({ plan });
+		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"LOCAL_GPU_DISABLED",
+		);
+		expect(h.row).toMatchObject({
+			status: "ERROR",
+			error: "LOCAL_GPU_DISABLED",
+		});
+		expect(h.deps.revealBitmovinAccount).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+	});
+	it.each([
+		"first",
+		"retried",
+		"running",
+		"finished",
+	])("guards a %s START while retaining previous dispatch evidence", async (phase) => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "true");
+		const h = setup({ plan });
+		await h.processor({ encodingJobId: JOB_ID });
+		const entries = h.row.stepLog as StepLogEntry[];
+		const start = entries.find((e) => e.kind === "START_ENCODING");
+		const wait = entries.find((e) => e.kind === "AWAIT_ENCODING");
+		if (!start || !wait) throw new Error("Missing fixture");
+		h.row.status = "RUNNING";
+		wait.status = "PENDING";
+		start.status =
+			phase === "running" || phase === "finished" ? "RUNNING" : "PENDING";
+		start.finishedAt = undefined;
+		if (phase === "first") start.startedAt = undefined;
+		else start.startedAt = "2026-06-10T00:00:00.000Z";
+		// A damaged sibling journal has no START. CREATED alone cannot authorize it.
+		const create = entries.find((e) => e.kind === "CREATE_ENCODING");
+		if (!create) throw new Error("Missing CREATE");
+		if (phase !== "finished")
+			entries.push({ ...create, step: "orphan", resourceId: "missing-start" });
+		const attemptedAt = start.startedAt;
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		h.sdk.getEncodingStatus = vi.fn(async () => ({
+			status: phase === "finished" ? "FINISHED" : "CREATED",
+		}));
+		const delivery = h.processor({ encodingJobId: JOB_ID });
+		if (phase === "finished")
+			await expect(delivery).resolves.toMatchObject({ status: "FINISHED" });
+		else {
+			await expect(delivery).rejects.toThrow("LOCAL_GPU_DISABLED");
+			expect(h.row).toMatchObject({
+				status: "ERROR",
+				error: "LOCAL_GPU_DISABLED",
+			});
+			const saved = (h.row.stepLog as StepLogEntry[]).find(
+				(e) => e.kind === "START_ENCODING",
+			);
+			if (phase === "first") {
+				expect(saved?.status).toBe("PENDING");
+				expect(saved?.startedAt).toBeUndefined();
+				expect(h.row.confirmedNeverStartedEncodingIds).toEqual(["bm-encoding"]);
+			} else {
+				expect(attemptedAt).toBeDefined();
+				expect(saved?.startedAt).toBe(attemptedAt);
+				expect(h.row.confirmedNeverStartedEncodingIds).toEqual([]);
+			}
+		}
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+	});
+});

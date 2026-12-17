@@ -115,7 +115,10 @@ export const RESET_CATALOG = [
 		],
 	},
 	{ category: "vodJobs", models: ["manifestJob", "encodingJob"] },
-	{ category: "watchFolders", models: ["watchRule"] },
+	{
+		category: "watchFolders",
+		models: ["watchRuleEventWindow", "watchRuleConfigRevision", "watchRule"],
+	},
 	{ category: "notificationRules", models: ["notificationRule"] },
 	{ category: "notificationChannels", models: ["notificationChannel"] },
 	{ category: "storagePresets", models: ["storageLocationPreset"] },

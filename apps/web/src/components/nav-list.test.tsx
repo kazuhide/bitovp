@@ -332,3 +332,19 @@ describe("NavList role filter", () => {
 		expect(navHrefs(await openSheet())).toEqual(FLOOR);
 	});
 });
+
+it("CPU-only hides the feeder link on desktop and mobile without hiding VOD QC", async () => {
+	apiFetch.mockResolvedValue(usersSession("ADMIN"));
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{ qcVmaf: true }} localGpuEnabled={false}>
+			<AppShell>
+				<h1>Page</h1>
+			</AppShell>
+		</FeatureFlagsProvider>,
+	);
+	const { column, sheet } = await bothShellsOnceResolved("Alice · ADMIN");
+	for (const hrefs of [column, sheet]) {
+		expect(hrefs).toContain("/qc/files");
+		expect(hrefs).not.toContain("/live/feeders");
+	}
+});

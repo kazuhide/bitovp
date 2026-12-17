@@ -64,6 +64,8 @@ model Organization {
   slateNormalizationRows SlateNormalization[]
   liveEffectClaimRows LiveEffectClaim[]
   watchRuleRows WatchRule[]
+  watchRuleEventWindowRows WatchRuleEventWindow[]
+  watchRuleConfigRevisionRows WatchRuleConfigRevision[]
   watchedObjectRows WatchedObject[]
   verificationRunRows VerificationRun[]
   verificationResourceIntentRows VerificationResourceIntent[]

@@ -1,0 +1,9 @@
+name = "bitovp-aws-evaluation"
+version = "0.1.0"
+defaultTargets = ["AwsEvaluation"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "AwsEvaluation"

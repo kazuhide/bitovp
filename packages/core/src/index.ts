@@ -142,7 +142,7 @@ export { REDACTED, redactSecrets, redactStepRequest } from "./crypto/redact";
 export type { EncryptedSecret, SecretCipher } from "./crypto/types";
 export { MasterKeyConfigError, SecretDecryptError } from "./crypto/types";
 export type { Env } from "./env";
-export { loadEnv } from "./env";
+export { loadEnv, validateLocalGpuEnvironment } from "./env";
 export type {
 	NotificationRuleFilter,
 	ProductEvent,
@@ -840,7 +840,14 @@ export {
 	vodManifestFileName,
 } from "./live/vod-manifest-target";
 export type { AvcHardware } from "./local-avc";
-export { avcDeviceArgs, planLocalAvc, resolveAvcHardware } from "./local-avc";
+export {
+	avcDeviceArgs,
+	FILE_QC_GPU_REMEDIATION_KINDS,
+	isGpuRemediationRecipe,
+	isLocalGpuEnabled,
+	planLocalAvc,
+	resolveAvcHardware,
+} from "./local-avc";
 export { applyAccountDefaultsToPlan } from "./plan/account-defaults";
 /**
  * Akamai MSL version behavior — , exported 2026-08-27 on review.
@@ -1341,6 +1348,7 @@ export type {
 } from "./plan/submit";
 export {
 	checkDeliveryCommitment,
+	planLocalGpuDisabledIssue,
 	storedDeliveryPresetId,
 	submitEncodingJob,
 	submitFileQcEncodingJob,
@@ -1400,6 +1408,8 @@ export {
 export type {
 	InstantiateWatchPlanInput,
 	InstantiateWatchPlanResult,
+	WatchGraphRule,
+	WatchOutputOverride,
 	WatchTemplateIssue,
 } from "./plan/watch-instantiate";
 export {
@@ -1408,6 +1418,7 @@ export {
 	renderWatchOutputPrefix,
 	watchEventTriggerFor,
 	watchObjectExtension,
+	watchRuleGraphCycleIssues,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
 } from "./plan/watch-instantiate";

@@ -1,0 +1,149 @@
+import { readFileSync } from "node:fs";
+
+const live = `status IN ('PROVISIONING','RUNNING','STOPPING')
+ OR ("bitmovinEncodingId" IS NOT NULL AND NOT (status='STOPPED' AND error IS NULL)
+     AND "encoderStoppedConfirmedFor" IS DISTINCT FROM "bitmovinEncodingId")
+ OR "liveToVod"->>'status'='RUNNING'`;
+const lease = `status NOT IN ('FINISHED','ERROR','CANCELED') OR "leaseToken" IS NOT NULL OR "leaseUntil" IS NOT NULL`;
+const running = "status IN ('PENDING','RUNNING')";
+export const conditions = {
+	EncodingJob: readFileSync(new URL("vod-active.sql", import.meta.url), "utf8"),
+	LiveChannel:
+		live +
+		` OR "provisionClaimedAt" IS NOT NULL OR (status='CREATED' AND "initialProvisionQueuedAt" IS NOT NULL)`,
+	LiveChannelRun: live,
+	LiveSchedule: `status='ARMED' OR (status='FIRED' AND "dispatchedAt" IS NULL)`,
+	LiveEffectClaim: "state NOT IN ('ACKED','FAILED','RESOLVED')",
+	WatchedObject: `(state IN ('SEEN','STABLE') OR (state='SUBMITTED' AND "encodingJobId" IS NULL))
+     AND EXISTS (SELECT 1 FROM "WatchRule" r WHERE r.id=j."watchRuleId" AND
+       CASE WHEN r."triggerMode"='POLL' THEN r.enabled ELSE r."eventEnabled" END)`,
+	NativeEncodingOperation: "state='PENDING'",
+	EncodingResourceRemoval: "state IN ('SENDING','UNKNOWN')",
+	NativeCodecConfiguration: `state IN ('CREATING','DELETING') OR "pendingCreateRequest" IS NOT NULL OR "deleteToken" IS NOT NULL`,
+	DnsMappingWriteFence: "TRUE",
+	VodClipOperation: "state NOT IN ('FINISHED','FAILED')",
+	VmafJob: running,
+	VmafComputeTask: '"cleanedAt" IS NULL',
+	FileQcJob: lease,
+	RemediationJob: lease,
+	ManifestJob: running,
+	VodInputPreviewTask: running,
+	SlateNormalization: "status IN ('QUEUED','NORMALIZING','REGISTERING')",
+	StorageInspection: running,
+	EncodingExperimentTrial: running,
+	FeederSession: `status NOT IN ('STOPPED','ERROR') OR (pid IS NOT NULL AND "processGoneAt" IS NULL)
+     OR ("publisherClaimedAt" IS NOT NULL AND "publisherReleasedAt" IS NULL)`,
+};
+const checks = Object.entries(conditions)
+	.map(
+		([table, where]) =>
+			`SELECT '${table}' AS blocker WHERE EXISTS(SELECT 1 FROM public."${table}" j WHERE ${where})`,
+	)
+	.join("\nUNION ALL\n");
+
+// Use the same proof parser as the application, including TRANSFER_ERROR
+// with a durable terminal receipt and proved pre-dispatch cancellation.
+export async function aisaBlocked(run, channel) {
+	const { require } = await import("tsx/cjs/api");
+	const {
+		aisaLiveFinalization,
+		aisaLiveNeverStarted,
+	} = require("../../../packages/core/src/live/aisa-finalization.ts", import.meta
+		.url);
+	return (
+		aisaLiveFinalization(run) === "PENDING" &&
+		!aisaLiveNeverStarted(run, channel)
+	);
+}
+
+const counts = Object.entries(conditions)
+	.map(
+		([table, where]) =>
+			`SELECT '${table}' AS blocker, count(*)::int AS n FROM public."${table}" j WHERE ${where}`,
+	)
+	.join("\nUNION ALL\n");
+
+export async function databaseBlockers(pool, details) {
+	const blockers = new Set();
+	const client = await pool.connect();
+	try {
+		const { rows: organizations } = await client.query(
+			'SELECT id FROM public."Organization"',
+		);
+		// Even an empty installation must execute the SQL to check schema compatibility.
+		for (const { id } of organizations.length ? organizations : [{ id: "" }]) {
+			await client.query("BEGIN READ ONLY");
+			await client.query(
+				"SELECT set_config('bitovp.organization_id',$1,true)",
+				[id],
+			);
+			const { rows } = await client.query(details ? counts : checks);
+			for (const { blocker, n } of rows) {
+				if (details) details[blocker] = (details[blocker] ?? 0) + n;
+				if (n !== 0) blockers.add(blocker);
+			}
+			const aisa =
+				await client.query(`SELECT to_jsonb(r) AS run,to_jsonb(c) AS channel
+    FROM public."LiveChannelRun" r LEFT JOIN public."LiveChannel" c
+      ON c.id=r."liveChannelId" AND c."organizationId"=r."organizationId"
+    WHERE r."aisaAnalysisId" IS NOT NULL`);
+			for (const { run, channel } of aisa.rows)
+				if (!channel || (await aisaBlocked(run, channel))) {
+					blockers.add("AISA");
+					if (details) details.AISA = (details.AISA ?? 0) + 1;
+				}
+			await client.query("COMMIT");
+		}
+		return [...blockers];
+	} catch (e) {
+		await client.query("ROLLBACK").catch(() => {});
+		throw e;
+	} finally {
+		client.release();
+	}
+}
+
+// Dedicated connection. A reconnect must never silently replace a lost lock.
+export async function fence(pool) {
+	const tables = [...Object.keys(conditions), "WatchRule"].sort();
+	const client = await pool.connect();
+	let lost = false;
+	const onError = () => {
+		lost = true;
+	};
+	client.on("error", onError);
+	async function release() {
+		try {
+			await client.query("ROLLBACK");
+		} finally {
+			client.off("error", onError);
+			client.release(true);
+		}
+	}
+	async function verify() {
+		const {
+			rows: [row],
+		} = await client.query(
+			`SELECT count(DISTINCT l.relation)::int AS n
+    FROM pg_locks l JOIN pg_class c ON c.oid=l.relation
+    WHERE l.pid=pg_backend_pid() AND l.locktype='relation' AND l.granted
+      AND l.mode='ExclusiveLock' AND c.relnamespace='public'::regnamespace
+      AND c.relname=ANY($1::text[])`,
+			[tables],
+		);
+		if (lost || row.n !== tables.length) throw new Error("LOCK_LOST");
+	}
+	try {
+		await client.query("BEGIN");
+		await client.query(
+			"LOCK TABLE " +
+				tables.map((name) => `ONLY public."${name}"`).join(", ") +
+				" IN EXCLUSIVE MODE NOWAIT",
+		);
+		await verify();
+		return { verify, release };
+	} catch (e) {
+		await release().catch(() => {});
+		throw e;
+	}
+}

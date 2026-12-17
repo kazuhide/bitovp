@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
 	VodInputTimelinePrepareRequest,
 	VodInputTimelineSourceFacts,
@@ -150,4 +154,42 @@ it.each([
 	}
 	if (stage === "output factory")
 		await vi.waitFor(() => expect(output.dispose).toHaveBeenCalledOnce());
+});
+
+it("CPU-only records AV1 only for an AV1 render after checking the uploaded digest", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const directory = await mkdtemp(join(tmpdir(), "bitovp-cpu-prepared-"));
+	try {
+		const bytes = Buffer.alloc(identity.size);
+		const path = join(directory, "prepared.mp4");
+		await writeFile(path, bytes);
+		vi.mocked(renderVodInputPreview).mockResolvedValue({
+			path,
+			size: bytes.length,
+			durationMs: 1000,
+			bytesRead: bytes.length,
+			sha256: createHash("sha256").update(bytes).digest("hex"),
+			preparationProfile: "AV1_CPU_AAC320_SDR8_V1",
+		});
+		const prepared = await prepareVodInputTimeline({
+			request,
+			sources,
+			facts: sources.map(({ key }) => fact(key)),
+			organizationId: id,
+			taskId: id,
+			attemptId: id,
+			directory,
+			browserFor: async () => browser(),
+			signal: new AbortController().signal,
+		});
+		expect(prepared.profile).toBe("AV1_CPU_AAC320_SDR8_V1");
+		expect(verifyTimelineObjectDigest).toHaveBeenCalledOnce();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
 });

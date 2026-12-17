@@ -910,6 +910,33 @@ describe("POST /api/live-channels with a program schedule (ledger #94)", () => {
 		};
 	}
 
+	it("CPU-only rejects a program feeder before any schedule row or job is created", async ({
+		onTestFinished,
+	}) => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const res = await POST(
+			postRequest({
+				plan: withRtmpInput(withAccount()),
+				schedule: {
+					...SLOT,
+					programFeed: {
+						source: { credentialId: CRED, bucket: "in", key: "ep1.mp4" },
+					},
+				},
+			}),
+		);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "LOCAL_GPU_DISABLED" },
+		});
+		expect(create).not.toHaveBeenCalled();
+		expect(scheduleCreateMany).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+
 	it("a file-fed slot derives the FEEDER chain rows — no SLATE_IN, sources on the rows (ledger #96)", async () => {
 		const res = await POST(
 			postRequest({

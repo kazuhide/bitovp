@@ -18,6 +18,11 @@ browser; it does not run cloud encodings.
 
 ## Install and open bitovp
 
+For a CPU-only host, set `BITOVP_LOCAL_GPU_ENABLED=false` on both Web and
+Worker. Leaving the variable unset keeps the existing GPU behavior.
+See the [AWS evaluation guide (Japanese)](docs/AWS-CPU-EVAL-DEPLOYMENT.ja.md)
+for on-demand startup, safe shutdown and S3 Watch Folder configuration.
+
 Start with **Installation and first run**:
 [English](https://kazuhide.github.io/bitovp/guide/getting-started/) ·
 [日本語](https://kazuhide.github.io/bitovp/ja/guide/getting-started/).

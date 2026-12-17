@@ -158,7 +158,7 @@ export async function prepareVodInputTimeline(
 					facts,
 					durationMs: rendered.durationMs,
 					sha256: rendered.sha256,
-					profile: "H264_CRF12_AAC320_SDR8_V1",
+					profile: rendered.preparationProfile ?? "H264_CRF12_AAC320_SDR8_V1",
 				},
 			}).preparation ?? fail("OUTPUT_INVALID")
 		);

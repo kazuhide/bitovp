@@ -30,6 +30,7 @@ import {
 	recoverInterruptedHandoff,
 } from "./manual-handoff";
 import type { WatchQueueState } from "./queue-state";
+import { finishChecked, holdUpdate, watchAdmissionDecision } from "./revision";
 import {
 	verifyEventCandidate,
 	verifyLinkedWatchSource,
@@ -77,6 +78,7 @@ function nextPollStamp(previous: Date) {
 }
 
 type WatchOutput = {
+	configRevision?: number;
 	pollClaimedAt?: Date;
 	prefix: string;
 	outputPrefixTemplate: string;
@@ -139,6 +141,7 @@ function isP2002(err: unknown): boolean {
 }
 
 const WATCH_RULE_INCLUDE = {
+	outputCredential: { select: { provider: true, config: true } },
 	preset: { select: { body: true, revision: true } },
 	credential: { select: { provider: true } },
 } satisfies Prisma.WatchRuleInclude;
@@ -204,6 +207,8 @@ class WatchOutputCollision extends Error {
 		);
 	}
 }
+
+class ReloadWatchPlan extends Error {}
 
 class DeferredWatchAdmission extends Error {
 	constructor() {
@@ -294,6 +299,8 @@ export async function createWatchEncodingJob(
 			// render this output. Hold both through job creation and linking.
 			const [rule] = await tx.$queryRaw<
 				(Omit<WatchOutput, "prefix"> & {
+					awsManagedEventRouting: boolean;
+					acceptedConfigRevision: number | null;
 					id: string;
 					maxConcurrentJobs: number;
 					objectKey: string;
@@ -301,6 +308,7 @@ export async function createWatchEncodingJob(
 				})[]
 			>`
 			SELECT rule.id, rule."maxConcurrentJobs", object."objectKey", rule.enabled,
+ rule."configRevision",rule."awsManagedEventRouting",object."acceptedConfigRevision",
 				rule."outputPrefixTemplate", rule."presetId", preset.revision AS "presetRevision",
 				object."updatedAt" AS "pollClaimedAt"
 			FROM "WatchRule" AS rule
@@ -313,8 +321,23 @@ export async function createWatchEncodingJob(
 					THEN rule."triggerMode" = 'POLL' AND object.state = 'SUBMITTED'
 					ELSE rule."triggerMode" <> 'POLL' AND rule."eventEnabled" AND object.state = 'STABLE'
 				END
-			FOR UPDATE OF rule FOR SHARE OF preset`;
+			FOR UPDATE OF rule, object FOR SHARE OF preset`;
 			const stamp = output.pollClaimedAt;
+			const decision = rule ? watchAdmissionDecision(output, rule) : "reload";
+			if (rule && decision === "hold") {
+				await tx.watchedObject.updateMany({
+					where: { id: objectId, state: "STABLE", encodingJobId: null },
+					data: holdUpdate,
+				});
+				return null;
+			}
+			if (
+				rule?.awsManagedEventRouting &&
+				decision === "reload" &&
+				mode === "EVENT" &&
+				output.configRevision !== undefined
+			)
+				throw new ReloadWatchPlan();
 			if (
 				mode === "POLL" &&
 				(!stamp || (rule && stamp.getTime() !== rule.pollClaimedAt?.getTime()))
@@ -323,8 +346,7 @@ export async function createWatchEncodingJob(
 			if (
 				!rule ||
 				(mode === "POLL" && !rule.enabled) ||
-				rule.presetId !== output.presetId ||
-				rule.presetRevision !== output.presetRevision ||
+				decision === "reload" ||
 				rule.outputPrefixTemplate !== output.outputPrefixTemplate
 			) {
 				// A preset change while waiting for the rule can invalidate the
@@ -593,6 +615,8 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				objectKey: true,
 				size: true,
 				s3Event: true,
+				acceptedConfigRevision: true,
+				acceptedEventTime: true,
 				updatedAt: true,
 			},
 		});
@@ -604,6 +628,36 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 		failure: { state: "ERROR" | "SKIPPED"; reason: string },
 	): Promise<number> {
 		const error = redactSecrets(failure.reason);
+		if (rule.configRevision !== undefined) {
+			const result = await deps.prisma.$transaction((tx) =>
+				finishChecked(
+					tx,
+					{
+						id: rule.id,
+						triggerMode: rule.triggerMode,
+						presetId: rule.presetId,
+						presetRevision: rule.preset.revision,
+						configRevision: rule.configRevision,
+					},
+					object,
+					{ state: failure.state, error },
+				),
+			);
+			if (result.action === "reload" && rule.awsManagedEventRouting)
+				throw new ReloadWatchPlan();
+			if (
+				!result.count ||
+				result.action === "reload" ||
+				(result.action !== "hold" && failure.state !== "ERROR")
+			)
+				return 0;
+			await notifyWatchError(
+				rule.id,
+				object.objectKey,
+				result.action === "hold" ? holdUpdate.error : error,
+			);
+			return 1;
+		}
 		const { count } = await deps.prisma.watchedObject.updateMany({
 			where: {
 				id: object.id,
@@ -731,6 +785,17 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			deps.prisma,
 			rule.preset.body,
 		);
+		if (
+			rule.outputCredentialId &&
+			rule.outputAzureAccountName &&
+			rule.outputCredential
+		) {
+			const account = (
+				rule.outputCredential.config as { accountName?: unknown }
+			)?.accountName;
+			if (typeof account === "string")
+				azureOutputAccounts.set(rule.outputCredentialId, account);
+		}
 		const templateIssues = watchSelfIntersectionIssues(rule.preset.body, {
 			...rule,
 			azureOutputAccounts,
@@ -767,6 +832,11 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					outputPrefixTemplate: rule.outputPrefixTemplate,
 					labels: rule.labels,
 					credentialProvider: rule.credential.provider,
+					outputCredentialId: rule.outputCredentialId,
+					outputBucket: rule.outputBucket,
+					outputCredential: rule.outputCredential,
+					outputBasePrefix: rule.outputBasePrefix,
+					outputAzureAccountName: rule.outputAzureAccountName,
 					azureAccountName: rule.azureAccountName,
 					azureOutputAccounts,
 				},
@@ -834,6 +904,9 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					eventMode ? "EVENT" : "POLL",
 					{
 						...provenance,
+						...(rule.configRevision !== undefined && {
+							configRevision: rule.configRevision,
+						}),
 						...(!eventMode && { pollClaimedAt: object.updatedAt }),
 						outputPrefixTemplate: rule.outputPrefixTemplate,
 						prefix: instantiated.outputPrefix,
@@ -899,6 +972,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				}
 				submitted += 1;
 			} catch (err) {
+				if (err instanceof ReloadWatchPlan) throw err;
 				if (err instanceof DeferredWatchAdmission) break;
 				if (err instanceof WatchOutputCollision) {
 					errors += await finishUnsubmittedObject(rule, object, {
@@ -935,37 +1009,43 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 	}
 
 	async function processEventRule(ruleId: string) {
-		const rule = await deps.prisma.watchRule.findFirst({
-			where: { id: ruleId, triggerMode: { not: "POLL" } },
-			include: WATCH_RULE_INCLUDE,
-		});
-		if (!rule) return;
-		const interrupted: unknown[] = [];
-		if (deps.enqueueEventJob) {
-			const pendingJobs = await deps.prisma.watchedObject.findMany({
-				where: { watchRuleId: ruleId, ...LINKED_QUEUED_WATCH_OBJECT },
-				select: { id: true, encodingJobId: true, objectKey: true },
-			});
-			for (const { id, encodingJobId, objectKey } of pendingJobs) {
-				if (!encodingJobId) continue;
-				try {
-					if (
-						(await prepareHandoff(ruleId, id, objectKey, encodingJobId)) !==
-						"READY"
-					)
-						continue;
-				} catch (error) {
-					// The linked job keeps its reservation. Its source check
-					// must not strand unrelated keys in other available slots.
-					interrupted.push(error);
-					continue;
+		for (let reload = 0; ; reload++) {
+			try {
+				const rule = await deps.prisma.watchRule.findFirst({
+					where: { id: ruleId, triggerMode: { not: "POLL" } },
+					include: WATCH_RULE_INCLUDE,
+				});
+				if (!rule) return;
+				const interrupted: unknown[] = [];
+				if (deps.enqueueEventJob) {
+					const pendingJobs = await deps.prisma.watchedObject.findMany({
+						where: { watchRuleId: ruleId, ...LINKED_QUEUED_WATCH_OBJECT },
+						select: { id: true, encodingJobId: true, objectKey: true },
+					});
+					for (const { id, encodingJobId, objectKey } of pendingJobs) {
+						if (!encodingJobId) continue;
+						try {
+							if (
+								(await prepareHandoff(ruleId, id, objectKey, encodingJobId)) !==
+								"READY"
+							)
+								continue;
+						} catch (error) {
+							// The linked job keeps its reservation. Its source check
+							// must not strand unrelated keys in other available slots.
+							interrupted.push(error);
+							continue;
+						}
+						await handoffLinkedJob(ruleId, objectKey, encodingJobId);
+					}
 				}
-				await handoffLinkedJob(ruleId, objectKey, encodingJobId);
+				const result = rule.eventEnabled ? await submitStable(rule) : undefined;
+				if (interrupted.length) throw interrupted[0];
+				return result;
+			} catch (error) {
+				if (!(error instanceof ReloadWatchPlan) || reload >= 2) throw error;
 			}
 		}
-		const result = rule.eventEnabled ? await submitStable(rule) : undefined;
-		if (interrupted.length) throw interrupted[0];
-		return result;
 	}
 
 	async function recoverEventRules() {

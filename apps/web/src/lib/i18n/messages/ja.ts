@@ -5,6 +5,25 @@ const PROVISIONS_AT_CREATE =
 	"チャンネルは作成後すぐに起動準備を始めます。Live Encoding の料金プランによっては、入力送出予定時刻より前にも料金が発生する場合があります";
 
 export const ja = {
+	localGpu: {
+		timelineHelp:
+			"素材を選んで使用範囲を指定したり、クリップを差し替えたりできます。MP4 プレビューを生成せずに CPU で素材を準備できます。",
+		slateWait:
+			"ライブ入力の接続後に互換性を確認します。ローカル GPU がない環境では、入力仕様に合う動画のみ登録できます。",
+		disabled:
+			"この操作にはローカル GPU が必要です。この環境では CPU のみ使用できます。",
+		connectInput:
+			"外部エンコーダーから取り込み URL に接続してください。出力とスレート挿入は入力の接続後に利用できます。",
+		auto: "保存された設定では GPU の自動選択が指定されています。送信前にローカル CPU または利用可能なクラウドプロファイルに切り替えてください。",
+		slate:
+			"自動変換にはローカル GPU が必要です。入力仕様に合う MPEG-TS 動画または静止画を選択してください。",
+		preview:
+			"MP4 プレビューにはローカル GPU が必要です。タイムラインの編集と素材準備は利用できます。",
+		still:
+			"V1 への静止画配置にはローカル GPU が必要です。ロゴフィルターには利用できます。",
+		preparation:
+			"V1 と A1 を CPU で再エンコードし、出力ストレージに保存します。主映像の解像度とフレームレートを保ち、映像は AV1 CRF 24（8 bit・BT.709 SDR）、音声は AAC 320 kbps です。上限は 1 時間かつ 4 GiB です。編集後は再度準備してください。",
+	},
 	encodingNative: {
 		title: "Bitmovin Encoding リソース",
 		caption: "Bitmovin Encoding アカウントのリソースを確認します。",
@@ -2206,6 +2225,15 @@ export const ja = {
 		requestFailed: "リクエストに失敗しました。もう一度お試しください。",
 	},
 	customerError: {
+		awsSyncError:
+			"Watch Folder を同期できませんでした。ホストとの接続を確認してください。",
+		awsApprovalRequired:
+			"保留中のファイルを開いて設定の差分を確認してください。",
+		awsChanged:
+			"アップロード後に設定が変更されました。差分を確認してから再開してください。",
+		awsMissingOutput: "登録済みの出力先を選んでください。",
+		awsCycle:
+			"出力ファイルが再び処理されます。循環しないバケットまたはフォルダーを選んでください。",
 		tenantIpDenied:
 			"このIPからは組織にアクセスできません。管理者へ確認してください。",
 		tenantChanged:
@@ -9367,6 +9395,33 @@ export const ja = {
 		nextFire: "次: {action} {time}",
 	},
 	watch: {
+		awsOutput: "出力先",
+		awsTemplateOutput: "テンプレートの出力先を使用",
+		awsSnapshot: "保存済みの出力先を維持",
+		awsOutputHelp:
+			"選択した出力先に出力フォルダーのテンプレートを追加します。テンプレート内のすべての出力先が置き換わります。",
+		awsEdit: "ルールを編集",
+		awsSave: "ルールを保存",
+		awsReady: "同期済み",
+		awsSyncing: "同期待ち",
+		awsArn: "転送 Lambda の ARN",
+		awsTokenInfo:
+			"イベントトークンはサーバーが管理します。初回のみバケットをこの Lambda に接続してください。",
+		awsApproval: "差分を確認",
+		awsApprove: "設定 v{version} で承認・再開",
+		awsBefore: "アップロード時",
+		awsAfter: "現在の設定",
+		awsCharge: "承認すると選択した設定で有料のエンコードが開始されます。",
+		awsRevision: "設定 v{version}",
+		awsEnable: "{name} の Watch Folder を有効化",
+		awsDisable: "{name} の Watch Folder を無効化",
+		awsNew: "Watch Folder を追加",
+		awsReset:
+			"リセットで {name} の検知履歴が消去されました。有効にすると新しいトークンが発行されます。再送されたファイルで再度課金される場合があります。",
+		awsAll: "すべての拡張子",
+		awsTokenRotated: "イベントトークンを更新しました。",
+		awsNoOutput: "出力先を登録",
+		awsSyncFailed: "同期失敗",
 		presetUnavailable:
 			"ページを再読み込みし、利用可能な FULL_PLAN プリセットを選び直してください。",
 		credentialUnavailable:

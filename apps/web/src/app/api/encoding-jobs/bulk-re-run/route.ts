@@ -3,7 +3,12 @@ import { NextResponse } from "next/server";
 import { type BulkReRunResult, bulkIdsSchema, dedupeIds } from "@/lib/bulk-ops";
 import { actorFrom } from "@/lib/server/audit";
 import { getServerContext } from "@/lib/server/context";
-import { readJson, routeError, validationError } from "@/lib/server/http";
+import {
+	localGpuDisabledResponse,
+	readJson,
+	routeError,
+	validationError,
+} from "@/lib/server/http";
 import { getOrchestratorQueue } from "@/lib/server/queue";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import { ReRunPlanError, reRunJob } from "@/lib/server/rerun-job";
@@ -97,6 +102,13 @@ export async function POST(req: Request) {
 				failed.push({ sourceId: id, error: message });
 			}
 		}
+		// Preserve the existing per-item receipts when some work was admitted.
+		if (
+			!created.length &&
+			failed.length &&
+			failed.every((item) => item.error === "LOCAL_GPU_DISABLED")
+		)
+			return localGpuDisabledResponse();
 		return NextResponse.json({ created, failed }, { status: 201 });
 	} catch (err) {
 		return routeError(err);

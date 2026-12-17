@@ -10,6 +10,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DocumentOrganizationContext } from "@/components/providers";
 import { apiFetch } from "@/lib/api";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderLocalized, renderWithQuery } from "@/test/render";
 import type { WizardInputFile } from "../build-plan";
 import { VodInputTimelineEditor } from "./input-timeline-editor";
@@ -311,4 +312,62 @@ it("requests actual source preview windows without editing the sequence", async 
 		);
 	});
 	expect(changed).not.toHaveBeenCalled();
+});
+
+it("CPU-only keeps probe, editing and preparation without automatic preview renders", async () => {
+	vi.mocked(apiFetch).mockClear();
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<DocumentOrganizationContext.Provider value={organizationId}>
+				<VodInputTimelineEditor
+					document={{
+						schemaVersion: 2,
+						id: timeline().id,
+						audioEnabled: true,
+						durationMs: 10000,
+						videoClips: [
+							{ id: clipA, sourceKey: "a", startMs: 0, inMs: 0, outMs: 10000 },
+						],
+						audioClips: [
+							{ id: clipB, sourceKey: "b", startMs: 0, inMs: 0, outMs: 10000 },
+						],
+					}}
+					sources={sources}
+					onAddSource={() => {}}
+					onChange={changed}
+					imageOutput={{ credentialId, bucket: "out", prefix: "prepared/" }}
+				/>
+			</DocumentOrganizationContext.Provider>
+		</FeatureFlagsProvider>,
+	);
+	expect(screen.getByText(/MP4 preview requires a local GPU/)).toBeVisible();
+	expect(screen.getByRole("button", { name: "Play / pause" })).toBeDisabled();
+	expect(
+		screen.getByRole("checkbox", { name: "Whole sequence" }),
+	).toBeDisabled();
+	const prepare = screen.getByRole("button", {
+		name: "Prepare encoding input",
+	});
+	await waitFor(() => expect(prepare).toBeEnabled());
+	expect(screen.getByText(/AV1 CRF 24/)).toBeInTheDocument();
+	const add = screen.getByRole("button", { name: "Add A.mp4 to sequence" });
+	expect(add).toBeEnabled();
+	const kinds = () =>
+		vi
+			.mocked(apiFetch)
+			.mock.calls.flatMap(([, init]) =>
+				init?.method === "POST" ? [JSON.parse(String(init.body)).kind] : [],
+			);
+	expect(kinds()).toEqual(["PROBE"]);
+	fireEvent.click(screen.getByRole("button", { name: "Select B.mp4" }));
+	expect(
+		screen.getByRole("spinbutton", { name: "Source in (seconds)" }),
+	).toBeEnabled();
+	fireEvent.click(
+		screen.getByRole("button", { name: "Replace selected interval" }),
+	);
+	expect(changed.mock.lastCall?.[0].videoClips[0].sourceKey).toBe("b");
+	fireEvent.click(prepare);
+	await waitFor(() => expect(kinds()).toContain("TIMELINE_PREPARE"));
+	expect(kinds()).not.toContain("PREVIEW");
 });

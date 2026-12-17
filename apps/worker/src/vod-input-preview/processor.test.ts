@@ -567,3 +567,38 @@ describe("durable CPU input preview ownership", () => {
 		expect(f.render).not.toHaveBeenCalled();
 	});
 });
+
+it("CPU-only refuses saved preview/image jobs while keeping PROBE available", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const preview: VodInputPreviewRequest = {
+		kind: "PREVIEW",
+		probeId,
+		document: {
+			schemaVersion: 1,
+			id,
+			audioEnabled: false,
+			clips: [{ id, sourceKey: "a", inMs: 0, outMs: 1000 }],
+		},
+		range: { startMs: 0, durationMs: 1000 },
+	};
+	for (const request of [imageIntent(), preview]) {
+		const h = setup();
+		Object.assign(h.task, row(request));
+		await h.process({ taskId: id });
+		expect(h.task).toMatchObject({
+			status: "FAILED",
+			error: { code: "LOCAL_GPU_DISABLED" },
+		});
+		expect(h.render).not.toHaveBeenCalled();
+		expect(h.prepareImage).not.toHaveBeenCalled();
+	}
+	const p = setup();
+	await p.process({ taskId: id });
+	expect(p.probe).toHaveBeenCalledOnce();
+	expect(p.task.status).toBe("SUCCEEDED");
+});

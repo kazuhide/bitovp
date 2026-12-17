@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRoleAccess } from "@/lib/auth/use-role-access";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 
 // A failed availability check is not a permission verdict. Only admins can
@@ -9,6 +10,7 @@ import { useT } from "@/lib/i18n/context";
 export function ClipAvailability() {
 	const { t, locale } = useT();
 	const canDiagnose = useRoleAccess("ADMIN");
+	if (!useLocalGpuEnabled()) return null;
 	return (
 		<p role="status" className="max-w-prose text-sm text-zinc-400">
 			{t("clipDiagnostics.unavailable")}{" "}

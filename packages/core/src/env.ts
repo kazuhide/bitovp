@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { AVC_ENCODERS, resolveAvcHardware } from "./local-avc";
+import {
+	AVC_ENCODERS,
+	isLocalGpuEnabled,
+	resolveAvcHardware,
+} from "./local-avc";
 
 // Invalid retention values must never shorten an existing history.
 function optionalRetentionDays(minimum = 1) {
@@ -22,6 +26,8 @@ function optionalRetentionDays(minimum = 1) {
  * and it is validated where it is consumed (packages/core crypto, P0 PR2).
  */
 const envSchema = z.object({
+	BITOVP_AWS_WATCH_SYNC_SOCKET: z.string().optional(),
+	BITOVP_AWS_WATCH_LAMBDA_ARN: z.string().optional(),
 	NODE_ENV: z
 		.enum(["development", "test", "production"])
 		.default("development"),
@@ -69,6 +75,7 @@ const envSchema = z.object({
 	/** ffmpeg/ffprobe binaries (P3 feeder, P4 VMAF). PATH lookup by default. */
 	FFMPEG_PATH: z.string().min(1).default("ffmpeg"),
 	FFPROBE_PATH: z.string().min(1).default("ffprobe"),
+	BITOVP_LOCAL_GPU_ENABLED: z.enum(["true", "false", "1", "0"]).default("true"),
 	BITOVP_AVC_ENCODER: z.enum(AVC_ENCODERS).optional(),
 	BITOVP_VAAPI_DEVICE: z.string().optional(),
 	MEDIAINFO_PATH: z
@@ -162,6 +169,36 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
+/** Validate only the capability at Web startup, without changing legacy startup requirements. */
+export function validateLocalGpuEnvironment(
+	source: NodeJS.ProcessEnv = process.env,
+) {
+	const enabled = envSchema.shape.BITOVP_LOCAL_GPU_ENABLED.safeParse(
+		source.BITOVP_LOCAL_GPU_ENABLED || undefined,
+	);
+	if (!enabled.success)
+		throw new Error(
+			"Invalid environment: BITOVP_LOCAL_GPU_ENABLED must be true, false, 1 or 0",
+		);
+	if (isLocalGpuEnabled({ BITOVP_LOCAL_GPU_ENABLED: enabled.data })) return;
+	const conflicts = [
+		source.BITOVP_AVC_ENCODER && "BITOVP_AVC_ENCODER",
+		source.BITOVP_VAAPI_DEVICE && "BITOVP_VAAPI_DEVICE",
+		source.VMAF_SCORING_BACKEND &&
+			source.VMAF_SCORING_BACKEND !== "cpu" &&
+			"VMAF_SCORING_BACKEND",
+		source.VMAF_DECODE_BACKEND &&
+			source.VMAF_DECODE_BACKEND !== "cpu" &&
+			"VMAF_DECODE_BACKEND",
+		source.BITOVP_LOCAL_SEMANTIC_ENABLED === "1" &&
+			"BITOVP_LOCAL_SEMANTIC_ENABLED",
+	].filter(Boolean);
+	if (conflicts.length)
+		throw new Error(
+			`BITOVP_LOCAL_GPU_ENABLED=false conflicts with ${conflicts.join(", ")}`,
+		);
+}
+
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 	// Blank lines in .env templates (KEY=) mean "unset", not "empty string"
 	// — otherwise copying .env.example crashes on optional vars.
@@ -170,6 +207,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 			([, value]) => value !== undefined && value !== "",
 		),
 	) as NodeJS.ProcessEnv;
+	validateLocalGpuEnvironment(cleaned);
 	if (cleaned.VMAF_SCORING_BACKEND === "vmafx-cuda")
 		throw new Error(
 			"VMAF_SCORING_BACKEND=vmafx-cuda is retired; use cuda or vulkan with VMAF_NATIVE_PATH and create a new measurement",
@@ -203,6 +241,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
 			);
 		}
 	}
-	resolveAvcHardware(parsed.data);
+	if (isLocalGpuEnabled(parsed.data)) resolveAvcHardware(parsed.data);
 	return parsed.data;
 }

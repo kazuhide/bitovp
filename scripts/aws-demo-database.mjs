@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { createConnection } from "node:net";
+import fc from "fast-check";
+import {
+	createSocket,
+	postgresRoutes,
+} from "../deploy/aws-cpu-demo/host-scripts/bitovp-watch-route-sync.mjs";
+import { createSync } from "../deploy/aws-cpu-demo/host-scripts/route-sync.mjs";
+import {
+	aisaBlocked,
+	conditions,
+	databaseBlockers,
+	fence,
+} from "../deploy/aws-cpu-demo/host-scripts/workload.mjs";
+import { runFixture } from "./postgres-integration.mjs";
+
+const { Pool } = createRequire(
+	new URL("../deploy/aws-cpu-demo/host-scripts/package.json", import.meta.url),
+)("pg");
+
+async function run({ env, directory }) {
+	const admin = new Pool({
+		connectionString: env.BITOVP_TENANT_TEST_ADMIN_URL,
+	});
+	const app = new Pool({
+		connectionString: env.BITOVP_TENANT_TEST_APP_URL,
+		statement_timeout: 3000,
+	});
+	try {
+		const org = randomUUID(),
+			other = randomUUID(),
+			id = randomUUID();
+		await admin.query(
+			`INSERT INTO "Organization" (id,name,slug) VALUES ($1,'A',$1::uuid::text), ($2,'B',$2::uuid::text)`,
+			[org, other],
+		);
+		assert.deepEqual(await databaseBlockers(app), []);
+		const db = postgresRoutes(app);
+		assert.deepEqual(await db.list(), []);
+		assert.equal(await db.absent(id), true);
+		await db.rule({ ruleId: id, organizationId: org }, true, async (row) =>
+			assert.equal(row, undefined),
+		);
+		await watchFixture({ admin, app, db, org, directory });
+		assert.equal(
+			await aisaBlocked({ aisaAnalysisId: id, aisaStatus: "CREATED" }, {}),
+			true,
+		);
+		await admin.query(
+			`INSERT INTO "EncodingJob" (id,"organizationId",name,status,plan,"updatedAt") VALUES ($1,$2,'fixture','RUNNING','{}',now())`,
+			[id, other],
+		);
+		const lock = await fence(app);
+		try {
+			const counts = {};
+			assert.deepEqual(await databaseBlockers(app, counts), ["EncodingJob"]);
+			assert.equal(counts.EncodingJob, 1);
+			const writer = await admin.connect();
+			try {
+				await writer.query("BEGIN");
+				await assert.rejects(
+					writer.query('LOCK TABLE "EncodingJob" IN ROW EXCLUSIVE MODE NOWAIT'),
+					{ code: "55P03" },
+				);
+			} finally {
+				await writer.query("ROLLBACK");
+				writer.release();
+			}
+			await lock.verify();
+		} finally {
+			await lock.release();
+		}
+		const flag = fc.boolean();
+		const flags = fc.record({
+			pointer: fc.constantFrom("a", "b", null),
+			stamp: fc.constantFrom("a", "b", null),
+			ids: fc.subarray(["a", "b", "c"]),
+			terminal: fc.subarray(["a", "b", "c"]),
+			created: fc.subarray(["a", "b", "c"]),
+			start: fc.constantFrom("missing", "pending", "attempted", "failed"),
+			lease: flag,
+		});
+		await fc.assert(
+			fc.asyncProperty(
+				flags,
+				async ({ pointer, stamp, ids, terminal, created, start, lease }) => {
+					const log = ids.flatMap((resourceId) => [
+						{ kind: "CREATE_ENCODING", resourceId, step: resourceId },
+						...(start === "missing"
+							? []
+							: [
+									{
+										kind: "START_ENCODING",
+										status: start === "failed" ? "FAILED" : "PENDING",
+										refs: { encodingId: resourceId },
+										...(start === "attempted"
+											? { startedAt: "2026-12-15T00:00:00Z" }
+											: {}),
+									},
+								]),
+					]);
+					const expect =
+						lease ||
+						[...new Set([...ids, ...(pointer ? [pointer] : [])])].some(
+							(e) =>
+								!(
+									(e === pointer && e === stamp) ||
+									terminal.includes(e) ||
+									(created.includes(e) &&
+										ids.includes(e) &&
+										start === "pending")
+								),
+						);
+					const {
+						rows: [{ blocked }],
+					} = await admin.query(
+						`UPDATE "EncodingJob" j SET status='ERROR',"bitmovinEncodingId"=$2,"encoderStoppedConfirmedFor"=$3,
+  "confirmedTerminalEncodingIds"=$4,"confirmedNeverStartedEncodingIds"=$5,"stepLog"=$6,"attemptClaimedAt"=CASE WHEN $7 THEN now() ELSE NULL END WHERE id=$1 RETURNING (${conditions.EncodingJob}) AS blocked`,
+						[id, pointer, stamp, terminal, created, JSON.stringify(log), lease],
+					);
+					assert.equal(blocked, expect);
+				},
+			),
+			{ numRuns: 500, seed: 120018 },
+		);
+		console.log(
+			"RLS, exclusive lock and 500 randomized PostgreSQL VOD evidence cases passed",
+		);
+	} catch (e) {
+		console.error(e.message, e.position);
+		throw e;
+	} finally {
+		await Promise.all([app.end(), admin.end()]);
+	}
+}
+await runFixture({ run });
+async function watchFixture({ admin, app, db, org, directory }) {
+	const preset = randomUUID(),
+		credential = randomUUID(),
+		ruleId = randomUUID(),
+		manual = randomUUID();
+	await admin.query(
+		`INSERT INTO "Credential" (id,"organizationId",label,provider,"encryptedSecret","updatedAt") VALUES ($1,$2,'fixture','AWS_S3','fixture',now())`,
+		[credential, org],
+	);
+	await admin.query(
+		`INSERT INTO "Preset" (id,"organizationId",kind,name,body,"updatedAt") VALUES ($1,$2,'FULL_PLAN','fixture','{}',now())`,
+		[preset, org],
+	);
+	for (const id of [ruleId, manual])
+		await admin.query(
+			`INSERT INTO "WatchRule" (id,"organizationId",name,"credentialId",bucket,"presetId","outputPrefixTemplate","triggerMode",enabled,"awsManagedEventRouting","updatedAt")
+ VALUES ($1,$2,$3,$4,'source',$5,'output/','AWS_S3_EVENT',false,$6,now())`,
+			[id, org, id, credential, preset, id === ruleId],
+		);
+	const params = new Map();
+	const store = {
+		list: async () => [],
+		get: async (kind) => params.get(kind),
+		put: async (kind, id, value) => {
+			assert.equal(id, ruleId);
+			params.set(kind, value);
+		},
+	};
+	const server = createSocket(
+		createSync({ db, store, origin: "https://dev01.eval.example" }),
+	);
+	const path = `${directory}/watch.sock`;
+	server.listen(path);
+	await once(server, "listening");
+	const request = async (operation, params = {}) => {
+		const socket = createConnection(path);
+		socket.write(
+			JSON.stringify({ ruleId, organizationId: org, operation, ...params }) +
+				"\n",
+		);
+		let response = "";
+		for await (const chunk of socket) response += chunk;
+		assert.equal(JSON.parse(response).ok, true);
+	};
+	const client = await app.connect();
+	try {
+		await request("reconcile");
+		assert.equal(params.get("meta").enabled, false);
+		assert.equal((await db.list()).length, 1);
+		await client.query("BEGIN");
+		await client.query("SELECT set_config('bitovp.organization_id',$1,true)", [
+			org,
+		]);
+		await client.query('SELECT 1 FROM "WatchRule" WHERE id=$1 FOR UPDATE', [
+			ruleId,
+		]);
+		const newToken = randomBytes(32).toString("base64url");
+		const transitionId = randomUUID();
+		await request("beginTransition", { transitionId, targetSyncVersion: 1 });
+		await request("stageToken", {
+			newToken,
+			oldTokenHash: null,
+			tokenVersion: 1,
+		});
+		await request("reconcile");
+		assert.equal(
+			params.get("meta").pendingTransition.transitionId,
+			transitionId,
+		);
+		await client.query(
+			`INSERT INTO "WatchRuleEventWindow" (id,"watchRuleId","configRevision","enabledAt") VALUES ($1,$2,1,'2026-12-12T00:00:00.012')`,
+			[randomUUID(), ruleId],
+		);
+		await client.query(
+			'UPDATE "WatchRule" SET "eventEnabled"=true,"syncVersion"=1,"tokenVersion"=1,"s3EventTokenHash"=$1 WHERE id=$2',
+			[createHash("sha256").update(newToken).digest("hex"), ruleId],
+		);
+		await client.query("COMMIT");
+		await request("reconcile");
+		assert.equal(params.get("meta").pendingTransition, null);
+		assert.equal(params.get("meta").enabled, true);
+		assert.deepEqual(params.get("meta").windows, [
+			[Date.parse("2026-12-12T00:00:00.012Z"), null, 1],
+		]);
+		assert.equal(params.get("token").current, newToken);
+		assert.equal(params.get("token").next, null);
+		console.log(
+			"Managed WatchRule, manual exclusion, Unix socket and concurrent reconciliation passed",
+		);
+	} finally {
+		client.release(true);
+		server.close();
+	}
+}

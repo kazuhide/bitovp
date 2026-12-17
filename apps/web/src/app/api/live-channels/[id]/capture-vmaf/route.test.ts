@@ -802,3 +802,19 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		);
 	});
 });
+
+it("CPU-only refuses Live capture without a measurement", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const res = await postCapture();
+	expect(res.status).toBe(409);
+	expect(await res.json()).toMatchObject({
+		details: { code: "LOCAL_GPU_DISABLED" },
+	});
+	expect(vmafCreate).not.toHaveBeenCalled();
+	expect(queueAdd).not.toHaveBeenCalled();
+});

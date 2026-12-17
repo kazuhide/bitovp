@@ -354,6 +354,34 @@ describe("POST /api/live-channels/[id]/insertable-content — the C36 preflight"
 		expect(contentCreate).not.toHaveBeenCalled();
 		expect(normalizeQueueAdd).not.toHaveBeenCalled();
 	});
+	it("CPU-only refuses conversion but directly registers a matching slate", async ({
+		onTestFinished,
+	}) => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const body = {
+			bitmovinAccountId: ACCOUNT_ID,
+			content: { name: "slate", source: SOURCE },
+		};
+		inspectionFindFirst.mockResolvedValue(
+			inspection("FINISHED", MISMATCHED_PROBE),
+		);
+		const res = await post(body);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "LOCAL_GPU_DISABLED" },
+		});
+		expect(normalizationCreate).not.toHaveBeenCalled();
+		expect(normalizeQueueAdd).not.toHaveBeenCalled();
+		expect(contentCreate).not.toHaveBeenCalled();
+		inspectionFindFirst.mockResolvedValue(
+			inspection("FINISHED", MATCHING_TS_PROBE),
+		);
+		expect((await post(body)).status).toBe(201);
+	});
+
 	it("row #330: the measured 2026-09-02 MKV is no longer refused — it is queued for conversion (202) before any input or content exists", async () => {
 		inspectionFindFirst.mockResolvedValue(
 			inspection("FINISHED", MISMATCHED_PROBE),

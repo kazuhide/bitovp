@@ -12,8 +12,10 @@ import {
 	fileQcPublicationAdmissionSchema,
 	hasRecordedRoleOutputAcl,
 	historicalEncodingPlanSchema,
+	isLocalGpuEnabled,
 	type JitDowngrade,
 	orchestratorJobSchema,
+	planLocalGpuDisabledIssue,
 	planRequestsFileQc,
 	publicStorageDiagnostic,
 	type QcVerdict,
@@ -112,6 +114,7 @@ import {
 	verificationCreateIdentity,
 } from "./stamping-fetch";
 import type { StartRetryControl } from "./start-1004-retry";
+import { neverDispatched, readStopEvidence } from "./stop-evidence";
 import {
 	needsVodOutputSetupCheck,
 	vodOutputCheck,
@@ -349,6 +352,13 @@ class StagingWriteOutcomeUnknown extends AttemptLeaseLostError {
 }
 
 class JitCommitReadbackUnavailable extends Error {}
+
+/** Only this refusal proves that the current attempt did not send START. */
+class LocalGpuDisabledBeforeSend extends Error {
+	constructor() {
+		super("LOCAL_GPU_DISABLED");
+	}
+}
 
 function completedStagingEncoding(entries: readonly StepLogEntry[]) {
 	const wait = entries.at(-1);
@@ -1075,6 +1085,21 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				plan = recovery.plan;
 				retiredStartError = recovery.startError;
 				resetOwner.entries = entries;
+				// No cloud resources have been provisioned. Previously dispatched work
+				// must still reach reconciliation, monitoring and cancellation.
+				if (
+					!cleanupOnly &&
+					!row.bitmovinEncodingId &&
+					planLocalGpuDisabledIssue(plan, isLocalGpuEnabled()) &&
+					!entries.some(
+						(e) =>
+							(e.kind === "CREATE_ENCODING" || e.kind === "START_ENCODING") &&
+							(e.status !== "PENDING" ||
+								e.startedAt !== undefined ||
+								e.resourceId),
+					)
+				)
+					throw new LocalGpuDisabledBeforeSend();
 				const manifestStopPending =
 					deliveryBlocked ||
 					(cancelAtSetup &&
@@ -1716,7 +1741,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			status: string;
 		}> => {
 			const manifests = manifestOutcome ?? (await stopRoleManifests());
-			const { terminal } = await stopJobEncodings(
+			const { terminal, neverStarted } = await stopJobEncodings(
 				entries,
 				ids,
 				sdk,
@@ -1748,6 +1773,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				error: null,
 				encoderStoppedConfirmedFor:
 					pointer && terminal.has(pointer) ? pointer : null,
+				...(!isLocalGpuEnabled()
+					? {
+							confirmedTerminalEncodingIds: [...terminal].sort(),
+							confirmedNeverStartedEncodingIds: [...neverStarted].sort(),
+						}
+					: {}),
 			});
 			await deps.emitEvent?.({
 				kind: "JOB_CANCELED",
@@ -1838,6 +1869,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const captureIngestInput = stagedPublication
 			? undefined
 			: deps.captureIngestInput;
+		const assertGpuBeforeStart = () => {
+			if (planLocalGpuDisabledIssue(plan, isLocalGpuEnabled()))
+				throw new LocalGpuDisabledBeforeSend();
+		};
 		const ctx: ExecutorContext = {
 			sdk,
 			ids,
@@ -1851,8 +1886,12 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				retiredManifests.size ||
 				checkOutputs ||
 				checkWatchSource ||
-				checkIntake
-					? () => beforeOutputDispatch(false)
+				checkIntake ||
+				!isLocalGpuEnabled()
+					? () => {
+							assertGpuBeforeStart();
+							return beforeOutputDispatch(false);
+						}
 					: undefined,
 			captureIngestInput: captureIngestInput
 				? (input: { operation: CompiledOperation; encodingId: string }) =>
@@ -2226,6 +2265,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				// A crash can leave RUNNING; an explicit Retry moves the entry
 				// to PENDING and retains its prior dispatch time.
 				const wasRunning = entry.status === "RUNNING";
+				const previousStart =
+					entry.kind === "START_ENCODING" && !isLocalGpuEnabled()
+						? { ...entry }
+						: undefined;
 				let hasStartAttempt = entry.startedAt !== undefined;
 				const ordinaryEncodingCreate =
 					entry.kind === "CREATE_ENCODING" && !isVerificationRun;
@@ -2331,6 +2374,14 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						checkedSupplementStorage = true;
 						if (await checkCancel()) return await finalizeCancel();
 					}
+					// Do not create an uncertain dispatch marker for a first refusal.
+					// Resumed STARTs go through the executor's status readback first.
+					if (
+						entry.kind === "START_ENCODING" &&
+						!hasStartAttempt &&
+						entry.status === "PENDING"
+					)
+						assertGpuBeforeStart();
 					// A preflight must not create evidence of an unsent START.
 					if (
 						(entry.kind === "START_ENCODING" ||
@@ -2520,6 +2571,25 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							? err
 							: new AttemptLeaseLostError(encodingJobId);
 					}
+					const gpuRefusal = err instanceof LocalGpuDisabledBeforeSend;
+					if (
+						gpuRefusal &&
+						entry.kind === "START_ENCODING" &&
+						!hasStartAttempt &&
+						!wasRunning
+					) {
+						entry.status = "PENDING";
+						entry.startedAt = undefined;
+						entry.finishedAt = undefined;
+						entry.error = undefined;
+					} else if (
+						gpuRefusal &&
+						previousStart &&
+						(wasRunning || previousStart.startedAt !== undefined)
+					) {
+						// Keep the original uncertain dispatch marker; this attempt was refused.
+						Object.assign(entry, previousStart);
+					}
 					// Cancellation is not a failed step. Preserve uncertain START
 					// attempts so recovery never treats a sent request as unsent.
 					if (err instanceof CancelRequested) {
@@ -2575,7 +2645,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 								httpStatusCode: err.status,
 							};
 					}
-					if (!verifyCompletedFallback) {
+					if (!verifyCompletedFallback && !gpuRefusal) {
 						entry.status = "FAILED";
 						entry.finishedAt = deps.now();
 						entry.error = message;
@@ -2596,12 +2666,30 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 							entry.response = redactSecrets({ stoppedSiblings: stopped });
 						}
 					}
+					// Read every sibling after all STOPs. The failed AWAIT's own
+					// provider resource may also still be active.
+					const proofIds = new Set<string>();
+					if (!isLocalGpuEnabled()) {
+						for (const e of entries)
+							if (
+								e.kind === "CREATE_ENCODING" &&
+								e.resourceId &&
+								(!stopEncodingScope || stopEncodingScope.matches(e))
+							)
+								proofIds.add(e.resourceId);
+						if (row.bitmovinEncodingId && !stopEncodingScope)
+							proofIds.add(row.bitmovinEncodingId);
+					}
+					const proof = proofIds.size
+						? await readStopEvidence(entries, proofIds, sdk)
+						: {};
 					if (
 						!(await persistIf(
 							encodingJobId,
 							entries,
 							{
 								status: "ERROR",
+								...proof,
 								error: message,
 								...(publicationPhase === "ADMITTED"
 									? { fileQcPublicationPhase: "BLOCKED" }
@@ -2611,7 +2699,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						))
 					) {
 						if (cancelableFailure && (await checkCancel())) {
-							if (!verifyCompletedFallback) {
+							if (!verifyCompletedFallback && !gpuRefusal) {
 								entry.status = "RUNNING";
 								entry.finishedAt = undefined;
 								entry.error = undefined;
@@ -2778,8 +2866,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			matches: (entry: StepLogEntry) => boolean;
 			beforeStop: () => Promise<void>;
 		},
-	): Promise<{ terminal: Set<string> }> {
+	) {
 		const terminal = new Set<string>();
+		const neverStarted = new Set<string>();
 		for (const entry of entries) {
 			if (
 				entry.kind !== "CREATE_ENCODING" ||
@@ -2798,7 +2887,9 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					continue;
 				}
 				if (before !== "QUEUED" && before !== "RUNNING") {
-					continue; // CREATED or unclassified: nothing to stop, nothing proven
+					if (before === "CREATED" && neverDispatched(entries, encodingId))
+						neverStarted.add(encodingId);
+					continue;
 				}
 				await scope?.beforeStop();
 				try {
@@ -2824,7 +2915,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				);
 			}
 		}
-		return { terminal };
+		return { terminal, neverStarted };
 	}
 
 	/**

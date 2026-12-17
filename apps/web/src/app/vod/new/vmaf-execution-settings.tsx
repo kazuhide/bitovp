@@ -8,12 +8,18 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 
 export function useVmafExecutionValidation(
 	execution: VmafExecution | undefined,
 	enabled: boolean,
 ) {
+	const localGpuEnabled = useLocalGpuEnabled();
+	const unavailableAuto =
+		!localGpuEnabled &&
+		execution?.backend === "LOCAL" &&
+		execution.localMode === "AUTO";
 	const profiles = useQuery({
 		queryKey: ["vmaf-compute-profiles"],
 		queryFn: () =>
@@ -34,17 +40,21 @@ export function useVmafExecutionValidation(
 				cloud.budgetUsd > 100000),
 	);
 	return {
+		localGpuEnabled,
+		unavailableAuto,
 		profiles,
 		missingProfile,
 		invalidBudget,
-		invalid: Boolean(
-			enabled &&
-				cloud &&
-				(profiles.isFetching ||
-					profiles.isError ||
-					missingProfile ||
-					invalidBudget),
-		),
+		invalid:
+			unavailableAuto ||
+			Boolean(
+				enabled &&
+					cloud &&
+					(profiles.isFetching ||
+						profiles.isError ||
+						missingProfile ||
+						invalidBudget),
+			),
 	};
 }
 
@@ -60,8 +70,13 @@ export function VmafExecutionSettings({
 	banding?: boolean;
 }) {
 	const { t } = useT();
-	const { profiles, missingProfile, invalidBudget } =
-		useVmafExecutionValidation(execution, true);
+	const {
+		localGpuEnabled,
+		unavailableAuto,
+		profiles,
+		missingProfile,
+		invalidBudget,
+	} = useVmafExecutionValidation(execution, true);
 	const cloud = execution?.backend === "CLOUD" ? execution : undefined;
 	const profileId = cloud?.profileId ?? "";
 	const local = execution?.backend === "LOCAL" ? execution : undefined;
@@ -95,7 +110,7 @@ export function VmafExecutionSettings({
 					{t("banding.cloudUnsupported")}
 				</p>
 			) : null}
-			{banding && target === ":auto" ? (
+			{localGpuEnabled && banding && target === ":auto" ? (
 				<p className="text-xs text-zinc-500">{t("banding.autoHint")}</p>
 			) : null}
 			<div className="grid gap-3 sm:grid-cols-2">
@@ -103,6 +118,7 @@ export function VmafExecutionSettings({
 					<SelectNative
 						id="wz-qc-execution"
 						value={target}
+						aria-invalid={unavailableAuto || undefined}
 						aria-describedby={
 							target === ":auto" ? "wz-qc-execution-hint" : undefined
 						}
@@ -126,7 +142,11 @@ export function VmafExecutionSettings({
 						}}
 					>
 						<option value="">{t("qc.executionLocalCpu")}</option>
-						<option value=":auto">{t("qc.executionLocalAuto")}</option>
+						{localGpuEnabled || unavailableAuto ? (
+							<option disabled={unavailableAuto} value=":auto">
+								{t("qc.executionLocalAuto")}
+							</option>
+						) : null}
 						{legacyLocal ? (
 							<option value=":legacy">{t("qc.executionLocalLegacy")}</option>
 						) : null}
@@ -166,7 +186,15 @@ export function VmafExecutionSettings({
 					</Field>
 				) : null}
 			</div>
-			{target === ":auto" ? (
+			{unavailableAuto ? (
+				<p
+					role="alert"
+					id="wz-qc-execution-hint"
+					className="text-amber-400 text-sm"
+				>
+					{t("localGpu.auto")}
+				</p>
+			) : target === ":auto" ? (
 				<p id="wz-qc-execution-hint" className="text-xs text-zinc-500">
 					{t(
 						gateActive

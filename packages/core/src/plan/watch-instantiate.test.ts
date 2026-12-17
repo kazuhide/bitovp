@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { providersForIoKind } from "../credentials/io-kind-providers";
 import { compilePlan } from "./compiler";
@@ -8,6 +9,7 @@ import {
 	instantiateWatchPlan,
 	isWatchSubstitutableInputKind,
 	renderWatchOutputPrefix,
+	watchRuleGraphCycleIssues,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
 } from "./watch-instantiate";
@@ -1419,5 +1421,68 @@ describe("watch template containment", () => {
 		});
 		if (!result.ok) throw new Error(JSON.stringify(result.issues));
 		expect(result.plan.bitmovin.customData).toEqual(customData);
+	});
+});
+
+describe("registered watch output locations", () => {
+	const override = {
+		outputCredentialId: ACCOUNT_ID,
+		outputCredential: { provider: "AWS_S3" },
+		outputBucket: "delivery-bucket",
+		outputBasePrefix: "library/assets",
+	};
+	it("preserves output keys while rebasing all paths under the selected bucket and prefix", () => {
+		const result = instantiateWatchPlan({
+			presetBody: TEMPLATE,
+			rule: { ...RULE, ...override },
+			objectKey: "drops/clip.mp4",
+			now: NOW,
+			uuid: UUID,
+		});
+		if (!result.ok) throw new Error(JSON.stringify(result));
+		expect(result.outputPrefix).toBe(
+			"library/assets/watch/mezzanine-drop/2026-08-13/clip-" + UUID,
+		);
+		expect(result.plan.outputs).toMatchObject([
+			{
+				key: "origin",
+				kind: "S3",
+				credentialId: ACCOUNT_ID,
+				bucket: "delivery-bucket",
+			},
+		]);
+		expect(
+			watchSelfIntersectionIssues(TEMPLATE, {
+				...RULE,
+				...override,
+				outputBucket: RULE.bucket,
+				outputBasePrefix: "drops",
+			}),
+		).toContainEqual(expect.objectContaining({ code: "SELF_INTERSECTION" }));
+	});
+	it("detects loops of any length across credentials and permits disjoint prefixes", () => {
+		fc.assert(
+			fc.property(
+				fc.integer({ min: 2, max: 8 }),
+				fc.boolean(),
+				fc.boolean(),
+				(n, closed, reverse) => {
+					const graph = Array.from({ length: n }, (_, i) => ({
+						...RULE,
+						...override,
+						id: String(i),
+						bucket: "source-" + i,
+						presetBody: TEMPLATE,
+						outputBucket: "source-" + ((i + 1) % n),
+						outputBasePrefix: i + 1 === n && !closed ? "deliver/" : "drops/",
+					}));
+					expect(
+						watchRuleGraphCycleIssues(reverse ? graph.reverse() : graph)
+							.length > 0,
+					).toBe(closed);
+				},
+			),
+			{ numRuns: 24 },
+		);
 	});
 });

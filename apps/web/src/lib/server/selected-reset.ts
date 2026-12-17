@@ -1,3 +1,7 @@
+import {
+	completeWatchSync,
+	resetWatchRoutes,
+} from "@/lib/watch/aws-route-sync";
 import "server-only";
 import {
 	cipherFromEnv,
@@ -376,12 +380,16 @@ export async function deleteSelectedData(
 						});
 					}
 					const counts: Record<string, number> = {};
+					const watchRoutes = selected.has("watchFolders")
+						? await resetWatchRoutes(tx, true)
+						: [];
 					let disarmed: { id: string; name: string }[] = [];
 					if (
 						selected.has("watchFolderHistory") &&
 						!selected.has("watchFolders")
 					) {
 						const watchReset = await disarmWatchFoldersForReset(tx);
+						watchRoutes.push(...watchReset.watchRoutes);
 						counts.watchRuleDisarmed = watchReset.count;
 						disarmed = watchReset.disarmed;
 					}
@@ -456,12 +464,15 @@ export async function deleteSelectedData(
 						encoders,
 						deletedCounts,
 						requiresSetup: false as const,
+						watchRoutes,
 					};
 				},
 				{ isolationLevel: "Serializable", timeout: 120_000, maxWait: 10_000 },
 			);
+			const { watchRoutes, ...result } = outcome;
+			await completeWatchSync(prisma, watchRoutes);
 			await cleanupDeletedMoqArchives(moqArchives);
-			return outcome;
+			return result;
 		} catch (error) {
 			if (selected.has("vodJobs") && isForeignKeyViolation(error))
 				await assertNoJobEvidenceReferences(prisma);

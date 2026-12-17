@@ -1,12 +1,14 @@
 import "server-only";
 import {
 	BITMOVIN_SIGNATURE_HEADER,
+	deliveryIdentity,
 	deriveScopedToken,
 	deriveWebhookKey,
 	hashWebhookToken,
 	isWebhookScope,
 	isWebhookToken,
 	loadEnv,
+	notificationResource,
 	redactSecrets,
 	verifyWebhookSignature,
 	type WebhookScope,
@@ -90,6 +92,15 @@ const limiter = createFixedWindowLimiter({
  * 1 s. The cap's job is to bound `req.text` + HMAC work, and this keeps it
  * doing that without metering the provider's own cadence.
  */
+// A burst of signed progress reports can exceed the ordinary terminal budget.
+// Promote only a verified registration. The hint never substitutes for the
+// tenant, token, or signature check and expires after a minute of inactivity.
+const progressTokens = new Map<string, number>();
+const progressLimiter = createFixedWindowLimiter({
+	scope: "webhooks-bitmovin-progress",
+	limit: 1_200,
+	windowMs: 60_000,
+});
 const heartbeatLimiter = createFixedWindowLimiter({
 	scope: "webhooks-bitmovin-heartbeatLimiter",
 	limit: HEARTBEAT_LIMIT,
@@ -233,14 +244,16 @@ export async function receiveSignedWebhook(
 	const scope: WebhookScope = params.scope;
 
 	const client = clientKey(req);
+	const tokenHash = hashWebhookToken(params.token);
 	// No token-shaped request can trigger an unbounded tenant lookup. A
 	// depleted heartbeat preflight must never spend terminal capacity.
 	const refusal =
 		scope === "hb"
 			? await heartbeatLookup.preflight(client)
-			: await limiter.refusal(client);
+			: scope === "j" && (progressTokens.get(tokenHash) ?? 0) > Date.now()
+				? await progressLimiter.refusal(client)
+				: await limiter.refusal(client);
 	if (refusal) return refusal;
-	const tokenHash = hashWebhookToken(params.token);
 	let ctx: ServerContext;
 	let hasOwner: boolean;
 	try {
@@ -336,15 +349,6 @@ export async function receiveSignedWebhook(
 				: typeof body.type === "string"
 					? body.type
 					: undefined;
-	const providedEventId =
-		typeof body.notificationId === "string"
-			? body.notificationId
-			: typeof body.eventId === "string"
-				? body.eventId
-				: typeof body.id === "string"
-					? body.id
-					: undefined;
-
 	const receivedAt = (deps.now ?? (() => new Date()))();
 	const binding = resolved.binding;
 	let heartbeatBinding: Awaited<ReturnType<typeof bindHeartbeatRun>> = null;
@@ -363,10 +367,11 @@ export async function receiveSignedWebhook(
 				eventType,
 				// Heartbeat IDs can repeat for the life of an encoding. The
 				// worker applies only new provider samples after validating the run.
-				externalEventId: scope === "hb" ? undefined : providedEventId,
-				raw: (scope === "hb"
-					? redactSecrets(body)
-					: body) as Prisma.InputJsonValue,
+				externalEventId:
+					scope === "hb"
+						? undefined
+						: deliveryIdentity(tokenHash, body, rawBody),
+				raw: redactSecrets(body) as Prisma.InputJsonValue,
 				signatureValid: true,
 				...(scope === "hb" ? { receiverTokenHash: tokenHash } : {}),
 				receivedAt,
@@ -396,18 +401,36 @@ export async function receiveSignedWebhook(
 		}
 		return routeError(err);
 	}
-	if (binding.scope === "j") {
-		// Best-effort bookkeeping for the settings list; the delivery is
-		// already persisted and must not be failed by this.
+	const target = notificationResource(body, eventType);
+	if (binding.scope === "j" && target) {
+		// Several legacy kinds share a token. A receipt for one kind must
+		// never mark every sibling as delivered, even if callbacks race.
 		try {
-			await ctx.prisma.webhookRegistration.updateMany({
-				where: { tokenHash: binding.tokenHash },
+			const result = await ctx.prisma.webhookRegistration.updateMany({
+				where: {
+					scope: "j",
+					tokenHash: binding.tokenHash,
+					encodingJobId: binding.encodingJobId,
+					liveChannelRunId: binding.liveChannelRunId,
+					kind: target.kind,
+					encodingId: target.id,
+					...(target.webhookId ? { providerWebhookId: target.webhookId } : {}),
+					OR: [
+						{ lastDeliveryAt: null },
+						{ lastDeliveryAt: { lt: receivedAt } },
+					],
+				},
 				data: { lastDeliveryAt: receivedAt },
 			});
-		} catch (err) {
+			if (target.kind === "encodingStatusChanged" && result?.count === 1) {
+				progressTokens.delete(tokenHash);
+				if (progressTokens.size >= 1200)
+					progressTokens.delete(progressTokens.keys().next().value ?? "");
+				progressTokens.set(tokenHash, Date.now() + 60_000);
+			}
+		} catch {
 			console.error(
-				"[webhook-receiver] lastDeliveryAt update failed (delivery kept):",
-				err instanceof Error ? err.message : err,
+				"[webhook-receiver] delivery stamp failed (verified event kept)",
 			);
 		}
 	}

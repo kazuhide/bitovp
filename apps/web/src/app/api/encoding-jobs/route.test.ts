@@ -23,6 +23,10 @@ const update = vi.fn();
 const updateMany = vi.fn();
 const presetFindFirst = vi.fn();
 const findUniqueOrThrow = vi.fn();
+const readEncodingObservations = vi.hoisted(() => vi.fn(async () => new Map()));
+vi.mock("@/lib/server/encoding-observation", () => ({
+	readEncodingObservations,
+}));
 const findMany = vi.fn();
 // EV-01: the verification-key pre-check. Default null — "no row carries the
 // key" — so every pre-existing case keeps meaning what it meant.
@@ -726,6 +730,59 @@ describe("POST /api/encoding-jobs", () => {
 });
 
 describe("GET /api/encoding-jobs", () => {
+	it("batches visible active encodings only and keeps manifest evidence out of list rows", async () => {
+		const base = {
+			id: "running",
+			bitmovinEncodingId: "enc-1",
+			status: "RUNNING",
+			fileQcPublicationPhase: null,
+		};
+		findMany.mockResolvedValueOnce([
+			base,
+			{ ...base, id: "closed", status: "FINISHED" },
+			{ ...base, id: "protected", fileQcPublicationPhase: "AWAITING_FILE_QC" },
+			{ ...base, id: "multiple", bitmovinEncodingId: null },
+			{ ...base, id: "next" },
+		]);
+		const observedAt = "2026-12-17T00:00:00.000Z";
+		const stage = {
+			type: "Encoding",
+			status: "RUNNING",
+			progress: 7,
+			observedAt,
+		};
+		readEncodingObservations.mockResolvedValueOnce(
+			new Map([
+				[
+					"running",
+					{
+						stages: [stage, { type: "Input file analysis" }],
+						lastPollAt: observedAt,
+						pollProgress: 11,
+						manifests: [{ manifestId: "detail-only" }],
+					},
+				],
+			]),
+		);
+		const res = await GET(new Request("http://test/api/encoding-jobs?limit=4"));
+		const payload = await res.json();
+		expect(readEncodingObservations).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			[{ id: "running", bitmovinEncodingId: "enc-1" }],
+		);
+		expect(
+			payload.items.map(
+				(r: { encodingObservation?: unknown }) => r.encodingObservation,
+			),
+		).toEqual([
+			{ stage, lastPollAt: observedAt, pollProgress: 11 },
+			undefined,
+			undefined,
+			undefined,
+		]);
+		expect(payload.nextCursor).toBe("multiple");
+		expect(JSON.stringify(payload)).not.toContain("detail-only");
+	});
 	it("withholds a protected publication error from Viewers and impersonated sessions", async () => {
 		const plainError =
 			"Provider rejected staging object fixture-private-bucket/staging/output.mp4";

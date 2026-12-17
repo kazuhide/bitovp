@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
 	heartbeatConfigOf,
@@ -18,11 +19,63 @@ describe("per-encoding heartbeat capability", () => {
 		["STABLE", "2.284.0", "POLL_ONLY"],
 		["2.284.0", null, "POLL_ONLY"],
 		["2.99.0", null, "POLL_ONLY"],
-		["BETA", "3.0.0", "PENDING_VERSION"],
+		["BETA", "3.0.0", "PER_ENCODING"],
+		["3.0.0", "3.0.0", "PER_ENCODING"],
+		["3.0.0", null, "PENDING_VERSION"],
+		["STABLE", "3.1.2", "PER_ENCODING"],
+		["3.0.0", "2.284.0", "POLL_ONLY"],
+		["3.0.0", "3.0.0-rc.1", "PENDING_VERSION"],
+		["3.0.0", "3.0.0+build.1", "PENDING_VERSION"],
+		["3.0.0", "4.0.0", "PENDING_VERSION"],
+		["BETA", "3.0.9007199254740992", "PENDING_VERSION"],
+		["BETA", "3.00.0", "PENDING_VERSION"],
 		["BETA", "2.285.0-rc.1", "PENDING_VERSION"],
 		[null, "garbage", "PENDING_VERSION"],
 	])("%s resolved to %s selects %s", (requested, resolved, expected) => {
 		expect(resolveHeartbeatMode(requested, resolved)).toBe(expected);
+	});
+	it("selects capabilities from the resolved release, independent of request and policy", () => {
+		const release = fc.record({
+			major: fc.integer({ min: 1, max: 5 }),
+			minor: fc.oneof(
+				fc.integer({ min: 0, max: 999 }),
+				fc.constantFrom(284, 285),
+			),
+			patch: fc.nat(),
+		});
+		fc.assert(
+			fc.property(
+				fc.constantFrom(null, "BETA", "2.284.0", "2.285.0", "3.0.0"),
+				fc.constantFrom(
+					...(["AUTO", "PER_ENCODING", "LEGACY_ACCOUNT"] as const),
+				),
+				release,
+				(requested, policy, { major, minor, patch }) => {
+					const resolved = `${major}.${minor}.${patch}`;
+					const expected =
+						major === 2
+							? minor < 285
+								? "POLL_ONLY"
+								: "PER_ENCODING"
+							: major === 3
+								? "PER_ENCODING"
+								: "PENDING_VERSION";
+					expect(resolveHeartbeatMode(requested, resolved, policy)).toBe(
+						expected,
+					);
+					for (const invalid of [
+						`${resolved}-rc.1`,
+						`v${resolved}`,
+						`${resolved}.1`,
+					]) {
+						expect(resolveHeartbeatMode(requested, invalid, policy)).toBe(
+							"PENDING_VERSION",
+						);
+					}
+				},
+			),
+			{ numRuns: 1000, seed: 120317 },
+		);
 	});
 	it("normalizes legacy policy and preserves OFF", () => {
 		expect(resolveHeartbeatMode("BETA", "2.285.0", "LEGACY_ACCOUNT")).toBe(

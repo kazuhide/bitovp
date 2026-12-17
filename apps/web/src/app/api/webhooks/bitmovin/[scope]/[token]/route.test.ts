@@ -81,7 +81,7 @@ describe("POST /api/webhooks/bitmovin/[scope]/[token]", () => {
 		expect(create).toHaveBeenCalledWith({
 			data: expect.objectContaining({
 				eventType: "ENCODING_ERROR",
-				externalEventId: "evt-9",
+				externalEventId: expect.stringMatching(/^[a-f0-9]{64}$/),
 				signatureValid: true,
 			}),
 		});

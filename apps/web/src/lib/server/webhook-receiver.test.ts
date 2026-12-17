@@ -275,7 +275,7 @@ describe("signed receiver matrix", () => {
 			data: expect.objectContaining({
 				source: "bitmovin",
 				eventType: "ENCODING_FINISHED",
-				externalEventId: "evt-1",
+				externalEventId: expect.stringMatching(/^[a-f0-9]{64}$/),
 				signatureValid: true,
 			}),
 		});
@@ -415,7 +415,8 @@ describe("signed receiver matrix", () => {
 			type: "WEBHOOK",
 			eventType: "ENCODING_FINISHED",
 			eventId: "evt-2",
-			encodingId: "enc-of-someone-else",
+			encodingId: "enc-1",
+			encodingJobId: "job-spoofed",
 		});
 		const res = await receive(
 			request(spoofed, { signature: sign(spoofed, token) }),
@@ -433,7 +434,15 @@ describe("signed receiver matrix", () => {
 			}),
 		});
 		expect(registrationUpdateMany).toHaveBeenCalledWith({
-			where: { tokenHash: hashWebhookToken(token) },
+			where: {
+				tokenHash: hashWebhookToken(token),
+				scope: "j",
+				encodingJobId: "job-1",
+				liveChannelRunId: null,
+				kind: "finished",
+				encodingId: "enc-1",
+				OR: [{ lastDeliveryAt: null }, { lastDeliveryAt: { lt: NOW } }],
+			},
 			data: { lastDeliveryAt: NOW },
 		});
 		expect(registrations[0]?.lastDeliveryAt).toEqual(NOW);
@@ -546,7 +555,7 @@ describe("raw-body verification (rev407 #1)", () => {
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(create.mock.calls[0]?.[0]?.data).toEqual(
 			expect.objectContaining({
-				externalEventId: "evt-1",
+				externalEventId: expect.stringMatching(/^[a-f0-9]{64}$/),
 				signatureValid: true,
 			}),
 		);

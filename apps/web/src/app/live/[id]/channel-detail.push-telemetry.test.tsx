@@ -6,6 +6,7 @@ import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "@/app/live/new/build-live-plan";
+import { testActivityStream } from "@/test/activity-stream";
 import { renderWithQuery as wrap } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -188,7 +189,8 @@ function setup(row: ReturnType<typeof fixture>) {
 				outputObservable: true,
 			};
 		if (url.endsWith("/runs")) return { runs: [] };
-		if (url === `/api/live-channels/${ID}`) return row;
+		if (url === `/api/live-channels/${ID}`)
+			return { ...row, currentRun: { ...row.currentRun } };
 		return { items: [] };
 	});
 	return wrap(<ChannelDetail id={ID} />);
@@ -209,6 +211,55 @@ beforeEach(() => {
 });
 
 describe("ChannelDetail Push display wiring stays separate from lifecycle/action guards", () => {
+	it("refreshes only this live run's receipts on channel activity and drops them when a new run starts", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const row = fixture();
+		Object.assign(row.currentRun, {
+			encodingObservation: { inputChangedAt: null, manifestReadyAt: null },
+		});
+		const view = setup(row);
+		const activity = testActivityStream(view.client);
+		try {
+			const input = await screen.findByText("Last input change notification");
+			const output = screen.getByText("Manifest ready notification");
+			expect(input.nextElementSibling).toHaveTextContent("No notification");
+			expect(output.nextElementSibling).toHaveTextContent("No notification");
+			const receipt = row.serverNow;
+			Object.assign(row.currentRun, {
+				encodingObservation: {
+					inputChangedAt: receipt,
+					manifestReadyAt: receipt,
+				},
+			});
+			activity.send({
+				area: "live",
+				kind: "channel",
+				channelId: ID,
+				runId: row.currentRun.id,
+			});
+			await act(() => vi.advanceTimersByTimeAsync(1000));
+			expect(input.nextElementSibling).toHaveTextContent(
+				new Date(receipt).toLocaleString(),
+			);
+			expect(output.nextElementSibling).toHaveTextContent(
+				new Date(receipt).toLocaleString(),
+			);
+			row.currentRun = { ...fixture().currentRun, id: "run-next", seq: 3 };
+			activity.send({
+				area: "live",
+				kind: "channel",
+				channelId: ID,
+				runId: row.currentRun.id,
+			});
+			await act(() => vi.advanceTimersByTimeAsync(1000));
+			expect(screen.queryByText("Last input change notification")).toBeNull();
+			expect(screen.queryByText("Manifest ready notification")).toBeNull();
+		} finally {
+			activity.close();
+			view.unmount();
+			vi.useRealTimers();
+		}
+	});
 	it("shows current origin output as on air even when the plan provides no preview URL", async () => {
 		const row = fixture();
 		row.playbackLinks = [];

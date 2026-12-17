@@ -184,7 +184,8 @@ describe("catalogue parity", () => {
 		// Includes the File QC review and recovery labels.
 		// DVR confirmation and validation guidance for retired options, subtitles and watch rules.
 		// HEVCv2 profile help, mode and Per-Title conflict messages.
-		pinWithDriftAid(long.length, 1972, "long");
+		// Webhook and Poll guidance measured with stage progress.
+		pinWithDriftAid(long.length, 1973, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -259,7 +260,8 @@ describe("catalogue parity", () => {
 		// Includes the File QC review and recovery labels.
 		// Includes the DVR confirmation and legacy template actions.
 		// HEVCv2 mode, BCF version and two correction actions. Off is shared.
-		pinWithDriftAid(short.size, 4500, "short");
+		// Stage, receipt and registration labels (runtime measured).
+		pinWithDriftAid(short.size, 4529, "short");
 	});
 
 	/**

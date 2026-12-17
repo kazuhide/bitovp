@@ -597,6 +597,16 @@ export function buildLiveHeartbeatSweep(
 			});
 		},
 
+		async observeInputChange(runId: string, encodingId: string): Promise<void> {
+			const row = await channelForRun(runId);
+			if (row?.status !== "RUNNING") return;
+			const run = await actions.providerLifecycle.loadCurrentRun(row.id);
+			if (run?.id !== runId || run.bitmovinEncodingId !== encodingId) return;
+			// The event may describe an intermediate switch. Consult the
+			// current input using the same poll fencing as the normal sweep.
+			await processChannel(row, { run, statusOnly: false });
+		},
+
 		async reconcileLifecycle(runId: string, encodingId: string): Promise<void> {
 			const row = await channelForRun(runId);
 			if (!row || !["RUNNING", "STOPPING", "PROVISIONING"].includes(row.status))

@@ -1,16 +1,7 @@
 import { createHash } from "node:crypto";
 import { isWebhookToken } from "./keys";
 
-/**
- * Per-encoding webhook registration contract (WP-G G-2) — shared by the
- * worker's registrar (writes the table, talks to Bitmovin), the web
- * receiver (looks a token up) and the settings screen (renders the rows).
- *
- * The four kinds are the ones the SDK can create+list+delete PER ENCODING
- * (`createByEncodingId` / `listByEncodingId` /
- * `deleteByEncodingIdAndWebhookId`); `liveInputStreamChanged` is
- * create-only and `liveEncodingHeartbeat` is account-level (G-3).
- */
+/** The four groups with account list/delete support in the pinned SDK. */
 export const WEBHOOK_REGISTRATION_KINDS = [
 	"finished",
 	"error",
@@ -25,6 +16,83 @@ export function isWebhookRegistrationKind(
 	raw: string,
 ): raw is WebhookRegistrationKind {
 	return (WEBHOOK_REGISTRATION_KINDS as readonly string[]).includes(raw);
+}
+
+/** The worker registers these per resource. They are not account settings. */
+export const VOD_WEBHOOK_KINDS = [
+	"finished",
+	"error",
+	"transferError",
+	"encodingStatusChanged",
+] as const;
+export const LIVE_WEBHOOK_KINDS = [
+	...WEBHOOK_REGISTRATION_KINDS,
+	"liveInputStreamChanged",
+] as const;
+export const MANIFEST_WEBHOOK_KINDS = [
+	"manifestFinished",
+	"manifestError",
+] as const;
+
+export type ManagedWebhookKind =
+	| (typeof VOD_WEBHOOK_KINDS)[number]
+	| (typeof LIVE_WEBHOOK_KINDS)[number]
+	| (typeof MANIFEST_WEBHOOK_KINDS)[number];
+
+export function isManifestWebhookKind(
+	raw: string,
+): raw is (typeof MANIFEST_WEBHOOK_KINDS)[number] {
+	return (MANIFEST_WEBHOOK_KINDS as readonly string[]).includes(raw);
+}
+
+export function isManagedWebhookKind(raw: string): raw is ManagedWebhookKind {
+	return (
+		isWebhookRegistrationKind(raw) ||
+		raw === "encodingStatusChanged" ||
+		raw === "liveInputStreamChanged" ||
+		isManifestWebhookKind(raw)
+	);
+}
+
+const providerId =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Only the orchestrator's committed CREATE entries establish ownership.
+ * An encoding ladder has no single denormalized ID. A manifest's own ID,
+ * never one of the IDs in payload/refs or in a START response, is the
+ * resource accepted by the notification API.
+ */
+export function webhookResourceIds(
+	stepLog: unknown,
+	accountId?: string,
+	scopeVersion?: string,
+): { encodingIds: string[]; manifestIds: string[] } {
+	const encodings = new Set<string>();
+	const manifests = new Set<string>();
+	if (Array.isArray(stepLog)) {
+		for (const entry of stepLog) {
+			if (
+				entry?.status !== "DONE" ||
+				typeof entry.resourceId !== "string" ||
+				!providerId.test(entry.resourceId) ||
+				(accountId !== undefined && entry.resourceAccount?.id !== accountId) ||
+				(scopeVersion !== undefined &&
+					entry.resourceAccount?.version !== scopeVersion)
+			)
+				continue;
+			switch (entry.kind) {
+				case "CREATE_ENCODING":
+					encodings.add(entry.resourceId);
+					break;
+				case "CREATE_MANIFEST_HLS":
+				case "CREATE_MANIFEST_DASH":
+				case "CREATE_MANIFEST_SMOOTH":
+					manifests.add(entry.resourceId);
+			}
+		}
+	}
+	return { encodingIds: [...encodings], manifestIds: [...manifests] };
 }
 
 /** The receiver's lookup key for a `j` token — never the token itself. */
@@ -87,14 +155,7 @@ export const REGISTRATION_RECONCILE_INTERVAL_MS = 10_000;
 /** The AppSetting key the settings screen's "re-register now" writes. */
 export const WEBHOOK_RECONCILE_REQUEST_KEY = "webhook.reconcileRequestedAt";
 
-/**
- * The account-level Live Encoding Heartbeat webhook (WP-G G-3, C37): one
- * registration per Bitmovin account (the SDK has `create` / `list` /
- * `deleteByWebhookId` only — no per-encoding form), pushed every `interval`
- * seconds for every live encoding on the account. Provider docs: interval
- * min 1, default 20. Registered while the account has a live run, retired
- * after the idle window without one.
- */
+/** The per-encoding Live Heartbeat hook also has legacy account tombstones. */
 export const HEARTBEAT_WEBHOOK_KIND = "liveEncodingHeartbeat";
 export const HEARTBEAT_WEBHOOK_DEFAULT_INTERVAL_S = 20;
 export const HEARTBEAT_WEBHOOK_MIN_INTERVAL_S = 1;

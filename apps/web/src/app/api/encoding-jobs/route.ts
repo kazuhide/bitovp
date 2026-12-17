@@ -33,6 +33,7 @@ import {
 	CREATE_REQUEST_NOT_FOUND,
 	CREATE_SESSION_HEADER,
 } from "@/lib/creation-submission-contract";
+import { isActiveJobStatus } from "@/lib/job-status";
 import {
 	operationsListPath,
 	parseOperationsFilter,
@@ -50,6 +51,7 @@ import {
 	lookupCreateRequest,
 	recordCreateRequest,
 } from "@/lib/server/create-request";
+import { readEncodingObservations } from "@/lib/server/encoding-observation";
 import {
 	readFeatureFlags,
 	readLockedFeatureFlags,
@@ -238,10 +240,31 @@ export async function GET(req: Request) {
 					...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
 					select: { ...LIST_SELECT, fileQcPublicationPhase: true },
 				});
-		const items = rows
-			.slice(0, limit)
-			.map(({ fileQcPublicationPhase, ...row }) => ({
+		const page = rows.slice(0, limit);
+		// Terminal observations and individual manifest IDs belong on the detail
+		// page. One batched read covers this page's active, ordinary encodings.
+		const targets = page
+			.filter(
+				(row) =>
+					!row.fileQcPublicationPhase &&
+					row.bitmovinEncodingId &&
+					isActiveJobStatus(row.status),
+			)
+			.map(({ id, bitmovinEncodingId }) => ({ id, bitmovinEncodingId }));
+		const observations = targets.length
+			? await readEncodingObservations(ctx.prisma, targets)
+			: undefined;
+		const items = page.map(({ fileQcPublicationPhase, ...row }) => {
+			const evidence = observations?.get(row.id);
+			return {
 				...row,
+				encodingObservation: evidence
+					? {
+							stage: evidence.stages[0],
+							lastPollAt: evidence.lastPollAt,
+							pollProgress: evidence.pollProgress,
+						}
+					: undefined,
 				error: publicFileQcEncodingError(
 					row.error,
 					fileQcPublicationPhase,
@@ -253,7 +276,8 @@ export async function GET(req: Request) {
 					"boolean"
 						? { pass: (row.qcVerdict as { pass: boolean }).pass }
 						: null,
-			}));
+			};
+		});
 		return NextResponse.json({
 			items,
 			nextCursor: rows.length > limit ? items[items.length - 1]?.id : undefined,

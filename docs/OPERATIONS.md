@@ -232,11 +232,12 @@ Sign-in and setup debit their failure budgets only after a failed check.
 The CPU concurrency limit and the additional account backoff remain local.
 The receiver limits each client to 1,320 heartbeat lookup attempts per
 minute before resolving the organization. Registered heartbeats use their
-own budget of 1,200 per minute. Other notifications and unknown probes
-share a separate budget of 120 per minute so a burst of valid heartbeats
-leaves room for completion events. Replicas share confirmed registration
-hints for one minute. The receiver still checks the current registration
-and signature before recording each delivery.
+own budget of 1,200 per minute. Replicas share confirmed heartbeat
+registration hints for one minute. Encoding Status Changed deliveries use
+a separate 1,200 per minute after a verified delivery for that token on
+the receiving replica. This hint expires after one minute of inactivity.
+Other notifications and first deliveries share 120 per minute. The receiver
+checks the current registration and signature on every request.
 
 A depleted budget returns HTTP 429. A failed Redis check returns HTTP 503.
 The Web process stops waiting after one second and allows another connection
@@ -559,15 +560,33 @@ The UI hostname must be in `ALLOWED_ORIGIN_HOSTS` for management access. The
 bundled Compose service environment can override `.env` values; use a reviewed
 Compose override when exposing a UI hostname.
 
-Bitmovin sends the Heartbeat POST to `/api/webhooks/bitmovin/hb/<token>` without
-a browser session. If a reverse proxy or Cloudflare Access requires sign-in on
-the UI hostname, route this exact webhook path to bitovp without the sign-in
-challenge. Keep UI authentication in place. bitovp checks the registered token
-and the signature over the original request body. Confirm a fresh **Signed Push**
-receipt on the target broadcast. A successful registration can still be
+Bitmovin sends HTTPS POSTs without a browser session. When using an
+interactive sign-in proxy, forward only the required receiver paths without
+a sign-in challenge. Keep the UI, account endpoints and other routes protected.
+
+| Path | Notifications |
+| --- | --- |
+| `/api/webhooks/bitmovin/j/<token>` | Per-encoding and per-manifest notifications for VOD and Live |
+| `/api/webhooks/bitmovin/hb/<token>` | Live Encoding Heartbeat |
+
+bitovp checks the registered token and the signature over the original
+request body. Keep the full URLs out of logs. A redirect to sign-in blocks
+delivery. A JSON rejection of an unknown token confirms routing only.
+Check the registration and its latest receipt separately in **Settings →
+Webhooks**. Confirm a fresh **Signed Push** receipt on the target broadcast. A successful registration can still be
 followed by a blocked delivery. The worker checks that run after its expected
 Push window elapses. Runs without a signed active registration use Poll every
 30 seconds.
+
+The worker attempts registration before start and retries missing hooks in
+the periodic sweep. VOD keeps the usual status polling until all three
+terminal registrations exist and a recent signed stage has been processed.
+During that period of coverage, a terminal event wakes the status check,
+with a scheduled readback within 60 seconds. A stage percentage never
+finishes a job. Manifest events wake the corresponding manifest wait.
+Cleanup retains the subscription summary for the tombstone period. Historical
+timestamps shared across multiple notification kinds are suppressed until
+the worker can attribute a delivery.
 
 For externally reachable UI, use HTTPS, valid authentication, and narrowly
 configured trusted proxies. Trust only actual proxy source ranges, verify

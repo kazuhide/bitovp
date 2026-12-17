@@ -15,6 +15,7 @@ import type { ServerContext } from "@/lib/server/context";
 import { getServerContext } from "@/lib/server/context";
 import { credentialRefsForPlan } from "@/lib/server/credential-refs";
 import { deleteEncodingJobLocally } from "@/lib/server/delete-jobs";
+import { readEncodingObservations } from "@/lib/server/encoding-observation";
 import { readFeatureFlags } from "@/lib/server/feature-flags";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import { playbackLinksForPlan } from "@/lib/server/playback-links";
@@ -193,8 +194,20 @@ export async function GET(_req: Request, { params }: RouteParams) {
 			reportId = report?.id ?? null;
 		}
 		const safe = publicVodSourceProjection(detail, row.plan, row.stepLog);
+		const encodingObservation = !phase
+			? (
+					await readEncodingObservations(ctx.prisma, [
+						{
+							id: row.id,
+							bitmovinEncodingId: row.bitmovinEncodingId,
+							stepLog: row.stepLog,
+						},
+					])
+				).get(row.id)
+			: undefined;
 		return NextResponse.json({
 			...safe,
+			encodingObservation,
 			plan: markWithheldPlanSources(row.plan, safe.plan),
 			...(phase
 				? {

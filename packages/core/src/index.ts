@@ -1899,6 +1899,19 @@ export {
 	sameQcTargetPopulation,
 } from "./vmaf/targets";
 export {
+	compareStage,
+	deliveryIdentity,
+	type EncodingObservation,
+	type EncodingStage,
+	mergeEncodingStages,
+	notificationResource,
+	readEncodingStage,
+	storedEncodingStages,
+	validPercent,
+	verifiedWebhookDelivery,
+	webhookKindForEvent,
+} from "./webhooks/encoding-observation";
+export {
 	parseHeartbeatEnvelope,
 	parsePushHeartbeatEvidence,
 } from "./webhooks/heartbeat-observation";
@@ -1923,7 +1936,10 @@ export {
 	webhookReceiverPath,
 	webhookTokenEquals,
 } from "./webhooks/keys";
-export type { WebhookRegistrationKind } from "./webhooks/registration";
+export type {
+	ManagedWebhookKind,
+	WebhookRegistrationKind,
+} from "./webhooks/registration";
 export {
 	HEARTBEAT_EVENT_PRUNE_BATCH,
 	HEARTBEAT_EVENT_RETENTION_MS,
@@ -1935,16 +1951,22 @@ export {
 	heartbeatRegistrationKey,
 	heartbeatWebhookIdleMs,
 	heartbeatWebhookIntervalS,
+	isManagedWebhookKind,
+	isManifestWebhookKind,
 	isWebhookRegistrationKind,
+	LIVE_WEBHOOK_KINDS,
+	MANIFEST_WEBHOOK_KINDS,
 	nextRegistrationAttemptAt,
 	REGISTRATION_BACKOFF_BASE_MS,
 	REGISTRATION_BACKOFF_MAX_MS,
 	REGISTRATION_RECONCILE_INTERVAL_MS,
 	REGISTRATION_TOMBSTONE_TTL_MS,
 	tokenFromReceiverUrl,
+	VOD_WEBHOOK_KINDS,
 	WEBHOOK_RECONCILE_REQUEST_KEY,
 	WEBHOOK_REGISTRATION_KINDS,
 	webhookKeyId,
+	webhookResourceIds,
 	webhookUrlMatchesBase,
 } from "./webhooks/registration";
 export {

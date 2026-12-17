@@ -191,6 +191,8 @@ describe("createRegistrarProvider", () => {
 		});
 		expect(result).toEqual({ id: "wh-1" });
 		expect(sdk.createByEncodingId).toHaveBeenCalledWith("enc-1", {
+			method: "POST",
+			insecureSsl: false,
 			url: "https://x/api/webhooks/bitmovin/j/AAAAAAAAAAAAAAAAAAAAAA",
 			signature: { type: "HMAC", key: "s3cret-key" },
 		});
@@ -307,5 +309,228 @@ describe("createRegistrarProvider", () => {
 		expect(sdk.heartbeatDelete).toHaveBeenCalledWith("hb-old");
 		expect(sdk.heartbeatCreate).not.toHaveBeenCalled();
 		expect(auditRows[0]).toMatchObject({ method: "DELETE", statusCode: 404 });
+	});
+});
+
+describe("per-resource subscription wires with the real SDK", () => {
+	const endpoint =
+		"https://receiver.invalid/api/webhooks/bitmovin/j/AAAAAAAAAAAAAAAAAAAAAA";
+	const payload = {
+		url: endpoint,
+		signature: { type: "HMAC" as const, key: "test-secret" },
+	};
+	function setup(fetchStub: typeof fetch) {
+		const entries: unknown[] = [];
+		const provider = createRegistrarProvider({
+			prisma: {
+				auditLog: {
+					create: async ({ data }: { data: unknown }) => {
+						entries.push(data);
+					},
+				},
+			} as unknown as AppPrismaClient,
+			revealBitmovinAccount: async () => ({
+				apiKey: "fake",
+				tenantOrgId: "unit-org",
+			}),
+			makeApi: (options) =>
+				new BitmovinApi({ ...options, fetch: options.fetch ?? fetchStub }),
+		})("test-account");
+		return { provider, entries };
+	}
+	it.each([
+		[
+			"encodingStatusChanged",
+			"/encodings/resource/encoding-status-changed",
+			"/webhooks/encoding/encodings/encoding-status-changed/notification",
+		],
+		[
+			"liveInputStreamChanged",
+			"/encodings/resource/live-input-stream-changed",
+			"/notification",
+		],
+		[
+			"manifestFinished",
+			"/manifest/resource/finished",
+			"/webhooks/encoding/manifest/finished/notification",
+		],
+		[
+			"manifestError",
+			"/manifest/resource/error",
+			"/webhooks/encoding/manifest/error/notification",
+		],
+	] as const)("creates and deletes %s by the correct identifier without exposing the signing material", async (kind, creation, removal) => {
+		const requests: { url: string; init: RequestInit }[] = [];
+		const f = setup(async (url, init) => {
+			requests.push({ url: new URL(String(url)).pathname, init: init ?? {} });
+			return Response.json({
+				status: "SUCCESS",
+				data: { result: { id: "notification" } },
+			});
+		});
+		const api = await f.provider;
+		const { id } = await api.create("resource", kind, payload);
+		await api.remove("resource", kind, id);
+		expect(requests.map(({ url, init }) => [url, init.method])).toEqual([
+			[`/v1/notifications/webhooks/encoding${creation}`, "POST"],
+			[`/v1/notifications${removal}`, "DELETE"],
+		]);
+		expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
+			...payload,
+			method: "POST",
+			insecureSsl: false,
+		});
+		expect(f.entries).toHaveLength(2);
+		expect(f.entries[0]).toMatchObject({
+			method: "POST",
+			path: requests[0]?.url.slice(3),
+			bitmovinAccountId: "test-account",
+		});
+		expect(f.entries[1]).toMatchObject({
+			method: "DELETE",
+			path: requests[1]?.url.slice(3),
+			bitmovinAccountId: "test-account",
+		});
+		expect(JSON.stringify(f.entries)).not.toContain("test-secret");
+		expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+	});
+	it.each([
+		["finished", "finished"],
+		["error", "error"],
+		["transferError", "transfer-error"],
+		["liveManifestReady", "live-manifest-ready"],
+	] as const)("reconciles legacy %s by resource and URL and records the actual SDK paths", async (kind, suffix) => {
+		const requests: string[] = [];
+		const f = setup(async (url, init) => {
+			requests.push(new URL(String(url)).pathname.slice(3));
+			const result =
+				init?.method === "GET"
+					? {
+							items: [
+								{ id: "foreign", url: `${endpoint}other` },
+								{ id: "owned", url: endpoint },
+							],
+						}
+					: { id: "owned" };
+			return Response.json({ status: "SUCCESS", data: { result } });
+		});
+		const api = await f.provider;
+		await api.create("resource", kind, payload);
+		expect(await api.findOwned("resource", kind, endpoint, () => true)).toEqual(
+			["owned"],
+		);
+		await api.remove("resource", kind, "owned");
+		const path = `/notifications/webhooks/encoding/encodings/resource/${suffix}`;
+		expect(requests).toEqual([path, path, `${path}/owned`]);
+		expect(f.entries.map((row) => (row as { path: string }).path)).toEqual(
+			requests,
+		);
+		expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+	});
+	it("never retries a lost creation blindly, even on the new manifest and input routes", async () => {
+		for (const path of [
+			"encodings/enc/live-input-stream-changed",
+			"manifest/manifest-id/finished",
+		]) {
+			const lost = vi.fn(async () => {
+				throw new Error("lost response");
+			});
+			await expect(
+				registrarFetch(lost)(
+					`https://api.bitmovin.com/v1/notifications/webhooks/encoding/${path}`,
+					{ method: "POST" },
+				),
+			).rejects.toThrow("lost response");
+			expect(lost).toHaveBeenCalledTimes(1);
+		}
+	});
+	it("recovers a lost response by receiver, resource and event across pages including the SDK's unprojected URL", async () => {
+		const ours = {
+			id: "owned",
+			type: "WEBHOOK",
+			url: endpoint,
+			resourceId: "target",
+			eventType: "LIVE_INPUT_STREAM_CHANGED",
+		};
+		const transport = vi.fn(async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("GET");
+			expect(new URL(url).pathname).toBe("/v1/notifications");
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			const items =
+				offset === 0
+					? Array.from({ length: 100 }, (_, index) => ({
+							...ours,
+							id: `other-${index}`,
+							url: `${endpoint}different`,
+						}))
+					: [
+							{ ...ours, id: "other-encoding", resourceId: "other" },
+							{ ...ours, id: "account", resourceId: null },
+							{
+								...ours,
+								id: "other-kind",
+								eventType: "ENCODING_STATUS_CHANGED",
+							},
+							{ ...ours, id: "email", type: "EMAIL" },
+							ours,
+						];
+			return Response.json({
+				status: "SUCCESS",
+				data: { result: { totalCount: 105, offset, items } },
+			});
+		});
+		vi.stubGlobal("fetch", transport);
+		try {
+			const f = setup(fetch);
+			const api = await f.provider;
+			const spend = vi.fn(() => true);
+			expect(
+				await api.findOwned(
+					"target",
+					"liveInputStreamChanged",
+					endpoint,
+					spend,
+				),
+			).toEqual(["owned"]);
+			expect(spend).toHaveBeenCalledTimes(1);
+			expect(transport).toHaveBeenCalledTimes(2);
+			expect(f.entries).toHaveLength(1);
+			expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+			await expect(
+				api.findOwned(
+					"target",
+					"liveInputStreamChanged",
+					endpoint,
+					() => false,
+				),
+			).rejects.toBeDefined();
+			expect(transport).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it("treats missing destination evidence for the same event as ambiguous", async () => {
+		const rows = [
+			{
+				id: "unknown",
+				type: "WEBHOOK",
+				eventType: "MANIFEST_ERROR",
+				resourceId: "manifest",
+			},
+		];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ data: { result: { items: rows } } })),
+		);
+		try {
+			const f = setup(fetch);
+			const api = await f.provider;
+			await expect(
+				api.findOwned("manifest", "manifestError", endpoint, () => true),
+			).rejects.toBeDefined();
+			expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

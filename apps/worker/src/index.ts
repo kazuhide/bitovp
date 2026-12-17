@@ -725,11 +725,10 @@ setTenantInterval(
 // deliberately fatal at boot rather than a silent "no webhooks".
 // Per-encoding webhook registrar (WP-G G-2): reconciles WebhookRegistration
 // against live jobs/runs + the persisted ingress every 10s — registers the
-// four kinds (createByEncodingId, signed) once an encoding id exists, deletes
+// resource-specific, signed subscriptions once an ID exists, deletes
 // at the provider on terminal/orphan, re-registers on an ingress or master
-// change. A reconciler over persisted state rather than a hook in the
-// orchestrator's lease-fenced step loop: crash-safe by construction and
-// idempotent (a second start finds its rows). The ingress monitor's onChange
+// change. A targeted pass before START uses the same persistent claims
+// as recovery to cover short-lived encoding and manifest tasks. The ingress monitor's onChange
 // runs a tick immediately so a rotated tunnel URL is re-registered within
 // one provider round-trip, not one cadence.
 const webhookRegistrar = tenantService(() =>
@@ -737,7 +736,7 @@ const webhookRegistrar = tenantService(() =>
 		prisma,
 		cipher,
 		envSecret: env.BITMOVIN_WEBHOOK_SECRET,
-		// WP-G G-3 (C37): the account-level Live Encoding Heartbeat hook. Its
+		// Per-encoding Live Encoding Heartbeat. Its
 		// cadence is Settings → Live (AppSetting `live:heartbeat-webhook`), read AT
 		// USE once per tick, with HEARTBEAT_WEBHOOK_INTERVAL_S /
 		// HEARTBEAT_WEBHOOK_IDLE_MINUTES as the deployment default (20 s is the
@@ -754,14 +753,9 @@ const webhookRegistrar = tenantService(() =>
 		providerFor: createRegistrarProvider({
 			prisma,
 			revealBitmovinAccount: async (accountId) => {
-				const account = await bitmovinAccounts.get(accountId);
-				if (!account) {
-					throw new Error("Bitmovin account no longer exists");
-				}
-				return {
-					apiKey: await bitmovinAccounts.revealApiKey(accountId),
-					tenantOrgId: account.tenantOrgId,
-				};
+				const account = await bitmovinAccounts.revealForEncoding(accountId);
+				if (!account) throw new Error("Bitmovin account no longer exists");
+				return { apiKey: account.apiKey, tenantOrgId: account.tenantOrgId };
 			},
 		}),
 	}),
@@ -1163,6 +1157,7 @@ const resolveStorageCredential =
 // Shared by the VOD orchestrator and the live channel worker — both replay
 // compiled step logs through the same executor/sdk-ops boundary.
 const processorDeps: LiveChannelDeps = {
+	registerWebhooks: (target) => webhookRegistrar.registerFor(target),
 	prisma,
 	emitEvent,
 	wakeSleep,
@@ -1331,6 +1326,12 @@ const inboundConsumer = tenantService(() =>
 			}
 			const wake = await readInboundEncodingWake(prisma, row);
 			if (!wake) return;
+			if (wake.liveChangeRunId) {
+				await liveHeartbeatSweepInner.observeInputChange(
+					wake.liveChangeRunId,
+					wake.encodingId,
+				);
+			}
 			if (wake.liveTerminalRunId) {
 				await liveHeartbeatSweepInner.reconcileLifecycle(
 					wake.liveTerminalRunId,

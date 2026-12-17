@@ -13,9 +13,11 @@ export function fakeDb() {
 	let seq = 0;
 	let updateClock = Date.now();
 	const updatedAt = () => new Date(++updateClock);
-	// `undefined` for anything but the one relation the registrar filters on:
+	// `undefined` outside the relations the registrar reads:
 	// the shared reading then THROWS on a shape this double does not know.
 	const rel = (row: Row, key: string): Row | null | undefined => {
+		if (key === "bitmovinAccount")
+			return (row.bitmovinAccount as Row | undefined) ?? null;
 		if (key === "liveChannel") {
 			return channels.find((c) => c.id === row.liveChannelId) ?? null;
 		}
@@ -28,11 +30,15 @@ export function fakeDb() {
 		const out: Row = { ...row };
 		if (include.encodingJob) {
 			const job = jobs.find((j) => j.id === row.encodingJobId) ?? null;
-			out.encodingJob = job ? { status: job.status } : null;
+			out.encodingJob = job
+				? { status: job.status, bitmovinEncodingId: job.bitmovinEncodingId }
+				: null;
 		}
 		if (include.liveChannelRun) {
 			const run = runs.find((r) => r.id === row.liveChannelRunId) ?? null;
-			out.liveChannelRun = run ? { status: run.status } : null;
+			out.liveChannelRun = run
+				? { status: run.status, bitmovinEncodingId: run.bitmovinEncodingId }
+				: null;
 		}
 		return out;
 	};

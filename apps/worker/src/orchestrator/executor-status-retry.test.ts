@@ -1,4 +1,5 @@
 import type { CompiledOperation } from "@bitovp/core";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "../notify/wake-bus";
 import { runInOrganization } from "../tenant/scope";
@@ -360,4 +361,44 @@ it("delivers a VOD terminal wake through the tenant bus and verifies completion 
 	} finally {
 		vi.useRealTimers();
 	}
+});
+
+it("treats repeated terminal wakes as read requests until the API confirms an outcome", async () => {
+	await fc.assert(
+		fc.asyncProperty(
+			fc.array(fc.constantFrom("RUNNING", "QUEUED", "CREATED"), {
+				maxLength: 10,
+			}),
+			fc.constantFrom("FINISHED", "ERROR", "TRANSFER_ERROR", "CANCELED"),
+			async (intermediate, outcome) => {
+				const bus = createWakeBus();
+				const reads = ["RUNNING", ...intermediate, outcome];
+				const ctx = context(async (id) => {
+					const status = reads.shift();
+					if (!status) throw new Error("unexpected extra status request");
+					// Redeliveries while the API still reports a nonterminal job at 100%.
+					bus.signal(id);
+					bus.signal(id);
+					return { status, progress: 100 };
+				});
+				ctx.watchVodEncoding = (id) =>
+					createVodStatusWait({
+						watch: bus.watch(id),
+						intervalMs: ctx.poll.intervalMs,
+						hasTerminalRegistrations: async () => true,
+						pollSleep: ctx.poll.sleep,
+						renewLease: async () => {},
+						shouldCancel: async () => false,
+					});
+				const result = executeStep(op, ctx);
+				if (outcome === "FINISHED")
+					await expect(result).resolves.toMatchObject({
+						response: { status: outcome },
+					});
+				else await expect(result).rejects.toThrow(`ended ${outcome}`);
+				expect(reads).toHaveLength(0);
+			},
+		),
+		{ numRuns: 80, seed: 293071 },
+	);
 });

@@ -1,14 +1,20 @@
 import { SignatureType, WebhookHttpMethod } from "@bitmovin/api-sdk";
-import type { WebhookRegistrationKind } from "@bitovp/core";
+import {
+	isWebhookRegistrationKind,
+	type WebhookRegistrationKind,
+} from "@bitovp/core";
 import { type AppPrismaClient, writeAuditLog } from "@bitovp/db";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import { createRetryingFetch } from "../orchestrator/retrying-fetch";
 import type { RegistrarProviderApi } from "./registrar";
+import {
+	findResourceNotifications,
+	resourceNotification,
+} from "./resource-notifications";
 
 /**
- * The registrar's provider boundary (WP-G G-2): the four per-encoding
- * webhook kinds on the real SDK — `createByEncodingId` and
- * `deleteByEncodingIdAndWebhookId` — behind the same audit trail every
+ * The registrar's provider boundary (WP-G G-2): encoding and manifest
+ * webhook registrations behind the same audit trail every
  * other worker-side Bitmovin call leaves (C7). The signature KEY is in the
  * request Bitmovin receives and is redacted from the audit snapshot: an
  * audit row is readable by every ADMIN and a key in a log is a key.
@@ -22,19 +28,43 @@ export const WEBHOOK_REGISTRAR_ACTOR = "worker:webhook-registrar";
 /** Every method the registrar calls — the structural probe pins these. */
 export const REQUIRED_PER_ENCODING_METHODS = [
 	"createByEncodingId",
+	"listByEncodingId",
 	"deleteByEncodingIdAndWebhookId",
 ] as const;
 
 type PerEncodingApi = {
+	listByEncodingId(
+		encodingId: string,
+		params: { offset: number; limit: number },
+	): Promise<{
+		items?: { id?: string; url?: string }[];
+		offset?: number;
+		totalCount?: number;
+	}>;
 	createByEncodingId(
 		encodingId: string,
-		webhook: { url: string; signature: { type: "HMAC"; key: string } },
+		webhook: {
+			url: string;
+			signature: { type: "HMAC"; key: string };
+			method: WebhookHttpMethod.POST;
+			insecureSsl: false;
+		},
 	): Promise<{ id?: string }>;
 	deleteByEncodingIdAndWebhookId(
 		encodingId: string,
 		webhookId: string,
 	): Promise<unknown>;
 };
+
+function encodingNotificationPath(id: string, kind: WebhookRegistrationKind) {
+	const suffix = {
+		finished: "finished",
+		error: "error",
+		transferError: "transfer-error",
+		liveManifestReady: "live-manifest-ready",
+	}[kind];
+	return `/notifications/webhooks/encoding/encodings/${id}/${suffix}`;
+}
 
 /** Only retirement of previously owned account-level hooks remains. */
 type HeartbeatApi = { deleteByWebhookId(webhookId: string): Promise<unknown> };
@@ -80,7 +110,7 @@ export function createRegistrarProvider(deps: {
 		accountId: string,
 	): Promise<{ apiKey: string; tenantOrgId: string | null }>;
 	/** Test seam: the SDK constructor. */
-	makeApi?: (args: { apiKey: string; tenantOrgId?: string }) => BitmovinApi;
+	makeApi?: (args: ConstructorParameters<typeof BitmovinApi>[0]) => BitmovinApi;
 }): (bitmovinAccountId: string) => Promise<RegistrarProviderApi> {
 	const makeApi =
 		deps.makeApi ??
@@ -88,14 +118,15 @@ export function createRegistrarProvider(deps: {
 			new BitmovinApi({
 				apiKey: args.apiKey,
 				...(args.tenantOrgId ? { tenantOrgId: args.tenantOrgId } : {}),
-				fetch: registrarFetch(),
+				fetch: args.fetch ?? registrarFetch(),
 			}));
 	return async (bitmovinAccountId) => {
 		const account = await deps.revealBitmovinAccount(bitmovinAccountId);
-		const api = makeApi({
+		const binding = {
 			apiKey: account.apiKey,
 			...(account.tenantOrgId ? { tenantOrgId: account.tenantOrgId } : {}),
-		});
+		};
+		const api = makeApi(binding);
 		// writeAuditLog never throws (an audit failure must not fail the call
 		// it documents) — the same contract sdk-ops relies on.
 		const audited = async <T>(
@@ -237,13 +268,75 @@ export function createRegistrarProvider(deps: {
 					if (!isNotFound(error)) throw error;
 				}
 			},
+			async findOwned(resourceId, kind, receiver, spendPage) {
+				if (!isWebhookRegistrationKind(kind))
+					return audited(
+						"GET",
+						"/notifications",
+						{ resourceId, kind },
+						() =>
+							findResourceNotifications(
+								(read) => makeApi({ ...binding, fetch: read }),
+								resourceId,
+								kind,
+								receiver,
+								spendPage,
+							),
+						(ids) => ({ matched: ids.length }),
+					);
+				const ids = new Set<string>();
+				for (let offset = 0; offset < 10_000; offset += 100) {
+					if (offset > 0 && !spendPage())
+						throw new Error("Notification recovery budget exhausted");
+					const page = await audited(
+						"GET",
+						encodingNotificationPath(resourceId, kind),
+						{ offset, limit: 100 },
+						() =>
+							perEncodingApi(api, kind).listByEncodingId(resourceId, {
+								offset,
+								limit: 100,
+							}),
+						(result) => ({ count: result.items?.length ?? 0 }),
+					);
+					if (
+						!page.items ||
+						(page.offset !== undefined && page.offset !== offset)
+					)
+						throw new Error("Notification list unavailable");
+					for (const item of page.items) {
+						if (!item.id || !item.url)
+							throw new Error("Notification ownership unknown");
+						if (item.url === receiver) ids.add(item.id);
+					}
+					if (page.items.length < 100) {
+						if (
+							page.totalCount !== undefined &&
+							offset + page.items.length < page.totalCount
+						)
+							throw new Error("Notification list incomplete");
+						return [...ids];
+					}
+				}
+				throw new Error("Notification list exceeds recovery limit");
+			},
 			async create(encodingId, kind, payload) {
-				const created = await audited(
+				const adapter = isWebhookRegistrationKind(kind)
+					? {
+							path: encodingNotificationPath(encodingId, kind),
+							create: () =>
+								perEncodingApi(api, kind).createByEncodingId(encodingId, {
+									...payload,
+									method: WebhookHttpMethod.POST,
+									insecureSsl: false,
+								}),
+						}
+					: resourceNotification(api, kind, encodingId);
+				const created = await audited<{ id?: string }>(
 					"POST",
-					`/notifications/webhooks/encoding/encodings/${encodingId}/${kind}`,
+					adapter.path,
 					{ url: "[redacted]", signature: { type: "HMAC", key: "[redacted]" } },
-					() =>
-						perEncodingApi(api, kind).createByEncodingId(encodingId, payload),
+					() => adapter.create(payload),
 					(result) => ({ id: result.id }),
 				);
 				if (!created.id) {
@@ -252,22 +345,26 @@ export function createRegistrarProvider(deps: {
 				return { id: created.id };
 			},
 			async remove(encodingId, kind, webhookId) {
+				const adapter = isWebhookRegistrationKind(kind)
+					? {
+							deletePath: encodingNotificationPath(encodingId, kind),
+							remove: (id: string) =>
+								perEncodingApi(api, kind).deleteByEncodingIdAndWebhookId(
+									encodingId,
+									id,
+								),
+						}
+					: resourceNotification(api, kind, encodingId);
 				try {
 					await audited(
 						"DELETE",
-						`/notifications/webhooks/encoding/encodings/${encodingId}/${kind}/${webhookId}`,
+						`${adapter.deletePath}/${webhookId}`,
 						undefined,
-						() =>
-							perEncodingApi(api, kind).deleteByEncodingIdAndWebhookId(
-								encodingId,
-								webhookId,
-							),
+						() => adapter.remove(webhookId),
 						() => ({ id: webhookId }),
 					);
 				} catch (err) {
-					if (isNotFound(err)) {
-						return;
-					}
+					if (isNotFound(err)) return;
 					throw err;
 				}
 			},
@@ -291,20 +388,21 @@ export function createRegistrarProvider(deps: {
 	};
 }
 
-/** Unlike inert resources, each heartbeat POST starts recurring deliveries. */
+/** A lost POST response is reconciled by exact receiver before reissuing a CREATE. */
 export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 	const retrying = createRetryingFetch({
 		fetchImpl: (url, init) => fetchImpl(url, init as RequestInit),
+		withholdProviderDetails: true,
 	});
 	return (url: string, init?: unknown): Promise<Response> => {
-		const method = (
-			init as { method?: string } | undefined
-		)?.method?.toUpperCase();
-		if (
-			method === "POST" &&
-			/\/encodings\/[^/]+\/live-encoding-heartbeat(?:\?|$)/.test(url)
-		)
-			return fetchImpl(url, init as RequestInit);
-		return retrying(url, init);
+		const request = init as RequestInit | undefined;
+		const guarded = {
+			...request,
+			redirect: "error" as const,
+			signal: request?.signal ?? AbortSignal.timeout(10_000),
+		};
+		return request?.method?.toUpperCase() === "POST"
+			? fetchImpl(url, guarded)
+			: retrying(url, guarded);
 	};
 }

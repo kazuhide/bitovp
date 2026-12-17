@@ -515,6 +515,53 @@ beforeEach(() => {
 	});
 });
 
+it("refreshes stage progress on VOD activity while preserving the job status", async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	const observation = {
+		registered: true,
+		stages: [] as {
+			type: string;
+			status: string;
+			progress: number;
+			observedAt: string;
+		}[],
+		lastWebhookAt: null as string | null,
+		lastPollAt: null,
+		pollProgress: null,
+		manifests: [],
+	};
+	mockApi({ row: { status: "RUNNING", encodingObservation: observation } });
+	const view = wrap(<JobDetail id={JOB_ID} />);
+	const activity = testActivityStream(view.client);
+	try {
+		const panel = await screen.findByRole("region", {
+			name: "Encoder progress",
+		});
+		expect(within(panel).getByText(/None received/)).toBeVisible();
+		const observedAt = "2026-12-15T11:00:00.000Z";
+		mockApi({
+			row: {
+				status: "RUNNING",
+				encodingObservation: {
+					...observation,
+					lastWebhookAt: observedAt,
+					stages: [
+						{ type: "Encoding", status: "RUNNING", progress: 67, observedAt },
+					],
+				},
+			},
+		});
+		activity.send({ area: "vod" });
+		await act(() => vi.advanceTimersByTimeAsync(1_000));
+		expect(within(panel).getByText("67%")).toBeVisible();
+		expect(within(panel).getByText("Running")).toBeVisible();
+	} finally {
+		activity.close();
+		view.unmount();
+		vi.useRealTimers();
+	}
+});
+
 describe("JobDetail — standalone VOD analysis", () => {
 	const detailUrl = `/api/encoding-jobs/${JOB_ID}`;
 	const organizationQuery =

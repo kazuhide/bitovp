@@ -1,9 +1,17 @@
-import type { SecretCipher } from "@bitovp/core";
+import {
+	isManagedWebhookKind,
+	isWebhookRegistrationKind,
+	type SecretCipher,
+} from "@bitovp/core";
 import {
 	type ResetCleanupAccount,
 	revealResetCleanupAccount,
 } from "@bitovp/db";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
+import {
+	findResourceNotifications,
+	resourceNotification,
+} from "../webhooks/resource-notifications";
 import {
 	RESET_ENCODING_ABSENT,
 	type ResetCleanupProvider,
@@ -129,6 +137,44 @@ export function resetCleanupProvider(
 					}
 			},
 			async removeWebhook(hook) {
+				if (hook.accountId !== account.id) return false;
+				if (
+					isManagedWebhookKind(hook.kind) &&
+					!isWebhookRegistrationKind(hook.kind)
+				) {
+					if (hook.scope !== "j") return false;
+					const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
+					if (hook.providerWebhookId) ownedIds.add(hook.providerWebhookId);
+					if (!ownedIds.size) {
+						if (!hook.url)
+							return !hook.claimedUntil && hook.status === "SKIPPED";
+						// The CREATE may have succeeded without a recorded ID. Match
+						// resource, event type and exact token-bearing URL together.
+						for (const id of await findResourceNotifications(
+							(read) => makeApi({ ...options, fetch: read }),
+							hook.encodingId,
+							hook.kind,
+							hook.url,
+						))
+							ownedIds.add(id);
+						// A claim may still return after a negative lookup. The
+						// reset sweep retains the receipt while that claim is open.
+						if (!ownedIds.size && hook.claimedUntil) return false;
+					}
+					const notification = resourceNotification(
+						api,
+						hook.kind,
+						hook.encodingId,
+					);
+					for (const id of ownedIds) {
+						try {
+							await notification.remove(id);
+						} catch (error) {
+							if (!is404(error)) throw error;
+						}
+					}
+					return true;
+				}
 				const groups = api.notifications.webhooks.encoding
 					.encodings as unknown as Record<string, Hooks>;
 				const hooks = groups[hook.kind];

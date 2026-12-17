@@ -147,6 +147,33 @@ describe("per-encoding heartbeat reconciliation", () => {
 			configuration: { mode: "POLL_ONLY", intervalS: 20 },
 		});
 	});
+	it("activates a pending v3.0.0 intent on recheck without duplicating it", async () => {
+		const f = fixture();
+		const version = { requested: "3.0.0", resolved: "3.0.0" };
+		f.api.getHeartbeatEncodingVersion
+			.mockResolvedValueOnce({
+				...version,
+				resolved: "3.0.0-rc.1",
+			})
+			.mockResolvedValue(version);
+		await f.tick();
+		expect(f.api.createEncodingHeartbeat).not.toHaveBeenCalled();
+		const row = f.db.registrations[0];
+		expect(row).toMatchObject({
+			status: "SKIPPED",
+			configuration: { mode: "PENDING_VERSION" },
+		});
+		await f.tick(new Date(at.getTime() + 10_000));
+		await f.tick(new Date(at.getTime() + 20_000));
+		expect(f.db.registrations).toHaveLength(1);
+		expect(f.db.registrations[0]).toMatchObject({
+			id: row?.id,
+			status: "ACTIVE",
+			configuration: { mode: "PER_ENCODING", resolvedEncoderVersion: "3.0.0" },
+		});
+		expect(f.api.createEncodingHeartbeat).toHaveBeenCalledTimes(1);
+		expect(f.api.getHeartbeatEncodingVersion).toHaveBeenCalledTimes(2);
+	});
 	it("CAS fences concurrent reconcilers to one create", async () => {
 		const f = fixture();
 		await Promise.all([f.tick(), f.tick()]);

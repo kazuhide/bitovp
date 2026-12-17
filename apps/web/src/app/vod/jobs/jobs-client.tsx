@@ -49,6 +49,7 @@ import {
 	recordOperationListOpen,
 } from "@/lib/operation-list-return";
 import type { OperationsFilter } from "@/lib/operations-filter";
+import { EncoderSummary, type EncoderSummaryView } from "./encoder-progress";
 
 // The status contract lives in a UI-free module (`lib/job-status`) because the
 // server routes gate on the SAME `isActiveJobStatus`; re-exported here so every
@@ -65,6 +66,7 @@ export type JobListItem = {
 	totalSteps: number;
 	error: string | null;
 	bitmovinEncodingId: string | null;
+	encodingObservation?: EncoderSummaryView;
 	/** QC gate verdict ; minimal shape — the list needs pass. */
 	qcVerdict: { pass: boolean } | null;
 	createdAt: string;
@@ -781,6 +783,11 @@ export function JobsClient({
 										>
 											{job.name}
 										</Link>
+										{col("progress") &&
+										isActiveJobStatus(job.status) &&
+										job.encodingObservation ? (
+											<EncoderSummary view={job.encodingObservation} />
+										) : null}
 										{job.error ? (
 											<div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
 												<span className="text-red-400">
@@ -854,6 +861,7 @@ export function JobsClient({
 											<JobProgress
 												done={job.doneSteps}
 												total={job.totalSteps}
+												showSteps={!!job.encodingObservation}
 											/>
 										</td>
 									) : null}
@@ -930,21 +938,37 @@ export function JobsClient({
 }
 
 /** doneSteps/totalSteps → a small bar + label, "—" when progress is unknown. */
-function JobProgress({ done, total }: { done: number; total: number }) {
+function JobProgress({
+	done,
+	total,
+	showSteps,
+}: {
+	done: number;
+	total: number;
+	showSteps: boolean;
+}) {
+	const { t } = useT();
 	// totalSteps=0 ⇒ pre-migration job (or not yet compiled): unknown.
 	if (total <= 0) {
 		return <span className="text-xs text-zinc-600">—</span>;
 	}
 	const pct = Math.min(100, Math.round((done / total) * 100));
 	return (
-		<div className="flex items-center gap-2" title={`${done}/${total} steps`}>
-			<div className="h-1.5 w-20 overflow-hidden rounded-full bg-zinc-800">
-				<div
-					className="h-full rounded-full bg-emerald-500"
-					style={{ width: `${pct}%` }}
-				/>
+		<div title={t("uiX.stepsProgress", { done, total })}>
+			<div className="flex items-center gap-2">
+				<div className="h-1.5 w-20 overflow-hidden rounded-full bg-zinc-800">
+					<div
+						className="h-full rounded-full bg-emerald-500"
+						style={{ width: `${pct}%` }}
+					/>
+				</div>
+				<span className="text-xs text-zinc-400">{pct}%</span>
 			</div>
-			<span className="text-xs text-zinc-400">{pct}%</span>
+			{showSteps ? (
+				<span className="block text-xs text-zinc-400 tabular-nums">
+					{t("jobs.stepCount", { done, total })}
+				</span>
+			) : null}
 		</div>
 	);
 }

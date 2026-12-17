@@ -200,37 +200,10 @@ describe("readInboundEncodingWake", () => {
 	});
 });
 
-it("only routes an independent Live readback for the current registered run", async () => {
+it("wakes legacy Live probes without requesting a lifecycle transition", async () => {
 	const deps = makeDeps();
 	deps.findRun.mockResolvedValue({ id: "run-1" });
-	const event = row({
-		encodingJobId: null,
-		liveChannelRunId: "run-1",
-		receiverTokenHash: "verified-token",
-		raw: {
-			encoding: { id: ENC },
-			eventType: "ENCODING_ERROR",
-			webhookId: "remote-hook",
-		},
-	});
-	expect(await readInboundEncodingWake(deps.prisma, event)).toEqual({
-		encodingId: ENC,
-		vodTerminal: false,
-		liveTerminalRunId: "run-1",
-	});
-	expect(deps.findRegistration).toHaveBeenCalledExactlyOnceWith({
-		where: {
-			scope: "j",
-			status: "ACTIVE",
-			encodingId: ENC,
-			liveChannelRunId: "run-1",
-			tokenHash: "verified-token",
-			kind: "error",
-			providerWebhookId: "remote-hook",
-		},
-		select: { id: true },
-	});
-	deps.findRegistration.mockResolvedValueOnce(null);
+	const event = row({ encodingJobId: null, liveChannelRunId: "run-1" });
 	expect(await readInboundEncodingWake(deps.prisma, event)).toEqual({
 		encodingId: ENC,
 		vodTerminal: false,
@@ -243,7 +216,32 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 	const deps = makeDeps();
 	const confirmed = () =>
 		hasVodTerminalRegistrations(deps.prisma, "job-1", ENC, "account-1");
+	const stage = (age: number) => ({
+		configuration: {
+			stages: [
+				{
+					type: "Encoding",
+					status: "RUNNING",
+					progress: 8,
+					observedAt: new Date(Date.now() - age).toISOString(),
+				},
+			],
+		},
+	});
+	deps.findRegistration.mockResolvedValueOnce(stage(500));
 	expect(await confirmed()).toBe(true);
+	expect(deps.findRegistration).toHaveBeenCalledWith({
+		where: expect.objectContaining({
+			scope: "j",
+			status: "ACTIVE",
+			kind: "encodingStatusChanged",
+			encodingId: ENC,
+			encodingJobId: "job-1",
+			bitmovinAccountId: "account-1",
+			lastDeliveryAt: { gte: expect.any(Date) },
+		}),
+		select: { configuration: true },
+	});
 	expect(deps.countRegistrations).toHaveBeenCalledExactlyOnceWith({
 		where: {
 			scope: "j",
@@ -257,6 +255,10 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 			keyId: { not: null },
 		},
 	});
+	for (const unverified of [null, {}, stage(61_000), stage(-90_000)]) {
+		deps.findRegistration.mockResolvedValueOnce(unverified);
+		expect(await confirmed()).toBe(false);
+	}
 	deps.countRegistrations.mockResolvedValueOnce(2);
 	expect(await confirmed()).toBe(false);
 });

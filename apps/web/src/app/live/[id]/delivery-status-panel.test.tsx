@@ -90,6 +90,39 @@ function props(): ComponentProps<typeof DeliveryStatusPanel> {
 	};
 }
 let health: Record<string, unknown>;
+it("shows live receipts without promoting a stale output to healthy or mixing in MoQ", () => {
+	const p = {
+		...props(),
+		encodingObservation: { inputChangedAt: null, manifestReadyAt: sample.at },
+	};
+	const view = renderWithQuery(<DeliveryStatusPanel {...p} />, "ja");
+	expect(
+		screen.getByText("入力変更の最終通知").nextElementSibling,
+	).toHaveTextContent("受信履歴なし");
+	expect(
+		screen.getByText("マニフェスト準備完了の通知").nextElementSibling,
+	).toHaveTextContent(new Date(sample.at).toLocaleString());
+	const lamp = () =>
+		view.container
+			.querySelector('[data-lane="output"] [data-lane-lamp]')
+			?.getAttribute("data-lane-lamp");
+	const initial = lamp();
+	view.rerender(
+		<DeliveryStatusPanel
+			{...p}
+			encodingObservation={{ inputChangedAt: sample.at, manifestReadyAt: null }}
+		/>,
+	);
+	expect(lamp()).toBe(initial);
+	expect(
+		screen.getByText("入力変更の最終通知").nextElementSibling,
+	).toHaveTextContent(new Date(sample.at).toLocaleString());
+	view.rerender(<DeliveryStatusPanel {...p} manifestDelivery={false} />);
+	expect(screen.queryByText("マニフェスト準備完了の通知")).toBeNull();
+	view.rerender(<DeliveryStatusPanel {...p} monitoringAllowed={false} />);
+	expect(screen.queryByText("入力変更の最終通知")).toBeNull();
+	expect(screen.queryByText("マニフェスト準備完了の通知")).toBeNull();
+});
 it.each([
 	"ja",
 	"en",

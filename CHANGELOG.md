@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Follow VOD stage progress and manifest results, and check Live input changes and manifest readiness. Compare subscription status and signed deliveries with the last provider check.
+
 - Administrators can compare independent black-frame and audio measurements through the File QC shadow API. Eligible full scans use the fileqc17 FFmpeg build. Existing verdicts, approvals and delivery gates continue to use the original measurements.
 - Inspect slow Live uploads by output path and time, configure DVB TTML subtitles, and reset DVR at a UTC timestamp. Restarting the HLS media sequence requires a separate choice.
 - Opt in to 24/7 Live channels or Nielsen PCM-to-ID3 extraction. Live Media Ingest outputs can carry generated tags on a timed metadata track.
@@ -33,6 +35,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Deliver verified provider notifications from the durable inbox. Use terminal VOD notifications to check the encoding state promptly, with reconciliation when delivery is missed.
 
 ### Fixed
+
+- Enable signed Live heartbeats for stable Encoder 3.x releases. Separate deliveries from the same subscription and preserve newer progress when notifications arrive out of order.
 
 - Confirm DVR resets that discard playback history and prevent a reset from following the operator into a different broadcast. Keep upload details readable on narrow screens and use the selected time zone.
 - Check retired settings before enabling watch rules or starting Live channels. Preserve access to previous recordings and provider history.

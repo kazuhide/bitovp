@@ -1,9 +1,15 @@
+import { storedEncodingStages } from "@bitovp/core";
 import type { AppPrismaClient, WebhookEvent } from "@bitovp/db";
 import {
 	findProcessableWebhookEvents,
 	pendingBitmovinWebhook,
 	WEBHOOK_RECOVERY_BATCH_SIZE,
 } from "@bitovp/db";
+
+import {
+	observeRegisteredDelivery,
+	type ProviderWake,
+} from "./registered-observation";
 
 export type InboundWebhookEvent = WebhookEvent;
 
@@ -63,7 +69,8 @@ const terminalKinds = new Map([
 
 /**
  * Only switch a running VOD to event-led waiting after all terminal kinds
- * are active for the exact job, account and encoding.
+ * are active and a recent stage reached this job through the public route.
+ * A successful registration alone gives no evidence of reachability.
  */
 export async function hasVodTerminalRegistrations(
 	prisma: AppPrismaClient,
@@ -72,20 +79,34 @@ export async function hasVodTerminalRegistrations(
 	bitmovinAccountId: string,
 ): Promise<boolean> {
 	const kinds = [...terminalKinds.values()];
+	const scope = {
+		scope: "j",
+		status: "ACTIVE",
+		encodingJobId,
+		encodingId,
+		bitmovinAccountId,
+		providerWebhookId: { not: null },
+		tokenHash: { not: null },
+		keyId: { not: null },
+	} as const;
 	const count = await prisma.webhookRegistration.count({
-		where: {
-			scope: "j",
-			status: "ACTIVE",
-			kind: { in: kinds },
-			encodingJobId,
-			encodingId,
-			bitmovinAccountId,
-			providerWebhookId: { not: null },
-			tokenHash: { not: null },
-			keyId: { not: null },
-		},
+		where: { ...scope, kind: { in: kinds } },
 	});
-	return count === kinds.length;
+	if (count !== kinds.length) return false;
+	const now = Date.now();
+	const cutoff = now - 60_000;
+	const progress = await prisma.webhookRegistration.findFirst({
+		where: {
+			...scope,
+			kind: "encodingStatusChanged",
+			lastDeliveryAt: { gte: new Date(cutoff) },
+		},
+		select: { configuration: true },
+	});
+	const latest = storedEncodingStages(progress?.configuration)[0];
+	if (!latest) return false;
+	const sample = Date.parse(latest.observedAt);
+	return sample >= cutoff && sample <= now;
 }
 
 function object(raw: unknown): Record<string, unknown> {
@@ -101,11 +122,10 @@ function object(raw: unknown): Record<string, unknown> {
 export async function readInboundEncodingWake(
 	prisma: AppPrismaClient,
 	row: InboundWebhookEvent,
-): Promise<{
-	encodingId: string;
-	vodTerminal: boolean;
-	liveTerminalRunId?: string;
-} | null> {
+): Promise<ProviderWake | null> {
+	if (!row.signatureValid || row.source !== "bitmovin") return null;
+	if (row.receiverTokenHash && (row.liveChannelRunId || row.encodingJobId))
+		return observeRegisteredDelivery(prisma, row);
 	const body = object(row.raw);
 	const flat = body.encodingId;
 	const nested = object(body.encoding).id;
@@ -148,30 +168,7 @@ export async function readInboundEncodingWake(
 	});
 	if (!run) return null;
 
-	// A lifecycle reconciliation from the inbox is privileged to the signed
-	// per-encoding registration. Account and old unstamped rows still wake a
-	// running probe but do not independently request reconciliation.
-	const registration =
-		row.liveChannelRunId && row.receiverTokenHash && kind
-			? await prisma.webhookRegistration.findFirst({
-					where: {
-						scope: "j",
-						status: "ACTIVE",
-						encodingId,
-						liveChannelRunId: run.id,
-						tokenHash: row.receiverTokenHash,
-						kind,
-						providerWebhookId:
-							typeof body.webhookId === "string"
-								? body.webhookId
-								: { not: null },
-					},
-					select: { id: true },
-				})
-			: null;
-	return {
-		encodingId,
-		vodTerminal: false,
-		...(registration ? { liveTerminalRunId: run.id } : {}),
-	};
+	// The signed, registration-bound path above is the sole source of
+	// independent live lifecycle reads. Legacy contexts just shorten a wait.
+	return { encodingId, vodTerminal: false };
 }

@@ -1309,9 +1309,13 @@ describe("VOD lifecycle through the SDK transport", () => {
 });
 
 describe("orchestrator processor", () => {
-	it("refreshes the queued observation and clears it after a failed read or RUNNING", async () => {
+	it("clears a failed queue read, records RUNNING progress and retires the observation on completion", async () => {
 		const getEncodingStatus = vi
-			.fn(async () => ({ status: "FINISHED" }))
+			.fn(
+				async (): Promise<{ status: string; progress?: number }> => ({
+					status: "FINISHED",
+				}),
+			)
 			.mockResolvedValueOnce({ status: "QUEUED" })
 			.mockResolvedValueOnce({ status: "QUEUED" })
 			.mockRejectedValueOnce(
@@ -1321,7 +1325,7 @@ describe("orchestrator processor", () => {
 				expect(currentObservation()).toBeUndefined();
 				return { status: "QUEUED" };
 			})
-			.mockResolvedValueOnce({ status: "RUNNING" });
+			.mockResolvedValueOnce({ status: "RUNNING", progress: 47 });
 		const h = setup({}, { getEncodingStatus });
 		const currentObservation = () =>
 			(h.row.stepLog as StepLogEntry[]).find(
@@ -1339,13 +1343,19 @@ describe("orchestrator processor", () => {
 			),
 		);
 		const observations = waits.map((step) => step.response);
-		expect(observations.filter(Boolean)).toEqual(
-			["00", "10", "30"].map((seconds) => ({
+		expect(observations.filter(Boolean)).toEqual([
+			...["00", "10", "30"].map((seconds) => ({
 				encodingId: "bm-encoding",
 				status: "QUEUED",
 				observedAt: `2026-06-11T00:00:${seconds}.000Z`,
 			})),
-		);
+			{
+				encodingId: "bm-encoding",
+				status: "RUNNING",
+				progress: 47,
+				observedAt: "2026-06-11T00:00:40.000Z",
+			},
+		]);
 		expect(observations.at(-1)).toBeUndefined();
 		expect(getEncodingStatus).toHaveBeenCalledTimes(6);
 	});

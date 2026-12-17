@@ -243,6 +243,12 @@ provider resources, input/output identity, and manifest URLs. After `FINISHED`,
 play the output and check the expected video and audio renditions. A terminal
 encoding status alone does not prove CDN delivery or browser playback.
 
+The job list and details show provider updates. **Encoding Status Changed**
+reports progress within one stage. A new stage can start at zero. Open the
+job to compare its stage times with the latest overall status poll and
+check manifest completion or error notifications. Missing samples have no
+percentage. The worker confirms final results with the provider.
+
 To play delivery outputs together, select two or three finished jobs in
 **VOD Jobs** and choose **Compare outputs**. Pick playable HLS or DASH outputs
 with the same content and start point. Use the shared play, pause and seek

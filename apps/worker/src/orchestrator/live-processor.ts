@@ -175,6 +175,7 @@ import {
 import { createLiveToVodAction } from "./live-to-vod";
 import { VerificationProviderIdPersistenceError } from "./ops/encoding";
 import { CancelRequested, LiveEncodingCanceled } from "./ops/exec-shared";
+import { prepareWebhooks } from "./prepare-webhooks";
 
 export {
 	computeHeartbeatDeltas,
@@ -5883,6 +5884,16 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 					activeLeaseTicker = ticker;
 					let result: Awaited<ReturnType<typeof executeStep>>;
 					try {
+						if (
+							entry.kind === "START_LIVE_ENCODING" &&
+							currentRunId &&
+							deps.registerWebhooks
+						) {
+							await prepareWebhooks(deps.registerWebhooks, {
+								liveChannelRunId: currentRunId,
+							});
+							if (ticker.lost) throw new ProvisionLeaseLostError(liveChannelId);
+						}
 						result = await executeStep(entry, ctx, { wasRunning });
 					} finally {
 						try {

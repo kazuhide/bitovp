@@ -13741,6 +13741,21 @@ describe("Live Heartbeat Push monitoring", () => {
 		expect(t.run).toMatchObject({ lastHeartbeat: latest });
 	});
 
+	it("refreshes current input on a signed change even with fresh push coverage and ignores a superseded encoder", async () => {
+		const t = pushHarness();
+		await t.sweep.observeInputChange(t.run.id, "prior-encoding");
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		expect(t.sdk.getEncodingStatus).not.toHaveBeenCalled();
+		await t.sweep.observeInputChange(t.run.id, "push-encoding");
+		expect(t.sdk.getEncodingStatus).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		expect(t.run.status).toBe("RUNNING");
+	});
+
 	it("checks a bound terminal notification sooner than its scheduled deadline", async () => {
 		const t = pushHarness();
 		await t.sweep();

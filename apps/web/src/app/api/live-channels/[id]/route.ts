@@ -25,6 +25,7 @@ import {
 	VMAF_TERMINAL_STATUSES,
 	VmafStillScoring,
 } from "@/lib/server/delete-jobs";
+import { readEncodingObservations } from "@/lib/server/encoding-observation";
 import {
 	invalidIdResponse,
 	jsonError,
@@ -218,9 +219,27 @@ export async function GET(req: Request, { params }: RouteParams) {
 			archivedRtmpAttempt: 0,
 			rtmpRetirementEvidence: null,
 		};
+		// Scope to this exact airing, after the AISA viewer projection has returned.
+		const encodingObservation = currentRun?.bitmovinEncodingId
+			? (
+					await readEncodingObservations(ctx.prisma, [
+						{
+							id: currentRun.id,
+							bitmovinEncodingId: currentRun.bitmovinEncodingId,
+							live: true,
+						},
+					])
+				).get(currentRun.id)
+			: undefined;
 		const currentRunView = currentRun
 			? {
 					...publicLiveHistory(runFields),
+					encodingObservation: encodingObservation
+						? {
+								inputChangedAt: encodingObservation.inputChangedAt,
+								manifestReadyAt: encodingObservation.manifestReadyAt,
+							}
+						: undefined,
 					liveToVod: liveToVodForRole(
 						currentRun.liveToVod,
 						technicalDetailsAllowed,

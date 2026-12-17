@@ -6,6 +6,11 @@ on:
       - .github/actions/setup-workspace/**
       - .github/workflows/encoding-resource-proofs.yml
       - apps/web/src/lib/server/encoding-resources/**
+      - apps/web/src/lib/server/webhook-receiver*.ts
+      - apps/worker/src/notify/registered-observation.ts
+      - apps/worker/src/notify/dispatcher*.ts
+      - apps/worker/src/webhooks/**
+      - packages/core/src/webhooks/**
       - apps/web/src/lib/server/confirmed-resource-ids.ts
       - apps/web/src/app/api/live/dns-mappings/**
       - apps/web/src/lib/encoding-metadata.ts
@@ -50,6 +55,11 @@ on:
       - .github/actions/setup-workspace/**
       - .github/workflows/encoding-resource-proofs.yml
       - apps/web/src/lib/server/encoding-resources/**
+      - apps/web/src/lib/server/webhook-receiver*.ts
+      - apps/worker/src/notify/registered-observation.ts
+      - apps/worker/src/notify/dispatcher*.ts
+      - apps/worker/src/webhooks/**
+      - packages/core/src/webhooks/**
       - apps/web/src/lib/server/confirmed-resource-ids.ts
       - apps/web/src/app/api/live/dns-mappings/**
       - apps/web/src/lib/encoding-metadata.ts
@@ -113,12 +123,13 @@ jobs:
           use-github-cache: "false"
           use-mathlib-cache: "false"
       - run: node --test verification/lean/encoding-resources/*.test.mjs
-      - name: Check Live DVR and output readiness against TypeScript
+      - name: Check Live DVR, output readiness and webhooks against TypeScript
         run: >-
           pnpm --filter @bitovp/web exec tsx --test
           ../../verification/lean/encoding-resources/live-dvr-budget.test.ts
           ../../verification/lean/encoding-resources/live-dvr-selection.test.ts
           ../../verification/lean/encoding-resources/live-output-readiness.test.ts
+          ../../verification/lean/encoding-resources/webhook-agreement.test.ts
       - name: Check clip preparation dimensions against Lean
         run: |
           ELAN_TOOLCHAIN="$(cat verification/lean/encoding-resources/lean-toolchain)"

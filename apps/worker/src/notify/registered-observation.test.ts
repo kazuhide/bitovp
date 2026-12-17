@@ -1,0 +1,130 @@
+import type { AppPrismaClient, WebhookEvent } from "@bitovp/db";
+import { expect, it, vi } from "vitest";
+import { observeRegisteredDelivery } from "./registered-observation";
+
+const receivedAt = new Date("2026-12-17T11:00:00Z");
+function setup() {
+	const reg = {
+		id: "reg",
+		status: "ACTIVE",
+		providerWebhookId: "hook" as string | null,
+		bitmovinAccountId: "account",
+		configuration: {} as Record<string, unknown>,
+		lastDeliveryAt: receivedAt,
+	};
+	const query = vi.fn().mockResolvedValue([reg]);
+	const update = vi.fn();
+	const findFirst = vi.fn().mockResolvedValue({
+		bitmovinEncodingId: "current",
+		bitmovinAccount: { resourceScopeVersion: "version" },
+	});
+	const prisma = {
+		$transaction: vi.fn((fn) =>
+			fn({
+				$queryRaw: query,
+				webhookRegistration: { update },
+				encodingJob: { findFirst },
+			}),
+		),
+	} as unknown as AppPrismaClient;
+	const act = (
+		raw: Record<string, unknown> = {},
+		over: Partial<WebhookEvent> = {},
+	) =>
+		observeRegisteredDelivery(prisma, {
+			signatureValid: true,
+			source: "bitmovin",
+			organizationId: "organization",
+			encodingJobId: "job",
+			liveChannelRunId: null,
+			receiverTokenHash: "token",
+			receivedAt,
+			raw: {
+				eventType: "ENCODING_FINISHED",
+				webhookId: "hook",
+				resourceId: "current",
+				...raw,
+			},
+			...over,
+		} as WebhookEvent);
+	return { reg, query, update, findFirst, act };
+}
+
+it("ignores unverified, inconsistent and orphan receipts before projecting a state", async () => {
+	const { act, query, findFirst, update } = setup();
+	for (const hints of [
+		{ signatureValid: false },
+		{ encodingJobId: null },
+		{ liveChannelRunId: "other" },
+		{ receiverTokenHash: null },
+		{ source: "other" },
+	])
+		expect(await act({}, hints)).toBeNull();
+	for (const invalid of [
+		{ encodingId: "other" },
+		{ state: "NOT_FIRED" },
+		{ eventType: "LIVE_INPUT_STREAM_CHANGED" },
+		{
+			eventType: "ENCODING_STATUS_CHANGED",
+			encodingStatus: { type: "Encoding", status: "RUNNING", progress: 67 },
+		},
+	])
+		expect(await act(invalid)).toBeNull();
+	expect(query).not.toHaveBeenCalled();
+	expect(await act({ webhookId: "other" })).toBeNull();
+	query.mockResolvedValueOnce([]);
+	expect(await act()).toBeNull();
+	expect(findFirst).not.toHaveBeenCalled();
+	findFirst.mockResolvedValueOnce(null);
+	expect(await act()).toBeNull();
+	expect(update).not.toHaveBeenCalled();
+});
+it("retries a valid first delivery during registration, then accepts only the provider's matching ID", async () => {
+	const { act, reg, update } = setup();
+	reg.status = "SKIPPED";
+	reg.providerWebhookId = null;
+	await expect(act()).rejects.toThrow(
+		"Awaiting webhook registration confirmation",
+	);
+	reg.status = "ACTIVE";
+	reg.providerWebhookId = "hook";
+	expect(await act()).toEqual({ encodingId: "current", vodTerminal: true });
+	expect(update).toHaveBeenCalledExactlyOnceWith({
+		where: { id: "reg" },
+		data: { configuration: { deliveredKind: "finished" } },
+	});
+});
+it("retains the registration intent, ignores exact projections and sends only a minimal change hint", async () => {
+	const { act, reg, query, update } = setup();
+	const stage = {
+		type: "Encoding",
+		status: "RUNNING",
+		progress: 68,
+		observedAt: receivedAt.toISOString(),
+	};
+	reg.configuration = { createAttempted: true, stages: [stage] };
+	const observed = {
+		eventType: "ENCODING_STATUS_CHANGED",
+		triggeredAt: stage.observedAt,
+		encodingStatus: stage,
+	};
+	expect(await act(observed)).toBeNull();
+	expect(update).not.toHaveBeenCalled();
+	expect(query).toHaveBeenCalledTimes(1);
+	expect(
+		await act({ ...observed, encodingStatus: { ...stage, progress: 69 } }),
+	).toBeNull();
+	expect(update).toHaveBeenCalledExactlyOnceWith({
+		where: { id: "reg" },
+		data: {
+			configuration: {
+				createAttempted: true,
+				stages: [{ ...stage, progress: 69 }],
+			},
+		},
+	});
+	expect(JSON.parse(query.mock.calls.at(-1)?.[1])).toEqual({
+		organizationId: "organization",
+		area: "vod",
+	});
+});

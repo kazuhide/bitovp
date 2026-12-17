@@ -200,3 +200,89 @@ it("releases only temporary keys assigned to the selected encoding", async () =>
 	});
 	expect(f.keys.delete.mock.calls).toEqual([["ours"]]);
 });
+
+it.each([
+	["liveInputStreamChanged", "/notifications/ours"],
+	[
+		"encodingStatusChanged",
+		"/notifications/webhooks/encoding/encodings/encoding-status-changed/ours",
+	],
+	[
+		"manifestFinished",
+		"/notifications/webhooks/encoding/manifest/finished/ours",
+	],
+	["manifestError", "/notifications/webhooks/encoding/manifest/error/ours"],
+] as const)("cleans up %s only for the stored account and with the captured notification ID", async (kind, expected) => {
+	const f = await fixture();
+	const transport = vi.fn(async (url: string, init: RequestInit) => {
+		expect(init.method).toBe("DELETE");
+		expect(new URL(url).pathname).toBe(`/v1${expected}`);
+		return Response.json({ data: { result: { id: "ours" } } });
+	});
+	const cipher = { decrypt: async () => "fake" } as unknown as SecretCipher;
+	const provider = await resetCleanupProvider(cipher)({
+		id: "account",
+		tenantOrgId: null,
+		encryptedApiKey: "fixture",
+	});
+	vi.stubGlobal("fetch", transport);
+	try {
+		const hook = { ...f.hook, kind, providerWebhookId: "ours" };
+		expect(
+			await provider.removeWebhook({ ...hook, accountId: "another-account" }),
+		).toBe(false);
+		expect(await provider.removeWebhook({ ...hook, scope: "hb" })).toBe(false);
+		expect(transport).not.toHaveBeenCalled();
+		expect(await provider.removeWebhook(hook)).toBe(true);
+		expect(transport).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+it("checks all notification identity fields before removing ambiguous live input registrations", async () => {
+	const f = await fixture();
+	const ourUrl = "https://example.invalid/api/webhooks/bitmovin/j/test";
+	let observable = false;
+	const transport = vi.fn(async (url: string, init: RequestInit) => {
+		if (init.method === "GET") {
+			const ours = {
+				id: "ours",
+				resourceId: "encoding",
+				eventType: "LIVE_INPUT_STREAM_CHANGED",
+				type: "WEBHOOK",
+				url: ourUrl,
+			};
+			const items = [
+				{ ...ours, id: "remote", url: "https://example.invalid/other" },
+				{ ...ours, id: "other-type", eventType: "ENCODING_STATUS_CHANGED" },
+				{ ...ours, id: "neighbour", resourceId: "other" },
+				...(observable ? [ours] : []),
+			];
+			return Response.json({ data: { result: { items } } });
+		}
+		expect(new URL(url).pathname).toBe("/v1/notifications/ours");
+		return Response.json({ data: { result: { id: "ours" } } });
+	});
+	const cipher = { decrypt: async () => "fake" } as unknown as SecretCipher;
+	const provider = await resetCleanupProvider(cipher)({
+		id: "account",
+		tenantOrgId: null,
+		encryptedApiKey: "fixture",
+	});
+	vi.stubGlobal("fetch", transport);
+	try {
+		const hook = { ...f.hook, kind: "liveInputStreamChanged", url: ourUrl };
+		expect(
+			await provider.removeWebhook({
+				...hook,
+				claimedUntil: new Date().toISOString(),
+			}),
+		).toBe(false);
+		expect(transport).toHaveBeenCalledTimes(1);
+		observable = true;
+		expect(await provider.removeWebhook(hook)).toBe(true);
+		expect(transport).toHaveBeenCalledTimes(3);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});

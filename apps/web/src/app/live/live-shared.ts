@@ -1,4 +1,5 @@
 import type {
+	EncodingObservation,
 	LiveChannelDerivedStatus,
 	ManifestPlaybackLink,
 	ProviderLifecycleView,
@@ -269,6 +270,10 @@ export type LiveChannelDetailRow = LiveChannelListItem & {
 	 * fallback; optional so a cached pre-#108 response still renders.
 	 */
 	currentRun?: {
+		encodingObservation?: Pick<
+			EncodingObservation,
+			"inputChangedAt" | "manifestReadyAt"
+		>;
 		cancelRequested?: boolean;
 		id: string;
 		seq: number;

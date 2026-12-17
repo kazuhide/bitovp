@@ -49,6 +49,7 @@
 - Route 53 の公開ホストゾーン、評価用のサブドメイン（例 `eval.example.org`）、通知用メールアドレスを用意します。個別の環境名は `dev01`、`t01` のような抽象コードに限定します。共有 ACM 証明書はワイルドカード 1 枚です。DNS と CT ログに組織名を出さない運用にしてください。ベースドメインに既存の CAA がある場合は競合を先に確認します。
 - 同じアカウントの東京リージョンに、配布用の既存プライベート S3 バケットを指定します。Block Public Access は 4 項目すべてを有効にします。CLI は `bitovp/<tenant>/` 配下にパッケージを書き込みます。SSE-S3 を許可し、評価用の入力バケットとは分けてください。テンプレートは S3 バケットを作成しません。Watch を配備する場合は、同じ配布用バケットを評価終了まで使用し、`bitovp/<tenant>/watch-retirement/` の管理記録をライフサイクル削除の対象から外してください。
 - Node.js 24 以上、Git、`s3api put-object` の `--if-match` と `--if-none-match` に対応した AWS CLI v2、Session Manager plugin、`zip`、`tar` が必要です。署名済みイメージを使う場合は GitHub CLI、Docker Buildx、Linux ARM64 の Docker デーモンも用意します。
+- 標準構成はテナントごとに東京リージョンで VPC とインターネットゲートウェイを各 1 個作成します。両方の空き枠を確認してから配備します。既存の VPC やゲートウェイは削除しないでください。
 - 東京リージョンで VPC Origin、ARM64 EC2、Lambda の予約済み同時実行数 5、CloudFront、EventBridge Scheduler、AWS Budgets の利用枠と権限を確認します。コスト配分タグ `Tenant` を有効化します。タグが付かない料金や反映前の料金はテナント予算に含まれないため、請求全体も確認してください。
 - [CLI 実行者用 IAM ポリシー例](../deploy/aws-cpu-demo/cli/iam-policy.example.json) の `000000000000`、`dev01`、`private-artifact-bucket`、`existing-input-bucket` を置換します。環境を追加するときは ARN と条件をテナントごとに設定します。Watch の SSM 参照先は `watch-routes/meta` のみで、トークンの取得権限は付与しません。接続と削除の競合を防ぐため、配布用バケットの `bitovp/<tenant>/watch-retirement/*` に限り、管理記録の `s3:GetObject` と `s3:PutObject` を許可します。配備・SSM 実行権限は管理者専用です。評価者に AWS 権限を渡す必要はありません。
 - IAM 例は別途用意した CloudFormation 実行ロールを渡す構成です。共有用は ACM、Route 53、WAFv2 の管理権限、テナント用は [テンプレート](../deploy/aws-cpu-demo/tenant-stack-ap-northeast-1.yaml) 内のリソースを管理する権限と配布用 `bitovp/dev01/*.zip` への `s3:GetObject` が必要です。初回のサービスリンクロール作成権限も確認します。テナント用実行ロールでの `iam:PassRole` は対象スタックが作るロールに限定し、`iam:PassedToService` は `ec2.amazonaws.com`、`lambda.amazonaws.com`、`scheduler.amazonaws.com` に限定します。CLI から実行ロールを渡す場合の対象サービスは `cloudformation.amazonaws.com` です。
@@ -75,6 +76,7 @@ scripts/aws-demo.sh launcher-code dev01 --burn
 
 1. `stack-shared` は `us-east-1` に共有証明書と CAA を作ります。必要な場合は実行前に `ALLOWED_UI_CIDRS` を空白なしの IPv4 CIDR カンマ区切りで設定します。指定すると WAF が有効になります。`POST /api/webhooks/*` と `GET /api/health`・`HEAD /api/health` を先に許可します。Webhook の署名やトークンはアプリ側で検証します。WAF を後から変更する場合は既存の配信への関連付けも確認してください。
 2. `stack-deploy` でテナントスタック `bitovp-dev01` を作ります。東京の AZ ID `apne1-az3` を除外し、EC2 と NAT を起動するため、この時点から課金が始まります。SNS の購読確認メールを承認します。予算の通知は月 25 USD と 50 USD です。予算通知による利用停止はありません。
+   - NAT インスタンスは初回起動時に暗号化したルートディスクを一時的に 1 GiB のスワップ領域として使用します。インストール後に IP 転送とアドレス変換を確認し、スワップを解除してから CloudFormation に成功を通知します。進まない場合はスタックイベントの `Nat` と EC2 のシステムログを確認してください。成功通知の待機期限は 15 分です。
 3. `deploy --local` は手元のソースから配備パッケージを作ります。Git 管理下の対象ファイルと除外設定に含まれない新規ソースを送るため、実行前に作業ツリーを確認します。SSM の起動を待ち、EC2 で SHA-256 照合後にビルドします。初回ビルドは時間がかかります。進捗は CLI のコマンド ID で Systems Manager の Run Command から確認できます。
 4. `status` で PostgreSQL、Redis、Web、Worker、Gateway がすべて `healthy` であることを確認します。`launcher-code --burn` は初回の受け渡し用コードを端末に表示してから Parameter Store の平文受け渡し用パラメータを削除します。コードは秘密情報として管理します。認証用のハッシュは保持されるため、配布したコードはローテーションまで使えます。
 5. 管理者が最初に `https://dev01.eval.example.org/setup` を開きます。別の端末で `scripts/aws-demo.sh shell dev01` を実行し、次のコマンドで初回限定のセットアップコードを確認します。Web の初期管理者を作成してから評価者のアカウントを発行します。

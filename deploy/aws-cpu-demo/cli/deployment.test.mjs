@@ -289,3 +289,77 @@ test("Lambda ZIP preserves import paths and excludes worktree secrets", async ()
 		);
 	});
 });
+
+test("NAT signals readiness only after low-memory installation and verified forwarding", () => {
+	const { Properties, CreationPolicy } = resources.Nat;
+	assert.deepEqual(CreationPolicy?.ResourceSignal, {
+		Count: 1,
+		Timeout: "PT15M",
+	});
+	assert.equal(resources.PrivateRoute.Properties.InstanceId[1], "Nat");
+	const boot = Properties.UserData["Fn::Base64"]
+		.replace(/\$\{AWS::StackName\}/g, "test-stack")
+		.replace(/\$\{AWS::Region\}/g, "ap-northeast-1")
+		.replaceAll("/opt/aws/bin/cfn-signal", "notify")
+		.replaceAll("/etc/sysconfig/nftables.conf", "nft.conf")
+		.replaceAll("/etc/sysctl.d/99-nat.conf", "forward.conf")
+		.replaceAll("/var/tmp/", "./");
+	for (const scenario of [
+		"success",
+		"oom",
+		"inactive",
+		"forwarding-off",
+		"missing-rule",
+	]) {
+		const dir = mkdtempSync(join(tmpdir(), "bitovp-nat-"));
+		try {
+			const result = spawnSync(
+				"bash",
+				[
+					"-c",
+					`
+notify() {
+  echo "notify $*"
+  if [[ -e active || -e "$swap" ]]; then echo early-signal; fi
+}
+dd() { :; }
+mkswap() { :; }
+swapon() { touch active; }
+swapoff() { rm active; }
+dnf() {
+  test -f active || return 1
+  [[ "$*" == *nftables* ]] || return 1
+  [[ "$scenario" != oom ]] || return 137
+}
+sysctl() {
+  if [[ "$1" == "-n" && "$scenario" == forwarding-off ]]; then echo 0; else echo 1; fi
+}
+systemctl() { [[ "$1" != is-active || "$scenario" != inactive ]]; }
+nft() { if [[ "$scenario" != missing-rule ]]; then cat nft.conf; fi; }
+${boot}`,
+				],
+				{
+					cwd: dir,
+					encoding: "utf8",
+					env: { PATH: "/bin:/usr/bin", scenario },
+				},
+			);
+			const ok = scenario === "success";
+			assert.equal(
+				result.status === 0,
+				ok,
+				[scenario, result.stdout, result.stderr].join(" "),
+			);
+			assert.doesNotMatch(result.stdout, /early-signal/);
+			assert.equal(result.stdout.match(/^notify /gm)?.length, 1, result.stdout);
+			assert.match(result.stdout, ok ? /notify -e 0 / : /notify -e [1-9]\d* /);
+			assert.match(
+				result.stdout,
+				/--stack test-stack --resource Nat --region ap-northeast-1/,
+			);
+			assert.throws(() => statSync(join(dir, "active")), { code: "ENOENT" });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});

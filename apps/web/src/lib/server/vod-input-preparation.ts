@@ -15,6 +15,8 @@ export async function validateVodInputPreparation(
 	if (!ctx.tenant || ctx.tenant.isImpersonating)
 		throw new Error("INPUT_PREPARATION_INVALID");
 	if (copy) {
+		if (plan.inputTimelinePreparation)
+			throw new Error("INPUT_PREPARATION_INVALID");
 		if (
 			!process.env.BITOVP_CAPTURE_INPUT_BASE_URL ||
 			(process.env.BITOVP_CAPTURE_INPUT_SECRET?.length ?? 0) < 32
@@ -33,6 +35,7 @@ export async function validateVodInputPreparation(
 		allowExpired,
 		findTask: (id) =>
 			ctx.prisma.vodInputPreviewTask.findUnique({ where: { id } }),
+		providerFor: async (id) => (await ctx.credentials.get(id))?.provider,
 		browserFor: async (credentialId) => {
 			const browser = await browserForCredentialId(
 				ctx,

@@ -155,6 +155,49 @@ describe("manual VOD preview service", () => {
 		expect(db.vodInputPreviewTask.create).not.toHaveBeenCalled();
 		expect(add).not.toHaveBeenCalled();
 	});
+	it("separates cloud receipts from baked inputs and blocks unknown lengths before enqueue", async () => {
+		const { probe, request } = longSourceAudition();
+		const clip = { id, sourceKey: "a", startMs: 0, inMs: 0, outMs: 3000 };
+		const input = {
+			kind: "TIMELINE_PREPARE",
+			probeId: id,
+			document: {
+				...request.document,
+				durationMs: 3000,
+				videoClips: [clip],
+				audioClips: [{ ...clip, inMs: 1000, outMs: 4000 }],
+			},
+			output: { credentialId: id, bucket: "output", prefix: "prepared/" },
+		};
+		const cloud = { ...input, mode: "CLOUD_CONCATENATION" };
+		const source = probe.result.sources[0];
+		if (!source) throw new Error("missing fixture");
+		const video = {
+			...source.video,
+			frameRate: { num: 24, den: 1 },
+			pixelFormat: "yuv420p",
+		};
+		const store = (durationMs?: number) =>
+			db.vodInputPreviewTask.findUnique.mockResolvedValue({
+				...probe,
+				result: { sources: [{ ...source, video: { ...video, durationMs } }] },
+			});
+		for (const duration of [undefined, 3999]) {
+			store(duration);
+			await expect(createVodInputPreviewTask(cloud)).rejects.toMatchObject({
+				code: "TIMELINE_CLOUD_UNSUPPORTED",
+			});
+		}
+		expect(add).not.toHaveBeenCalled();
+		store(4000);
+		const ready = await createVodInputPreviewTask(cloud);
+		expect(db.vodInputPreviewTask.create.mock.calls[0]?.[0].data).toMatchObject(
+			{ request: cloud, probeId: id },
+		);
+		const baked = await createVodInputPreviewTask(input);
+		expect(ready.requestHash).not.toBe(baked.requestHash);
+		expect(add).toHaveBeenCalledTimes(2);
+	});
 	it("creates a full timeline preparation intent with server-owned probe binding and output credentials", async () => {
 		db.vodInputPreviewTask.findUnique.mockResolvedValue(row);
 		const input = {

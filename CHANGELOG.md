@@ -11,6 +11,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Compare Bitmovin notification history with signed receipts in Webhook settings. Inspect delivery and processing percentiles, receiver outcomes and the time until new rows appear in the current tab.
 - During shutdown the worker keeps queues available until active consumers and their callbacks finish. Logs identify waits by queue and phase.
 
+- Prepare independent V1 and A1 edits for cloud concatenation on Bitmovin Encoder 3.0.0 with H.264 and AAC. The original cuts stay in place. A single black and silent MP4 fills any gaps, and gap-free edits need no new media. Full MP4 preparation remains available.
+
 - Follow VOD stage progress and manifest results, and check Live input changes and manifest readiness. Compare subscription status and signed deliveries with the last provider check.
 
 - Administrators can compare independent black-frame and audio measurements through the File QC shadow API. Eligible full scans use the fileqc17 FFmpeg build. Existing verdicts, approvals and delivery gates continue to use the original measurements.

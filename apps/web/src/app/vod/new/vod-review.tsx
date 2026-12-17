@@ -222,6 +222,21 @@ export function VodPlanSummary({
 			label: t("wizard.inputFiles"),
 			value: list(state.inputFiles.map(({ path }) => path).filter(Boolean)),
 		},
+		...(plan.inputTimelinePreparation
+			? [
+					{
+						label: t("vodTimeline.title"),
+						value:
+							plan.inputTimelinePreparation.mode === "CLOUD_CONCATENATION"
+								? locale === "ja"
+									? "クラウド連結（Encoder 3.0.0）"
+									: "Cloud concatenation (Encoder 3.0.0)"
+								: locale === "ja"
+									? "準備済みの MP4"
+									: "Prepared MP4",
+					},
+				]
+			: []),
 		{
 			label: t("wizard.ladder"),
 			value: list(plan.renditions.map(({ codec }) => codec)),

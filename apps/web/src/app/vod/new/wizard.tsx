@@ -72,6 +72,7 @@ import {
 	applyMirrorCredentialSelection,
 	applyPreparedVodInputTimeline,
 	buildPlan,
+	canPrepareCloudVodInputTimeline,
 	DEFAULT_WIZARD_STATE,
 	hasInvalidHevcV2Ladder,
 	hevcV2StartModeConflict,
@@ -94,8 +95,10 @@ import { FileOutputSection } from "./file-output-section";
 import { VodFlowSwitch } from "./flow-switch";
 import { HevcV2ProfileField } from "./hevc-v2-profile-field";
 import { VodInputTimelineEditor } from "./input-timeline/input-timeline-editor";
+import { timelinePreparationMessage } from "./input-timeline/preparation-labels";
 import { importPreparedImageFile } from "./input-timeline/prepared-image-placement";
 import {
+	cloudTimelinePreparationKey,
 	type TimelinePreparation,
 	timelinePreparationKey,
 } from "./input-timeline/timeline-preparation";
@@ -473,7 +476,13 @@ export function VodWizard({
 	);
 	const [timelinePreparation, setTimelinePreparation] =
 		useState<TimelinePreparation | null>(null);
-	const preparationKey = state.inputTimeline
+	const preparationSettings = {
+		encoderVersion: state.encoderVersion,
+		outputKind: state.output.kind,
+		cloudSupported:
+			!!state.inputTimeline && canPrepareCloudVodInputTimeline(state),
+	};
+	const mediaKey = state.inputTimeline
 		? timelinePreparationKey(
 				state.inputTimeline,
 				state.inputFiles,
@@ -483,21 +492,50 @@ export function VodWizard({
 					prefix: state.output.basePath,
 				},
 				timelineReadiness.probeId,
+				preparationSettings,
 			)
 		: null;
+	const preparationKey =
+		mediaKey && timelinePreparation?.task.result?.cloudConcatenation
+			? cloudTimelinePreparationKey(mediaKey, preparationSettings)
+			: mediaKey;
 	const preparationRequired =
 		!!state.inputTimeline &&
 		vodInputTimelineNeedsPreparation(state.inputTimeline);
 	const prepared =
 		timelinePreparation?.key === preparationKey &&
+		timelineReadiness.ready &&
+		!timelineConflictMessage &&
 		timelinePreparation.task.status === "SUCCEEDED" &&
 		Date.parse(timelinePreparation.task.expiresAt) > Date.now()
 			? timelinePreparation.task
 			: null;
-	const submissionState =
-		prepared && state.inputTimeline && !timelineConflictMessage
-			? applyPreparedVodInputTimeline(state, prepared)
-			: state;
+	// The editor unmounts on the other steps. Reverting a settings change
+	// must not revive a previous receipt, even if its task is still valid.
+	useEffect(() => {
+		if (!timelinePreparation) return;
+		const forget = () =>
+			setTimelinePreparation((current) =>
+				current === timelinePreparation ? null : current,
+			);
+		if (!prepared) return forget();
+		const timer = setTimeout(
+			forget,
+			Math.max(0, Date.parse(prepared.expiresAt) - Date.now()),
+		);
+		return () => clearTimeout(timer);
+	}, [timelinePreparation, prepared]);
+	let submissionState: WizardState = state;
+	let preparationRejected = false;
+	if (prepared && state.inputTimeline) {
+		try {
+			submissionState = applyPreparedVodInputTimeline(state, prepared);
+		} catch {
+			// The task may no longer fit the selected graph. Keep the edit
+			// open for a new preparation and withhold submission.
+			preparationRejected = true;
+		}
+	}
 	const timeline = state.inputTimeline;
 	const {
 		docked,
@@ -515,10 +553,13 @@ export function VodWizard({
 	const videoClips =
 		timeline?.schemaVersion === 1 ? timeline.clips : timeline?.videoClips;
 	const videoClipSources = new Set(videoClips?.map((clip) => clip.sourceKey));
-	const preparedRate = prepared?.result?.preparation?.facts.video?.frameRate;
+	const preparedRate = preparationRejected
+		? undefined
+		: prepared?.result?.preparation?.facts.video?.frameRate;
 	const measuredRate =
 		state.inputTimeline &&
-		!preparationRequired &&
+		(!preparationRequired ||
+			(!preparationRejected && prepared?.result?.cloudConcatenation)) &&
 		timelineReadiness.ready &&
 		timelineReadiness.sourceSignature === timelineSourcesSignature &&
 		videoClipSources.size === 1
@@ -533,7 +574,7 @@ export function VodWizard({
 	const timelineBlocked = Boolean(
 		state.inputTimeline &&
 			(!timelineReadiness.ready ||
-				(preparationRequired && !prepared) ||
+				(preparationRequired && (!prepared || preparationRejected)) ||
 				timelineReadiness.sourceSignature !== timelineSourcesSignature ||
 				validateVodInputTimeline(state.inputTimeline, timelineReadiness.facts, {
 					requireVideo: true,
@@ -684,6 +725,12 @@ export function VodWizard({
 			step: 5,
 			label: t("wizard.encoding"),
 			message: standaloneIssue,
+		});
+	if (!imported && preparationRequired && (!prepared || preparationRejected))
+		formChecks.push({
+			step: 1,
+			label: t("wizard.sources"),
+			message: timelinePreparationMessage(locale),
 		});
 	// Delivery-spec drift : the CURRENT plan — form-built or
 	// verbatim-imported — checked against the spec the operator loaded. The
@@ -1034,6 +1081,11 @@ export function VodWizard({
 			: `wizard:${presetKey}:${presetUpdatedAt ?? ""}`,
 	);
 	function reviewedSubmission() {
+		if (
+			timelineBlocked ||
+			(prepared && Date.parse(prepared.expiresAt) <= Date.now())
+		)
+			throw new Error(t("vodTimeline.notReady"));
 		if (!evaluation.ok) throw new Error(evaluation.zodMessage);
 		let authored = imported
 			? buildSubmissionPlan(imported, state.accountId)
@@ -1058,7 +1110,6 @@ export function VodWizard({
 	const submit = useWizardSubmission(
 		() => {
 			if (internalBlocked) throw new Error(t("hevcV2.unavailable"));
-			if (timelineBlocked) throw new Error(t("vodTimeline.notReady"));
 			if (qcExecutionValidation.invalid) throw new Error(qcExecutionMessage);
 			if (standaloneIssue) throw new Error(standaloneIssue);
 			const { authored, plan } = reviewedSubmission();
@@ -2042,6 +2093,8 @@ export function VodWizard({
 											})
 										}
 										onReadinessChange={onTimelineReadiness}
+										preparationSettings={preparationSettings}
+										preparationRejected={preparationRejected}
 										onPreparationChange={setTimelinePreparation}
 									/>
 									<KeyframesEditor state={state} onPatch={patch} />

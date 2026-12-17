@@ -3,6 +3,7 @@ import { z } from "zod";
 import { fileQcOnFailSchema } from "../file-qc/types";
 import { isValidInitSegmentNameTemplate } from "../live/filename-language";
 import { vmafExecutionSchema } from "../vmaf/cloud";
+import { vodInputTimelinePreparationReferenceSchema } from "../vod-input-timeline/contracts";
 import { audioMixStreamSchema } from "./audio-mix";
 import { h26xPictureControlsSchema } from "./codec-controls";
 import {
@@ -2704,12 +2705,8 @@ export const encodingPlanSchema = z.strictObject({
 	}),
 	inputs: z.array(planInputSchema).min(1),
 	intakeQc: intakeQcSchema.optional(),
-	inputTimelinePreparation: z
-		.strictObject({
-			taskId: z.uuid(),
-			requestHash: z.string().regex(/^[a-f0-9]{64}$/),
-		})
-		.optional(),
+	inputTimelinePreparation:
+		vodInputTimelinePreparationReferenceSchema.optional(),
 	outputs: z.array(planOutputSchema).min(1),
 	/**
 	 * Multi-output delivery : every muxing/DRM/thumbnail/sprite/

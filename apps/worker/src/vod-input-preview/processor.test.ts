@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { VodInputPreviewRequest } from "@bitovp/core/vod-input-timeline";
 import type { AppPrismaClient } from "@bitovp/db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareVodInputCloudTimeline } from "./prepare-timeline";
 import { createVodInputPreviewProcessor } from "./processor";
 
 const org = "00000000-0000-4000-8000-000000000001";
@@ -209,6 +210,349 @@ function setup() {
 		}),
 	};
 }
+
+function cloudFixture(gapMs = 500) {
+	const f = setup();
+	const clip = { id, sourceKey: source.key, startMs: 0, inMs: 0, outMs: 1000 };
+	const request = {
+		kind: "TIMELINE_PREPARE" as const,
+		probeId,
+		document: {
+			schemaVersion: 2 as const,
+			id,
+			audioEnabled: true,
+			durationMs: 1000,
+			videoClips: [clip],
+			audioClips: [
+				{ ...clip, startMs: gapMs, inMs: 1000, outMs: 2000 - gapMs },
+			],
+		},
+		output: { credentialId: probeId, bucket: "output", prefix: "cloud" },
+		mode: "CLOUD_CONCATENATION" as const,
+	};
+	const media = {
+		...facts,
+		durationMs: 2000,
+		video: {
+			...facts.video,
+			durationMs: 2000,
+			pixelFormat: "yuv420p",
+			frameRate: { num: 30, den: 1 },
+		},
+		audio: { streamIndex: 1, sampleRate: 48000, channels: 2, durationMs: 2000 },
+	};
+	Object.assign(f.task, row(request));
+	const probe = {
+		...row({ kind: "PROBE", sources: [source] }, probeId),
+		status: "SUCCEEDED",
+		result: { sources: [media] },
+	};
+	f.rows.set(probeId, probe);
+	const prepareCloudTimeline = vi.fn(prepareVodInputCloudTimeline);
+	const reservations: number[] = [];
+	const process = createVodInputPreviewProcessor({
+		prisma: f.prisma as unknown as AppPrismaClient,
+		browserFor: f.browserFor,
+		workDir: directory,
+		render: f.render,
+		prepareTimeline: f.prepareTimeline,
+		prepareCloudTimeline,
+		reserve: async (pixels, signal, work) => {
+			reservations.push(pixels);
+			return work(signal);
+		},
+	});
+	const key = `prepared_${id.replaceAll("-", "")}`;
+	const filler = {
+		source: {
+			...source,
+			key,
+			credentialId: probeId,
+			bucket: "output",
+			objectKey: "owned.mp4",
+		},
+		facts: {
+			...media,
+			key,
+			durationMs: 12000,
+			video: {
+				...media.video,
+				width: 640,
+				height: 360,
+				durationMs: 12000,
+				frameRate: { num: 24, den: 1 },
+				displayAspectRatio: { num: 16, den: 9 },
+				colorSpace: "bt709",
+			},
+			audio: { ...media.audio, durationMs: 12000 },
+		},
+		durationMs: 12000,
+		sha256: "a".repeat(64),
+	};
+	return {
+		...f,
+		process,
+		probe,
+		media,
+		prepareCloudTimeline,
+		reservations,
+		filler,
+		request,
+	};
+}
+
+describe("cloud timeline preparation", () => {
+	it.each([
+		["filler", "SUCCEEDED"],
+		["baked", "SUCCEEDED"],
+		["gapless", "SUCCEEDED"],
+		["filler", "FAILED"],
+	] as const)("preserves DELETE and only the uploaded attempt's cleanup when cancellation wins the %s %s write", async (mode, terminal) => {
+		const f = cloudFixture(mode === "gapless" ? 0 : 500);
+		if (mode === "baked")
+			Object.assign(f.task, row({ ...f.request, mode: undefined }));
+		else
+			f.prepareCloudTimeline.mockResolvedValue(
+				mode === "gapless" ? {} : { filler: f.filler },
+			);
+		if (terminal === "FAILED") f.prisma.credential.count.mockResolvedValue(0);
+		const update =
+			f.prisma.vodInputPreviewTask.updateMany.getMockImplementation();
+		if (!update) throw new Error("Missing database fixture");
+		const canceledAt = new Date(Date.now() - 1000);
+		let token: string | undefined;
+		let priorStage: string | undefined;
+		f.prisma.vodInputPreviewTask.updateMany.mockImplementation(async (args) => {
+			if (args.data.status === terminal && !token) {
+				token = args.where.leaseToken;
+				priorStage = f.task.stage;
+				Object.assign(f.task, {
+					status: "CANCELED",
+					stage: "CANCELED",
+					cancelRequestedAt: canceledAt,
+					finishedAt: canceledAt,
+				});
+			}
+			return update(args);
+		});
+		const result = await f.process({ taskId: id });
+		expect(token).toBeTruthy();
+		if (terminal === "SUCCEEDED") expect(priorStage).toBe("FINALIZING");
+		expect(f.task.status).toBe("CANCELED");
+		expect(f.task.result).toEqual(
+			mode === "gapless"
+				? null
+				: {
+						preparationCleanup: {
+							objectPrefix: [
+								"cloud",
+								"bitovp-generated-inputs",
+								org,
+								id,
+								"",
+							].join("/"),
+							attemptId: token,
+							remoteObjectMayRemain: true,
+						},
+					},
+		);
+		expect(f.task.finishedAt).toBe(canceledAt);
+		expect(f.task.leaseToken).toBeNull();
+		expect(f.task.leaseUntil).toBeNull();
+		expect(result).toEqual({ status: "CANCELED" });
+	});
+
+	it.each([
+		"new owner",
+		"expired lease",
+		"uncanceled",
+	] as const)("never writes cleanup to a lost attempt (%s)", async (reason) => {
+		const f = cloudFixture();
+		f.prepareCloudTimeline.mockResolvedValue({ filler: f.filler });
+		const update =
+			f.prisma.vodInputPreviewTask.updateMany.getMockImplementation();
+		if (!update) throw new Error("Missing database fixture");
+		const replacement = randomUUID();
+		f.prisma.vodInputPreviewTask.updateMany.mockImplementation(async (args) => {
+			if (args.data.status === "SUCCEEDED") {
+				if (reason === "uncanceled") return { count: 0 };
+				Object.assign(f.task, {
+					status: "CANCELED",
+					stage: "CANCELED",
+					cancelRequestedAt: new Date(),
+				});
+			}
+			// Change ownership/expiry immediately before the conditional cleanup write.
+			if (args.data.result?.preparationCleanup) {
+				if (reason === "new owner")
+					Object.assign(f.task, { leaseToken: replacement });
+				if (reason === "expired lease")
+					Object.assign(f.task, { leaseUntil: new Date(0) });
+			}
+			return update(args);
+		});
+		expect(await f.process({ taskId: id })).toEqual({ status: "LEASE_LOST" });
+		expect(f.task.result).toBeNull();
+		expect(f.task.leaseToken).toBeTruthy();
+		if (reason === "new owner") expect(f.task.leaseToken).toBe(replacement);
+	});
+
+	it.each([
+		["SUCCEEDED", false],
+		["SUCCEEDED", true],
+		["FAILED", false],
+		["FAILED", true],
+	] as const)("retains upload cleanup on task expiry before %s while the lease is live (swept=%s)", async (terminal, swept) => {
+		const f = cloudFixture();
+		f.prepareCloudTimeline.mockResolvedValue({ filler: f.filler });
+		if (terminal === "FAILED") f.prisma.credential.count.mockResolvedValue(0);
+		const update =
+			f.prisma.vodInputPreviewTask.updateMany.getMockImplementation();
+		if (!update) throw new Error("Missing database fixture");
+		let token: string | undefined;
+		const expiry = new Date(Date.now() - 1000);
+		f.prisma.vodInputPreviewTask.updateMany.mockImplementation(async (args) => {
+			if (args.data.status === terminal && !token) {
+				token = args.where.leaseToken;
+				f.task.expiresAt = expiry;
+				if (swept)
+					Object.assign(f.task, {
+						status: "CANCELED",
+						stage: "EXPIRED",
+						cancelRequestedAt: expiry,
+						finishedAt: expiry,
+					});
+			}
+			return update(args);
+		});
+		expect(await f.process({ taskId: id })).toEqual({
+			status: swept ? "CANCELED" : "FAILED",
+		});
+		expect(f.task.result).toEqual({
+			preparationCleanup: {
+				objectPrefix: ["cloud", "bitovp-generated-inputs", org, id, ""].join(
+					"/",
+				),
+				attemptId: token,
+				remoteObjectMayRemain: true,
+			},
+		});
+		expect(f.task.leaseToken).toBeNull();
+		if (swept) {
+			expect(f.task.stage).toBe("EXPIRED");
+			expect(f.task.finishedAt).toBe(expiry);
+			expect(f.task.cancelRequestedAt).toBe(expiry);
+		} else expect(f.task.error).toMatchObject({ code: "TASK_EXPIRED" });
+	});
+
+	it("reserves selected V1 decode pixels without requiring output access for a gapless edit", async () => {
+		const f = cloudFixture(0);
+		f.browserFor.mockResolvedValue({ headObject: async () => facts.identity });
+		f.prepareCloudTimeline.mockImplementation((input) =>
+			prepareVodInputCloudTimeline({
+				...input,
+				execute: async () => ({
+					stdout: JSON.stringify({
+						streams: [
+							{
+								index: 0,
+								codec_type: "video",
+								time_base: "1/1000",
+								start_pts: 0,
+							},
+						],
+						format: { start_time: "0.000000" },
+						frames: [{ stream_index: 0, pts: 0 }],
+					}),
+					stderr: "",
+				}),
+			}),
+		);
+		expect(await f.process({ taskId: id })).toEqual({ status: "SUCCEEDED" });
+		expect(f.task.result).toEqual({ cloudConcatenation: {} });
+		expect(f.reservations).toEqual([320 * 180]);
+		expect(f.browserFor).toHaveBeenCalledExactlyOnceWith(source.credentialId);
+		expect(f.render).not.toHaveBeenCalled();
+		expect(f.prepareTimeline).not.toHaveBeenCalled();
+		expect(await readdir(join(directory, org, id))).toEqual([]);
+	});
+
+	it("reserves the selected source dimensions and retains no cleanup when evidence fails before upload", async () => {
+		const f = cloudFixture();
+		f.media.video.width = 1920;
+		f.media.video.height = 1080;
+		f.prepareCloudTimeline.mockImplementation((input) =>
+			prepareVodInputCloudTimeline({
+				...input,
+				execute: async () => ({ stdout: "{}", stderr: "" }),
+			}),
+		);
+		expect(await f.process({ taskId: id })).toEqual({ status: "FAILED" });
+		expect(f.reservations).toEqual([1920 * 1080]);
+		expect(f.task.result).toBeNull();
+		expect(f.task.error).toMatchObject({ code: "TIMELINE_CLOUD_UNSUPPORTED" });
+		expect(f.browserFor).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"success",
+		"canceled",
+		"credential",
+	] as const)("fences one cloud filler and removes its local copy (%s)", async (mode) => {
+		const f = cloudFixture();
+		f.prepareCloudTimeline.mockImplementation(async (input) => {
+			await writeFile(join(input.directory, "prepared.mp4"), "filler");
+			if (mode === "canceled")
+				Object.assign(f.task, { cancelRequestedAt: new Date() });
+			if (mode === "credential") f.prisma.credential.count.mockResolvedValue(1);
+			return { filler: f.filler };
+		});
+		await f.process({ taskId: id });
+		expect(f.task.status).toBe(
+			mode === "success"
+				? "SUCCEEDED"
+				: mode === "canceled"
+					? "CANCELED"
+					: "FAILED",
+		);
+		expect(f.reservations).toEqual([640 * 360]);
+		expect(f.prisma.credential.count).toHaveBeenCalledWith({
+			where: { id: { in: [source.credentialId, probeId] } },
+		});
+		expect(f.prepareTimeline).not.toHaveBeenCalled();
+		expect(f.render).not.toHaveBeenCalled();
+		expect(f.task.artifactPath).toBeNull();
+		if (mode === "success") {
+			expect(f.task.result).toMatchObject({
+				cloudConcatenation: { filler: { durationMs: 12000 } },
+			});
+		} else {
+			expect(f.task.result).toMatchObject({
+				preparationCleanup: { remoteObjectMayRemain: true },
+			});
+			expect(f.task.result).not.toHaveProperty("cloudConcatenation");
+		}
+		expect(await readdir(join(directory, org, id))).toEqual([]);
+	});
+
+	it.each([
+		"TIMELINE_CLOUD_UNSUPPORTED",
+		"PROBE_UNAVAILABLE",
+		"INVALID_INTENT",
+	])("preserves %s without falling back to a full render", async (code) => {
+		const f = cloudFixture();
+		if (code === "TIMELINE_CLOUD_UNSUPPORTED") f.media.audio.channels = 1;
+		if (code === "PROBE_UNAVAILABLE") f.probe.requestHash = "b".repeat(64);
+		if (code === "INVALID_INTENT") f.task.requestHash = "0".repeat(64);
+		expect(await f.process({ taskId: id })).toEqual({ status: "FAILED" });
+		expect(f.task.error).toMatchObject({ code });
+		expect(f.task.result).toBeNull();
+		expect(f.prepareCloudTimeline).not.toHaveBeenCalled();
+		expect(f.prepareTimeline).not.toHaveBeenCalled();
+		expect(f.render).not.toHaveBeenCalled();
+		expect(f.reservations).toEqual([]);
+	});
+});
 
 describe("durable CPU input preview ownership", () => {
 	it.each([

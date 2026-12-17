@@ -1,3 +1,4 @@
+import { isCloudTimelinePlan } from "./cloud-timeline";
 import { AUDIO_CODECS, type EncodingPlan } from "./schema";
 import type { PlanIssue } from "./validate";
 
@@ -11,6 +12,21 @@ const videoCodecs = new Set(["H264", "H265", "VP9", "AV1"]);
 export function checkConcatenationAvQualification(
 	plan: EncodingPlan,
 ): PlanIssue[] {
+	// A marker alone cannot authorize submission. The API and worker replay
+	// the persisted timeline against source identities and the exact graph.
+	if (plan.inputTimelinePreparation?.mode === "CLOUD_CONCATENATION") {
+		return isCloudTimelinePlan(plan)
+			? []
+			: [
+					{
+						code: "PLAN_CONCATENATION_AV_UNQUALIFIED",
+						level: "error",
+						path: "inputTimelinePreparation",
+						message:
+							"Cloud timeline preparation requires Encoder 3.0.0 and the prepared H.264/AAC time-based sequences without temporal padding. Prepare the timeline again.",
+					},
+				];
+	}
 	if (!plan.concatenationStreams.length) return [];
 	const memo = new Map<string, Programme | undefined>();
 	// Intern node descriptions using child IDs, not expanded descendant strings:
@@ -125,7 +141,7 @@ export function checkConcatenationAvQualification(
 						level: "error",
 						path: `renditions[${index}].ingestKey`,
 						message:
-							"Separate audio/video concatenation programmes with different sources, trims, positions or padding are not qualified for cloud encoding. Use matching source/cut programmes, or supply a physical file with the combined edited audio and video. Independent editing and CPU preview remain available.",
+							"Independent audio/video concatenation requires a verified Encoder 3.0.0 timeline. In Sources, prepare cloud concatenation for a supported edit, or prepare a single encoding input.",
 					},
 				]
 			: [];

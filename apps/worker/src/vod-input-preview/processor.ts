@@ -3,6 +3,8 @@ import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { vodInputPreviewJobSchema } from "@bitovp/core";
 import {
+	getCloudTimelineRequirements,
+	getVodInputTimelineTrack,
 	MAX_VOD_INPUT_IMAGE_PIXELS,
 	VOD_INPUT_IMAGE_OUTPUT_PROVIDERS,
 	vodInputPreviewRequestSchema,
@@ -11,7 +13,10 @@ import {
 import { type AppPrismaClient, DB_NULL, type Prisma } from "@bitovp/db";
 import { MediaOperationError } from "../library-editing/process";
 import { probeVodInputSources, renderVodInputPreview } from "./media";
-import { prepareVodInputTimeline } from "./prepare-timeline";
+import {
+	prepareVodInputCloudTimeline,
+	prepareVodInputTimeline,
+} from "./prepare-timeline";
 import type { VodInputBrowserFactory } from "./range-bridge";
 import { prepareVodInputImage } from "./still-image";
 
@@ -43,6 +48,8 @@ export function vodInputPreviewAttemptDirectory(
 }
 
 const errorMessages: Record<string, string> = {
+	TIMELINE_CLOUD_UNSUPPORTED:
+		"These edits or source formats cannot use cloud concatenation. Inspect the sources again or prepare the full timeline.",
 	PREPARATION_SOURCE_UNSUPPORTED:
 		"Preparation requires measured 8-bit BT.709 SDR video, square pixels and a known frame rate. Inspect the sources again or use a supported source.",
 	PREPARATION_OUTPUT_UNSUPPORTED:
@@ -102,6 +109,7 @@ export function createVodInputPreviewProcessor(deps: {
 	render?: typeof renderVodInputPreview;
 	prepareImage?: typeof prepareVodInputImage;
 	prepareTimeline?: typeof prepareVodInputTimeline;
+	prepareCloudTimeline?: typeof prepareVodInputCloudTimeline;
 	heartbeatMs?: number;
 }) {
 	const now = deps.now ?? (() => new Date());
@@ -152,21 +160,29 @@ export function createVodInputPreviewProcessor(deps: {
 			token,
 		);
 		const controller = new AbortController();
-		const deadline = AbortSignal.timeout(
-			row.kind === "TIMELINE_PREPARE"
+		const intent = vodInputPreviewRequestSchema.safeParse(row.request);
+		const cloud =
+			intent.success &&
+			intent.data.kind === "TIMELINE_PREPARE" &&
+			intent.data.mode === "CLOUD_CONCATENATION";
+		const timeoutMs =
+			row.kind === "TIMELINE_PREPARE" && !cloud
 				? 4 * 3600_000
-				: VOD_INPUT_PREVIEW_TASK_TIMEOUT_MS,
-		);
+				: VOD_INPUT_PREVIEW_TASK_TIMEOUT_MS;
+		const deadline = AbortSignal.timeout(timeoutMs);
 		const signal = AbortSignal.any([
 			controller.signal,
 			deadline,
 			...(deps.signal ? [deps.signal] : []),
 		]);
-		const fence = () => ({
+		const owner = () => ({
 			id: taskId,
-			status: "RUNNING",
 			leaseToken: token,
 			leaseUntil: { gt: now() },
+		});
+		const fence = () => ({
+			...owner(),
+			status: "RUNNING",
 			expiresAt: { gt: now() },
 			cancelRequestedAt: null,
 		});
@@ -192,8 +208,61 @@ export function createVodInputPreviewProcessor(deps: {
 		}, deps.heartbeatMs ?? 1000);
 		heartbeat.unref();
 		let adopted = false;
+		let remoteObjectMayRemain = !cloud;
+		const cleanupData = () => {
+			const preparationCleanup =
+				remoteObjectMayRemain &&
+				intent.success &&
+				intent.data.kind === "TIMELINE_PREPARE"
+					? {
+							objectPrefix: `${[
+								intent.data.output.prefix.replace(/\/$/, ""),
+								"bitovp-generated-inputs",
+								row.organizationId,
+								taskId,
+							]
+								.filter(Boolean)
+								.join("/")}/`,
+							attemptId: token,
+							remoteObjectMayRemain: true as const,
+						}
+					: undefined;
+			return preparationCleanup ? { result: { preparationCleanup } } : {};
+		};
+		const failureData = (code: string, canceled = false) => ({
+			status: canceled ? "CANCELED" : "FAILED",
+			...cleanupData(),
+			stage: canceled ? "CANCELED" : "FAILED",
+			error: {
+				code,
+				message: errorMessages[code] ?? "CPU preview could not be completed.",
+			},
+			leaseToken: null,
+			leaseUntil: null,
+			finishedAt: now(),
+		});
+		// A live lease may still record cleanup after task expiry. Only an
+		// uncanceled running task may be marked failed. DELETE and the expiry
+		// sweep own the final state and timestamps if they won the race.
+		const releaseUnadopted = async () => {
+			const expired = await deps.prisma.vodInputPreviewTask.updateMany({
+				where: { ...fence(), expiresAt: { lte: now() } },
+				data: failureData("TASK_EXPIRED"),
+			});
+			if (expired.count) return { status: "FAILED" };
+			const released = await deps.prisma.vodInputPreviewTask.updateMany({
+				where: {
+					...owner(),
+					status: "CANCELED",
+					cancelRequestedAt: { not: null },
+				},
+				data: { ...cleanupData(), leaseToken: null, leaseUntil: null },
+			});
+			return { status: released.count ? "CANCELED" : "LEASE_LOST" };
+		};
 		try {
-			const request = vodInputPreviewRequestSchema.parse(row.request);
+			if (!intent.success) throw intent.error;
+			const request = intent.data;
 			if (
 				request.kind !== row.kind ||
 				createHash("sha256").update(JSON.stringify(request)).digest("hex") !==
@@ -273,6 +342,10 @@ export function createVodInputPreviewProcessor(deps: {
 				const facts = vodInputPreviewResultSchema.parse(probe.result).sources;
 				if (
 					probeRequest.kind !== "PROBE" ||
+					(cloud &&
+						createHash("sha256")
+							.update(JSON.stringify(probeRequest))
+							.digest("hex") !== probe.requestHash) ||
 					!facts ||
 					facts.length !== probeRequest.sources.length ||
 					facts.some(
@@ -284,44 +357,81 @@ export function createVodInputPreviewProcessor(deps: {
 					throw new MediaOperationError("PROBE_UNAVAILABLE");
 				sources = probeRequest.sources;
 				await mkdir(directory, { recursive: true, mode: 0o700 });
-				await renew("RENDERING");
+				await renew(cloud ? "PREPARING" : "RENDERING");
+				const selectedVideo = cloud
+					? new Set(
+							getVodInputTimelineTrack(request.document, "video").map(
+								(clip) => clip.sourceKey,
+							),
+						)
+					: undefined;
 				const pixels = Math.max(
 					0,
-					...facts.map((facts) =>
-						facts.video ? facts.video.width * facts.video.height : 0,
+					...facts.map(({ key, video }) =>
+						video && (!selectedVideo || selectedVideo.has(key))
+							? video.width * video.height
+							: 0,
 					),
 				);
-				const rendered = await reserve(pixels, signal, async (permitSignal) =>
-					request.kind === "TIMELINE_PREPARE"
-						? (deps.prepareTimeline ?? prepareVodInputTimeline)({
-								...media,
-								signal: permitSignal,
-								timeoutMs: 4 * 3600_000,
-								sources,
-								facts,
-								request,
-								directory,
-								organizationId: row.organizationId,
-								taskId,
-								attemptId: token,
-							})
-						: (deps.render ?? renderVodInputPreview)({
-								...media,
-								signal: permitSignal,
-								sources,
-								facts,
-								request,
-								directory,
-							}),
-				);
 				if (request.kind === "TIMELINE_PREPARE") {
-					if (!("profile" in rendered))
-						throw new MediaOperationError("OUTPUT_INVALID");
-					result = { preparation: rendered };
-					sources = [...sources, rendered.source];
+					const input = {
+						...media,
+						timeoutMs,
+						sources,
+						facts,
+						request,
+						directory,
+						organizationId: row.organizationId,
+						taskId,
+						attemptId: token,
+					};
+					if (request.mode === "CLOUD_CONCATENATION") {
+						const requirements = getCloudTimelineRequirements(
+							request.document,
+							facts,
+						);
+						if (!requirements)
+							throw new MediaOperationError("TIMELINE_CLOUD_UNSUPPORTED");
+						const fillerPixels = requirements.fillerDurationMs
+							? requirements.width * requirements.height
+							: 0;
+						const cloudConcatenation = await reserve(
+							Math.max(pixels, fillerPixels),
+							signal,
+							(permitSignal) =>
+								(deps.prepareCloudTimeline ?? prepareVodInputCloudTimeline)({
+									...input,
+									signal: permitSignal,
+									onUpload: () => {
+										remoteObjectMayRemain = true;
+									},
+								}),
+						);
+						if (cloudConcatenation.filler) remoteObjectMayRemain = true;
+						result = { cloudConcatenation };
+						if (cloudConcatenation.filler)
+							sources = [...sources, cloudConcatenation.filler.source];
+					} else {
+						const preparation = await reserve(pixels, signal, (permitSignal) =>
+							(deps.prepareTimeline ?? prepareVodInputTimeline)({
+								...input,
+								signal: permitSignal,
+							}),
+						);
+						result = { preparation };
+						sources = [...sources, preparation.source];
+					}
 				} else {
-					if (!("path" in rendered))
-						throw new MediaOperationError("OUTPUT_INVALID");
+					const rendered = await reserve(pixels, signal, (permitSignal) =>
+						(deps.render ?? renderVodInputPreview)({
+							...media,
+							signal: permitSignal,
+							sources,
+							facts,
+							request,
+							directory,
+						}),
+					);
 					if (rendered.path !== join(directory, "preview.mp4"))
 						throw new MediaOperationError("OUTPUT_INVALID");
 					artifact = rendered;
@@ -366,74 +476,36 @@ export function createVodInputPreviewProcessor(deps: {
 				},
 			});
 			adopted = completed.count > 0;
-			return { status: adopted ? "SUCCEEDED" : "LEASE_LOST" };
+			if (!adopted) return await releaseUnadopted();
+			return { status: "SUCCEEDED" };
 		} catch (error) {
-			const cleanupIntent = vodInputPreviewRequestSchema.safeParse(row.request);
-			const preparationCleanup =
-				cleanupIntent.success && cleanupIntent.data.kind === "TIMELINE_PREPARE"
-					? {
-							objectPrefix: `${[
-								cleanupIntent.data.output.prefix.replace(/\/$/, ""),
-								"bitovp-generated-inputs",
-								row.organizationId,
-								taskId,
-							]
-								.filter(Boolean)
-								.join("/")}/`,
-							attemptId: token,
-							remoteObjectMayRemain: true as const,
-						}
-					: undefined;
 			const latest = await deps.prisma.vodInputPreviewTask.findUnique({
 				where: { id: taskId },
 			});
-			const canceled =
-				!!latest?.cancelRequestedAt ||
-				latest?.status === "CANCELED" ||
-				deps.signal?.aborted;
-			const code =
-				latest && latest.expiresAt <= now()
-					? "TASK_EXPIRED"
-					: deadline.aborted
-						? "TIMED_OUT"
-						: error instanceof Error &&
-								["ResourceUnavailableError", "VmafResourceLeaseError"].includes(
-									error.name,
-								)
-							? "RESOURCE_UNAVAILABLE"
-							: error instanceof MediaOperationError
-								? error.code
-								: row.kind === "TIMELINE_PREPARE"
-									? "PREPARATION_FAILED"
-									: row.kind === "IMAGE_PREPARE"
-										? "IMAGE_PREPARE_FAILED"
-										: "PREVIEW_FAILED";
-			if (
-				latest?.leaseToken === token &&
-				latest.leaseUntil &&
-				latest.leaseUntil > now()
-			) {
-				await deps.prisma.vodInputPreviewTask.updateMany({
-					where: {
-						id: taskId,
-						leaseToken: token,
-						status: { in: ["RUNNING", "CANCELED"] },
-					},
-					data: {
-						status: canceled ? "CANCELED" : "FAILED",
-						...(preparationCleanup ? { result: { preparationCleanup } } : {}),
-						stage: canceled ? "CANCELED" : "FAILED",
-						error: {
-							code,
-							message:
-								errorMessages[code] ?? "CPU preview could not be completed.",
-						},
-						leaseToken: null,
-						leaseUntil: null,
-						finishedAt: now(),
-					},
-				});
-			}
+			if (latest?.status !== "RUNNING") return await releaseUnadopted();
+			const canceled = !!latest.cancelRequestedAt || deps.signal?.aborted;
+			const code = deadline.aborted
+				? "TIMED_OUT"
+				: error instanceof Error &&
+						["ResourceUnavailableError", "VmafResourceLeaseError"].includes(
+							error.name,
+						)
+					? "RESOURCE_UNAVAILABLE"
+					: error instanceof MediaOperationError
+						? error.code
+						: row.kind === "TIMELINE_PREPARE"
+							? "PREPARATION_FAILED"
+							: row.kind === "IMAGE_PREPARE"
+								? "IMAGE_PREPARE_FAILED"
+								: "PREVIEW_FAILED";
+			const settled = await deps.prisma.vodInputPreviewTask.updateMany({
+				where: {
+					...fence(),
+					cancelRequestedAt: latest.cancelRequestedAt ? { not: null } : null,
+				},
+				data: failureData(code, canceled),
+			});
+			if (!settled.count) return await releaseUnadopted();
 			return { status: canceled ? "CANCELED" : "FAILED" };
 		} finally {
 			clearInterval(heartbeat);

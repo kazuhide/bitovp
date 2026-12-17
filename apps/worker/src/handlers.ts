@@ -1,5 +1,6 @@
 import type { QueueKey } from "@bitovp/core";
 import { DelayedError, type Job, UnrecoverableError } from "bullmq";
+import { FeederStartDeferred } from "./feeder/ownership";
 import {
 	type DeliveryResult,
 	NotificationDeliveryError,
@@ -146,7 +147,13 @@ export function createHandlers(deps: HandlerDeps): Record<QueueKey, Handler> {
 		},
 		vmafRunner: createVmafRunnerHandler((data) => deps.vmaf(data)),
 		feederManager: async (job: Job) => {
-			await deps.feeder(job.data);
+			try {
+				await deps.feeder(job.data);
+			} catch (error) {
+				if (!(error instanceof FeederStartDeferred)) throw error;
+				await job.moveToDelayed(Date.now() + 1000, job.token);
+				throw new DelayedError();
+			}
 			return { acknowledged: true, queue: "feederManager" };
 		},
 		startupProbe: async (job: Job) => {

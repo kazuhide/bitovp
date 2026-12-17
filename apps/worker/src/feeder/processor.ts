@@ -83,6 +83,7 @@ import {
 import {
 	FEEDER_LEASE_RENEWAL_MS,
 	FEEDER_LEASE_TAKEOVER_MS,
+	FeederStartDeferred,
 	feederLeaseStaleWhere,
 } from "./ownership";
 import { inspectSinglePassPackets } from "./packet-coverage";
@@ -238,6 +239,8 @@ export function mayKeepPushing(
 }
 
 export type FeederDeps = {
+	/** Also covers tenant processors constructed after the initial stop signal. */
+	stopping?: () => boolean;
 	/** Product-event emit ; never throws. */
 	emitEvent?: EmitProductEvent;
 	prisma: AppPrismaClient;
@@ -571,6 +574,8 @@ type FeederSessionRow = NonNullable<
 
 export function createFeederProcessor(deps: FeederDeps) {
 	const registry = new Map<string, RunController>();
+	let stopped = false;
+	const stopping = () => stopped || deps.stopping?.();
 	/**
 	 * sessions this process resumed through `takeOverStale`.
 	 *
@@ -1140,6 +1145,9 @@ export function createFeederProcessor(deps: FeederDeps) {
 			console.warn(`[feeder] session ${feederSessionId} not found — skipping`);
 			return "MISSING";
 		}
+		// Ownership admission and the session read can both span SIGTERM.
+		// Before submitting the CAS a new worker can still run the queued START.
+		if (row.status === "CREATED" && stopping()) throw new FeederStartDeferred();
 		// Atomic claim CREATED → DOWNLOADING — the transition is the lock
 		// (live-channel pattern): a stale duplicate start matches zero rows
 		// and skips instead of double-spawning ffmpeg.
@@ -1572,7 +1580,11 @@ export function createFeederProcessor(deps: FeederDeps) {
 		}
 
 		const controller = new RunController();
-		registry.set(feederSessionId, controller);
+		// The ownership CAS may resolve after stopAll took its snapshot.
+		// Honor that stop before registration, and still settle this exact
+		// claim via the ordinary fenced STOPPED path in the catch below.
+		if (stopping()) controller.requestStop();
+		else registry.set(feederSessionId, controller);
 		/**
 		 * hold the lease for as long as this process supervises the
 		 * push. On a TICKER rather than at the stage seams, for the reason #216
@@ -2943,7 +2955,8 @@ export function createFeederProcessor(deps: FeederDeps) {
 			throw err;
 		} finally {
 			clearInterval(leaseTicker);
-			registry.delete(feederSessionId);
+			if (registry.get(feederSessionId) === controller)
+				registry.delete(feederSessionId);
 		}
 	}
 
@@ -2987,6 +3000,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 	 * sessions at once, on top of its own.
 	 */
 	async function takeOverStale(): Promise<string[]> {
+		if (stopping()) return [];
 		const nowMs = Date.parse(deps.now());
 		if (!Number.isFinite(nowMs)) {
 			return [];
@@ -3007,6 +3021,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 		});
 		const taken: string[] = [];
 		for (const row of rows) {
+			if (stopping()) break;
 			// Our OWN registry answers first. A row we are running whose lease
 			// looks stale means our ticker is wedged, not that the push is
 			// abandoned — resuming it here would have this process fight
@@ -3583,6 +3598,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 
 		/** Graceful worker shutdown: signal every running supervisor. */
 		stopAll(): string[] {
+			stopped = true;
 			const ids = [...registry.keys()];
 			for (const controller of registry.values()) {
 				controller.requestStop();
@@ -3590,7 +3606,17 @@ export function createFeederProcessor(deps: FeederDeps) {
 			return ids;
 		},
 
-		takeOverStale,
+		async takeOverStale() {
+			// Track the claim itself, before it hands off to runSession. A
+			// concurrent drain must wait across both sides of that handoff.
+			const sweep = takeOverStale();
+			takeovers.add(sweep);
+			try {
+				return await sweep;
+			} finally {
+				takeovers.delete(sweep);
+			}
+		},
 
 		/**
 		 * await the sessions this process RESUMED.

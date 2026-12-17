@@ -222,6 +222,8 @@ export function recoveryConfiguration(
 			? (configuration as Prisma.JsonObject)
 			: {}),
 	};
+	// Recovery adopts an ID. A previous registration's snapshot cannot follow it.
+	delete next.providerHistory;
 	delete next.notificationCursor;
 	if (cursor) next.notificationCursor = cursor;
 	if (resourceScopeVersion) next.resourceScopeVersion = resourceScopeVersion;

@@ -596,6 +596,41 @@ Cleanup retains the subscription summary for the tombstone period. Historical
 timestamps shared across multiple notification kinds are suppressed until
 the worker can attribute a delivery.
 
+### Webhook delivery evidence
+
+In **Settings → Webhooks**, the delivery panel samples the latest 500 signed
+events in the preceding 24 hours. The receiver and processor use recorded
+timestamps. Provisional heartbeat receipts with no bound run or no distinct
+processing timestamp are unconfirmed. Negative or missing intervals have no
+percentile sample. The
+display estimate includes refresh and rendering time for new events in
+the foreground history list. Clock skew can affect cross-host estimates.
+
+The worker requests up to 100 state entries before removing an owned
+notification at the end of an encoding or broadcast. A missing history or
+partial page cannot establish a count difference. The comparison uses the
+50 most recently updated job registrations in the window. Complete histories
+show FIRED less muted entries alongside receipts for the same notification,
+resource and owner. A difference is a diagnostic signal. The state history
+contains no HTTP delivery receipt. Check Live heartbeat samples separately on
+the run. A successful VOD wait without a matching receipt at completion is
+flagged only when the current subscription covered the completion time.
+Clearing webhook history while retaining registrations records a per-organization
+cutoff. New subscriptions record that cutoff and their own start time before
+contacting the provider, even when the registrar reuses an older row.
+Comparisons spanning a reset or involving an older, untracked registration
+are withheld. A completion at or after the first attempted removal cannot
+prove API-first detection, even when a later retry confirms removal.
+The worker retains at most 100 unmuted occurrence times per registration to
+compare overlapping history pages without duplicating provider identifiers.
+All job outcomes still use provider reads.
+
+The signed inbox is durable. Per-organization attempt counts in Redis are
+best effort, reset on the UTC hour and expire after two hours. Processing
+failures count retry attempts. Preflight rejections without a tenant go to
+a bounded aggregate in the Web service log. Never enable logging of receiver
+paths, query strings, signature headers or request bodies.
+
 For externally reachable UI, use HTTPS, valid authentication, and narrowly
 configured trusted proxies. Trust only actual proxy source ranges, verify
 forwarded client IPs, and then configure organization IP policies.
@@ -935,6 +970,12 @@ Keep actual measured results tied to the tested version and configuration;
 unit tests and a healthy web process do not establish cloud encoding success.
 
 ## Shutdown and cleanup
+
+The worker drains active consumers, then their outstanding callbacks, then
+producer queues before disconnecting. Repeated stop signals join the same
+shutdown. When shutdown takes longer than expected, look for the phase and
+queue name in the worker's ten-second pending messages. A service manager
+timeout alone does not identify the outstanding operation.
 
 Stop feeders, channels, jobs, and cloud quality compute before stopping their
 monitoring services. Confirm provider terminal state and cleanup. Revoke temporary

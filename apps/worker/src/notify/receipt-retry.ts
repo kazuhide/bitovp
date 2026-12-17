@@ -11,7 +11,10 @@ const MAX_RETRY_MS = 60_000;
 /** The database receipt is pending until consumption succeeds. Persist a
  * delayed retry in the queue even when a transient outage lasts longer than
  * the normal job attempt allowance. This watches only work that failed. */
-export function withPendingReceiptRetry<T>(consume: (job: Job) => Promise<T>) {
+export function withPendingReceiptRetry<T>(
+	consume: (job: Job) => Promise<T>,
+	onRetry?: (organizationId: string) => void,
+) {
 	return async (job: Job): Promise<T> => {
 		try {
 			return await consume(job);
@@ -29,6 +32,7 @@ export function withPendingReceiptRetry<T>(consume: (job: Job) => Promise<T>) {
 			const work = verifiedWebhookJobSchema.safeParse(envelope.data.payload);
 			if (!work.success || work.data.kind !== "receipt") throw error;
 
+			onRetry?.(envelope.data.organizationId);
 			const attempt = Math.min(6, Math.max(0, job.attemptsStarted - 1));
 			const delay = Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** attempt);
 			await job.moveToDelayed(Date.now() + delay, job.token);

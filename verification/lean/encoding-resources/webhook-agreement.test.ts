@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import {
+ coversCompletion,
+ coversRemoval,
+ deliveryDifference,
+ pollWithoutReceipt,
+} from "../../../apps/web/src/lib/webhook-delivery.ts";
 import { classifyProviderStatusWord } from "../../../packages/core/src/live/provider-lifecycle.ts";
 import {
 	canWaitForVodWebhooks,
@@ -21,6 +27,9 @@ type StageFixture = {
 };
 
 type Cases = {
+	removalCases: [boolean, boolean, number | null, number | null, boolean][];
+	subscriptionCases: [number, number, number | null, number | null, number, boolean][];
+	deliveryCases: [boolean, number | null, number | null, number | null, number | null, boolean | null][];
 	coverage: { age: number; key: string; keys: string[]; accepted: boolean }[];
 	versions: (string | null)[];
 	modes: string[][];
@@ -172,4 +181,26 @@ test("only provider readbacks supply status words to the lifecycle classifier", 
 		),
 		confirmed,
 	);
+});
+
+test("the first uncertain removal closes coverage even if confirmation comes later", () => {
+	assert.equal(checks.removalCases.length, 100);
+	for (const [tracked, retired, finish, attempt, valid] of checks.removalCases) {
+		assert.equal(coversRemoval(tracked, retired, finish, attempt), valid);
+	}
+});
+
+test("a retained or replaced subscription cannot establish API order across a reset or a late registration", () => {
+    assert.equal(checks.subscriptionCases.length, 1600);
+    for (const [created, purged, registered, finish, through, valid] of checks.subscriptionCases) {
+        assert.equal(coversCompletion(created, purged, registered, finish, through), valid);
+    }
+});
+
+test("unknown coverage, signed count differences and API-first evidence agree with Lean",()=>{
+assert.equal(checks.deliveryCases.length,432);
+for(const [complete,fired,muted,verified,gap,apiFirst] of checks.deliveryCases){
+ assert.equal(deliveryDifference({history:complete?"complete":"partial",capturedAt:"2026-12-17T01:00:00Z",fired,muted,verified}),gap);
+ assert.equal(pollWithoutReceipt(complete,fired,verified),apiFirst);
+}
 });

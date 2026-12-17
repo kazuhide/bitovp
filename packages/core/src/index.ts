@@ -1899,6 +1899,12 @@ export {
 	sameQcTargetPopulation,
 } from "./vmaf/targets";
 export {
+	incrementWebhookCounter,
+	type WebhookOutcome,
+	webhookCounterWindow,
+	webhookOutcomes,
+} from "./webhooks/delivery-counters";
+export {
 	canWaitForVodWebhooks,
 	compareStage,
 	deliveryIdentity,

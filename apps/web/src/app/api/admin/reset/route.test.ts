@@ -111,8 +111,10 @@ let pointerIdentityIds: {
 const pointerQueries: Record<string, unknown[]> = {};
 const feederQueries: unknown[] = [];
 
+const historyCutoff = vi.fn(async (_args: unknown) => ({}));
 function model(name: string) {
 	return {
+		...(name === "appSetting" ? { upsert: historyCutoff } : {}),
 		// : the pointer predicates compare the stamp against the
 		// row's own pointer through a field reference.
 		fields: fieldRefs(name.charAt(0).toUpperCase() + name.slice(1), [
@@ -228,6 +230,8 @@ const KEEPS = [
 let activeMeasurementBlocker: string | null = null;
 const prisma: Record<string, unknown> = {
 	$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
+		if (query.join("").includes("clock_timestamp()"))
+			return [{ cutoff: new Date("2026-12-17T01:00:04.350Z") }];
 		if (
 			activeMeasurementBlocker &&
 			query.join("").includes('FROM "VmafJob" report')
@@ -809,6 +813,12 @@ describe("POST /api/admin/reset (ledger #130)", () => {
 			);
 			expect(res.status).toBe(200);
 			expect((await res.json()).auditRecorded).toBe(false);
+			const key = "webhooks.historyResetAt";
+			expect(historyCutoff).toHaveBeenCalledWith({
+				where: { key },
+				create: { key, value: "2026-12-17T01:00:04.350Z" },
+				update: { value: "2026-12-17T01:00:04.350Z" },
+			});
 			expect(table.count).toHaveBeenCalledWith({
 				where: {
 					path: "/api/admin/reset",

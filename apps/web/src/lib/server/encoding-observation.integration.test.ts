@@ -17,6 +17,8 @@ import { readInboundEncodingWake } from "../../../../worker/src/notify/dispatche
 import type { ServerContext } from "./context";
 import { readEncodingObservations } from "./encoding-observation";
 import { snapshotResetCleanup } from "./reset-cleanup-snapshot";
+import { deleteSelectedData } from "./selected-reset";
+import { readDeliveryOverview } from "./webhook-delivery";
 import { receiveSignedWebhook } from "./webhook-receiver";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
@@ -452,6 +454,142 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				manifestReadyAt: now,
 				lastPollAt: now,
 			});
+		});
+		it("compares the signed inbox with the right job and snapshot, without exposing the token or another organization", async () => {
+			const job = await vod(),
+				id = job.bitmovinEncodingId as string;
+			const { send, reg, token } = await subscribe("finished", id, {
+				encodingJobId: job.id,
+			});
+			const at = new Date(now);
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: {
+					createdAt: new Date(+at - 5000),
+					registeredAt: new Date(+at - 4000),
+					updatedAt: at,
+					configuration: {
+						historyEpoch: "initial",
+						historyStartedAt: new Date(+at - 5000).toISOString(),
+						providerHistory: {
+							status: "complete",
+							fired: 2,
+							muted: 1,
+							total: 2,
+							capturedAt: now,
+						},
+					},
+				},
+			});
+			await db.encodingJob.update({
+				where: { id: job.id },
+				data: {
+					stepLog: [
+						{
+							step: "one",
+							kind: "CREATE_ENCODING",
+							resourceId: id,
+							status: "DONE",
+						},
+						{
+							kind: "AWAIT_ENCODING",
+							refs: { encodingId: "one" },
+							status: "DONE",
+							response: { status: "FINISHED" },
+							finishedAt: new Date(+at - 100).toISOString(),
+						},
+					],
+				},
+			});
+			await send("ENCODING_FINISHED", {
+				triggeredAt: new Date(+at - 900).toISOString(),
+				hidden: "private-metadata",
+			});
+			// Updating lastDeliveryAt advances Prisma's automatic updatedAt to the wall clock.
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: { updatedAt: at },
+			});
+			const data = await readDeliveryOverview(db, +at + 100);
+			expect(data.registrations.find((r) => r.id === reg.id)).toMatchObject({
+				fired: 2,
+				muted: 1,
+				verified: 1,
+				pollOnly: true,
+			});
+			const text = JSON.stringify(data);
+			for (const v of [
+				reg.providerWebhookId,
+				token,
+				reg.tokenHash,
+				"private-metadata",
+			])
+				expect(text).not.toContain(v);
+			const isolated = await readDeliveryOverview(
+				createTenantPrismaClient(runtime, other),
+				+at + 100,
+			);
+			expect(isolated).toMatchObject({
+				registrations: [],
+				verified: 0,
+				delivery: null,
+				processing: null,
+				recent: [],
+			});
+			// A selective purge retains the job and its provider snapshot. A subsequent
+			// receipt cannot restore an incomplete receipt history.
+			const past = new Date(Date.now() - 10000);
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: { createdAt: past, registeredAt: past, updatedAt: past },
+			});
+			// Legacy registrations rely on PostgreSQL's timezone-less column
+			// default. The apparent creation time must not defeat a purge.
+			const tokyo = await admin.$transaction(async (tx) => {
+				await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Tokyo'`;
+				const entry = await tx.webhookRegistration.create({
+					data: {
+						organizationId: org,
+						encodingJobId: job.id,
+						kind: "error",
+						encodingId: id,
+						scope: "j",
+						status: "ACTIVE",
+						bitmovinAccountId: account,
+						providerWebhookId: randomUUID(),
+						tokenHash: hashWebhookToken(newWebhookToken()),
+						keyId: "test",
+						registeredAt: past,
+						configuration: {
+							createAttempted: true,
+							resourceScopeVersion: version,
+						},
+					},
+				});
+				// Prisma supplies its own clock on create. Explicit DEFAULT
+				// exercises the database default used by legacy writers.
+				await tx.$executeRaw`UPDATE "WebhookRegistration" SET "createdAt" = DEFAULT WHERE id = ${entry.id}::uuid`;
+				return tx.webhookRegistration.findUniqueOrThrow({
+					where: { id: entry.id },
+				});
+			});
+			expect(+tokyo.createdAt).toBeGreaterThan(Date.now() + 8 * 3600_000);
+			await deleteSelectedData(db, ["webhookHistory"], cipher);
+			expect(await db.webhookEvent.count()).toBe(0);
+			const retained = await readDeliveryOverview(db, Date.now() + 1000);
+			expect(retained.registrations.find((h) => h.id === reg.id)).toMatchObject(
+				{ verified: null, pollOnly: null, fired: 2 },
+			);
+			expect(
+				retained.registrations.find((h) => h.id === tokyo.id),
+			).toMatchObject({ verified: null, pollOnly: null });
+			const key = "webhooks.historyResetAt";
+			expect(await db.appSetting.findUnique({ where: { key } })).not.toBeNull();
+			expect(
+				await createTenantPrismaClient(runtime, other).appSetting.findUnique({
+					where: { key },
+				}),
+			).toBeNull();
 		});
 	},
 );

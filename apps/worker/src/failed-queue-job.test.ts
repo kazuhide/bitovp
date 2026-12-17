@@ -92,3 +92,29 @@ it("ignores the initial delivery's failure after an ordinary retry has taken own
 	expect(recordStaging).not.toHaveBeenCalled();
 	expect(stop).not.toHaveBeenCalled();
 });
+
+it.each([
+	"state",
+	"persistence",
+])("propagates live-to-VOD %s failure to the shutdown drain", async (where) => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const failed = async () => {
+		throw new Error("recovery failed");
+	};
+	const job = {
+		data: {
+			action: "live-to-vod",
+			liveChannelId: "channel",
+			liveChannelRunId: "run",
+			encodingId: "encoding",
+			attemptId: "attempt",
+		},
+		getState: where === "state" ? failed : async () => "failed",
+	} as unknown as Job;
+	const deps = {
+		prisma: { liveChannel: { findUnique: failed } },
+	} as unknown as LiveChannelDeps;
+	await expect(
+		handleFailedQueueJob(deps, "liveChannel", job, "failed"),
+	).rejects.toThrow();
+});

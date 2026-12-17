@@ -186,11 +186,6 @@ export async function handleFailedQueueJob(
 				failureMessage,
 				new Date(),
 				() => job.getState(),
-			).catch((updateErr) =>
-				console.error(
-					"[worker:liveChannel] failed to release live-to-VOD:",
-					updateErr,
-				),
 			);
 		}
 	}

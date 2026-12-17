@@ -1398,6 +1398,8 @@ Before creating a notification destination, an ADMIN saves its URL in a notifica
 
 "Webhooks" configures incoming status notifications from Bitmovin. Managed registrations are normally created automatically for each encoding and cleaned up when it ends. The receiver must be reachable externally. Manually registering the same notification type does not give it the same treatment as an app-managed signed registration. Do not paste administrative URLs or signature-related values into shared material.
 
+Open the delivery comparison to check which completed VOD steps had no matching receipt at the time of the status check. A difference between the provider history and the signed inbox needs investigation. An unavailable or partial history cannot establish a delivery failure. The time to display covers new entries in the visible history tab and includes the refresh interval.
+
 When investigating registration problems, check the account, registration status, and last receipt time before re-registering. Re-registration updates the external registration. Deleting external registrations on a shared account can affect other installations, so check the target before deletion. Polling may continue tracking an encoding even when notifications are not received. Check registration status, receipt freshness, and encoding outcome separately.
 
 ### Shared infrastructure and Live resources

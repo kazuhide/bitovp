@@ -3,7 +3,10 @@ import { z } from "zod";
 import { getServerContext } from "@/lib/server/context";
 import { routeError, validationError } from "@/lib/server/http";
 
+import { readDeliveryOverview } from "@/lib/server/webhook-delivery";
+
 const querySchema = z.object({
+	view: z.literal("delivery").optional(),
 	limit: z.coerce.number().int().min(1).max(100).default(50),
 	cursor: z.uuid().optional(),
 	// rev414 R4: heartbeat pushes (one per interval per live encoding) would
@@ -16,6 +19,7 @@ const querySchema = z.object({
 export async function GET(req: Request) {
 	const url = new URL(req.url);
 	const parsed = querySchema.safeParse({
+		view: url.searchParams.get("view") ?? undefined,
 		limit: url.searchParams.get("limit") ?? undefined,
 		cursor: url.searchParams.get("cursor") ?? undefined,
 		includeHeartbeats: url.searchParams.get("includeHeartbeats") ?? undefined,
@@ -26,6 +30,10 @@ export async function GET(req: Request) {
 	const { limit, cursor, includeHeartbeats } = parsed.data;
 	try {
 		const ctx = await getServerContext();
+		if (parsed.data.view === "delivery")
+			return NextResponse.json(await readDeliveryOverview(ctx.prisma), {
+				headers: { "Cache-Control": "private, no-store" },
+			});
 		const rows = await ctx.prisma.webhookEvent.findMany({
 			...(includeHeartbeats
 				? {}

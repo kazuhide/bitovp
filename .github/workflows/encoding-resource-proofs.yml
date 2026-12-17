@@ -7,6 +7,8 @@ on:
       - .github/workflows/encoding-resource-proofs.yml
       - apps/web/src/lib/server/encoding-resources/**
       - apps/web/src/lib/server/webhook-receiver*.ts
+      - apps/web/src/lib/server/webhook-delivery*.ts
+      - apps/web/src/lib/webhook-delivery.ts
       - apps/worker/src/notify/registered-observation.ts
       - apps/worker/src/notify/dispatcher*.ts
       - apps/worker/src/webhooks/**
@@ -56,6 +58,8 @@ on:
       - .github/workflows/encoding-resource-proofs.yml
       - apps/web/src/lib/server/encoding-resources/**
       - apps/web/src/lib/server/webhook-receiver*.ts
+      - apps/web/src/lib/server/webhook-delivery*.ts
+      - apps/web/src/lib/webhook-delivery.ts
       - apps/worker/src/notify/registered-observation.ts
       - apps/worker/src/notify/dispatcher*.ts
       - apps/worker/src/webhooks/**

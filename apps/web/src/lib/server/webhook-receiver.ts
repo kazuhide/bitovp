@@ -12,6 +12,7 @@ import {
 	notificationResource,
 	redactSecrets,
 	verifyWebhookSignature,
+	type WebhookOutcome,
 	type WebhookScope,
 	webhookTokenEquals,
 } from "@bitovp/core";
@@ -38,6 +39,8 @@ import {
 	declaredBodyTooLarge,
 	MAX_WEBHOOK_BODY_BYTES,
 } from "./request-body-limits";
+
+import { recordReceiverOutcome } from "./webhook-counters";
 
 export { MAX_WEBHOOK_BODY_BYTES } from "./request-body-limits";
 
@@ -262,6 +265,7 @@ async function isHistoricalReplay(
 }
 
 type ReceiveDeps = {
+	record?: typeof recordReceiverOutcome;
 	ctx?: () => ServerContext | Promise<ServerContext>;
 	now?: () => Date;
 };
@@ -270,6 +274,34 @@ export async function receiveSignedWebhook(
 	req: Request,
 	params: { scope: string; token: string },
 	deps: ReceiveDeps = {},
+): Promise<NextResponse> {
+	const observation: { organizationId?: string; duplicate?: boolean } = {};
+	let outcome: WebhookOutcome = "failed";
+	try {
+		const result = await receive(req, params, deps, observation);
+		outcome =
+			result.status === 200
+				? observation.duplicate
+					? "duplicates"
+					: "accepted"
+				: result.status === 429
+					? "limited"
+					: result.status === 401
+						? "signatureRejected"
+						: result.status >= 500
+							? "failed"
+							: "invalid";
+		return result;
+	} finally {
+		(deps.record ?? recordReceiverOutcome)(observation.organizationId, outcome);
+	}
+}
+
+async function receive(
+	req: Request,
+	params: { scope: string; token: string },
+	deps: ReceiveDeps,
+	observation: { organizationId?: string; duplicate?: boolean },
 ): Promise<NextResponse> {
 	// 404 for BOTH a bad scope and a bad token shape: the URL names nothing —
 	// metered by the general bucket like any probe.
@@ -304,6 +336,7 @@ export async function receiveSignedWebhook(
 			// Main without a registration. New per-encoding tokens always own a row.
 			if (!hasOwner && scope === "j") return jsonError(404, "Not found");
 			ctx = contextForOrganization(organizationId ?? DEFAULT_ORGANIZATION_ID);
+			observation.organizationId = organizationId ?? undefined;
 		}
 		if (scope === "hb") {
 			const expected = await derivedHbToken(ctx, Date.now());
@@ -348,6 +381,7 @@ export async function receiveSignedWebhook(
 	if (resolved === null) {
 		return jsonError(404, "Not found");
 	}
+	observation.organizationId ??= tenantOrganizationId(ctx.prisma);
 	const rawBody = await readBoundedBody(req, MAX_WEBHOOK_BODY_BYTES);
 	if (rawBody === null) {
 		return jsonError(413, "Payload too large");
@@ -398,8 +432,10 @@ export async function receiveSignedWebhook(
 				binding.scope === "hb" && binding.legacy,
 			);
 		}
-		if (await isHistoricalReplay(ctx, binding, body))
+		if (await isHistoricalReplay(ctx, binding, body)) {
+			observation.duplicate = true;
 			return NextResponse.json({ accepted: true, duplicate: true, scope });
+		}
 		await ctx.prisma.webhookEvent.create({
 			data: {
 				source: "bitmovin",
@@ -436,6 +472,7 @@ export async function receiveSignedWebhook(
 		});
 	} catch (err) {
 		if ((err as { code?: string }).code === "P2002") {
+			observation.duplicate = true;
 			return NextResponse.json({ accepted: true, duplicate: true, scope });
 		}
 		return routeError(err);

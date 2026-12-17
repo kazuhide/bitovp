@@ -16,6 +16,7 @@ import {
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
+import { unavailableHistory } from "./provider-history";
 import {
 	createWebhookRegistrar,
 	REGISTRABLE_JOB_STATUSES,
@@ -49,6 +50,8 @@ const VOD_KINDS = [
 
 const T0 = new Date("2026-09-02T09:00:00.000Z");
 const MASTER = "registrar-test-master";
+const RESET_KEY = "webhooks.historyResetAt";
+const AMBIGUOUS_ZONE_WINDOW = 48 * 60 * 60_000;
 const ACCOUNT = "00000000-0000-4000-8000-0000000000a1";
 const ACCOUNT_B = "00000000-0000-4000-8000-0000000000b2";
 
@@ -89,6 +92,7 @@ function fakeProvider() {
 		resourceScopeVersion: "one",
 		resourceScopeSince: new Date(0),
 		findOwned: vi.fn(async () => []),
+		readNotificationHistory: vi.fn(async () => unavailableHistory),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: null,
 			resolved: null,
@@ -188,6 +192,7 @@ function job(
 	account = ACCOUNT,
 ) {
 	db.jobs.push({
+		createdAt: T0,
 		id,
 		bitmovinEncodingId: encodingId,
 		bitmovinAccountId: account,
@@ -196,8 +201,154 @@ function job(
 	});
 }
 
+describe("tenant history epoch at subscription creation", () => {
+	it.each([
+		{ reason: "unset", value: undefined, expected: "initial" },
+		{ reason: "reset", value: T0.toISOString(), expected: T0.toISOString() },
+		{ reason: "reserved", value: "initial", expected: undefined },
+		{ reason: "null", value: null, expected: undefined },
+		{
+			reason: "timezone-less",
+			value: "2026-09-02T09:00:00",
+			expected: undefined,
+		},
+		{
+			reason: "invalid date",
+			value: "2026-02-30T09:00:00.000Z",
+			expected: undefined,
+		},
+		{ reason: "error", value: undefined, expected: undefined },
+	])("reads once per fresh sweep and never blocks registration ($reason)", async ({
+		reason,
+		value,
+		expected,
+	}) => {
+		const h = harness(null);
+		job(h.db, "job", "enc", "RUNNING");
+		if (value !== undefined) h.db.settings.set(RESET_KEY, value);
+		const settings = h.db.prisma.appSetting as unknown as {
+			findUnique(args: { where: { key: string } }): Promise<unknown>;
+		};
+		const find = settings.findUnique;
+		let reads = 0;
+		settings.findUnique = async (args) => {
+			if (args.where.key === RESET_KEY) {
+				reads++;
+				if (reason === "error") throw new Error("fixture unavailable");
+			}
+			return find(args);
+		};
+		await h.registrar.tick();
+		expect(reads).toBe(0);
+		h.setIngress("https://a.trycloudflare.com");
+		const create = h.provider.api.create;
+		const before: unknown[] = [];
+		h.provider.api.create = async (...args) => {
+			const row = h.db.registrations.find((r) => r.kind === args[1]);
+			before.push((row?.configuration as Row).historyEpoch);
+			h.db.settings.set(RESET_KEY, new Date(+T0 + 3_000).toISOString());
+			return create(...args);
+		};
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(before).toEqual(VOD_KINDS.map(() => expected));
+		expect(h.provider.created).toHaveLength(4);
+		expect(reads).toBe(1);
+		await h.registrar.tick();
+		expect(reads).toBe(1);
+		for (const row of h.db.registrations) {
+			expect(row.createdAt).toEqual(T0);
+			expect((row.configuration as Row).historyEpoch).toBe(expected);
+			if (expected === undefined) {
+				expect(row.configuration).not.toHaveProperty("historyEpoch");
+				expect(row.configuration).not.toHaveProperty("historyStartedAt");
+			}
+		}
+	});
+	it("starts coverage before each fresh POST on a skipped row with a Tokyo-local creation time", async () => {
+		const h = harness(null);
+		job(h.db, "job", "enc", "RUNNING");
+		await h.registrar.tick();
+		const legacyTime = new Date(+T0 + 9 * 60 * 60_000);
+		for (const row of h.db.registrations) row.createdAt = legacyTime;
+		h.advance(3_000);
+		h.setIngress("https://a.trycloudflare.com");
+		const before: unknown[] = [];
+		const create = h.provider.api.create;
+		h.provider.api.create = async (...args) => {
+			const row = h.db.registrations.find((r) => r.kind === args[1]);
+			before.push((row?.configuration as Row).historyStartedAt);
+			h.advance(500);
+			return create(...args);
+		};
+		await h.registrar.tick();
+		expect(before).toEqual(
+			VOD_KINDS.map((_, i) => new Date(+T0 + 3_000 + i * 500).toISOString()),
+		);
+		for (const [i, row] of h.db.registrations.entries()) {
+			expect(row).toMatchObject({
+				createdAt: legacyTime,
+				configuration: { historyEpoch: "initial", historyStartedAt: before[i] },
+				registeredAt: new Date(+T0 + 3_500 + i * 500),
+			});
+		}
+	});
+	it.each([
+		true,
+		false,
+	])("retains the original epoch through recovery and never stamps a legacy intent (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		h.provider.lostCreate.add("enc/finished");
+		h.provider.lostCreate.add("enc/error");
+		h.db.settings.set(RESET_KEY, T0.toISOString());
+		await h.registrar.tick();
+		const legacy = h.db.registrations.find((r) => r.kind === "error") as Row;
+		const pending = h.db.registrations.find(
+			(r) => r.kind === "finished",
+		) as Row;
+		legacy.configuration = {
+			createAttempted: true,
+			resourceScopeVersion: "one",
+		};
+		h.advance(61_000);
+		h.db.settings.set(RESET_KEY, new Date(+T0 + 50_000).toISOString());
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		vi.mocked(h.provider.api.findOwned).mockImplementation(
+			async (_id, kind) => [`restored-${kind}`],
+		);
+		await h.registrar.tick();
+		expect(legacy.providerWebhookId).toBe("restored-error");
+		expect(legacy.configuration).not.toHaveProperty("historyEpoch");
+		expect(legacy.configuration).not.toHaveProperty("historyStartedAt");
+		expect(pending).toMatchObject({
+			providerWebhookId: "restored-finished",
+			configuration: {
+				historyEpoch: T0.toISOString(),
+				historyStartedAt: T0.toISOString(),
+			},
+		});
+	});
+	it("reads the current epoch again only for a new POST after a refusal", async () => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		h.provider.failCreate.add("enc/error");
+		await h.registrar.tick();
+		h.provider.failCreate.clear();
+		h.db.settings.set(RESET_KEY, T0.toISOString());
+		h.advance(61_000);
+		await h.registrar.tick();
+		for (const row of h.db.registrations)
+			expect(row.configuration).toMatchObject({
+				historyEpoch: row.kind === "error" ? T0.toISOString() : "initial",
+			});
+	});
+});
+
 describe("webhook registrar — register on start", () => {
 	it.each([
+		-AMBIGUOUS_ZONE_WINDOW - 1,
+		-AMBIGUOUS_ZONE_WINDOW,
+		-9 * 60 * 60_000,
 		-1,
 		0,
 		1,
@@ -216,14 +367,259 @@ describe("webhook registrar — register on start", () => {
 		h.provider.api.resourceScopeSince =
 			delta === null ? undefined : new Date(T0.getTime() + delta);
 		await h.registrar.tick();
-		expect(h.provider.removed).toHaveLength(delta === -1 ? 4 : 0);
+		expect(h.provider.removed).toHaveLength(
+			delta === -AMBIGUOUS_ZONE_WINDOW - 1 ? 4 : 0,
+		);
 		expect(
 			h.db.registrations.every(
 				(r) =>
 					r.note ===
-					(delta === -1 ? "orphan" : "provider: account scope changed"),
+					(delta === -AMBIGUOUS_ZONE_WINDOW - 1
+						? "orphan"
+						: "provider: account scope changed"),
 			),
 		).toBe(true);
+	});
+	describe.each(["VOD", "Live"])("legacy %s owner", (type) => {
+		it.each([
+			"new",
+			"skipped",
+			"refused",
+			"deleted",
+		])("does not create or stamp a %s hook for an unstamped resource under a replacement tenant", async (state) => {
+			const h = harness(null);
+			const live = type === "Live";
+			const origin = T0;
+			if (live) {
+				h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+				h.db.runs.push({
+					id: "run",
+					createdAt: origin,
+					liveChannelId: "channel",
+					bitmovinEncodingId: "enc",
+					status: "RUNNING",
+				});
+			} else {
+				job(h.db, "job", "enc", "RUNNING");
+				(h.db.jobs[0] as Row).createdAt = origin;
+			}
+			if (state !== "new") {
+				await h.registrar.tick();
+				for (const r of h.db.registrations) {
+					r.createdAt = new Date(+origin + 2_000);
+					if (state === "refused" || state === "deleted") {
+						r.status = state === "refused" ? "FAILED" : "DELETED";
+						r.configuration = {
+							createAttempted: false,
+							resourceScopeVersion: "one",
+						};
+					}
+				}
+			}
+			h.setIngress("https://a.trycloudflare.com");
+			const account = (live ? h.db.channels : h.db.jobs)[0] as Row;
+			account.bitmovinAccount = { resourceScopeVersion: "replacement" };
+			h.provider.api.resourceScopeVersion = "replacement";
+			// Scope predates the registration row, but not the job/run. A conflicting
+			// prior intent is authoritative even if the fallback time would fit.
+			h.provider.api.resourceScopeSince = new Date(
+				state === "refused" || state === "deleted" ? 0 : +origin + 1_500,
+			);
+			await h.registrar.registerFor(
+				live ? { liveChannelRunId: "run" } : { encodingJobId: "job" },
+			);
+			h.advance(61_000);
+			await h.registrar.tick();
+			expect(h.provider.created).toEqual([]);
+			expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+			for (const r of h.db.registrations) {
+				expect(r.url).toBeNull();
+				expect((r.configuration as Row | null)?.resourceScopeVersion).toBe(
+					state === "refused" || state === "deleted" ? "one" : undefined,
+				);
+			}
+		});
+		async function linked() {
+			const h = harness();
+			const live = type === "Live";
+			if (live) {
+				h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+				h.db.runs.push({
+					createdAt: T0,
+					id: "run",
+					liveChannelId: "channel",
+					bitmovinEncodingId: "enc",
+					status: "RUNNING",
+				});
+			} else {
+				job(h.db, "job", "enc", "RUNNING");
+			}
+			await h.registrar.tick();
+			const owner = (live ? h.db.runs : h.db.jobs)[0] as Row;
+			const account = (live ? h.db.channels[0] : owner) as Row;
+			for (const row of h.db.registrations) {
+				row.createdAt = T0;
+				row.configuration = { createAttempted: true };
+			}
+			// One lost CREATE response. The others have confirmed IDs.
+			Object.assign(h.db.registrations[0] as Row, {
+				providerWebhookId: null,
+				status: "FAILED",
+			});
+			vi.mocked(h.provider.api.findOwned).mockResolvedValue(["recovered"]);
+			return { ...h, owner, account, terminal: live ? "STOPPED" : "FINISHED" };
+		}
+		it.each([
+			-AMBIGUOUS_ZONE_WINDOW - 1,
+			-AMBIGUOUS_ZONE_WINDOW,
+			-9 * 60 * 60_000,
+			-1,
+			0,
+			1,
+			null,
+		])("requires continuous scope before lookup, history or deletion without either stamp (since=%s)", async (delta) => {
+			const h = await linked();
+			h.owner.status = h.terminal;
+			const api = h.provider.api;
+			api.resourceScopeSince =
+				delta === null ? undefined : new Date(T0.getTime() + delta);
+			if (delta !== -AMBIGUOUS_ZONE_WINDOW - 1) {
+				h.account.bitmovinAccount = { resourceScopeVersion: "replacement" };
+				api.resourceScopeVersion = "replacement";
+			}
+			await h.registrar.tick();
+			const allowed = delta === -AMBIGUOUS_ZONE_WINDOW - 1;
+			const count = allowed ? h.db.registrations.length : 0;
+			expect(api.findOwned).toHaveBeenCalledTimes(allowed ? 1 : 0);
+			expect(api.readNotificationHistory).toHaveBeenCalledTimes(count);
+			expect(h.provider.removed).toHaveLength(count);
+			for (const row of h.db.registrations)
+				expect(row).toMatchObject(
+					allowed
+						? { status: "DELETED" }
+						: { status: "FAILED", note: "provider: account scope changed" },
+				);
+		});
+		it.each([
+			false,
+			true,
+		])("rejects an unstamped lookup when tenant continuity starts at the owner date but before registration (terminal=%s)", async (terminal) => {
+			const h = await linked();
+			h.owner.createdAt = new Date(+T0 - 10_000);
+			if (terminal) h.owner.status = h.terminal;
+			h.provider.api.resourceScopeSince = h.owner.createdAt as Date;
+			await h.registrar.tick();
+			expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+			expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalled();
+			expect(h.provider.removed).toEqual([]);
+		});
+		it("accepts a journal stamp alone when the credential has no scope date", async () => {
+			const h = await linked();
+			h.owner.status = h.terminal;
+			h.owner.stepLog = [
+				{
+					kind: "CREATE_ENCODING",
+					status: "DONE",
+					resourceId: "enc",
+					resourceAccount: { id: ACCOUNT, version: "one" },
+				},
+			];
+			h.provider.api.resourceScopeSince = undefined;
+			await h.registrar.tick();
+			expect(h.provider.api.findOwned).toHaveBeenCalledOnce();
+			expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(
+				h.db.registrations.length,
+			);
+			expect(h.provider.removed).toHaveLength(h.db.registrations.length);
+		});
+		it("cannot adopt a lost CREATE under a replacement scope while the owner is still running", async () => {
+			const h = await linked();
+			h.account.bitmovinAccount = { resourceScopeVersion: "replacement" };
+			h.provider.api.resourceScopeVersion = "replacement";
+			h.provider.api.resourceScopeSince = new Date(T0.getTime() + 1);
+			await h.registrar.tick();
+			expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+			expect(h.db.registrations[0]).toMatchObject({
+				status: "FAILED",
+				providerWebhookId: null,
+				configuration: { createAttempted: true },
+			});
+		});
+	});
+	it.each([
+		"create",
+		"recovery",
+	])("dates registration at confirmation of %s even when the sweep began earlier", async (operation) => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		const confirm = () => {
+			h.advance(2500);
+			return "late";
+		};
+		if (operation === "recovery") {
+			h.provider.lostCreate.add("enc/finished");
+			await h.registrar.tick();
+			h.advance(61_000);
+			vi.mocked(h.provider.api.findOwned).mockImplementationOnce(async () => [
+				confirm(),
+			]);
+		} else {
+			vi.spyOn(h.provider.api, "create").mockImplementationOnce(async () => ({
+				id: confirm(),
+			}));
+		}
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.providerWebhookId === "late");
+		expect(row?.registeredAt).toEqual(
+			new Date(T0.getTime() + (operation === "recovery" ? 61_000 : 0) + 2500),
+		);
+	});
+	it.each([
+		"FAILED",
+		"DELETED",
+	])("checks resource ownership before a new POST even if the %s hook's intent matches", async (status) => {
+		const h = harness(null);
+		job(h.db, "job", "enc", "RUNNING");
+		await h.registrar.tick();
+		for (const r of h.db.registrations) {
+			r.status = status;
+			r.createdAt = new Date(+T0 + 2_000);
+			r.configuration = { createAttempted: false, resourceScopeVersion: "one" };
+		}
+		// A legacy worker could stamp the current credential before a refusal.
+		h.provider.api.resourceScopeSince = new Date(+T0 + 1_000);
+		h.setIngress("https://a.trycloudflare.com");
+		await h.registrar.tick();
+		expect(h.provider.created).toEqual([]);
+	});
+	it("does not stamp a replacement credential when scope changes after candidate selection", async () => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		h.provider.api.resourceScopeVersion = "other";
+		await h.registrar.tick();
+		expect(h.provider.created).toEqual([]);
+		for (const r of h.db.registrations) {
+			expect(r.configuration ?? null).toBeNull();
+			expect(r.url).toBeNull();
+		}
+	});
+	it("requires continuity for a new unstamped hook but admits an exact resource stamp", async () => {
+		const h = harness();
+		job(h.db, "stamped", "enc", "RUNNING");
+		job(h.db, "unstamped", "unproven", "RUNNING");
+		(h.db.jobs[0] as Row).stepLog = [
+			{
+				kind: "CREATE_ENCODING",
+				status: "DONE",
+				resourceId: "enc",
+				resourceAccount: { id: ACCOUNT, version: "one" },
+			},
+		];
+		h.provider.api.resourceScopeSince = undefined;
+		await h.registrar.tick();
+		expect(h.provider.created.map((c) => c.encodingId)).toEqual(
+			VOD_KINDS.map(() => "enc"),
+		);
 	});
 	it("retains a confirmed legacy recovery ID after losing the DELETE response", async () => {
 		const h = harness();
@@ -405,6 +801,7 @@ describe("webhook registrar — register on start", () => {
 		job(h.db, "job-1", "enc-1", "RUNNING");
 		h.db.channels.push({ id: "ch-1", bitmovinAccountId: ACCOUNT });
 		h.db.runs.push({
+			createdAt: T0,
 			id: "run-1",
 			liveChannelId: "ch-1",
 			bitmovinEncodingId: "enc-live",
@@ -493,6 +890,7 @@ describe("webhook registrar — register on start", () => {
 		const h = harness();
 		h.db.channels.push({ id: "ch-1", bitmovinAccountId: ACCOUNT_B });
 		h.db.runs.push({
+			createdAt: T0,
 			id: "run-1",
 			liveChannelId: "ch-1",
 			bitmovinEncodingId: "enc-live",
@@ -609,6 +1007,377 @@ describe("webhook registrar — no public ingress", () => {
 	});
 });
 
+describe("terminal provider history", () => {
+	const history = {
+		status: "complete" as const,
+		total: 17,
+		fired: 17,
+		muted: 0,
+		firstFiredAt: T0.toISOString(),
+		lastFiredAt: T0.toISOString(),
+	};
+
+	it("records exact VOD, manifest and Live history before DELETE and keeps concurrently received observations", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		const manifestId = "00000000-0000-4000-8000-000000000042";
+		const j = h.db.jobs[0] as Row;
+		j.stepLog = [
+			{
+				kind: "CREATE_MANIFEST_DASH",
+				status: "DONE",
+				resourceId: manifestId,
+				resourceAccount: { id: ACCOUNT, version: "one" },
+			},
+		];
+		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+		h.db.runs.push({
+			createdAt: T0,
+			id: "run",
+			liveChannelId: "channel",
+			bitmovinEncodingId: "live",
+			status: "RUNNING",
+		});
+		await h.registrar.tick();
+		const read = vi
+			.spyOn(h.provider.api, "readNotificationHistory")
+			.mockImplementation(async (_resourceId, id) => {
+				const row = h.db.registrations.find(
+					(r) => r.providerWebhookId === id,
+				) as Row;
+				row.configuration = {
+					...(row.configuration as Row),
+					deliveredKind: row.kind,
+				};
+				return history;
+			});
+		const remove = vi.spyOn(h.provider.api, "remove");
+		j.status = "FINISHED";
+		(h.db.runs[0] as Row).status = "STOPPED";
+		const stats = await h.registrar.tick();
+		expect(stats).toMatchObject({ retired: 11, failed: 0 });
+		expect(read).toHaveBeenCalledTimes(11);
+		for (const [i, row] of h.db.registrations.entries()) {
+			expect(read.mock.calls[i]).toEqual([
+				row.encodingId,
+				row.providerWebhookId,
+			]);
+			expect(read.mock.invocationCallOrder[i]).toBeLessThan(
+				remove.mock.invocationCallOrder[i] as number,
+			);
+			expect(row.configuration).toMatchObject({
+				resourceScopeVersion: "one",
+				createAttempted: true,
+				deliveredKind: row.kind,
+				providerHistory: { ...history, capturedAt: T0.toISOString() },
+			});
+		}
+	});
+	it("merges an observation written during the history CAS within a single timestamp", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations.find(
+			(r) => r.kind === "encodingStatusChanged",
+		) as Row;
+		const delegate = h.db.prisma.webhookRegistration as unknown as {
+			updateMany: (args: {
+				where: Row;
+				data: Row;
+			}) => Promise<{ count: number }>;
+		};
+		const update = delegate.updateMany;
+		let attempts = 0;
+		delegate.updateMany = async (args) => {
+			if (
+				args.where.id === row.id &&
+				args.where.configuration &&
+				!(args.data.configuration as Row | undefined)?.firstRemovalAttemptAt
+			) {
+				if (++attempts === 1)
+					row.configuration = {
+						...(row.configuration as Row),
+						stages: [{ type: "Analysis", status: "FINISHED", progress: 100 }],
+					};
+			}
+			return update(args);
+		};
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockResolvedValue(
+			history,
+		);
+		await h.registrar.tick();
+		expect(attempts).toBe(2);
+		expect(row.configuration).toMatchObject({
+			providerHistory: history,
+			stages: [{ type: "Analysis", status: "FINISHED", progress: 100 }],
+		});
+	});
+	it.each([
+		3, 4,
+	])("reserves both possible manifest calls before an optional history GET (budget %s)", async (budget) => {
+		const h = harness();
+		job(h.db, "job", null, "RUNNING");
+		const j = h.db.jobs[0] as Row;
+		j.stepLog = [
+			{
+				kind: "CREATE_MANIFEST_HLS",
+				status: "DONE",
+				resourceId: "00000000-0000-4000-8000-000000000042",
+				resourceAccount: { id: ACCOUNT, version: "one" },
+			},
+		];
+		await h.registrar.tick();
+		j.status = "FINISHED";
+		const registrar = createWebhookRegistrar({
+			prisma: h.db.prisma,
+			cipher: new AesGcmCipher(randomBytes(32)),
+			envSecret: MASTER,
+			providerFor: h.providerFor,
+			now: () => T0,
+			maxProviderCallsPerTick: budget,
+		});
+		const allowed: (boolean | undefined)[] = [];
+		vi.spyOn(h.provider.api, "remove").mockImplementation(
+			async (_id, _kind, _hook, more) => {
+				allowed.push(more?.(), more?.());
+			},
+		);
+		expect(await registrar.tick()).toMatchObject({
+			retired: 1,
+			budgetExhausted: true,
+		});
+		expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(
+			budget === 3 ? 0 : 1,
+		);
+		expect(allowed).toEqual([true, true]);
+	});
+	it("stops optional history reads at the elapsed time budget while retiring all hooks", async () => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		let elapsed = 0;
+		const clock = vi
+			.spyOn(performance, "now")
+			.mockImplementation(() => elapsed);
+		try {
+			vi.mocked(h.provider.api.readNotificationHistory).mockImplementation(
+				async () => {
+					elapsed += 2_500;
+					return history;
+				},
+			);
+			expect(await h.registrar.tick()).toMatchObject({ retired: 4, failed: 0 });
+			expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(2);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+	it("records unavailable on a provider timeout without blocking cleanup or leaking exception text", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "ERROR";
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockRejectedValue(
+			new Error("SENSITIVE_CANARY"),
+		);
+		expect(await h.registrar.tick()).toMatchObject({ retired: 4, failed: 0 });
+		for (const row of h.db.registrations)
+			expect(row.configuration).toMatchObject({
+				providerHistory: {
+					...unavailableHistory,
+					capturedAt: T0.toISOString(),
+				},
+			});
+		expect(
+			JSON.stringify([h.db.registrations, h.log.mock.calls]),
+		).not.toContain("SENSITIVE_CANARY");
+	});
+	it("preserves evidence over lost DELETE responses and never carries it onto a replacement registration", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		const j = h.db.jobs[0] as Row;
+		j.status = "FINISHED";
+		const row = h.db.registrations[0] as Row;
+		const initialId = row.providerWebhookId as string;
+		h.provider.failRemove.add(initialId);
+		const read = vi
+			.spyOn(h.provider.api, "readNotificationHistory")
+			.mockResolvedValue(history);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "ACTIVE",
+			configuration: { providerHistory: history },
+		});
+		h.advance(61_000);
+		h.provider.failRemove.clear();
+		read.mockRejectedValue(new Error("provider resource gone"));
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "DELETED",
+			configuration: { providerHistory: history },
+		});
+		j.status = "RUNNING";
+		await h.registrar.tick();
+		expect(row.providerWebhookId).not.toBe(initialId);
+		expect(row.configuration).not.toHaveProperty("providerHistory");
+	});
+	it.each([
+		{
+			label: "compatible partial",
+			next: { ...history, status: "partial" as const, fired: 2 },
+			conflict: false,
+		},
+		{
+			label: "contradictory empty",
+			next: {
+				...history,
+				total: 0,
+				fired: 0,
+				firstFiredAt: null,
+				lastFiredAt: null,
+			},
+			conflict: true,
+		},
+		{
+			label: "shrinking partial",
+			next: { ...history, status: "partial" as const, fired: 2, total: 4 },
+			conflict: true,
+		},
+		{
+			label: "changed muted set",
+			next: { ...history, muted: 1 },
+			conflict: true,
+		},
+		{
+			label: "changed time range",
+			next: { ...history, lastFiredAt: new Date(+T0 + 10).toISOString() },
+			conflict: true,
+		},
+	])("retains the complete snapshot after a lost DELETE and a $label response", async ({
+		next,
+		conflict,
+	}) => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations[0] as Row;
+		h.provider.failRemove.add(row.providerWebhookId as string);
+		const read = vi
+			.mocked(h.provider.api.readNotificationHistory)
+			.mockResolvedValue(history);
+		await h.registrar.tick();
+		h.advance(61_000);
+		read.mockResolvedValue(next);
+		await h.registrar.tick();
+		const expected = {
+			...history,
+			capturedAt: T0.toISOString(),
+			...(conflict ? { conflicted: true } : {}),
+		};
+		expect((row.configuration as Row).providerHistory).toEqual(expected);
+		h.advance(121_000);
+		h.provider.failRemove.clear();
+		read.mockRejectedValue(new Error("gone"));
+		await h.registrar.tick();
+		expect(row.status).toBe("DELETED");
+		expect((row.configuration as Row).providerHistory).toEqual(expected);
+	});
+	it("leaves the reserved DELETE available and takes no unbudgeted history GET", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "CANCELED";
+		const registrar = createWebhookRegistrar({
+			prisma: h.db.prisma,
+			cipher: new AesGcmCipher(randomBytes(32)),
+			envSecret: MASTER,
+			providerFor: h.providerFor,
+			now: () => T0,
+			maxProviderCallsPerTick: 1,
+		});
+		expect(await registrar.tick()).toMatchObject({
+			retired: 1,
+			budgetExhausted: true,
+		});
+		expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalled();
+	});
+	it("won't DELETE under a lease that expired while reading notification history", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockImplementationOnce(
+			async () => {
+				h.advance(62_000);
+				return history;
+			},
+		);
+		await h.registrar.tick();
+		expect(h.provider.removed.map((r) => r.webhookId)).not.toContain(
+			h.db.registrations[0]?.providerWebhookId,
+		);
+	});
+	it("excludes stale resource IDs and orphans, even with an otherwise valid account", async () => {
+		const h = harness();
+		h.db.channels.push({ id: "ch", bitmovinAccountId: ACCOUNT });
+		h.db.runs.push({
+			createdAt: T0,
+			id: "run",
+			liveChannelId: "ch",
+			bitmovinEncodingId: "enc",
+			status: "RUNNING",
+		});
+		job(h.db, "job", "other", "RUNNING");
+		job(h.db, "orphan", "unlinked", "RUNNING");
+		await h.registrar.tick();
+		Object.assign(h.db.runs[0] as Row, {
+			status: "STOPPED",
+			bitmovinEncodingId: "replacement",
+		});
+		Object.assign(h.db.jobs[0] as Row, {
+			status: "FINISHED",
+			bitmovinEncodingId: "new",
+		});
+		h.db.jobs.pop();
+		for (const row of h.db.registrations)
+			if (row.encodingJobId === "orphan") row.encodingJobId = null;
+		await h.registrar.tick();
+		expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalled();
+	});
+	it("skips removal if the exact claim disappears while history is in flight", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations[0] as Row;
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockImplementationOnce(
+			async () => {
+				row.claimedUntil = new Date(T0.getTime() + 120_000);
+				return history;
+			},
+		);
+		await h.registrar.tick();
+		expect(h.provider.removed.map((x) => x.webhookId)).not.toContain(
+			row.providerWebhookId,
+		);
+		expect(row.configuration).not.toHaveProperty("providerHistory");
+	});
+	it("does not request history when owner or account scope no longer matches", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.provider.api.resourceScopeVersion = "other";
+		await h.registrar.tick();
+		expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalled();
+		expect(h.provider.removed).toHaveLength(0);
+	});
+});
+
 describe("webhook registrar — retire", () => {
 	it("deletes at the provider and tombstones rows when the job reaches a terminal status", async () => {
 		const h = harness();
@@ -633,6 +1402,7 @@ describe("webhook registrar — retire", () => {
 		const h = harness();
 		h.db.channels.push({ id: "ch-1", bitmovinAccountId: ACCOUNT });
 		h.db.runs.push({
+			createdAt: T0,
 			id: "run-1",
 			liveChannelId: "ch-1",
 			bitmovinEncodingId: "enc-live",
@@ -675,6 +1445,110 @@ describe("webhook registrar — retire", () => {
 		expect(target.status).toBe("DELETED");
 	});
 
+	it.each([
+		"a lost response",
+		"an interrupted worker",
+	])("bounds coverage before a rotation DELETE and retains that boundary after %s", async (failure) => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		row.lastDeliveryAt = T0;
+		// A legacy, confirmed hook must not become a pending rotation.
+		row.configuration = { createAttempted: true };
+		const id = row.providerWebhookId;
+		const remove = h.provider.api.remove;
+		let inFlight: Row | undefined;
+		vi.spyOn(h.provider.api, "remove").mockImplementation(async (...args) => {
+			if (args[2] === id && !inFlight) {
+				inFlight = structuredClone(row);
+				throw new Error("lost DELETE response");
+			}
+			return remove(...args);
+		});
+		h.advance(3_000);
+		h.setIngress("https://b.trycloudflare.com");
+		await h.registrar.tick();
+		const firstRemovalAttemptAt = new Date(+T0 + 3_000).toISOString();
+		expect(inFlight).toMatchObject({
+			registeredAt: T0,
+			lastDeliveryAt: T0,
+			providerWebhookId: id,
+			configuration: { firstRemovalAttemptAt },
+		});
+		if (failure === "an interrupted worker") Object.assign(row, inFlight);
+		expect(row.deletedAt).toBeNull();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "DELETED",
+			registeredAt: T0,
+			lastDeliveryAt: T0,
+			providerWebhookId: id,
+			deletedAt: new Date(+T0 + 64_000),
+			configuration: {
+				firstRemovalAttemptAt,
+				providerHistory: unavailableHistory,
+			},
+		});
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+	});
+	it.each([
+		"receipt",
+		"replacement",
+	])("checks the removal marker CAS against a concurrent %s", async (change) => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations[0] as Row;
+		const initial = row.providerWebhookId;
+		const table = h.db.prisma.webhookRegistration as unknown as {
+			updateMany: (args: {
+				where: Row;
+				data: Row;
+			}) => Promise<{ count: number }>;
+		};
+		const update = table.updateMany;
+		let writes = 0;
+		table.updateMany = async (args) => {
+			if (
+				args.where.id === row.id &&
+				(args.data.configuration as Row | undefined)?.firstRemovalAttemptAt &&
+				++writes === 1
+			) {
+				if (change === "receipt") {
+					row.configuration = {
+						...(row.configuration as Row),
+						deliveredKind: "finished",
+					};
+					row.lastDeliveryAt = T0;
+				} else {
+					row.claimedUntil = new Date(+T0 + 120_000);
+					row.providerWebhookId = "other";
+				}
+			}
+			return update(args);
+		};
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		await h.registrar.tick();
+		if (change === "receipt") {
+			expect(writes).toBe(2);
+			expect(row).toMatchObject({
+				status: "DELETED",
+				lastDeliveryAt: T0,
+				configuration: {
+					deliveredKind: "finished",
+					firstRemovalAttemptAt: T0.toISOString(),
+					providerHistory: unavailableHistory,
+				},
+			});
+		} else {
+			expect(h.provider.removed.map((r) => r.webhookId)).not.toContain(initial);
+			expect(row.configuration).not.toHaveProperty("firstRemovalAttemptAt");
+			expect(row.providerWebhookId).toBe("other");
+		}
+	});
 	it("prunes DELETED tombstones older than the TTL", async () => {
 		const h = harness();
 		job(h.db, "job-1", "enc-1", "RUNNING");
@@ -702,6 +1576,8 @@ describe("webhook registrar — re-registration", () => {
 		const rows = h.db.registrations;
 		expect(rows).toHaveLength(4);
 		expect(rows.every((r) => r.status === "ACTIVE")).toBe(true);
+		for (const r of rows)
+			expect(r.configuration).not.toHaveProperty("firstRemovalAttemptAt");
 		const newUrl = rows[0]?.url as string;
 		expect(newUrl.startsWith("https://b.trycloudflare.com/")).toBe(true);
 		expect(tokenFromReceiverUrl(newUrl)).not.toBe(tokenFromReceiverUrl(oldUrl));
@@ -920,6 +1796,7 @@ describe("webhook registrar — rev412: the wirings the first round left unobser
 		const h = harness();
 		h.db.channels.push({ id: "ch-1", bitmovinAccountId: ACCOUNT_B });
 		h.db.runs.push({
+			createdAt: T0,
 			id: "run-1",
 			liveChannelId: "ch-1",
 			bitmovinEncodingId: "enc-live",
@@ -1220,6 +2097,7 @@ describe("targeted pre-start registration and recovery", () => {
 		job(h.db, "other", "enc-other", "RUNNING");
 		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
 		h.db.runs.push({
+			createdAt: T0,
 			id: "run",
 			liveChannelId: "channel",
 			bitmovinEncodingId: "enc-live",
@@ -1350,6 +2228,7 @@ describe("targeted pre-start registration and recovery", () => {
 		const create = completed("CREATE_ENCODING", encId);
 		create.resourceAccount.version = "original";
 		const run = {
+			createdAt: T0,
 			id: "run",
 			liveChannelId: "channel",
 			status: "PROVISIONING",
@@ -1378,18 +2257,28 @@ describe("targeted pre-start registration and recovery", () => {
 		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
 		Object.assign(row, {
 			status: "FAILED",
-			configuration: { createAttempted: true },
+			configuration: {
+				createAttempted: true,
+				firstRemovalAttemptAt: T0.toISOString(),
+			},
 			providerWebhookId: "retired",
 			deletedAt: T0,
 			registeredAt: T0,
+			lastDeliveryAt: T0,
 		});
+		h.advance(3000);
 		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
 		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["replacement"]);
 		await h.registrar.tick();
 		expect(row).toMatchObject({
 			providerWebhookId: "replacement",
+			registeredAt: terminal ? null : new Date(+T0 + 3000),
+			lastDeliveryAt: null,
 			status: terminal ? "DELETED" : "ACTIVE",
 		});
+		expect((row.configuration as Row).firstRemovalAttemptAt).toBe(
+			terminal ? new Date(+T0 + 3000).toISOString() : undefined,
+		);
 		expect(
 			h.provider.removed
 				.filter((call) => call.kind === "finished")
@@ -1423,6 +2312,8 @@ describe("targeted pre-start registration and recovery", () => {
 			providerWebhookId: null,
 			claimedUntil: null,
 			deletedAt: null,
+			registeredAt: null,
+			lastDeliveryAt: null,
 			url,
 		});
 		expect(other).toMatchObject(stale);
@@ -1535,6 +2426,7 @@ describe("targeted pre-start registration and recovery", () => {
 		const h = harness();
 		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
 		const run = {
+			createdAt: T0,
 			id: "run",
 			liveChannelId: "channel",
 			status: "PROVISIONING",
@@ -1571,6 +2463,7 @@ describe("targeted pre-start registration and recovery", () => {
 			if (kind === "encodingStatusChanged") intent = structuredClone(row);
 			return create(id, kind, payload);
 		};
+		h.advance(2_000);
 		h.setIngress("https://b.trycloudflare.com");
 		await h.registrar.tick();
 		expect(intent).toMatchObject({
@@ -1583,6 +2476,8 @@ describe("targeted pre-start registration and recovery", () => {
 		expect(intent?.url).not.toBe(oldUrl);
 		expect(intent?.configuration).toEqual({
 			createAttempted: true,
+			historyEpoch: "initial",
+			historyStartedAt: new Date(+T0 + 2_000).toISOString(),
 			resourceScopeVersion: "one",
 		});
 		// Simulate a crash between POST and the successful DB update.
@@ -1594,6 +2489,7 @@ describe("targeted pre-start registration and recovery", () => {
 			status: "ACTIVE",
 			url: intent?.url,
 			providerWebhookId: "recovered",
+			configuration: { historyStartedAt: new Date(+T0 + 2_000).toISOString() },
 		});
 		expect(h.provider.created).toHaveLength(8);
 	});

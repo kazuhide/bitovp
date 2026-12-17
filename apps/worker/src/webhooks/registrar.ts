@@ -31,6 +31,7 @@ import type {
 	Prisma,
 } from "@bitovp/db";
 import {
+	DB_NULL,
 	readIngressSnapshot,
 	recordResetCleanupWebhookResult,
 	resolveWebhookMasterSecret,
@@ -43,6 +44,11 @@ import {
 	type PerEncodingHeartbeatProvider,
 	reconcilePerEncodingHeartbeats,
 } from "./per-encoding-heartbeat";
+import {
+	type HistorySummary,
+	recordHistory,
+	unavailableHistory,
+} from "./provider-history";
 import {
 	legacyRotation,
 	type NotificationLookup,
@@ -98,6 +104,10 @@ export type RegistrarProviderApi = PerEncodingHeartbeatProvider & {
 		kind: ManagedWebhookKind,
 		payload: { url: string; signature: { type: "HMAC"; key: string } },
 	): Promise<{ id: string }>;
+	readNotificationHistory(
+		resourceId: string,
+		notificationId: string,
+	): Promise<HistorySummary>;
 	/** Manifests use a separate ownership lookup before deletion. */
 	remove(
 		encodingId: string,
@@ -165,6 +175,32 @@ function uniqueWebhookId(matches: string[]): string {
 	return id;
 }
 
+// Legacy TIMESTAMP defaults were written in the writer's session zone. The
+// rotation trigger writes UTC, but older account defaults may themselves be
+// local. Allow a full day either side, independent of the reader's session.
+const LEGACY_CLOCK_MARGIN_MS = 24 * 60 * 60_000;
+
+async function readHistoryEpoch(
+	prisma: AppPrismaClient,
+): Promise<string | null> {
+	try {
+		const reset = await prisma.appSetting.findUnique({
+			where: { key: "webhooks.historyResetAt" },
+			select: { value: true },
+		});
+		if (reset === null) return "initial";
+		const value = reset.value;
+		return typeof value === "string" &&
+			value.length === 24 &&
+			new Date(value).toISOString() === value
+			? value
+			: null;
+	} catch {
+		// Missing proof disables comparisons while registration continues.
+		return null;
+	}
+}
+
 const ownerSelect = {
 	bitmovinAccountId: true,
 	bitmovinAccount: { select: { resourceScopeVersion: true } },
@@ -198,6 +234,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			budgetExhausted: false,
 		};
 		let budget = maxCalls;
+		let historyMs = 5_000;
 		// A full account list may exceed the normal 40-call budget. Keep
 		// pagination off the preflight path, and bound the extra pages per sweep.
 		const extraPages = 99;
@@ -295,6 +332,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				data: {
 					status: "FAILED",
 					providerWebhookId: null,
+					registeredAt: null,
+					lastDeliveryAt: null,
 					claimedUntil: null,
 					deletedAt: null,
 					note: "provider: registration unresolved",
@@ -354,6 +393,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				encodingJob: {
 					select: {
 						status: true,
+						createdAt: true,
 						bitmovinEncodingId: true,
 						stepLog: true,
 						...ownerSelect,
@@ -362,6 +402,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				liveChannelRun: {
 					select: {
 						status: true,
+						createdAt: true,
 						bitmovinEncodingId: true,
 						stepLog: true,
 						liveChannel: { select: ownerSelect },
@@ -434,7 +475,13 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				},
 				data: {
 					claimedUntil: claimUntil,
-					...(staleId ? { providerWebhookId: null } : {}),
+					...(staleId
+						? {
+								providerWebhookId: null,
+								registeredAt: null,
+								lastDeliveryAt: null,
+							}
+						: {}),
 				},
 			});
 			if (claimed.count === 0) {
@@ -453,19 +500,18 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					} else {
 						if (!isManagedWebhookKind(row.kind))
 							throw new Error("Unknown webhook kind");
-						const expectedScope =
-							intent.resourceScopeVersion ??
+						const currentScope =
 							row.liveChannelRun?.liveChannel.bitmovinAccount
 								?.resourceScopeVersion ??
 							row.encodingJob?.bitmovinAccount?.resourceScopeVersion;
-						// A job-only reset leaves the subscription but clears both FKs.
-						// Without either journal or intent, only the credential read with
-						// the API key can establish continuity back to registration time.
 						if (
-							expectedScope
-								? expectedScope !== api.resourceScopeVersion
-								: !api.resourceScopeSince ||
-									!(api.resourceScopeSince < row.createdAt)
+							(currentScope && currentScope !== api.resourceScopeVersion) ||
+							!matchesRegistrationScope(
+								row,
+								row.encodingJob ?? row.liveChannelRun,
+								api,
+								"existing",
+							)
 						) {
 							staleScope = true;
 							throw new Error("Webhook credential scope changed");
@@ -501,9 +547,11 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 									},
 									data: {
 										providerWebhookId,
-										configuration: recoveryConfiguration(
+										// A terminal lookup proves identity only. The recovered
+										// hook may have replaced one registered before this wait.
+										registeredAt: null,
+										configuration: adoptedConfiguration(
 											row.configuration,
-											null,
 											api.resourceScopeVersion,
 										),
 									},
@@ -512,6 +560,50 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							if (!recorded.count) continue;
 							if (!more()) throw new Error("Deletion budget exhausted");
 						}
+						// A job-scoped history becomes unavailable once its hook is removed.
+						// Keep the DELETE slot and, for manifests, both follow-up slots
+						// (DELETE plus a possible 404 confirmation) ahead of these reads.
+						const hook: Parameters<typeof recordHistory>[1] = {
+							id: row.id,
+							kind: row.kind,
+							bitmovinAccountId: row.bitmovinAccountId,
+							encodingId: row.encodingId,
+							encodingJobId: row.encodingJobId,
+							liveChannelRunId: row.liveChannelRunId,
+							scope: "j",
+							claimedUntil: claimUntil,
+							providerWebhookId,
+						};
+						const manifest = isManifestWebhookKind(row.kind);
+						if (
+							reason === "terminal" &&
+							historyMs > 0 &&
+							budget > (manifest ? 2 : 0) &&
+							now().getTime() + 20_000 < claimUntil.getTime() &&
+							(row.liveChannelRun
+								? row.liveChannelRun.bitmovinEncodingId === row.encodingId &&
+									!row.encodingJob
+								: row.encodingJob &&
+									vodWebhookResources(row.encodingJob)[
+										manifest ? "manifestIds" : "encodingIds"
+									].includes(row.encodingId)) &&
+							spend()
+						) {
+							const started = performance.now();
+							const summary = await api
+								.readNotificationHistory(row.encodingId, providerWebhookId)
+								.catch(() => unavailableHistory);
+							if (!canSend(claimUntil))
+								throw new Error("Deletion claim expired");
+							await recordHistory(deps.prisma, hook, {
+								...summary,
+								capturedAt: now().toISOString(),
+							});
+							historyMs -= performance.now() - started;
+						}
+						if (!canSend(claimUntil)) throw new Error("Deletion claim expired");
+						await markRemovalAttempt(deps.prisma, hook, now());
+						if (!canSend(claimUntil)) throw new Error("Deletion claim expired");
 						await api.remove(row.encodingId, row.kind, providerWebhookId, more);
 					}
 				}
@@ -522,7 +614,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					},
 					data: {
 						status: "DELETED",
-						deletedAt: at,
+						deletedAt: row.scope === "j" ? now() : at,
 						note: reason,
 						nextAttemptAt: null,
 						claimedUntil: null,
@@ -572,6 +664,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		// ---- 2. register -----------------------------------------------------
 		await register();
 		async function register() {
+			let historyEpoch: string | null | undefined;
 			const candidates = await liveEncodings(target);
 			if (!candidates.length) return;
 			const existing = await deps.prisma.webhookRegistration.findMany({
@@ -638,7 +731,6 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						continue;
 					if (uncertain && !canBeginLookup()) continue;
 					if (
-						uncertain &&
 						intent.resourceScopeVersion &&
 						intent.resourceScopeVersion !== candidate.resourceScopeVersion
 					)
@@ -661,24 +753,61 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					if (!spend()) return;
 					const tokenHash = hashWebhookToken(token);
 					const claimUntil = new Date(now().getTime() + CLAIM_MS);
+					// Validate the original resource before recording even a pending
+					// CREATE. A skipped hook may first see ingress after a tenant change.
+					const where: Prisma.WebhookRegistrationWhereInput = {
+						id: owner.id,
+						updatedAt: owner.updatedAt,
+						scope: "j",
+						bitmovinAccountId: candidate.bitmovinAccountId,
+						encodingJobId: candidate.encodingJobId,
+						liveChannelRunId: candidate.liveChannelRunId,
+						encodingId: candidate.encodingId,
+						kind,
+						status: { in: ["SKIPPED", "FAILED", "DELETED"] },
+						AND: [
+							{
+								OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: at } }],
+							},
+							{ OR: [{ claimedUntil: null }, { claimedUntil: { lte: at } }] },
+						],
+					};
+					const api = await providerFor(candidate.bitmovinAccountId).catch(
+						() => null,
+					);
+					if (
+						!api ||
+						api.resourceScopeVersion !== candidate.resourceScopeVersion ||
+						!matchesRegistrationScope(
+							owner,
+							candidate,
+							api,
+							uncertain ? "existing" : "create",
+						) ||
+						!canSend(claimUntil)
+					) {
+						const attempts = owner.attempts + 1;
+						const blocked = await deps.prisma.webhookRegistration.updateMany({
+							where,
+							data: {
+								attempts,
+								nextAttemptAt: nextRegistrationAttemptAt(attempts, at),
+								note:
+									api && canSend(claimUntil)
+										? "provider: account scope changed"
+										: "provider: registration failed",
+							},
+						});
+						stats.failed += blocked.count;
+						continue;
+					}
+					// Pin this tenant's history generation before fresh POSTs. Recovery
+					// belongs to the original attempt, even if a purge occurred meanwhile.
+					if (!uncertain && historyEpoch === undefined)
+						historyEpoch = await readHistoryEpoch(deps.prisma);
+					if (!canSend(claimUntil)) continue;
 					const claimed = await deps.prisma.webhookRegistration.updateMany({
-						where: {
-							id: owner.id,
-							updatedAt: owner.updatedAt,
-							scope: "j",
-							bitmovinAccountId: candidate.bitmovinAccountId,
-							encodingJobId: candidate.encodingJobId,
-							liveChannelRunId: candidate.liveChannelRunId,
-							encodingId: candidate.encodingId,
-							kind,
-							status: { in: ["SKIPPED", "FAILED", "DELETED"] },
-							AND: [
-								{
-									OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: at } }],
-								},
-								{ OR: [{ claimedUntil: null }, { claimedUntil: { lte: at } }] },
-							],
-						},
+						where,
 						data: {
 							// If the previous token was retired, the new POST is an
 							// unresolved intent until its provider ID is committed.
@@ -689,13 +818,21 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							tokenHash,
 							keyId,
 							providerWebhookId: null,
-							...(owner.tokenHash !== tokenHash
+							...(owner.tokenHash !== tokenHash || legacyRotation(owner)
 								? { lastDeliveryAt: null, registeredAt: null }
 								: {}),
 							...(!uncertain
 								? {
 										configuration: {
 											createAttempted: true,
+											// A reused row's createdAt can predate this subscription
+											// or carry the previous writer's local time.
+											...(historyEpoch
+												? {
+														historyEpoch,
+														historyStartedAt: now().toISOString(),
+													}
+												: {}),
 											resourceScopeVersion: candidate.resourceScopeVersion,
 										},
 									}
@@ -705,9 +842,6 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					if (claimed.count === 0) continue;
 					let mayHaveCommitted = uncertain;
 					try {
-						const api = await providerFor(candidate.bitmovinAccountId);
-						if (api.resourceScopeVersion !== candidate.resourceScopeVersion)
-							throw new Error("Webhook credential scope changed");
 						const more = () => spendPage(claimUntil);
 						if (!canSend(claimUntil))
 							throw new Error("Registration claim expired");
@@ -754,9 +888,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							status: "ACTIVE",
 							...(uncertain
 								? {
-										configuration: recoveryConfiguration(
+										configuration: adoptedConfiguration(
 											owner.configuration,
-											null,
 											api.resourceScopeVersion,
 										),
 									}
@@ -769,7 +902,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							attempts: 0,
 							nextAttemptAt: null,
 							claimedUntil: null,
-							registeredAt: at,
+							registeredAt: now(),
 							deletedAt: null,
 						});
 						stats.registered += 1;
@@ -838,6 +971,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 	}
 
 	type Candidate = {
+		createdAt: Date;
+		stepLog: unknown;
 		resourceScopeVersion: string;
 		kinds: readonly ManagedWebhookKind[];
 		encodingId: string;
@@ -877,6 +1012,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						},
 						select: {
 							id: true,
+							createdAt: true,
 							bitmovinEncodingId: true,
 							...ownerSelect,
 							stepLog: true,
@@ -894,6 +1030,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						},
 						select: {
 							id: true,
+							createdAt: true,
 							bitmovinEncodingId: true,
 							stepLog: true,
 							liveChannel: { select: ownerSelect },
@@ -904,6 +1041,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			if (!job.bitmovinAccountId || !job.bitmovinAccount?.resourceScopeVersion)
 				continue;
 			const owner = {
+				createdAt: job.createdAt,
+				stepLog: job.stepLog,
 				bitmovinAccountId: job.bitmovinAccountId,
 				resourceScopeVersion: job.bitmovinAccount.resourceScopeVersion,
 				encodingJobId: job.id,
@@ -923,6 +1062,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				liveOwnsRegistration(run, run.bitmovinEncodingId)
 			) {
 				out.push({
+					createdAt: run.createdAt,
+					stepLog: run.stepLog,
 					resourceScopeVersion:
 						run.liveChannel.bitmovinAccount.resourceScopeVersion,
 					kinds: LIVE_WEBHOOK_KINDS,
@@ -970,6 +1111,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			return await deps.prisma.webhookRegistration.upsert({
 				where,
 				create: {
+					createdAt: now(),
 					scope: "j",
 					encodingId: candidate.encodingId,
 					kind,
@@ -1046,6 +1188,85 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			await reconcile(target);
 		},
 	};
+}
+
+function adoptedConfiguration(configuration: unknown, scopeVersion: string) {
+	const next = recoveryConfiguration(configuration, null, scopeVersion);
+	delete next.firstRemovalAttemptAt;
+	return next;
+}
+
+// Bound the proven subscription lifetime before DELETE can commit remotely.
+// deletedAt remains the confirmed retirement time for retention and legacy
+// rotation detection. Retry if a signed receipt updates this same JSON.
+async function markRemovalAttempt(
+	prisma: AppPrismaClient,
+	where: Parameters<typeof recordHistory>[1],
+	at: Date,
+) {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const [row] = await prisma.webhookRegistration.findMany({
+			where,
+			select: { configuration: true },
+			take: 1,
+		});
+		if (!row) throw new Error("Removal claim lost");
+		const config = row.configuration;
+		const object =
+			config === null || (typeof config === "object" && !Array.isArray(config));
+		if (object && config?.firstRemovalAttemptAt !== undefined) return;
+		const result = await prisma.webhookRegistration.updateMany({
+			where: { ...where, configuration: { equals: config ?? DB_NULL } },
+			// Keep unknown legacy metadata intact, withholding lifetime coverage.
+			data: object
+				? {
+						configuration: {
+							...config,
+							firstRemovalAttemptAt: at.toISOString(),
+						},
+					}
+				: { registeredAt: null },
+		});
+		if (result.count) return;
+	}
+	throw new Error("Removal marker write conflicted");
+}
+
+// A linked account describes today's tenant. Only a registration or resource
+// stamp, or continuity since before both the owner and the registration
+// existed, proves the original scope.
+function matchesRegistrationScope(
+	row: {
+		bitmovinAccountId: string;
+		encodingId: string;
+		configuration: unknown;
+		createdAt: Date;
+	},
+	owner: { stepLog: unknown; createdAt: Date } | null,
+	api: RegistrarProviderApi,
+	operation: "existing" | "create",
+): boolean {
+	const intent = registrationIntent(row.configuration).resourceScopeVersion;
+	if (intent && intent !== api.resourceScopeVersion) return false;
+	const origin = webhookResourceAccount(owner?.stepLog, row.encodingId);
+	if (origin)
+		return (
+			origin !== "conflict" &&
+			origin.id === row.bitmovinAccountId &&
+			origin.version === api.resourceScopeVersion
+		);
+	// An old worker could stamp an attempted CREATE before a refusal.
+	// A fresh POST always requires independent proof for the resource.
+	if (operation === "existing" && intent) return true;
+	if (!api.resourceScopeSince) return false;
+	const earliest = Math.min(
+		+row.createdAt,
+		owner ? +owner.createdAt : +row.createdAt,
+	);
+	return (
+		+api.resourceScopeSince + LEGACY_CLOCK_MARGIN_MS <
+		earliest - LEGACY_CLOCK_MARGIN_MS
+	);
 }
 
 type ResourceOwner = {

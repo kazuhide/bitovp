@@ -28,11 +28,15 @@ it("delays an accepted receipt even after the ordinary retry allowance, then del
 		.fn<(_: Job) => Promise<string>>()
 		.mockRejectedValueOnce(new Error("transient write failure"))
 		.mockResolvedValueOnce("acknowledged");
-	const consume = withPendingReceiptRetry(deliver);
+	const onRetry = vi.fn();
+	const consume = withPendingReceiptRetry(deliver, onRetry);
 	await expect(consume(job)).rejects.toBeInstanceOf(DelayedError);
 	expect(moveToDelayed).toHaveBeenCalledExactlyOnceWith(160_000, "lease");
 	await expect(consume(job)).resolves.toBe("acknowledged");
 	expect(moveToDelayed).toHaveBeenCalledTimes(1);
+	expect(onRetry).toHaveBeenCalledExactlyOnceWith(
+		"00000000-0000-4000-8000-000000000001",
+	);
 });
 
 it("keeps denied organizations and non-receipt work on the existing queue error path", async () => {

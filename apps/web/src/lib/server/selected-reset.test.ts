@@ -58,6 +58,7 @@ function fixture() {
 		].map((model) => [
 			model,
 			{
+				upsert: vi.fn(async () => null),
 				count: vi.fn(async (_args?: unknown) => 0),
 				findMany: vi.fn(async (_args?: unknown): Promise<unknown[]> => []),
 				findUnique: vi.fn(async () => null),
@@ -87,6 +88,8 @@ function fixture() {
 			),
 		},
 		$queryRaw: vi.fn(async (query: TemplateStringsArray) => {
+			if (query.join("").includes("clock_timestamp()"))
+				return [{ cutoff: new Date("2026-12-17T01:00:04.350Z") }];
 			events.push(query[0] ?? "lock");
 			if (query.join("").includes("bitovp_reset_saved_accounts")) {
 				const accountTable = tables.bitmovinAccount;

@@ -339,7 +339,93 @@ def coverage : List Coverage :=
       values.flatMap fun b => values.map fun c =>
         ⟨age, key, [a,b,c], covered age key [a,b,c]⟩
 
+/-- Missing evidence (including a truncated receiver window) is distinct
+from measuring zero requests. FIRED is a provider state, not an HTTP receipt. -/
+def gap (complete : Bool) (fired muted received : Option Nat) : Option Int := do
+  if !complete then none else
+    let f ← fired
+    let m ← muted
+    let r ← received
+    if m > f then none else some ((f : Int) - m - r)
+
+theorem unknownWhenIncomplete (f m r : Option Nat) : gap false f m r = none := by
+  simp [gap]
+
+theorem exactWhenComparable (f m r : Nat) (h : m ≤ f) :
+    gap true f m r = some ((f : Int) - m - r) := by
+  simp [gap, Nat.not_lt.mpr h]
+
+def apiFirst (complete : Bool) (finish received : Option Nat) : Option Bool :=
+  if complete then finish.map fun t =>
+    match received with
+    | none => true
+    | some r => decide (r > t)
+  else none
+
+theorem noPollInferenceWithoutRead (b : Bool) (r : Option Nat) :
+    apiFirst b none r = none := by simp [apiFirst]
+
+theorem receiptByFinish (f r : Nat) (h : r ≤ f) :
+    apiFirst true f r = some false := by simp [apiFirst, Nat.not_lt.mpr h]
+
+/-- The row creation time can predate the current subscription. A history
+purge leaves the registration intact, but invalidates prior comparisons. -/
+def coversCompletion (created purged : Nat) (registered finish : Option Nat)
+    (through : Nat) : Bool :=
+  match registered, finish with
+  | some start, some t => decide (purged < created ∧ created ≤ t ∧ start ≤ t ∧ t ≤ through)
+  | _, _ => false
+
+theorem afterResetUnknown (c p t : Nat) (r f : Option Nat) (h : c ≤ p) :
+    coversCompletion c p r f t = false := by
+  cases r <;> cases f <;> simp [coversCompletion, Nat.not_lt.mpr h]
+
+theorem replacementUnknown (c p r f t : Nat) (h : f < r) :
+    coversCompletion c p r f t = false := by
+  simp [coversCompletion, Nat.not_le.mpr h]
+
+/-- Absence of a DELETE marker is informative only for a current
+subscription that was tracked since before the initial POST. -/
+def coversRemoval (tracked retired : Bool) (finish attempt : Option Nat) : Bool :=
+  tracked && match finish, attempt with
+  | some f, some t => decide (f < t)
+  | some _, none => !retired
+  | none, _ => false
+
+theorem untrackedRemoval (retired : Bool) (finish attempt : Option Nat) :
+    coversRemoval false retired finish attempt = false := by simp [coversRemoval]
+
+theorem noCompletionAfterAttempt (tracked retired : Bool) (f t : Nat) (h : t ≤ f) :
+    coversRemoval tracked retired f t = false := by
+  simp [coversRemoval, Nat.not_lt.mpr h]
+
+theorem unboundedRetirement (tracked : Bool) (finish : Option Nat) :
+    coversRemoval tracked true finish none = false := by
+  cases finish <;> simp [coversRemoval]
+
+def removalCases : List Json :=
+  let bs := [false,true]
+  let opts : List (Option Nat) := [none, some 0, some 1, some 2, some 3]
+  bs.flatMap fun tracked => bs.flatMap fun retired => opts.flatMap fun f =>
+    opts.map fun t => Json.arr #[toJson tracked, toJson retired, toJson f, toJson t,
+      toJson (coversRemoval tracked retired f t)]
+
+def subscriptionCases : List Json :=
+  let ns := [0,1,2,3]
+  let opts := none :: ns.map some
+  ns.flatMap fun c => ns.flatMap fun p => opts.flatMap fun r => opts.flatMap fun f =>
+    ns.map fun t => Json.arr #[toJson c, toJson p, toJson r, toJson f, toJson t,
+      toJson (coversCompletion c p r f t)]
+
+def deliveryCases : List Json :=
+  let ns : List (Option Nat) := [none, some 0, some 1, some 2, some 15, some 17]
+  [false,true].flatMap fun b => ns.flatMap fun f => ns.flatMap fun m => ns.map fun r =>
+    Json.arr #[toJson b, toJson f, toJson m, toJson r, toJson (gap b f m r), toJson (apiFirst b f r)]
+
 def vectors : Json := Json.mkObj [
+  ("removalCases", toJson removalCases),
+  ("subscriptionCases", toJson subscriptionCases),
+  ("deliveryCases", toJson deliveryCases),
   ("coverage", toJson coverage),
   ("versions", toJson versions),
   ("modes", toJson (versions.map fun a => versions.map (heartbeat a))),

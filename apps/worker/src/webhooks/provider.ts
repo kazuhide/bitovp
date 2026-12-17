@@ -6,6 +6,7 @@ import {
 import { type AppPrismaClient, writeAuditLog } from "@bitovp/db";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import { createRetryingFetch } from "../orchestrator/retrying-fetch";
+import { HISTORY_LIMIT, summarizeHistory } from "./provider-history";
 import type { RegistrarProviderApi } from "./registrar";
 import {
 	findResourceNotifications,
@@ -336,6 +337,32 @@ export function createRegistrarProvider(deps: {
 				}
 				return { id: created.id };
 			},
+			async readNotificationHistory(resourceId, notificationId) {
+				if (
+					![resourceId, notificationId].every((id) =>
+						/^[A-Za-z0-9_-]{1,128}$/.test(id),
+					)
+				) {
+					throw new Error("Invalid notification history path");
+				}
+				const query = { offset: 0, limit: HISTORY_LIMIT };
+				return audited(
+					"GET",
+					`/notifications/${notificationId}/states/${resourceId}`,
+					query,
+					async () =>
+						summarizeHistory(
+							resourceId,
+							notificationId,
+							await api.notifications.states.list(
+								notificationId,
+								resourceId,
+								query,
+							),
+						),
+					(summary) => summary,
+				);
+			},
 			async remove(encodingId, kind, webhookId, allowAdditionalCall) {
 				const adapter = isWebhookRegistrationKind(kind)
 					? {
@@ -401,18 +428,20 @@ export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 	});
 	return (url: string, init?: unknown): Promise<Response> => {
 		const request = init as RequestInit | undefined;
+		const path = new URL(url).pathname;
+		const history = /\/notifications\/[^/]+\/states\/[^/]+\/?$/.test(path);
 		const guarded = {
 			...request,
 			redirect: "error" as const,
-			signal: request?.signal ?? AbortSignal.timeout(10_000),
+			signal: request?.signal ?? AbortSignal.timeout(history ? 2_500 : 10_000),
 		};
 		// Each call against an individual notification consumes a separate
 		// slot. Retrying a lost DELETE here would skip the next ownership GET.
 		const method = request?.method?.toUpperCase() ?? "GET";
 		const individual =
 			(method === "GET" || method === "DELETE") &&
-			/\/notifications\/[^/]+\/?$/.test(new URL(url).pathname);
-		return method === "POST" || individual
+			/\/notifications\/[^/]+\/?$/.test(path);
+		return method === "POST" || individual || history
 			? fetchImpl(url, guarded)
 			: retrying(url, guarded);
 	};

@@ -9,8 +9,9 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createShutdown } from "../lifecycle";
 import type { ResolvedCredential } from "../orchestrator/executor";
-import { FEEDER_LEASE_TAKEOVER_MS } from "./ownership";
+import { FEEDER_LEASE_TAKEOVER_MS, FeederStartDeferred } from "./ownership";
 import {
 	createFeederProcessor,
 	FEEDER_TAKEOVER_DRAIN_MS,
@@ -2461,6 +2462,105 @@ describe("feeder processor — stop reclaims a dead job's orphaned ffmpeg", () =
 });
 
 describe("feeder processor — stopAll (worker shutdown)", () => {
+	it.each([
+		"start",
+		"takeover",
+	])("SIGTERM during the %s claim fences registration and waits for STOPPED", async (kind) => {
+		const fetchSource = vi.fn(async () => {
+			throw new Error("Unexpected staging during shutdown");
+		});
+		const s = setup({
+			fetchSource,
+			...(kind === "takeover"
+				? {
+						session: {
+							status: "DOWNLOADING",
+							ownerId: "previous",
+							ownerGeneration: 3,
+							ownerLeaseAt: new Date(Date.parse(NOW) - 600_000),
+						},
+					}
+				: {}),
+		});
+		const update = s.feederSession.updateMany.getMockImplementation();
+		if (!update) throw new Error("Missing session fixture");
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let claimed = false;
+		s.feederSession.updateMany.mockImplementation(async (args) => {
+			const result = await update(args);
+			if (result.count === 1 && args.data.ownerId === OWNER_A) {
+				claimed = true;
+				await held;
+			}
+			return result;
+		});
+		const work =
+			kind === "start"
+				? s.processor.process(startJob)
+				: s.processor.takeOverStale();
+		const exit = vi.fn();
+		const shutdown = createShutdown({
+			stopFeeders: s.processor.stopAll,
+			drains: [s.processor.drainTakeovers],
+			closables: kind === "start" ? [{ close: () => work }] : [],
+			disconnect: async () => {},
+			exit,
+			log: () => {},
+		});
+		try {
+			await vi.waitFor(() => expect(claimed).toBe(true));
+			const closing = shutdown("SIGTERM");
+			expect(shutdown("SIGINT")).toBe(closing);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(exit).not.toHaveBeenCalled();
+			release();
+			await closing;
+			expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+			expect(s.session.status).toBe("STOPPED");
+			expect(s.processor.stopAll()).toEqual([]);
+			expect(fetchSource).not.toHaveBeenCalled();
+			expect(s.spawned).toHaveLength(0);
+		} finally {
+			release();
+			await Promise.allSettled([work]);
+			await s.processor.drainTakeovers();
+		}
+	});
+
+	it("fences a tenant processor first constructed after SIGTERM", async () => {
+		const s = setup({
+			fetchSource: async () => {
+				throw new Error("late fetch");
+			},
+		});
+		const late = s.makeProcessor({ stopping: () => true });
+		await expect(late.process(startJob)).rejects.toBeInstanceOf(
+			FeederStartDeferred,
+		);
+		expect(s.feederSession.updateMany).not.toHaveBeenCalled();
+		expect(s.session.status).toBe("CREATED");
+		expect(s.spawned).toHaveLength(0);
+	});
+
+	it("returns an unclaimed START when shutdown interrupts the session read", async () => {
+		const s = setup();
+		const read = s.feederSession.findUnique.getMockImplementation();
+		if (!read) throw new Error("Missing session fixture");
+		s.feederSession.findUnique.mockImplementationOnce(async (args) => {
+			const row = await read(args);
+			s.processor.stopAll();
+			return row;
+		});
+		await expect(s.processor.process(startJob)).rejects.toBeInstanceOf(
+			FeederStartDeferred,
+		);
+		expect(s.feederSession.updateMany).not.toHaveBeenCalled();
+		expect(s.session.status).toBe("CREATED");
+		expect(s.spawned).toHaveLength(0);
+	});
 	it("signals every running supervisor so ffmpeg children do not outlive the worker", async () => {
 		const s = setup();
 		const run = s.processor.process(startJob);

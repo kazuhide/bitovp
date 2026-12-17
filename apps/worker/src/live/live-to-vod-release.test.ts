@@ -169,7 +169,22 @@ describe("releaseDeadLiveToVod", () => {
 					throw new Error("redis unavailable");
 				},
 			),
-		).resolves.toBe(0);
+		).rejects.toThrow();
+		expect(t.channel().status).toBe("RUNNING");
+		expect(t.liveChannel.updateMany).not.toHaveBeenCalled();
+	});
+
+	it("signals an indeterminate queue state without releasing the attempt", async () => {
+		const t = fakePrisma();
+		await expect(
+			releaseDeadLiveToVodIfFinal(
+				t.prisma,
+				coordinates,
+				"worker event",
+				new Date(),
+				async () => "unknown",
+			),
+		).rejects.toThrow();
 		expect(t.channel().status).toBe("RUNNING");
 		expect(t.liveChannel.updateMany).not.toHaveBeenCalled();
 	});

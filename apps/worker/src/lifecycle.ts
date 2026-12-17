@@ -10,7 +10,7 @@
  */
 
 /** Anything with a close (BullMQ `Worker` and `Queue` both satisfy it). */
-export type Closable = { close(): Promise<unknown> };
+export type Closable = { name?: string; close(): Promise<unknown> };
 
 export type SweepLoop = {
 	/** Start one tick and track it. Never throws, never rejects. */
@@ -24,16 +24,23 @@ export type SweepLoop = {
 /** Track asynchronous event handlers whose emitter does not await their results. */
 export function createWorkDrain() {
 	const pending = new Set<Promise<unknown>>();
+	// EventEmitter drops the listener's return value. Remember failed
+	// recovery even if it settles before the shutdown drain takes a snapshot.
+	let failed = false;
 	return {
 		track(task: Promise<unknown>) {
 			pending.add(task);
 			const remove = () => {
 				pending.delete(task);
 			};
-			void task.then(remove, remove);
+			void task.then(remove, () => {
+				failed = true;
+				remove();
+			});
 		},
 		async drain() {
 			while (pending.size) await Promise.allSettled([...pending]);
+			if (failed) throw new Error("Worker callback failed");
 		},
 	};
 }
@@ -115,8 +122,11 @@ export type ShutdownDeps = {
 	 * mid-handoff needs the queue it is adding to.
 	 */
 	drains: Array<(() => Promise<void>) | ShutdownDrain>;
-	/** Workers and queues; closed together, failures tolerated. */
-	closables: Closable[];
+	/** Consumers can still use producers until their active jobs finish. */
+	closables: Array<Closable & { pause?(): Promise<void> }>;
+	/** BullMQ does not await asynchronous event listeners. */
+	drainCallbacks?(): Promise<void>;
+	producers?: Closable[];
 	disconnect(): Promise<void>;
 	exit(code: number): void;
 	log?(message: string): void;
@@ -136,7 +146,9 @@ export function createShutdown(
 ): (signal: string) => Promise<void> {
 	const log = deps.log ?? ((message: string) => console.log(message));
 	const timeoutMs = deps.drainTimeoutMs ?? 5_000;
-	return async function shutdown(signal: string): Promise<void> {
+	let closing: Promise<void> | undefined;
+	async function shutdown(signal: string): Promise<void> {
+		const started = performance.now();
 		log(`[worker] ${signal} received, closing workers…`);
 		const stoppedFeeders = deps.stopFeeders();
 		if (stoppedFeeders.length > 0) {
@@ -144,6 +156,42 @@ export function createShutdown(
 				`[worker:feederManager] stopping ${stoppedFeeders.length} feeder session(s)…`,
 			);
 		}
+		// A shutdown deadline on Worker.close() can abandon a running encoder.
+		// Report stalls while continuing to wait. Never print a job, URL, or
+		// exception message here. Only fixed queue and phase names are needed.
+		let failed = false;
+		const elapsed = (since: number) => Math.round(performance.now() - since);
+		async function observe(name: string, run: () => Promise<unknown>) {
+			const since = performance.now();
+			const pending = setInterval(() => {
+				log(`[worker] shutdown pending ${name} after ${elapsed(since)}ms`);
+			}, 10_000);
+			let result = "completed";
+			try {
+				await run();
+			} catch {
+				failed = true;
+				result = "failed";
+			} finally {
+				clearInterval(pending);
+				log(`[worker] shutdown ${result} ${name} in ${elapsed(since)}ms`);
+			}
+		}
+		// Worker.pause() waits for current deliveries while keeping the command
+		// connection available to failed listeners (notably job.getState()).
+		// Pause consumers only. Queue.pause() would block other workers too.
+		const pauses = deps.drainCallbacks
+			? deps.closables.flatMap((consumer, i) =>
+					consumer.pause
+						? [
+								observe(
+									`pause ${consumer.name ?? i}`,
+									consumer.pause.bind(consumer),
+								),
+							]
+						: [],
+				)
+			: [];
 		if (deps.drains.length > 0) {
 			// Still concurrent — the drains are independent — but each is now
 			// raced against ITS OWN budget, so the whole wait is bounded by the
@@ -176,10 +224,28 @@ export function createShutdown(
 				}),
 			);
 		}
-		await Promise.allSettled(
-			deps.closables.map((closable) => closable.close()),
+		const close = (phase: string, targets: Closable[]) =>
+			Promise.all(
+				targets.map((target, i) =>
+					observe(`${phase} ${target.name ?? i}`, () => target.close()),
+				),
+			);
+		if (pauses.length && deps.drainCallbacks) {
+			await Promise.all(pauses);
+			await observe("paused worker callbacks", deps.drainCallbacks);
+		}
+		await close("consumer", deps.closables);
+		// Auxiliary workers manage their own close and may still emit events.
+		if (deps.drainCallbacks)
+			await observe("worker callbacks", deps.drainCallbacks);
+		await close("producer", deps.producers ?? []);
+		await observe("disconnect", () => deps.disconnect());
+		log(
+			`[worker] shutdown ${failed ? "failed" : "completed"} in ${elapsed(started)}ms`,
 		);
-		await deps.disconnect();
-		deps.exit(0);
-	};
+		deps.exit(failed ? 1 : 0);
+	}
+	// A second SIGINT/SIGTERM must join the first drain. A second sweep
+	// snapshot can be empty while the first is still handing work off.
+	return (signal) => (closing ??= shutdown(signal));
 }

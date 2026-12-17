@@ -37,6 +37,7 @@ export function isTenantSystemSweep(key: QueueKey, job: Job): boolean {
 }
 
 type TenantConsumerDeps = {
+	stopping?: () => boolean;
 	prisma: AppPrismaClient;
 	forEachOrganization(run: () => Promise<unknown> | unknown): Promise<void>;
 	/** One explicit migration window; never resolve arbitrary org-less payloads. */
@@ -235,7 +236,12 @@ export function createTenantConsumer(deps: TenantConsumerDeps) {
 					options?.reserveFeederStopSlot !== false &&
 					key === "feederManager" &&
 					feederJobSchema.parse(envelope.payload).action === "start";
-				if (feederStart && feederStarts >= FEEDER_MAX_ACTIVE_SESSIONS) {
+				// Shutdown can begin while checking ownership. Leave an unclaimed
+				// START for a successor without consuming its retry budget.
+				if (
+					feederStart &&
+					(deps.stopping?.() || feederStarts >= FEEDER_MAX_ACTIVE_SESSIONS)
+				) {
 					await job.moveToDelayed(Date.now() + 1000, job.token);
 					throw new DelayedError();
 				}

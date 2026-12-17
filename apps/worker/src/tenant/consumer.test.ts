@@ -188,6 +188,36 @@ it("trusted repeatables visit each organization without sharing mutable scope", 
 	expect(seen).toEqual([A, B]);
 	expect(currentOrganizationId()).toBeUndefined();
 });
+it("returns unclaimed starts to BullMQ if SIGTERM wins tenant admission, while still admitting stops", async () => {
+	let stopping = false;
+	const consumer = createTenantConsumer({
+		stopping: () => stopping,
+		prisma: {
+			feederSession: {
+				findFirst: async () => {
+					stopping = true;
+					return { id: ID };
+				},
+			},
+		} as unknown as AppPrismaClient,
+		forEachOrganization: async () => {},
+	});
+	const handler = vi.fn(async () => "stop");
+	const consume = consumer("feederManager", handler);
+	const moveToDelayed = vi.fn();
+	const job = (action: string) =>
+		({
+			data: { organizationId: A, payload: { feederSessionId: ID, action } },
+			token: "active-lock",
+			moveToDelayed,
+		}) as unknown as Job;
+	await expect(consume(job("start"))).rejects.toThrow("bullmq:movedToDelayed");
+	expect(moveToDelayed).toHaveBeenCalledWith(expect.any(Number), "active-lock");
+	expect(handler).not.toHaveBeenCalled();
+	await expect(consume(job("stop"))).resolves.toBe("stop");
+	expect(moveToDelayed).toHaveBeenCalledOnce();
+});
+
 it("reserves one feeder STOP slot globally, delays excess starts and releases capacity", async () => {
 	let release = () => {};
 	const held = new Promise<void>((resolve) => {

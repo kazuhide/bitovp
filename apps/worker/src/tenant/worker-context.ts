@@ -11,7 +11,10 @@ import { createTenantDispatcher } from "./dispatch";
 import { contextualTenantPrisma, requireOrganizationId } from "./scope";
 import { readStorageSecretForSnapshot } from "./storage-credential";
 
-export function createWorkerTenantContext(databaseUrl: string) {
+export function createWorkerTenantContext(
+	databaseUrl: string,
+	stopping = () => false,
+) {
 	const basePrisma = createPrismaClient(databaseUrl);
 	const tenantClients = new Map<
 		string,
@@ -37,6 +40,7 @@ export function createWorkerTenantContext(databaseUrl: string) {
 			})
 		)?.active === true;
 	const consumeTenantJob = createTenantConsumer({
+		stopping,
 		prisma,
 		forEachOrganization,
 		isOrganizationActive,

@@ -1,5 +1,10 @@
 import { isPlaybackMetric } from "@/lib/run-metrics";
-import { displayNumber, maxGapMs, type Samples } from "./metric-plots-model";
+import {
+	counterStart,
+	displayNumber,
+	maxGapMs,
+	type Samples,
+} from "./metric-plots-model";
 
 export function proportion(ms: number, start: number, end: number) {
 	return Math.max(0, Math.min(1, (ms - start) / Math.max(1, end - start)));
@@ -34,6 +39,7 @@ export function plotPaths(model: Samples) {
 		zeros = "";
 	let run: string[] = [];
 	let start = 0;
+	let counterEnd: number | undefined;
 	function flush() {
 		const path = `M${run.join("L")}`;
 		if (run.length === 1) dots += `${path}h0`;
@@ -52,16 +58,28 @@ export function plotPaths(model: Samples) {
 			if (previous.value !== null)
 				gaps += `M${x(previous.ms)} 0H${current}V100H${x(previous.ms)}Z`;
 		}
+		if (key === "corrupt") {
+			// Counter rows with null values have no interval of their own. Hatch
+			// only uncovered time, never over an overlapping valid source.
+			if (p.value === null) {
+				counterEnd ??= p.ms;
+				continue;
+			}
+			const begin = counterStart(p);
+			if (counterEnd !== undefined && begin > counterEnd)
+				gaps += `M${x(counterEnd)} 0H${x(begin)}V100H${x(counterEnd)}Z`;
+			counterEnd = p.ms;
+		}
 		if (p.value === null) {
 			flush();
-			const left = key === "corrupt" ? x(previous?.ms ?? p.ms) : current;
+			const left = current;
 			const edge = histogram ? p.end : (points[index + 1]?.ms ?? toMs);
 			gaps += `M${left} 0H${x(edge)}V100H${left}Z`;
 			continue;
 		}
 		const height = y(p.value);
 		if (histogram) {
-			const left = playback ? current : x(p.ms - (p.intervalMs ?? 0));
+			const left = playback ? current : x(counterStart(p));
 			const right = x(p.end);
 			const padding = (right - left) * 0.13;
 			// A thin baseline mark distinguishes a true zero from a missing bucket.
@@ -76,6 +94,8 @@ export function plotPaths(model: Samples) {
 	}
 	flush();
 	const latest = points.at(-1);
+	if (latest && counterEnd !== undefined && counterEnd < latest.ms)
+		gaps += `M${x(counterEnd)} 0H${x(latest.ms)}V100H${x(counterEnd)}Z`;
 	if (
 		!histogram &&
 		latest &&

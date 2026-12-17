@@ -148,6 +148,7 @@ function LaneCard({
 }
 
 export function DeliveryStatusPanel({
+	clockOffsetMs,
 	metricAccess,
 	channelId,
 	run,
@@ -197,6 +198,7 @@ export function DeliveryStatusPanel({
 	providerObservedAt: string | null;
 	monitoringAllowed?: boolean;
 	metricAccess?: MetricAccess;
+	clockOffsetMs?: number;
 	/** Public telemetry may omit events; absence then cannot establish no warnings. */
 	warningEvidenceAvailable?: boolean;
 	nowMs: number;
@@ -520,7 +522,7 @@ export function DeliveryStatusPanel({
 			{run ? (
 				<StreamHealth
 					metricAccess={monitoringAllowed ? metricAccess : undefined}
-					serverNow={nowMs}
+					clockOffsetMs={clockOffsetMs}
 					channelId={channelId}
 					runId={run.id}
 					mode={mode}

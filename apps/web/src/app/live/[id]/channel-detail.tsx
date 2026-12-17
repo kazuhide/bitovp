@@ -2038,6 +2038,11 @@ function ChannelConsole({
 				) : null}
 				{phase !== "prepare" ? (
 					<DeliveryStatusPanel
+						clockOffsetMs={
+							clockAnchor
+								? Date.parse(clockAnchor.serverNow) - clockAnchor.receivedAtMs
+								: undefined
+						}
 						metricAccess={
 							metricAccess &&
 							monitoringAllowed &&

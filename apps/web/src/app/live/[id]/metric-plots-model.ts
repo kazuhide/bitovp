@@ -50,9 +50,30 @@ export function formatMetricValue(
 	});
 }
 
+// The API returns UTC timestamps with millisecond or microsecond precision.
+// Parse only the standard millisecond part, then restore the provider's tail.
+export function observationMs(iso: string): number {
+	const tail = /\.\d{3}(\d{1,3})Z$/.exec(iso)?.[1];
+	if (!tail) return Date.parse(iso);
+	const whole = Date.parse(`${iso.slice(0, -1 - tail.length)}Z`);
+	return whole + Number(`0.${tail}`);
+}
+
 export function plotTime(ms: number, seconds = true) {
 	// Always h23, even when a browser's default would show noon or midnight as 12.
-	return new Date(ms).toTimeString().slice(0, seconds ? 8 : 5);
+	const date = new Date(Math.floor(ms));
+	const clock = date.toTimeString().slice(0, seconds ? 8 : 5);
+	if (!seconds || Number.isInteger(ms)) return clock;
+	const fraction = Math.round(
+		(date.getMilliseconds() + ms - Math.floor(ms)) * 1000,
+	);
+	return `${clock}.${String(fraction).padStart(6, "0")}`;
+}
+
+function detailedTime(ms: number) {
+	return Number.isInteger(ms) && ms % 1000
+		? `${plotTime(ms)}.${String(ms % 1000).padStart(3, "0")}`
+		: plotTime(ms);
 }
 
 export const maxGapMs = 90_000;
@@ -71,8 +92,12 @@ export type Sample = {
 	reason?: string;
 	source: string;
 };
+export function counterStart(sample: Sample) {
+	return sample.ms - (sample.intervalMs ?? 0);
+}
 export type Samples = {
 	fromMs: number;
+	queriedToMs: number;
 	toMs: number;
 	key: MetricKey;
 	points: Sample[];
@@ -85,18 +110,30 @@ export function samples(
 	series: MetricSeries,
 	fromMs: number,
 	toMs: number,
+	playbackToMs = toMs,
 ): Samples {
 	const { key, state } = series;
+	const playback = isPlaybackMetric(key);
+	const queriedToMs = playback ? Math.min(playbackToMs, toMs) : toMs;
 	const points: Sample[] = [];
 	if (state === "unlinked" || state === "unsupported" || state === "error") {
-		return { fromMs, toMs, key, points, problem: unavailable[state] };
+		return {
+			fromMs,
+			toMs,
+			queriedToMs,
+			key,
+			points,
+			problem: unavailable[state],
+		};
 	}
 	for (const point of series.points) {
-		const ms = Date.parse(point.at);
+		const ms = observationMs(point.at);
 		if (!(ms >= fromMs && ms <= toMs)) continue;
-		const playback = isPlaybackMetric(key);
-		const end = playback && point.until ? Date.parse(point.until) : ms;
-		if (playback && (ms % minute !== 0 || end !== ms + minute || end > toMs))
+		const end = playback && point.until ? observationMs(point.until) : ms;
+		if (
+			playback &&
+			(ms % minute !== 0 || end !== ms + minute || end > queriedToMs)
+		)
 			continue;
 		points.push({
 			ms,
@@ -112,6 +149,7 @@ export function samples(
 		toMs,
 		key,
 		points,
+		queriedToMs,
 		problem:
 			state === "empty" && !points.length ? unavailable.empty : undefined,
 	};
@@ -141,21 +179,22 @@ export function readMetric(
 	atMs: number,
 	following: boolean,
 ): Reading {
-	const { points, key, fromMs, toMs, problem } = model;
+	const { points, key, fromMs, toMs, queriedToMs, problem } = model;
 	if (problem && problem !== unavailable.empty) return { issue: problem };
 	if (atMs < fromMs || atMs > toMs)
 		return { issue: "live.metrics.plotMissing" };
 	if (isPlaybackMetric(key)) {
 		// Pinned times resolve to the containing half-open interval. Following uses
-		// the most recent *complete* minute, even if its value is missing.
+		// the last complete minute covered by the analytics response. The live
+		// clock can cross a minute boundary before the next poll returns.
 		const start = following
-			? Math.floor(toMs / minute) * minute - minute
+			? Math.floor(queriedToMs / minute) * minute - minute
 			: Math.floor(atMs / minute) * minute;
 		const end = start + minute;
-		if (end > toMs || start < fromMs)
+		if (end > queriedToMs || start < fromMs)
 			return {
 				issue:
-					following || end > toMs
+					following || end > queriedToMs
 						? "live.metrics.plotPending"
 						: "live.metrics.plotMissing",
 			};
@@ -166,6 +205,21 @@ export function readMetric(
 			issue:
 				sample?.value == null
 					? (problem ?? "live.metrics.plotMissing")
+					: undefined,
+		};
+	}
+	if (key === "corrupt" && !following) {
+		// Deltas belong to (previous, observed]. A discarded Poll timestamp can
+		// lie inside a valid Push interval; prefer the bar actually covering it.
+		const sample =
+			points.find(
+				(p) => p.value !== null && atMs <= p.ms && atMs > counterStart(p),
+			) ?? points.find((p) => p.ms === atMs);
+		return {
+			sample,
+			issue:
+				sample?.value == null
+					? (problem ?? missingLabel(sample?.reason))
 					: undefined,
 		};
 	}
@@ -219,15 +273,15 @@ export function sampleNote(
 	if (series.key === "seg" || series.key === "key")
 		notes.push(t("live.metrics.plotAverage"));
 	if (series.key === "corrupt" && sample.intervalMs && sample.value !== null) {
-		notes.push(t("live.metrics.plotPeriod", { n: sample.intervalMs / 1000 }));
+		notes.push(
+			`${detailedTime(counterStart(sample))}–${detailedTime(sample.ms)}`,
+			t("live.metrics.plotPeriod", { n: sample.intervalMs / 1000 }),
+		);
+		return notes.join(" · ");
 	}
 	if (sample.ms !== atMs) {
-		const millis =
-			Math.floor(sample.ms / 1000) === Math.floor(atMs / 1000)
-				? `.${String(sample.ms % 1000).padStart(3, "0")}`
-				: "";
 		notes.push(
-			t("live.metrics.plotObserved", { time: plotTime(sample.ms) + millis }),
+			t("live.metrics.plotObserved", { time: detailedTime(sample.ms) }),
 		);
 	}
 	return notes.join(" · ");

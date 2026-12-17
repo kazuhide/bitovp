@@ -10,13 +10,19 @@ import {
 	findMetricRun,
 	hasHls,
 	metricScope,
+	metricWindowEnd,
 } from "@/lib/server/run-metrics-access";
 
 const scopeHeader = "x-bitovp-metrics-scope";
+// Date.parse truncates a finer fraction. Reject it before checking bounds.
+const bound = z.iso
+	.datetime()
+	.refine((value) => !/\.\d{4}/.test(value))
+	.transform(Date.parse);
 const querySchema = z
 	.strictObject({
-		from: z.iso.datetime().transform(Date.parse),
-		to: z.iso.datetime().transform(Date.parse),
+		from: bound,
+		to: bound,
 		metrics: z
 			.string()
 			.max(64)
@@ -37,15 +43,34 @@ function privateResponse(response: NextResponse) {
 
 type Params = { params: Promise<{ id: string; runId: string }> };
 
-export async function GET(req: Request, { params }: Params) {
-	const { id, runId } = await params;
-	const invalid = invalidIdResponse(id) ?? invalidIdResponse(runId);
-	if (invalid) return privateResponse(invalid);
+export async function GET(req: Request, params: Params) {
 	const search = new URL(req.url).searchParams;
 	const query = Object.fromEntries(search);
 	const parsed = querySchema.safeParse(query);
 	if (!parsed.success || Object.keys(query).length !== search.size)
 		return privateResponse(jsonError(400, "Invalid metrics query"));
+	return serve(req, params, parsed.data);
+}
+
+// Reauthorize pinned and standalone views without loading metric series.
+export async function HEAD(req: Request, params: Params) {
+	if (new URL(req.url).search)
+		return privateResponse(new NextResponse(null, { status: 400 }));
+	const response = await serve(req, params);
+	// Authorization errors on GET have a JSON body. HEAD must never return it.
+	return response.ok
+		? response
+		: privateResponse(new NextResponse(null, { status: response.status }));
+}
+
+async function serve(
+	req: Request,
+	{ params }: Params,
+	query?: z.output<typeof querySchema>,
+) {
+	const { id, runId } = await params;
+	const invalid = invalidIdResponse(id) ?? invalidIdResponse(runId);
+	if (invalid) return privateResponse(invalid);
 	try {
 		const ctx = await getServerContext();
 		const scope = metricScope(ctx.tenant);
@@ -63,9 +88,19 @@ export async function GET(req: Request, { params }: Params) {
 		if (!canReadRunMetrics(ctx.tenant, liveChannel.plan, liveChannel, run))
 			return privateResponse(jsonError(403, "Run metrics access denied"));
 
-		const { from, to, metrics, streamId } = parsed.data;
 		const nowMs = Date.now();
-		const end = Math.min(nowMs, run.endedAt?.getTime() ?? nowMs);
+		const windowEnd = await metricWindowEnd(ctx, run, nowMs);
+		if (!query) {
+			const headers = new Headers({ [scopeHeader]: scope });
+			headers.set("x-bitovp-run-status", run.status);
+			if (windowEnd)
+				headers.set("x-bitovp-run-window-end", windowEnd.toISOString());
+			if (run.endedAt)
+				headers.set("x-bitovp-run-ended-at", run.endedAt.toISOString());
+			return privateResponse(new NextResponse(null, { headers }));
+		}
+		const { from, to, metrics, streamId } = query;
+		const end = Math.min(nowMs, windowEnd?.getTime() ?? nowMs);
 		const start = run.createdAt.getTime();
 		const clip = (t: number) => Math.min(end, Math.max(start, t));
 		const fromMs = clip(from);
@@ -86,7 +121,7 @@ export async function GET(req: Request, { params }: Params) {
 			{
 				scope,
 				hasHls: hasHls(liveChannel.plan),
-				ended: !!run.endedAt,
+				ended: !!windowEnd,
 				overlaps: Math.max(from, start) <= Math.min(to, end),
 				signal: req.signal,
 			},
@@ -99,6 +134,7 @@ export async function GET(req: Request, { params }: Params) {
 			runId: run.id,
 			status: run.status,
 			endedAt: run.endedAt?.toISOString() ?? null,
+			windowEnd: windowEnd?.toISOString() ?? null,
 			serverNow: new Date(nowMs).toISOString(),
 			from: new Date(fromMs).toISOString(),
 			to: new Date(toMs).toISOString(),

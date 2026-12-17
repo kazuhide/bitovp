@@ -3,6 +3,7 @@
 import { ChevronDown, ChevronRight, Columns2 } from "lucide-react";
 import {
 	type ComponentProps,
+	type ReactNode,
 	useEffect,
 	useId,
 	useMemo,
@@ -18,7 +19,7 @@ import {
 	TimeControls,
 } from "./metric-controls";
 import { MetricPlots } from "./metric-plots";
-import { plotTime } from "./metric-plots-model";
+import { observationMs, plotTime } from "./metric-plots-model";
 import { MetricSplit } from "./metric-split";
 import {
 	adjacentTime,
@@ -44,6 +45,9 @@ type MonitorProps = {
 	hls: boolean;
 	chart?: ComponentProps<typeof RunTimelineChart>;
 	initial?: MetricView;
+	header?: ReactNode;
+	status?: string;
+	onStatus?: (status: string, end?: number) => void;
 };
 
 export function RunMonitor({
@@ -51,20 +55,20 @@ export function RunMonitor({
 	runId,
 	access,
 	start,
-	end,
-	ended,
+	end: limit,
+	ended: stopped,
 	hls,
 	chart,
 	initial,
+	header,
+	status,
+	onStatus,
 }: MonitorProps) {
 	const { t } = useT();
 	const detailId = useId();
 	const [open, setOpen] = useState(!chart);
 	const [hover, setHover] = useState<number | null>(null);
-	const [finished, setFinished] = useState<number>();
 	const [unlinked, setUnlinked] = useState(false);
-	const limit = finished ?? end;
-	const stopped = ended || finished !== undefined;
 	const allowed = useMemo(
 		() => supportedKeys(access.available && !unlinked, hls),
 		[access.available, unlinked, hls],
@@ -82,12 +86,19 @@ export function RunMonitor({
 	const full = { fromMs: start, toMs: Math.max(start + 1, limit) };
 	const bounds = open ? timeWindow(start, limit, view) : full;
 	const feed = useMetricFeed(
-		{ channelId, runId, access, start, end: limit, ended: stopped, view },
+		{
+			channelId,
+			runId,
+			access,
+			start,
+			end: limit,
+			ended: stopped,
+			status,
+			onStatus,
+			view,
+		},
 		open,
 	);
-	useEffect(() => {
-		if (!chart && feed.endedAt) setFinished(Date.parse(feed.endedAt));
-	}, [chart, feed.endedAt]);
 	useEffect(() => {
 		if (feed.series.some((s) => s.state === "unlinked")) setUnlinked(true);
 	}, [feed.series]);
@@ -96,7 +107,7 @@ export function RunMonitor({
 		for (const p of chart?.points ?? []) result.add(p.atMs);
 		for (const e of chart?.events ?? []) result.add(e.atMs);
 		for (const row of feed.series)
-			for (const p of row.points) result.add(Date.parse(p.at));
+			for (const p of row.points) result.add(observationMs(p.at));
 		return Array.from(result).sort((a, b) => a - b);
 	}, [chart?.points, chart?.events, feed.series]);
 	const { pin } = view;
@@ -203,7 +214,11 @@ export function RunMonitor({
 				</div>
 			)}
 			{feed.series.length > 0 && (
-				<MetricPlots {...cursor} series={feed.series} />
+				<MetricPlots
+					{...cursor}
+					series={feed.series}
+					playbackToMs={feed.playbackToMs}
+				/>
 			)}
 			{unlinked && (
 				<p role="status" className="mt-2 text-xs text-zinc-400">
@@ -233,6 +248,7 @@ export function RunMonitor({
 	if (!chart)
 		return (
 			<div className="space-y-3">
+				{header}
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					{stopped && (
 						<span className="text-xs text-zinc-400">

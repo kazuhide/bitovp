@@ -6,6 +6,7 @@ import {
 	canReadRunMetrics,
 	findMetricRun,
 	hasHls,
+	metricWindowEnd,
 } from "@/lib/server/run-metrics-access";
 import { metricPageAccess } from "../../../metric-page-access";
 import { MetricWindow } from "../../../metric-standalone";
@@ -41,11 +42,11 @@ export default async function RunMetricsPage({
 		notFound();
 	const now = Date.now();
 	const start = (run.runningSince ?? run.createdAt).getTime();
-	const end = run.endedAt?.getTime();
+	const end = (await metricWindowEnd(ctx, run, now))?.getTime();
 	if (
 		view.pin &&
 		(view.pin.at < start ||
-			view.pin.at > (end ?? now) + 1000 ||
+			view.pin.at > (end ?? now + 1000) ||
 			view.pin.end > now + 1000)
 	)
 		notFound();
@@ -56,6 +57,7 @@ export default async function RunMetricsPage({
 			runId={runId}
 			name={run.liveChannel.name}
 			seq={run.seq}
+			status={run.status}
 			start={start}
 			end={end}
 			now={now}

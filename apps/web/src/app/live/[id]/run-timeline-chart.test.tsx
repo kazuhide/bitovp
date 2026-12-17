@@ -1,26 +1,24 @@
+import { RUN_HEALTH_SPAN_GAP_MS } from "@bitovp/core";
 import { fireEvent, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderLocalized } from "@/test/render";
 import { RunTimelineChart } from "./run-timeline-chart";
 import { jumpToLiveSection } from "./section-focus";
 
 vi.mock("./section-focus", () => ({ jumpToLiveSection: vi.fn() }));
-// This test covers the history notice/navigation, not chart geometry.
-vi.mock("recharts", () =>
-	Object.fromEntries(
-		[
-			"CartesianGrid",
-			"Line",
-			"LineChart",
-			"ReferenceDot",
-			"ReferenceLine",
-			"ResponsiveContainer",
-			"Tooltip",
-			"XAxis",
-			"YAxis",
-		].map((name) => [name, () => null]),
-	),
-);
+// Preserve Recharts' actual step paths. jsdom cannot measure the container.
+vi.mock("recharts", async (importOriginal) => {
+	const charts = await importOriginal<typeof import("recharts")>();
+	return {
+		...charts,
+		ResponsiveContainer: ({ children }: { children: ReactNode }) => (
+			<charts.ResponsiveContainer width={600} height={206}>
+				{children}
+			</charts.ResponsiveContainer>
+		),
+	};
+});
 
 const chart = (truncated: boolean) => (
 	<RunTimelineChart
@@ -198,5 +196,126 @@ describe("state history outside the flattened chart (ledger #161)", () => {
 			[0, 50, 51, 99].map((seconds) => new Date(seconds * 1_000).toISOString()),
 		);
 		expect(history.closest("[aria-live]")).toBeNull();
+	});
+});
+
+describe("selecting times on the broadcast timeline", () => {
+	const gap = RUN_HEALTH_SPAN_GAP_MS;
+	const point = (atMs: number) => ({
+		atMs,
+		ingest: true,
+		encoder: true,
+		output: false,
+	});
+	const cursor = (atMs: number) => ({
+		fromMs: 0,
+		toMs: 4 * gap,
+		atMs,
+		following: false,
+		previewing: true,
+		onPick: vi.fn(),
+		onHover: vi.fn(),
+		onStep: vi.fn(),
+		onReset: vi.fn(),
+	});
+	const base = {
+		window: { startMs: 0, endMs: 4 * gap },
+		events: [],
+		nowMs: 4 * gap,
+	};
+	const paths = (el: HTMLElement) =>
+		Array.from(el.querySelectorAll("path.recharts-line-curve"))
+			.filter((path) => path.getAttribute("stroke") !== "none")
+			.map((path) => path.getAttribute("d") ?? "");
+	it("draws no health across a window containing only axis anchors", () => {
+		const { container } = renderLocalized(
+			<RunTimelineChart
+				{...base}
+				expanded
+				cursor={{ ...cursor(2 * gap), fromMs: gap, toMs: 3 * gap }}
+				points={[point(0), point(4 * gap)]}
+			/>,
+		);
+		expect(paths(container).some((path) => path.includes("L"))).toBe(false);
+		expect(screen.getByRole("img")).toHaveAccessibleDescription(
+			"No state observations are available.",
+		);
+		fireEvent.focus(screen.getByRole("slider"));
+		expect(screen.getByRole("tooltip")).toHaveTextContent("Missing");
+	});
+	it("breaks all three lanes past the silence bound, retaining exact-bound pairs at the edges", () => {
+		const { container } = renderLocalized(
+			<RunTimelineChart
+				{...base}
+				expanded
+				cursor={cursor(2 * gap)}
+				points={[point(3 * gap), point(0), point(gap), point(4 * gap)]}
+			/>,
+		);
+		const curves = paths(container);
+		expect(curves).toHaveLength(3);
+		for (const d of curves) expect(d.match(/M/g)).toHaveLength(2);
+		const slider = screen.getByRole("slider");
+		fireEvent.focus(slider);
+		expect(screen.getByRole("tooltip")).toHaveTextContent("Missing");
+		expect(screen.getByRole("tooltip")).not.toHaveTextContent("Healthy");
+	});
+	it("reports the measured time on a step without borrowing a future state or an unobservable output", () => {
+		const c = cursor(gap / 2);
+		renderLocalized(
+			<RunTimelineChart
+				{...base}
+				expanded
+				cursor={c}
+				outputObservable={false}
+				points={[point(0), { ...point(gap), ingest: false }]}
+			/>,
+		);
+		fireEvent.focus(screen.getByRole("slider"));
+		const tip = screen.getByRole("tooltip");
+		expect(tip).toHaveTextContent(
+			new Date(0).toLocaleTimeString([], {
+				hour: "2-digit",
+				minute: "2-digit",
+				second: "2-digit",
+			}),
+		);
+		expect(tip).toHaveTextContent("Input: Healthy");
+		expect(tip).not.toHaveTextContent("Output:");
+	});
+	it.each([
+		true,
+		false,
+	])("preserves lane observations and slider controls when expanded=%s", (expanded) => {
+		const c = cursor(gap);
+		renderLocalized(
+			<RunTimelineChart
+				{...base}
+				expanded={expanded}
+				cursor={c}
+				points={[point(0), point(gap), point(2 * gap)]}
+			/>,
+		);
+		const slider = screen.getByRole("slider", { name: "Select a time" });
+		vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(
+			new DOMRect(10, 0, 400, 100),
+		);
+		fireEvent.pointerMove(slider, { pointerType: "mouse", clientX: 110 });
+		expect(c.onHover).toHaveBeenCalledWith(gap);
+		const tip = screen.getByRole("tooltip");
+		expect(tip).toHaveTextContent("Input: Healthy");
+		expect(tip).toHaveTextContent("Encoder: Healthy");
+		expect(tip).toHaveTextContent("Output: Not detected");
+		fireEvent.click(slider, { clientX: 110 });
+		expect(c.onPick).toHaveBeenCalledWith(gap);
+		fireEvent.pointerLeave(slider);
+		expect(c.onHover).toHaveBeenLastCalledWith(null);
+		expect(screen.queryByRole("tooltip")).toBeNull();
+		fireEvent.keyDown(slider, { key: "ArrowRight" });
+		expect(c.onStep).toHaveBeenCalledWith(1);
+		expect(screen.getByRole("tooltip")).toHaveTextContent("Input: Healthy");
+		fireEvent.keyDown(slider, { key: "Escape" });
+		expect(c.onReset).toHaveBeenCalled();
+		expect(screen.queryByRole("tooltip")).toBeNull();
 	});
 });

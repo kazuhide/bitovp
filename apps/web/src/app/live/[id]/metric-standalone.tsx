@@ -8,7 +8,8 @@ export function MetricWindow({
 	name,
 	seq,
 	start,
-	end,
+	end: initialEnd,
+	status: initialStatus,
 	now,
 	...props
 }: {
@@ -16,6 +17,7 @@ export function MetricWindow({
 	seq: number;
 	start: number;
 	end?: number;
+	status?: string;
 	now: number;
 	channelId: string;
 	runId: string;
@@ -23,34 +25,53 @@ export function MetricWindow({
 	initial: MetricView;
 	access: MetricAccess;
 }) {
-	const { t } = useT();
+	const [{ status, end }, setRun] = useState({
+		status: initialStatus,
+		end: initialEnd,
+	});
 	const [time, setTime] = useState(now);
+	const trackTime = end === undefined || status === "ERROR";
 	useEffect(() => {
-		document.title = `${name} · #${seq} · ${t("live.metrics.monitor")} · bitovp`;
-	}, [name, seq, t]);
-	useEffect(() => {
-		if (end !== undefined) return;
+		if (!trackTime) return;
 		const received = Date.now();
 		const interval = setInterval(
 			() => setTime(now + Math.max(0, Date.now() - received)),
 			2000,
 		);
 		return () => clearInterval(interval);
-	}, [end, now]);
+	}, [trackTime, now]);
 	return (
 		<section className="space-y-4">
-			<header className="flex flex-wrap items-baseline gap-2 border-zinc-800 border-b pb-3">
-				<h1 className="wrap-anywhere font-semibold text-base">{name}</h1>
-				<span className="rounded bg-zinc-900 px-2 py-1 text-xs text-zinc-300">
-					{t("live.metrics.pinned", { n: seq })}
-				</span>
-			</header>
 			<RunMonitor
+				header={<RunHeading name={name} seq={seq} />}
 				{...props}
 				start={start}
 				end={end ?? time}
 				ended={end !== undefined}
+				status={status}
+				onStatus={(next, until) => {
+					if (next !== status || until !== end)
+						setRun({ status: next, end: until });
+				}}
 			/>
 		</section>
+	);
+}
+
+function RunHeading({ name, seq }: { name: string; seq: number }) {
+	const { t } = useT();
+	useEffect(() => {
+		document.title = `${name} · #${seq} · ${t("live.metrics.monitor")} · bitovp`;
+		return () => {
+			document.title = `${t("live.metrics.monitor")} · bitovp`;
+		};
+	}, [name, seq, t]);
+	return (
+		<header className="flex flex-wrap items-baseline gap-2 border-zinc-800 border-b pb-3">
+			<h1 className="wrap-anywhere font-semibold text-base">{name}</h1>
+			<span className="rounded bg-zinc-900 px-2 py-1 text-xs text-zinc-300">
+				{t("live.metrics.pinned", { n: seq })}
+			</span>
+		</header>
 	);
 }

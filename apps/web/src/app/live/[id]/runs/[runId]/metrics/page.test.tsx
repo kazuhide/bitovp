@@ -7,7 +7,8 @@ import { metricScope } from "@/lib/server/run-metrics-access";
 import { MetricWindow } from "../../../metric-standalone";
 import RunMetricsPage from "./page";
 
-const { context, find } = vi.hoisted(() => ({
+const { context, find, latest } = vi.hoisted(() => ({
+	latest: vi.fn(),
 	context: vi.fn(),
 	find: vi.fn(),
 }));
@@ -58,13 +59,14 @@ const run = {
 	createdAt: new Date(start - minute),
 	runningSince: new Date(start),
 	endedAt: new Date(end),
+	status: "STOPPED",
 	bitmovinEncodingId: "internal-encoding",
 	stepLog: [{ response: "sensitive" }],
 };
 const asUser = (principal: AuthenticatedContext | undefined) =>
 	context.mockResolvedValue({
 		tenant: principal,
-		prisma: { liveChannelRun: { findFirst: find } },
+		prisma: { liveChannelRun: { findFirst: find }, $queryRaw: latest },
 	});
 const open = (
 	query: Record<string, string | string[] | undefined> = {},
@@ -107,6 +109,8 @@ describe("standalone run monitoring page", () => {
 			expect.objectContaining({
 				where: { id: runId, liveChannelId: id },
 				select: expect.objectContaining({
+					lastHeartbeatAt: true,
+					lastHeartbeatPushAt: true,
 					aisaAnalysisId: true,
 					aisaStatus: true,
 					aisaSnapshot: true,
@@ -127,6 +131,7 @@ describe("standalone run monitoring page", () => {
 			runId,
 			name: "Studio",
 			seq: 42,
+			status: "STOPPED",
 			start,
 			end,
 			now,
@@ -153,6 +158,7 @@ describe("standalone run monitoring page", () => {
 		find.mockResolvedValue({
 			...run,
 			runningSince: null,
+			status: "RUNNING",
 			endedAt: null,
 			bitmovinEncodingId: null,
 			liveChannel: { ...channel, plan: { liveManifests: [{ kind: "DASH" }] } },
@@ -164,6 +170,44 @@ describe("standalone run monitoring page", () => {
 			initial: { minutes: 30, keys: [] },
 			access: { available: false },
 		});
+	});
+	it("uses the fixed legacy boundary for popup pins and clears it on resume", async () => {
+		const legacy = {
+			...run,
+			status: "ERROR",
+			endedAt: null,
+			lastHeartbeatAt: new Date(end),
+		};
+		find.mockResolvedValue(legacy);
+		expect((await open()).props).toMatchObject({ start, end, status: "ERROR" });
+		await expect(
+			open({ at: String(end + 1), end: String(end + 1) }),
+		).rejects.toThrow("not found");
+		find.mockResolvedValue({ ...legacy, status: "RUNNING" });
+		expect((await open()).props.end).toBeUndefined();
+		expect(latest).not.toHaveBeenCalled();
+	});
+	it("uses a retained sample when the legacy heartbeat clock is missing, or the start without evidence", async () => {
+		find.mockResolvedValue({
+			...run,
+			status: "STOPPED",
+			endedAt: null,
+			lastHeartbeatAt: null,
+		});
+		latest
+			.mockResolvedValueOnce([{ atMs: end }])
+			.mockResolvedValueOnce([{ atMs: null }]);
+		expect((await open()).props).toMatchObject({
+			start,
+			end,
+			status: "STOPPED",
+		});
+		expect((await open()).props).toMatchObject({
+			start,
+			end: start,
+			status: "STOPPED",
+		});
+		expect(latest).toHaveBeenCalledTimes(2);
 	});
 	it.each([
 		null,
@@ -259,7 +303,7 @@ describe("standalone run monitoring page", () => {
 				"not found",
 			);
 		}
-		find.mockResolvedValue({ ...run, endedAt: null });
+		find.mockResolvedValue({ ...run, status: "RUNNING", endedAt: null });
 		await expect(
 			open({ at: String(end), end: String(now + minute) }),
 		).rejects.toThrow("not found");

@@ -39,6 +39,8 @@ export type RunMetrics = {
 	runId: string;
 	status: string;
 	endedAt: string | null;
+	/** Fixed display boundary for a closed run. Only endedAt records a stop time. */
+	windowEnd?: string | null;
 	serverNow: string;
 	from: string;
 	to: string;

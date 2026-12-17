@@ -8,6 +8,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	hasRunInput,
+	latestMetricObservation,
 	readMetricSamples,
 	type SampleWindow,
 } from "./run-metric-samples";
@@ -190,6 +191,9 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 							},
 						},
 					}),
+					push(5, { ingest: { status: "DISCONNECTED", streams: [] } }),
+					push(10.5, streams({ mediaType: "AUDIO", rate: 48 })),
+					push(10.75, streams({ id: "4", rate: 50 })),
 					push(20, counter(10)),
 					push(25, counter(13)),
 					push(31, counter(0)),
@@ -229,17 +233,60 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				result.points
 					.filter((p) => p.key === key)
 					.map((p) => [(p.at - start) / 1000, p.source, p.value]);
+			// Invalid clocks are absent, while every valid observation missing
+			// the selected video breaks the line, even inside a 90-second gap.
+			const after = [
+				[12, "poll", null],
+				[13, "poll", null],
+				[14, "poll", null],
+				[15, "poll", null],
+				[20, "push", null],
+				[25, "push", null],
+				[30, "poll", null],
+				[31, "push", null],
+				[35, "push", null],
+				[40, "poll", null],
+				[42, "push", null],
+				[50, "push", null],
+				[51, "push", null],
+				[60, "poll", null],
+			];
 			expect(values("bit")).toEqual([
 				[0, "push", 0],
+				[4, "push", null],
+				[5, "push", null],
 				[6, "poll", 3],
+				[10.5, "push", null],
+				[10.75, "push", null],
 				[11, "poll", null],
-				[15, "poll", null],
+				...after,
 			]);
 			expect(values("fps")).toEqual([
 				[0, "poll", 24],
+				[4, "push", null],
+				[5, "push", null],
 				[6, "poll", 30],
+				[10.5, "push", null],
+				[10.75, "push", null],
 				[11, "poll", 60],
-				[15, "poll", null],
+				...after,
+			]);
+			for (const key of ["bit", "fps", "key"]) {
+				expect(
+					result.points.find((p) => p.key === key && p.at === at(5)),
+				).toMatchObject({ value: null, reason: "missing", source: "push" });
+			}
+			const automatic = await readMetricSamples(prisma, {
+				...input,
+				toMs: at(6),
+				keys: ["bit"],
+			});
+			expect(automatic.streamIds).toEqual(["3"]);
+			expect(automatic.points).toMatchObject([
+				{ at: at(0), value: 0 },
+				{ at: at(4), value: null },
+				{ at: at(5), value: null, reason: "missing" },
+				{ at: at(6), value: 3 },
 			]);
 			expect(values("key")[0]).toEqual([0, "push", null]);
 			expect(values("seg")[0]).toEqual([0, "push", null]);
@@ -294,15 +341,34 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			]);
 		});
 		it("requires all tenant, run and channel identities and a current encoding binding", async () => {
+			expect(
+				await latestMetricObservation(prisma, { ...input, nowMs: at(63) }),
+			).toEqual(instant(60));
+			expect(
+				await latestMetricObservation(prisma, { ...input, nowMs: at(53) }),
+			).toEqual(instant(51));
+			expect(
+				await latestMetricObservation(prisma, { ...input, nowMs: at(0) }),
+			).toBeNull();
+			expect(
+				await latestMetricObservation(
+					createTenantPrismaClient(runtime, other),
+					input,
+				),
+			).toBeNull();
 			for (const change of [
 				{ organizationId: other },
 				{ runId: randomUUID() },
 				{ channelId: randomUUID() },
 				{ encodingId: randomUUID() },
-			])
+			]) {
+				expect(
+					await latestMetricObservation(prisma, { ...input, ...change }),
+				).toBeNull();
 				expect(
 					await readMetricSamples(prisma, { ...input, ...change }),
 				).toEqual({ streamIds: [], points: [] });
+			}
 			expect(
 				await readMetricSamples(
 					createTenantPrismaClient(runtime, other),

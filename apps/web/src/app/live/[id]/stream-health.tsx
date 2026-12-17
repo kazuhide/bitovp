@@ -166,7 +166,7 @@ export function useRunHealth(
 
 export function StreamHealth({
 	metricAccess,
-	serverNow,
+	clockOffsetMs,
 	channelId,
 	runId,
 	mode,
@@ -178,14 +178,14 @@ export function StreamHealth({
 	mode: "live" | "finished";
 	lamps?: boolean;
 	metricAccess?: MetricAccess;
-	serverNow?: number;
+	clockOffsetMs?: number;
 	reception?: HeartbeatReception;
 }) {
 	const { t } = useT();
 	const health = useRunHealth(channelId, runId, mode === "live");
 	// The axis clock ticks independently of the fetch: the chart's right
 	// edge advances every ~2s while live, between data arrivals.
-	const tickingNowMs = useTickingNow(mode === "live");
+	const tickingNowMs = useTickingNow(mode === "live") + (clockOffsetMs ?? 0);
 	if (health.isPending) {
 		return <p className="text-xs text-zinc-500">{t("live.health.loading")}</p>;
 	}
@@ -222,9 +222,22 @@ export function StreamHealth({
 				tickingNowMs,
 			)
 		: [];
+	// Old mirrored runs may lack a recorded end. Freeze the viewing window
+	// at the last known observation without manufacturing a stop event.
+	const terminal =
+		mode === "finished" || run.status === "STOPPED" || run.status === "ERROR";
+	const windowEnd =
+		timeline?.window.endMs ??
+		(terminal && timeline
+			? Math.max(
+					timeline.window.startMs,
+					points.at(-1)?.atMs ?? 0,
+					displayEvents.at(-1)?.atMs ?? 0,
+				)
+			: undefined);
 	const chart = timeline
 		? {
-				window: timeline.window,
+				window: { ...timeline.window, endMs: windowEnd },
 				events: displayEvents,
 				points,
 				outputObservable,
@@ -306,8 +319,8 @@ export function StreamHealth({
 							timeline.events.find((e) => e.kind === "ENCODER_RUNNING")?.atMs ??
 							timeline.window.startMs
 						}
-						end={timeline.window.endMs ?? serverNow ?? tickingNowMs}
-						ended={timeline.window.endMs !== undefined}
+						end={windowEnd ?? tickingNowMs}
+						ended={windowEnd !== undefined}
 						hls={outputObservable}
 					/>
 				) : (

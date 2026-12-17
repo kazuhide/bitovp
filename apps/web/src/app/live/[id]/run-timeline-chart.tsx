@@ -1,7 +1,11 @@
 "use client";
 
-import type { RunHealthPoint, RunTimelineWindow } from "@bitovp/core";
-import { type ReactNode, useId } from "react";
+import {
+	RUN_HEALTH_SPAN_GAP_MS,
+	type RunHealthPoint,
+	type RunTimelineWindow,
+} from "@bitovp/core";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import {
 	CartesianGrid,
 	Line,
@@ -146,20 +150,6 @@ export function RunTimelineChart({
 	const showOutputAxis =
 		outputObservable || events.some((event) => event.kind === "OUTPUT_ACTIVE");
 	const floor = showOutputAxis ? LANE_BASE.output : LANE_BASE.encoder;
-	// Keep every change and the time bounds, not thousands of identical polls.
-	// These are observations only, never inferred states between samples.
-	const stateHistory = points
-		.toSorted((a, b) => a.atMs - b.atMs)
-		.filter((p, i, all) => {
-			const previous = all[i - 1];
-			return (
-				!previous ||
-				i === all.length - 1 ||
-				p.ingest !== previous.ingest ||
-				p.encoder !== previous.encoder ||
-				(outputObservable && p.output !== previous.output)
-			);
-		});
 	const endMs = win.endMs ?? nowMs;
 	const runningAt = events.find((e) => e.kind === "ENCODER_RUNNING")?.atMs;
 	// Axis origin = RUNNING (owner follow-up); window.startMs remains the
@@ -170,22 +160,52 @@ export function RunTimelineChart({
 	const domain: [number, number] = cursor
 		? [cursor.fromMs, cursor.toMs]
 		: [chartStartMs, Math.max(endMs, chartStartMs + 1_000)];
-	const rows: Array<Record<string, number>> = points.map((p) => ({
-		atMs: p.atMs,
-		ingest: laneY("ingest", p.ingest),
-		encoder: laneY("encoder", p.encoder),
-		...(outputObservable ? { output: laneY("output", p.output) } : {}),
-	}));
-	// Axis anchors (review-294 C3): with an empty data array recharts builds
-	// NO scales and every ReferenceDot/ReferenceLine silently returns null —
-	// a just-RUNNING run with no heartbeat row yet would render an empty
-	// frame with no event dots. Two rows carrying only an invisible `_axis`
-	// value force both scales into existence without painting lane state
-	// nobody observed. (The allocation BAND this fix originally served was
-	// removed by the owner's axis-from-RUNNING follow-up; the mechanism
-	// stays for the dots.)
-	rows.push({ atMs: domain[0], _axis: floor }, { atMs: domain[1], _axis: 3.6 });
-	rows.sort((a, b) => (a.atMs ?? 0) - (b.atMs ?? 0));
+	const [fromMs, toMs] = domain;
+	// SVG clipping alone still lets a step span the entire viewport when
+	// its two observations are both outside the selected time range.
+	const observed = useMemo(
+		() =>
+			points
+				.filter((p) => p.atMs >= fromMs && p.atMs <= toMs)
+				.sort((a, b) => a.atMs - b.atMs),
+		[points, fromMs, toMs],
+	);
+	// Keep every change and the time bounds, not thousands of identical polls.
+	// These are observations only, never inferred states between samples.
+	const stateHistory = observed.filter((p, i, all) => {
+		const previous = all[i - 1];
+		return (
+			!previous ||
+			i === all.length - 1 ||
+			p.atMs - previous.atMs > RUN_HEALTH_SPAN_GAP_MS ||
+			(all[i + 1]?.atMs ?? p.atMs) - p.atMs > RUN_HEALTH_SPAN_GAP_MS ||
+			p.ingest !== previous.ingest ||
+			p.encoder !== previous.encoder ||
+			(outputObservable && p.output !== previous.output)
+		);
+	});
+	const rows = useMemo(() => {
+		const result: Array<Record<string, number>> = [];
+		// Only empty boundaries need scale anchors. Never insert an empty
+		// lane at the same time as a real observation.
+		if (observed[0]?.atMs !== fromMs)
+			result.push({ atMs: fromMs, _axis: floor });
+		for (const [i, p] of observed.entries()) {
+			const previous = observed[i - 1];
+			if (previous && p.atMs - previous.atMs > RUN_HEALTH_SPAN_GAP_MS) {
+				// A row with no lane values starts a new Recharts segment.
+				result.push({ atMs: Math.floor((previous.atMs + p.atMs) / 2) });
+			}
+			result.push({
+				atMs: p.atMs,
+				ingest: laneY("ingest", p.ingest),
+				encoder: laneY("encoder", p.encoder),
+				...(outputObservable ? { output: laneY("output", p.output) } : {}),
+			});
+		}
+		if (observed.at(-1)?.atMs !== toMs) result.push({ atMs: toMs, _axis: 3.6 });
+		return result;
+	}, [observed, fromMs, toMs, floor, outputObservable]);
 	const stoppedAt = events.find((e) => e.kind === "ENCODER_STOPPED")?.atMs;
 	const laneLabel = (y: number) =>
 		y > 2
@@ -312,7 +332,7 @@ export function RunTimelineChart({
 								<Line
 									key={lane}
 									type="stepAfter"
-									connectNulls={!!expanded}
+									connectNulls={false}
 									dataKey={lane}
 									name={t(
 										lane === "ingest"
@@ -358,7 +378,13 @@ export function RunTimelineChart({
 						</LineChart>
 					</ResponsiveContainer>
 				</div>
-				{cursor && <TimePicker cursor={cursor} />}
+				{cursor && (
+					<TimePicker
+						cursor={cursor}
+						points={observed}
+						outputObservable={outputObservable}
+					/>
+				)}
 			</div>
 			{toggle}
 			{cursor && laneSources?.pushTruncated && (
@@ -467,7 +493,28 @@ export function RunTimelineChart({
 
 // Exactly the chart's content box: 1px border + 8px padding, 72px Y-axis
 // and 16px right margin. Pointer positions are independent of sample density.
-function TimePicker({ cursor: c }: { cursor: Cursor }) {
+function TimePicker({
+	cursor: c,
+	points,
+	outputObservable,
+}: {
+	cursor: Cursor;
+	points: RunHealthPoint[];
+	outputObservable: boolean;
+}) {
+	const tipId = useId();
+	const [show, setShow] = useState(false);
+	// Read only real samples. A step denotes the preceding measurement,
+	// never a later reading or a value carried across a telemetry gap.
+	const index = show ? points.findLastIndex((p) => p.atMs <= c.atMs) : -1;
+	const previous = points[index];
+	const observed =
+		previous &&
+		(previous.atMs === c.atMs ||
+			(points[index + 1]?.atMs ?? c.atMs) - previous.atMs <=
+				RUN_HEALTH_SPAN_GAP_MS)
+			? previous
+			: undefined;
 	const { t } = useT();
 	function position(el: HTMLElement, x: number) {
 		const box = el.getBoundingClientRect();
@@ -478,45 +525,79 @@ function TimePicker({ cursor: c }: { cursor: Cursor }) {
 		);
 	}
 	return (
-		<div
-			role="slider"
-			tabIndex={0}
-			aria-label={t("live.metrics.clock")}
-			aria-valuemin={c.fromMs}
-			aria-valuemax={c.toMs}
-			aria-valuenow={c.atMs}
-			aria-valuetext={new Date(c.atMs).toLocaleString()}
-			className="absolute top-[19px] right-[25px] bottom-[47px] left-[81px] cursor-crosshair touch-pan-y focus-visible:outline-2 focus-visible:outline-emerald-400"
-			onPointerMove={(e) => {
-				if (e.pointerType !== "touch")
-					c.onHover(position(e.currentTarget, e.clientX));
-			}}
-			onPointerLeave={() => c.onHover(null)}
-			onClick={(e) => c.onPick(position(e.currentTarget, e.clientX))}
-			onKeyDown={(e) => {
-				switch (e.key) {
-					case "ArrowLeft":
-					case "ArrowDown":
-						c.onStep(-1);
-						break;
-					case "ArrowRight":
-					case "ArrowUp":
-						c.onStep(1);
-						break;
-					case "Home":
-						c.onPick(c.fromMs);
-						break;
-					case "End":
-						c.onPick(c.toMs);
-						break;
-					case "Escape":
-						c.onReset();
-						break;
-					default:
-						return;
-				}
-				e.preventDefault();
-			}}
-		/>
+		<>
+			<div
+				role="slider"
+				aria-describedby={show ? tipId : undefined}
+				onFocus={() => setShow(true)}
+				onBlur={() => setShow(false)}
+				tabIndex={0}
+				aria-label={t("live.metrics.clock")}
+				aria-valuemin={c.fromMs}
+				aria-valuemax={c.toMs}
+				aria-valuenow={c.atMs}
+				aria-valuetext={new Date(c.atMs).toLocaleString()}
+				className="absolute top-[19px] right-[25px] bottom-[47px] left-[81px] cursor-crosshair touch-pan-y focus-visible:outline-2 focus-visible:outline-emerald-400"
+				onPointerMove={(e) => {
+					if (e.pointerType !== "touch") {
+						setShow(true);
+						c.onHover(position(e.currentTarget, e.clientX));
+					}
+				}}
+				onPointerLeave={() => {
+					setShow(false);
+					c.onHover(null);
+				}}
+				onClick={(e) => c.onPick(position(e.currentTarget, e.clientX))}
+				onKeyDown={(e) => {
+					switch (e.key) {
+						case "ArrowLeft":
+						case "ArrowDown":
+							c.onStep(-1);
+							break;
+						case "ArrowRight":
+						case "ArrowUp":
+							c.onStep(1);
+							break;
+						case "Home":
+							c.onPick(c.fromMs);
+							break;
+						case "End":
+							c.onPick(c.toMs);
+							break;
+						case "Escape":
+							c.onReset();
+							break;
+						default:
+							return;
+					}
+					setShow(e.key !== "Escape");
+					e.preventDefault();
+				}}
+			/>
+			{show && (
+				<div
+					role="tooltip"
+					id={tipId}
+					className={`pointer-events-none absolute top-6 z-10 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs tabular-nums text-zinc-200 shadow-sm ${c.atMs < (c.fromMs + c.toMs) / 2 ? "right-7" : "left-[85px]"}`}
+				>
+					{observed ? (
+						<>
+							<p className="text-zinc-400">
+								{t("live.metrics.plotObserved", { time: clock(observed.atMs) })}
+							</p>
+							{timelineLanes(outputObservable).map((lane) => (
+								<p key={lane}>
+									{t(`live.health.${lane}`)}:{" "}
+									{t(observed[lane] ? "live.health.ok" : "live.health.down")}
+								</p>
+							))}
+						</>
+					) : (
+						t("live.metrics.plotMissing")
+					)}
+				</div>
+			)}
+		</>
 	);
 }

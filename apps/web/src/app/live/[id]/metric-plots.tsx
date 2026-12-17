@@ -28,9 +28,15 @@ const tone = {
 type Props = Omit<Cursor, "previewing"> & {
 	series: MetricSeries[];
 	previewing?: boolean;
+	playbackToMs?: number;
 };
-function prepare(row: MetricSeries, fromMs: number, toMs: number) {
-	const model = samples(row, fromMs, toMs);
+function prepare(
+	row: MetricSeries,
+	fromMs: number,
+	toMs: number,
+	playbackToMs?: number,
+) {
+	const model = samples(row, fromMs, toMs, playbackToMs);
 	return { model, paths: plotPaths(model) };
 }
 function plotX(event: MouseEvent<HTMLDivElement>, start: number, end: number) {
@@ -71,6 +77,7 @@ export function MetricPlots({ series, ...selection }: Props) {
 function MetricRow({
 	row,
 	hint,
+	playbackToMs,
 	fromMs,
 	toMs,
 	atMs,
@@ -83,8 +90,8 @@ function MetricRow({
 }: Omit<Props, "series"> & { row: MetricSeries; hint: string }) {
 	const { locale, t } = useT();
 	const { model, paths } = useMemo(
-		() => prepare(row, fromMs, toMs),
-		[row, fromMs, toMs],
+		() => prepare(row, fromMs, toMs, playbackToMs),
+		[row, fromMs, toMs, playbackToMs],
 	);
 	const key = row.key;
 	const label = t(`live.metrics.${key}`);

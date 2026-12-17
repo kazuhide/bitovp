@@ -5,6 +5,7 @@ import { renderLocalized } from "@/test/render";
 import { MetricPlots } from "./metric-plots";
 import {
 	formatMetricValue,
+	observationMs,
 	plotTime,
 	readMetric,
 	samples,
@@ -55,6 +56,45 @@ const props = {
 };
 
 describe("run metric plots", () => {
+	it("keeps two observations within one millisecond individually selectable and labeled", () => {
+		const start = Date.parse("2026-12-17T10:18:00.000Z");
+		const pair = row([
+			{ ...sample(start, 1), at: "2026-12-17T10:18:00.000123Z" },
+			{ ...sample(start, 9), at: "2026-12-17T10:18:00.000678Z" },
+		]);
+		const earlier = observationMs("2026-12-17T10:18:00.000123Z");
+		const later = observationMs("2026-12-17T10:18:00.000678Z");
+		expect(observationMs(stamp(start + 456))).toBe(start + 456);
+		expect(earlier).toBe(start + 0.123);
+		expect(later).toBe(start + 0.678);
+		expect(plotTime(observationMs("2026-12-17T10:18:00.789012Z"))).toMatch(
+			/\.789012$/,
+		);
+		const settings = {
+			...props,
+			series: [pair],
+			fromMs: start,
+			toMs: start + 1,
+		};
+		const { rerender } = renderLocalized(
+			<MetricPlots {...settings} atMs={earlier} />,
+		);
+		const slider = screen.getByRole("slider");
+		expect(slider).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringMatching(/\.000123 .*1\.00 Mbps/),
+		);
+		rerender(<MetricPlots {...settings} atMs={later} />);
+		expect(slider).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringMatching(/\.000678 .*9\.00 Mbps/),
+		);
+		rerender(<MetricPlots {...settings} atMs={start + 1} />);
+		expect(slider).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining(`Observed ${plotTime(start)}.000678`),
+		);
+	});
 	it("preserves actual zero and observation time without interpolating or joining across explicit missing data", () => {
 		const model = samples(
 			row([
@@ -123,6 +163,85 @@ describe("run metric plots", () => {
 			line: "",
 			zeros: expect.stringContaining("M"),
 		});
+	});
+	it("follows the last queried minute while the run clock advances between analytics polls", () => {
+		const start = Date.parse("2026-12-17T10:18:00Z");
+		const lastQuery = start + 105_000;
+		const current = start + 120_000;
+		const series = [
+			row([bucket(start, 0.0382)], { key: "rebuf", unit: "ratio" }),
+		];
+		const window = {
+			...props,
+			series,
+			fromMs: start,
+			toMs: current,
+			atMs: current,
+			playbackToMs: lastQuery,
+		};
+		const { rerender } = renderLocalized(<MetricPlots {...window} following />);
+		const slider = screen.getByRole("slider");
+		expect(slider).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining(
+				`${plotTime(start, false)}–${plotTime(start + 60_000, false)} Avg 3.82 %`,
+			),
+		);
+		rerender(<MetricPlots {...window} atMs={current - 1} />);
+		expect(slider).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining("Pending"),
+		);
+		rerender(
+			<MetricPlots
+				{...window}
+				atMs={current - 1}
+				playbackToMs={current}
+				series={[
+					row([bucket(start, 0.0382), bucket(start + 60_000, null)], {
+						key: "rebuf",
+					}),
+				]}
+			/>,
+		);
+		expect(slider).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining("Missing"),
+		);
+	});
+	it("matches packet deltas to (previous observation, observation] instead of carrying them into later bars", () => {
+		const deltas = row(
+			[
+				{ ...sample(10_000, 1), intervalMs: 10_000 },
+				{ ...sample(12_000, null), reason: "overlap" },
+				{ ...sample(20_000, 9), intervalMs: 10_000 },
+				{ ...sample(30_000, 0), intervalMs: 4_000 },
+			],
+			{ key: "corrupt", unit: "packets" },
+		);
+		const model = samples(deltas, 0, 40_000);
+		const value = (at: number) => readMetric(model, at, false).sample?.value;
+		expect(value(0)).toBeUndefined();
+		expect(value(1)).toBe(1);
+		expect(value(10_000)).toBe(1);
+		expect(value(10_001)).toBe(9);
+		expect(value(12_000)).toBe(9);
+		expect(value(15_000)).toBe(9);
+		expect(value(20_000)).toBe(9);
+		expect(value(20_001)).toBeUndefined();
+		expect(value(26_000)).toBeUndefined();
+		expect(value(26_001)).toBe(0);
+		renderLocalized(
+			<MetricPlots {...props} series={[deltas]} atMs={15_000} toMs={40_000} />,
+		);
+		expect(screen.getByRole("slider")).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining(`${plotTime(10_000)}–${plotTime(20_000)}`),
+		);
+		expect(screen.getByRole("slider")).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining("9 packets"),
+		);
 	});
 	it("distinguishes zero packet deltas and counter resets within the same interval", () => {
 		const model = samples(

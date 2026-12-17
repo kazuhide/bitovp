@@ -17,9 +17,82 @@ type Source = {
 	start: number;
 	end: number;
 	ended: boolean;
+	status?: string;
+	onStatus?: (status: string, end?: number) => void;
 	view: MetricView;
 };
-type Snapshot = { request: string; data?: RunMetrics; failed?: boolean };
+function accessLost(response: Response, scope: string) {
+	return (
+		response.redirected ||
+		[401, 403, 404, 409].includes(response.status) ||
+		(response.ok && response.headers.get("x-bitovp-metrics-scope") !== scope)
+	);
+}
+
+// A detached popup has no channel subscription. While pinned, or while
+// stopped on a resumable error, check status without polling measurements.
+function useDetachedStatus(source: Source, enabled: boolean, deny: () => void) {
+	const {
+		channelId,
+		runId,
+		access: { scope },
+	} = source;
+	const report = useEffectEvent((status: string, end?: number) =>
+		source.onStatus?.(status, end),
+	);
+	const denied = useEffectEvent(deny);
+	useEffect(() => {
+		if (!enabled) return;
+		const controller = new AbortController();
+		let timer: number;
+		async function check() {
+			try {
+				const response = await fetch(
+					`/api/live-channels/${channelId}/runs/${runId}/metrics`,
+					{
+						method: "HEAD",
+						cache: "no-store",
+						headers: { "x-bitovp-metrics-scope": scope },
+						signal: AbortSignal.any([
+							controller.signal,
+							AbortSignal.timeout(15000),
+						]),
+					},
+				);
+				if (controller.signal.aborted) return;
+				if (accessLost(response, scope)) {
+					denied();
+					return;
+				}
+				const stamp =
+					response.headers.get("x-bitovp-run-window-end") ??
+					response.headers.get("x-bitovp-run-ended-at");
+				const status = response.headers.get("x-bitovp-run-status");
+				if (
+					response.ok &&
+					status &&
+					(!stamp || Number.isFinite(Date.parse(stamp)))
+				) {
+					report(status, stamp ? Date.parse(stamp) : undefined);
+				}
+			} catch {
+				/* Keep the frozen interval on a transient network error. */
+			}
+			if (!controller.signal.aborted) timer = window.setTimeout(check, 30_000);
+		}
+		timer = window.setTimeout(check, 30_000);
+		return () => {
+			controller.abort();
+			window.clearTimeout(timer);
+		};
+	}, [enabled, channelId, runId, scope]);
+}
+type Snapshot = {
+	family: string;
+	request: string;
+	data?: RunMetrics;
+	failed?: boolean;
+};
 
 // In-flight requests, pending timers and samples belong to one visible panel.
 // A pinned investigation has a stable UTC end. Live time and cursor movement
@@ -43,7 +116,7 @@ function useSeries(
 	const { scope } = access;
 	const fixed = view.pin?.end ?? (ended ? source.end : undefined);
 	const minutes = view.minutes;
-	const request = JSON.stringify([
+	const family = JSON.stringify([
 		channelId,
 		runId,
 		scope,
@@ -51,13 +124,17 @@ function useSeries(
 		minutes,
 		stream,
 		start,
-		fixed,
-		ended,
 	]);
+	const request = JSON.stringify([family, fixed, ended]);
 	const [snapshot, setSnapshot] = useState<Snapshot>();
 	const [retry, setRetry] = useState(0);
 	const bounds = useEffectEvent(() => timeWindow(start, source.end, view));
 	const onDenied = useEffectEvent(deny);
+	const report = useEffectEvent((data: RunMetrics) => {
+		const stamp = data.windowEnd ?? data.endedAt;
+		if (data.status)
+			source.onStatus?.(data.status, stamp ? Date.parse(stamp) : undefined);
+	});
 	// biome-ignore lint/correctness/useExhaustiveDependencies: retry restarts only this feed while preserving its last successful snapshot.
 	useEffect(() => {
 		if (!enabled || !keys) {
@@ -88,12 +165,7 @@ function useSeries(
 					},
 				);
 				if (owner.signal.aborted) return;
-				if (
-					response.redirected ||
-					[401, 403, 404, 409].includes(response.status) ||
-					(response.ok &&
-						response.headers.get("x-bitovp-metrics-scope") !== scope)
-				) {
+				if (accessLost(response, scope)) {
 					onDenied();
 					return;
 				}
@@ -104,12 +176,14 @@ function useSeries(
 					onDenied();
 					return;
 				}
-				if (data.endedAt) complete = true;
-				setSnapshot({ request, data });
+				if (data.windowEnd || data.endedAt) complete = true;
+				report(data);
+				setSnapshot({ family, request, data });
 			} catch {
 				if (owner.signal.aborted) return;
 				setSnapshot((prev) => ({
 					request,
+					family,
 					failed: true,
 					data: prev?.request === request ? prev.data : undefined,
 				}));
@@ -124,6 +198,7 @@ function useSeries(
 		};
 	}, [
 		enabled,
+		family,
 		request,
 		scope,
 		interval,
@@ -135,8 +210,20 @@ function useSeries(
 		fixed,
 		retry,
 	]);
+	// Moving between live and pinned views of the same data must not
+	// remove the focused slider. Only reuse samples for the same stream,
+	// duration and identity, within one refresh of its previous right edge.
+	const right = fixed ?? source.end;
+	const nearby =
+		snapshot?.data &&
+		Math.abs(Date.parse(snapshot.data.to) - right) <= interval + 20000;
 	const current =
-		enabled && keys && snapshot?.request === request ? snapshot : undefined;
+		enabled &&
+		keys &&
+		snapshot?.family === family &&
+		(snapshot.request === request || nearby)
+			? snapshot
+			: undefined;
 	return {
 		data: current?.data,
 		failed:
@@ -185,6 +272,15 @@ export function useMetricFeed(source: Source, open: boolean) {
 	const allowed = !denied && Boolean(trusted);
 	const enabled = visible && open && allowed;
 	const deny = () => setDenied(true);
+	useDetachedStatus(
+		source,
+		Boolean(
+			enabled &&
+				source.onStatus &&
+				((view.pin && !source.ended) || source.status === "ERROR"),
+		),
+		deny,
+	);
 	const health = useSeries(source, enabled, false, deny);
 	const analytics = useSeries(source, enabled, true, deny);
 	const { data: heartbeatRows } = health;
@@ -204,6 +300,7 @@ export function useMetricFeed(source: Source, open: boolean) {
 		series,
 		streamIds: health.data?.streamIds ?? [],
 		endedAt: health.data?.endedAt ?? analytics.data?.endedAt,
+		playbackToMs: analytics.data ? Date.parse(analytics.data.to) : undefined,
 		allowed,
 		revoked: denied || (!session.isPending && !trusted),
 		waiting: health.pending || analytics.pending,

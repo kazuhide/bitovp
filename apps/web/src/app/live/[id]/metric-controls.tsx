@@ -22,6 +22,15 @@ import { type Cursor, defaultMetrics, type MetricView } from "./metric-window";
 
 export const actionClass =
 	"inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50";
+function cursorStamp(ms: number) {
+	const iso = new Date(ms).toISOString();
+	if (Number.isInteger(ms)) return iso;
+	return (
+		iso.slice(0, -1) +
+		String(Math.round((ms - Math.floor(ms)) * 1000)).padStart(3, "0") +
+		"Z"
+	);
+}
 export function TimeControls({
 	cursor,
 	ended,
@@ -42,10 +51,7 @@ export function TimeControls({
 				>
 					<ChevronLeft size={15} />
 				</button>
-				<time
-					className="px-1 tabular-nums"
-					dateTime={new Date(cursor.atMs).toISOString()}
-				>
+				<time className="px-1 tabular-nums" dateTime={cursorStamp(cursor.atMs)}>
 					{plotTime(cursor.atMs)}
 				</time>
 				<button

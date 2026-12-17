@@ -55,12 +55,12 @@ export function pinTime(
 	end: number,
 	center = false,
 ): MetricView {
-	const at = Math.round(Math.min(end, Math.max(start, ms)));
+	const at = Math.min(end, Math.max(start, ms));
 	const { fromMs, toMs } = timeWindow(start, end, view);
 	const width = view.minutes * 60_000;
 	const right =
 		center || at < fromMs || at > toMs
-			? Math.min(end, Math.max(start + width, at + width / 2))
+			? Math.min(end, Math.max(start + width, Math.round(at + width / 2)))
 			: toMs;
 	return { ...view, pin: { at, end: right } };
 }
@@ -113,7 +113,7 @@ export function parseMetricView(
 		if (
 			!at ||
 			!end ||
-			!/^\d{1,15}$/.test(at) ||
+			!/^\d{1,15}(?:\.\d{1,3})?$/.test(at) ||
 			!/^\d{1,15}$/.test(end) ||
 			Number(at) > Number(end) ||
 			Number(end) - Number(at) > view.minutes * 60_000

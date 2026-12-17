@@ -621,8 +621,8 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			expect(evaluateRole("OPERATOR", shadow, method).allowed).toBe(false);
 			expect(evaluateRole("ADMIN", shadow, method).allowed).toBe(true);
 		}
-		// Run metrics add one operator-only GET handler.
+		// Run metrics add operator-only GET and HEAD handlers.
 		expect(guarded.length).toBe(253);
-		expect(methods.length).toBe(354);
+		expect(methods.length).toBe(355);
 	});
 });

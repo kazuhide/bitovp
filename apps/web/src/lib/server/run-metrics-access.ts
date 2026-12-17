@@ -4,6 +4,7 @@ import { hasAisaLiveBinding, isAisaManagedLivePlan } from "@bitovp/core";
 import { roleAtLeast } from "@/lib/auth/roles";
 import { aisaLiveAccessAllowed } from "./aisa-live-access";
 import type { ServerContext } from "./context";
+import { latestMetricObservation } from "./run-metric-samples";
 
 type Principal = ServerContext["tenant"];
 
@@ -62,6 +63,8 @@ export function findMetricRun(
 			createdAt: true,
 			runningSince: true,
 			endedAt: true,
+			lastHeartbeatAt: true,
+			lastHeartbeatPushAt: true,
 			bitmovinEncodingId: true,
 			stepLog: true,
 			aisaAnalysisId: true,
@@ -72,4 +75,33 @@ export function findMetricRun(
 			},
 		},
 	});
+}
+
+/** Resolve only after the tenant and AISA checks. The display bound of a
+ * legacy closed run does not establish an audited stop time. */
+export async function metricWindowEnd(
+	ctx: ServerContext,
+	run: NonNullable<Awaited<ReturnType<typeof findMetricRun>>>,
+	nowMs: number,
+) {
+	if (run.endedAt) return run.endedAt;
+	if (run.status !== "STOPPED" && run.status !== "ERROR") return null;
+	const start = run.runningSince ?? run.createdAt;
+	const valid = (date: Date | null) =>
+		date && date >= start && date.getTime() <= nowMs ? date : null;
+	let last = valid(run.lastHeartbeatAt);
+	if (!last && ctx.tenant) {
+		last = await latestMetricObservation(ctx.prisma, {
+			organizationId: ctx.tenant.organizationId,
+			channelId: run.liveChannelId,
+			runId: run.id,
+			encodingId: run.bitmovinEncodingId,
+			fromMs: start.getTime(),
+			toMs: nowMs,
+			nowMs,
+		});
+	}
+	const push = valid(run.lastHeartbeatPushAt);
+	const observed = valid(last) ?? start;
+	return push && push > observed ? push : observed;
 }

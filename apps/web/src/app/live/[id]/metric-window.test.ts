@@ -48,6 +48,28 @@ describe("shared run window", () => {
 			pinned,
 		);
 	});
+	it("keeps sub-millisecond cursor steps and URL selection, with whole-millisecond request bounds", () => {
+		const start = Date.parse("2026-12-17T10:00:00Z");
+		const a = start + 1000.123,
+			b = start + 1000.678;
+		const pin = pinTime(view, b, start, start + 3600000, true);
+		const earlier = pinTime(
+			pin,
+			adjacentTime(
+				[a, b],
+				pin.pin?.at ?? 0,
+				-1,
+				timeWindow(start, start + 3600000, pin),
+			),
+			start,
+			start + 3600000,
+		);
+		const url = new URL(metricUrl("a", "b", earlier), "https://local.test");
+		expect(parseMetricView(Object.fromEntries(url.searchParams))?.pin).toEqual({
+			at: a,
+			end: start + 1800000,
+		});
+	});
 	it("initially omits unsupported metrics", () => {
 		expect(defaultMetrics(supportedKeys(false, false))).toEqual(["bit", "seg"]);
 		expect(defaultMetrics(supportedKeys(true, true))).toEqual([

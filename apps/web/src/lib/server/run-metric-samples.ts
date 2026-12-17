@@ -44,7 +44,10 @@ export const MAX_SERIES_POINTS = 3600;
 // The clock on a delayed receipt can predate its arrival. For ordinary windows
 // the earliest possible arrival is the left edge. Counters also need the
 // previous observations and overlapping Push intervals outside the window.
-function observations(input: SampleWindow, includeHistory: boolean) {
+function observations(
+	input: Omit<SampleWindow, "keys" | "streamId">,
+	includeHistory: boolean,
+) {
 	return dbSql`
 	selected AS (
 		SELECT r.id, r."liveChannelId", r."organizationId", r."bitmovinEncodingId",
@@ -82,6 +85,18 @@ function observations(input: SampleWindow, includeHistory: boolean) {
 				AND started BETWEEN created AND received THEN started END AS observed
 		FROM clocked
 	)`;
+}
+
+/** Only for legacy closed runs with neither a stop nor a heartbeat clock.
+ * Ceiling keeps a final submillisecond observation inside an inclusive JS window. */
+export async function latestMetricObservation(
+	prisma: AppPrismaClient,
+	input: Omit<SampleWindow, "keys" | "streamId">,
+) {
+	const [row] = await prisma.$queryRaw<{ atMs: number | null }[]>(dbSql`
+		WITH ${observations(input, true)}
+		SELECT ceil(extract(epoch FROM max(observed)) * 1000)::double precision AS "atMs" FROM samples`);
+	return row?.atMs == null ? null : new Date(row.atMs);
 }
 
 // Provider IDs survive reordering. Reject duplicate IDs even across media,
@@ -174,15 +189,20 @@ export async function readMetricSamples(
 		),
 		${videoStreams},
 		ids AS (SELECT ARRAY(SELECT DISTINCT label FROM videos ORDER BY label) AS labels),
-		video AS (
-			SELECT id,src,observed,stamp,received,
+		chosen AS (
+			SELECT coalesce(${input.streamId ?? null}::text,
+				CASE WHEN cardinality(labels) = 1 THEN labels[1] END) AS stream_label FROM ids
+		), video AS (
+			SELECT s.id,s.src,s.observed,s.stamp,s.received,
 				${numberValue(dbSql`data->'incomingBitrate'`)} * 8 / 1000000 AS mbps,
 				${numberValue(dbSql`data->'rate'`)} AS rate,
 				${numberValue(dbSql`data->'keyFrameIntervalAvg'`)} AS avg_ms,
 				${numberValue(dbSql`data->'keyFrameIntervalMax'`)} AS max_ms
-			FROM videos CROSS JOIN ids
-			WHERE label = coalesce(${input.streamId ?? null}::text,
-				CASE WHEN cardinality(labels) = 1 THEN labels[1] END)
+			-- Preserve a missing selected video as a gap at the observation
+			-- clock, including a disconnect with an empty streams array.
+			FROM visible s CROSS JOIN chosen
+			LEFT JOIN videos v ON v.id=s.id AND v.src=s.src AND v.label=chosen.stream_label
+			WHERE chosen.stream_label IS NOT NULL
 		), encoder AS (
 			SELECT s.id,s.src,s.observed,s.stamp,s.received,
 				${numberValue(dbSql`stats->'mean'`)} AS mean_ms,

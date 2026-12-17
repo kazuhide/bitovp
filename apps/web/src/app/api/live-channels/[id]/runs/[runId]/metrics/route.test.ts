@@ -4,7 +4,7 @@ import {
 	type AuthenticatedContext,
 } from "@/lib/auth/tenancy";
 import { metricScope } from "@/lib/server/run-metrics-access";
-import { GET } from "./route";
+import { GET, HEAD } from "./route";
 
 const { context, find, read, playback, aisa } = vi.hoisted(() => ({
 	context: vi.fn(),
@@ -72,6 +72,18 @@ function get(
 		{ params: Promise.resolve({ id, runId }) },
 	);
 }
+function head(scope?: string, search = "", selected = runId) {
+	return HEAD(
+		new Request(
+			`http://localhost/api/live-channels/${id}/runs/${selected}/metrics${search}`,
+			{
+				method: "HEAD",
+				headers: scope === undefined ? {} : { [header]: scope },
+			},
+		),
+		{ params: Promise.resolve({ id, runId: selected }) },
+	);
+}
 function point(seconds: number, value: number | null, key = "bit") {
 	return {
 		key,
@@ -87,7 +99,7 @@ const response = {
 	points: [point(1, 0), point(2, null), point(3, 2.5)],
 };
 
-describe("GET run metrics", () => {
+describe("run metrics", () => {
 	beforeEach(() => {
 		vi.resetAllMocks();
 		vi.useFakeTimers({ toFake: ["Date"] });
@@ -107,6 +119,8 @@ describe("GET run metrics", () => {
 		{ from: iso(1800) },
 		{ to: iso(-1) },
 		{ to: iso(3600.001) },
+		{ from: "2026-11-17T10:00:00.0001Z" },
+		{ to: "2026-11-17T11:00:00.000001Z" },
 		{ from: "invalid" },
 		{ from: iso(0).slice(0, -1) },
 		{ metrics: "" },
@@ -122,6 +136,88 @@ describe("GET run metrics", () => {
 		expect(result.status).toBe(400);
 		expect(result.headers.get("cache-control")).toBe("private, no-store");
 		expect(context).not.toHaveBeenCalled();
+	});
+	it("accepts timestamp bounds with zero to three fractional digits", async () => {
+		for (const fraction of ["", ".1", ".12", ".123"]) {
+			const from = `2026-11-17T10:00:00${fraction}Z`;
+			const to = `2026-11-17T11:00:00${fraction}Z`;
+			const result = await get({ from, to });
+			expect(result.status).toBe(200);
+			expect((await result.json()).from).toBe(new Date(from).toISOString());
+		}
+	});
+	it("HEAD rechecks access and reports the actual end without requesting series", async () => {
+		const scope = metricScope(tenant);
+		const running = await head();
+		find.mockResolvedValueOnce({
+			...run,
+			endedAt: new Date(base + 60_000),
+			status: "STOPPED",
+		});
+		const stopped = await head(scope);
+		for (const result of [running, stopped]) {
+			expect(result.status).toBe(200);
+			expect(result.body).toBeNull();
+			expect(result.headers.get(header)).toBe(scope);
+			expect(result.headers.get("cache-control")).toBe("private, no-store");
+		}
+		expect(running.headers.get("x-bitovp-run-status")).toBe("RUNNING");
+		expect(stopped.headers.get("x-bitovp-run-status")).toBe("STOPPED");
+		expect(running.headers.has("x-bitovp-run-window-end")).toBe(false);
+		expect(stopped.headers.get("x-bitovp-run-window-end")).toBe(iso(60));
+		expect(running.headers.has("x-bitovp-run-ended-at")).toBe(false);
+		expect(stopped.headers.get("x-bitovp-run-ended-at")).toBe(iso(60));
+		expect(find).toHaveBeenCalledTimes(2);
+		expect(read).not.toHaveBeenCalled();
+		expect(playback).not.toHaveBeenCalled();
+	});
+	it("HEAD rejects any query or invalid route before accessing tenant data", async () => {
+		for (const result of [
+			await head(undefined, "?metrics=views"),
+			await head(undefined, `?${new URLSearchParams(defaults)}`),
+			await head(undefined, "", "invalid"),
+		]) {
+			expect(result.status).toBe(400);
+			expect(result.body).toBeNull();
+			expect(result.headers.get("cache-control")).toBe("private, no-store");
+		}
+		expect(context).not.toHaveBeenCalled();
+	});
+	it("HEAD denies anonymous, revoked, changed, AISA and mismatched bindings without leaking scope or end time", async () => {
+		const scope = metricScope(tenant);
+		expect((await head(scope)).status).toBe(200);
+		context
+			.mockRejectedValueOnce(new AuthContextError(401, "expired"))
+			.mockResolvedValueOnce({ tenant: { ...tenant, role: "VIEWER" }, prisma })
+			.mockResolvedValueOnce({
+				tenant: { ...tenant, organizationId: id },
+				prisma,
+			})
+			.mockResolvedValueOnce({
+				tenant: { ...tenant, effectiveUserId: id },
+				prisma,
+			});
+		find
+			.mockResolvedValueOnce({
+				...run,
+				aisaAnalysisId: "restricted",
+				endedAt: new Date(base),
+			})
+			.mockResolvedValueOnce(null)
+			.mockRejectedValueOnce(new Error("unavailable"));
+		for (const status of [401, 403, 403, 403, 403, 404, 503]) {
+			const result = await head(scope);
+			expect(result.status).toBe(status);
+			expect(result.body).toBeNull();
+			expect(result.headers.has(header)).toBe(false);
+			expect(result.headers.has("x-bitovp-run-ended-at")).toBe(false);
+			expect(result.headers.has("x-bitovp-run-status")).toBe(false);
+			expect(result.headers.has("x-bitovp-run-window-end")).toBe(false);
+			expect(result.headers.get("cache-control")).toBe("private, no-store");
+		}
+		expect(aisa).toHaveBeenCalledWith(tenant);
+		expect(read).not.toHaveBeenCalled();
+		expect(playback).not.toHaveBeenCalled();
 	});
 	it("rejects repeated query parameters and malformed resource identifiers before reading data", async () => {
 		expect((await get({}, undefined, "&metrics=views")).status).toBe(400);
@@ -231,6 +327,7 @@ describe("GET run metrics", () => {
 			from: iso(0),
 			to: iso(60),
 			endedAt: iso(60),
+			windowEnd: iso(60),
 			status: "STOPPED",
 		});
 		expect(playback).toHaveBeenCalledWith(
@@ -250,6 +347,70 @@ describe("GET run metrics", () => {
 		});
 		expect(playback).toHaveBeenCalledTimes(1);
 		expect(read).not.toHaveBeenCalled();
+	});
+	it.each([
+		"STOPPED",
+		"ERROR",
+	])("freezes a legacy %s window without inferring a stop, and releases it on resume", async (status) => {
+		const saved = { ...run, status, lastHeartbeatAt: new Date(base + 120_000) };
+		find.mockResolvedValue(saved);
+		const bounded = await get({ metrics: "views" });
+		expect(await bounded.json()).toMatchObject({
+			status,
+			windowEnd: iso(120),
+			endedAt: null,
+			to: iso(120),
+		});
+		expect(playback).toHaveBeenCalledWith(
+			expect.objectContaining({ toMs: base + 120_000 }),
+		);
+		vi.setSystemTime(base + 7200_000);
+		const ended = await head();
+		expect(ended.headers.get("x-bitovp-run-window-end")).toBe(iso(120));
+		expect(ended.headers.has("x-bitovp-run-ended-at")).toBe(false);
+		find.mockResolvedValue({ ...saved, status: "RUNNING" });
+		expect((await head()).headers.has("x-bitovp-run-window-end")).toBe(false);
+		expect(await (await get({ metrics: "views" })).json()).toMatchObject({
+			endedAt: null,
+			windowEnd: null,
+			to: iso(1800),
+		});
+		expect(read).not.toHaveBeenCalled();
+	});
+	it("resolves only the authorized legacy run's latest valid observation and falls back to its start", async () => {
+		const saved = {
+			...run,
+			status: "ERROR",
+			lastHeartbeatAt: null,
+			runningSince: new Date(base + 15_000),
+		};
+		find.mockResolvedValue(saved);
+		read
+			.mockResolvedValueOnce([{ atMs: base + 60_000 }])
+			.mockResolvedValueOnce([{ atMs: null }])
+			.mockResolvedValueOnce([{ atMs: null }]);
+		const legacy = await get({ metrics: "views" });
+		expect(await legacy.json()).toMatchObject({
+			endedAt: null,
+			to: iso(60),
+			windowEnd: iso(60),
+		});
+		expect(read.mock.calls[0]?.[0].values).toEqual(
+			expect.arrayContaining([
+				organizationId,
+				id,
+				runId,
+				run.bitmovinEncodingId,
+			]),
+		);
+		const empty = await head();
+		expect(empty.headers.get("x-bitovp-run-window-end")).toBe(iso(15));
+		expect(empty.headers.has("x-bitovp-run-ended-at")).toBe(false);
+		find.mockResolvedValue({ ...saved, runningSince: null });
+		expect((await head()).headers.get("x-bitovp-run-window-end")).toBe(iso(0));
+		find.mockResolvedValue({ ...saved, aisaAnalysisId: "restricted" });
+		expect((await head()).status).toBe(403);
+		expect(read).toHaveBeenCalledTimes(3);
 	});
 	it("clips ongoing requests to server now and separates DASH-only output from actual gaps", async () => {
 		find.mockResolvedValueOnce({

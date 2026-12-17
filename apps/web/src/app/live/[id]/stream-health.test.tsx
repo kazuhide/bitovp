@@ -4,6 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
 import type { HeartbeatReception } from "../live-shared";
 
+vi.mock("@/lib/auth/use-session", () => ({
+	useSession: () => ({
+		isSuccess: true,
+		data: { mode: "password", configured: true, authenticated: true },
+	}),
+}));
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", async (orig) => ({
 	...(await orig<Record<string, unknown>>()),
@@ -94,6 +100,64 @@ function health(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe("StreamHealth", () => {
+	it.each([
+		"STOPPED",
+		"ERROR",
+		"RUNNING",
+	])("tracks the corrected clock only for a live %s run without endedAt", async (status) => {
+		const base = health();
+		// Legacy mirrors have observations but no explicit stop timestamp.
+		apiFetch.mockResolvedValue({
+			...base,
+			run: { ...base.run, status },
+			timeline: timeline({
+				window: { startMs: T0 - 120000 },
+				events: base.timeline.events.slice(0, -1),
+			}),
+		});
+		const live = status === "RUNNING";
+		const offset = -45000;
+		vi.useFakeTimers();
+		try {
+			const now = Date.now();
+			const view = wrap(
+				<StreamHealth
+					channelId="ch-1"
+					runId="run-1"
+					mode={live ? "live" : "finished"}
+					clockOffsetMs={offset}
+					metricAccess={{
+						scope: "scope",
+						organizationId: "org",
+						actor: null,
+						user: null,
+						role: "ADMIN",
+						available: false,
+						intervalSeconds: 60,
+					}}
+				/>,
+			);
+			for (let i = 0; i < 2; i++)
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(10);
+				});
+			const slider = screen.getByRole("slider");
+			expect(slider).toHaveAttribute(
+				"aria-valuemax",
+				String(live ? now + offset : T0 + 30000),
+			);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2000);
+			});
+			expect(slider).toHaveAttribute(
+				"aria-valuemax",
+				String(live ? now + offset + 2000 : T0 + 30000),
+			);
+			view.unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it("overlays same-run Push events at provider time while retaining Poll lines and provenance", async () => {
 		apiFetch.mockResolvedValue(health());
 		const reception: HeartbeatReception = {

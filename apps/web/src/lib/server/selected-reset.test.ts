@@ -439,6 +439,16 @@ describe("selected reset", () => {
 				bitmovinAccountId: "account",
 				kind: "finished",
 				status: "DELETED",
+				liveChannelRun: {
+					stepLog: [
+						{
+							kind: "RESOLVE_AISA_LIVE_ENCODING",
+							status: "DONE",
+							resourceId: "encoding",
+							resourceAccount: { id: "account", version: "original" },
+						},
+					],
+				},
 				providerWebhookId: null,
 				url: null,
 				tokenHash: null,
@@ -472,7 +482,16 @@ describe("selected reset", () => {
 				},
 			]),
 		);
+		expect(saved.webhooks[0]?.resourceAccount).toEqual({
+			id: "account",
+			version: "original",
+		});
+		expect(saved.webhooks[0]).not.toHaveProperty("liveChannelRun");
 		expect(f.tables.webhookRegistration?.findMany).toHaveBeenCalledWith({
+			include: {
+				encodingJob: { select: { stepLog: true } },
+				liveChannelRun: { select: { stepLog: true } },
+			},
 			where: {
 				OR: [{ status: { not: "DELETED" } }, { claimedUntil: { not: null } }],
 			},

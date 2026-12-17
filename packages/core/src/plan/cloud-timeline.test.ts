@@ -71,7 +71,10 @@ function facts(key: string, durationMs = 12000): VodInputTimelineSourceFacts {
 	};
 }
 
-function prepare(document = example()) {
+function prepare(
+	document = example(),
+	kind: "S3" | "GCS_SERVICE_ACCOUNT" | "AZURE" = "S3",
+) {
 	const original = structuredClone(document);
 	const state: WizardState = {
 		...DEFAULT_WIZARD_STATE,
@@ -82,7 +85,7 @@ function prepare(document = example()) {
 		inputFiles: sources.map(({ key, bucket, objectKey }) => ({
 			key,
 			credentialId,
-			kind: "S3",
+			kind,
 			inputKey: "main",
 			bucket,
 			path: objectKey,
@@ -184,6 +187,18 @@ describe("Encoder 3.0.0 independent AV timeline", () => {
 			],
 		]);
 	});
+	it.each([
+		"GCS_SERVICE_ACCOUNT",
+		"AZURE",
+	] as const)("preserves the selected %s bucket or container with an S3 filler", (kind) => {
+		const { plan, matches } = prepare(example(), kind);
+		const declaration = plan.inputs.find((input) => input.key === "main");
+		if (declaration?.kind === "AZURE") declaration.container = "different";
+		else if (declaration?.kind === "GCS_SERVICE_ACCOUNT")
+			declaration.bucket = "different";
+		else throw new Error("missing provider");
+		expect(matches()).toBe(false);
+	});
 	it("leaves three video and two audio trims gap-free with no additional object", () => {
 		const doc = example();
 		doc.videoClips = [
@@ -263,6 +278,18 @@ describe("Encoder 3.0.0 independent AV timeline", () => {
 		const doc = example();
 		doc.videoClips.splice(0, 1, clip("a", 0, 0, 1));
 		expect(getCloudTimelineRequirements(doc, [a, b])).toBeNull();
+	});
+	it("rejects a 49–50 ms trim with no 30 fps timestamp even when rounded endpoints differ", () => {
+		const a = facts("a");
+		if (!a.video) throw new Error("fixture");
+		a.video.frameRate = { num: 30, den: 1 };
+		const doc = example();
+		doc.videoClips = [
+			clip("a", 0, 0, 49),
+			clip("a", 49, 49, 50),
+			clip("a", 50, 50, 8000),
+		];
+		expect(getCloudTimelineRequirements(doc, [a, facts("b")])).toBeNull();
 	});
 	it("checks the clock of each video input, including the filler", () => {
 		const a = facts("a");

@@ -98,6 +98,7 @@ import { VodInputTimelineEditor } from "./input-timeline/input-timeline-editor";
 import { timelinePreparationMessage } from "./input-timeline/preparation-labels";
 import { importPreparedImageFile } from "./input-timeline/prepared-image-placement";
 import {
+	cloudTimelinePreparationKey,
 	type TimelinePreparation,
 	timelinePreparationKey,
 } from "./input-timeline/timeline-preparation";
@@ -481,7 +482,7 @@ export function VodWizard({
 		cloudSupported:
 			!!state.inputTimeline && canPrepareCloudVodInputTimeline(state),
 	};
-	const preparationKey = state.inputTimeline
+	const mediaKey = state.inputTimeline
 		? timelinePreparationKey(
 				state.inputTimeline,
 				state.inputFiles,
@@ -494,6 +495,10 @@ export function VodWizard({
 				preparationSettings,
 			)
 		: null;
+	const preparationKey =
+		mediaKey && timelinePreparation?.task.result?.cloudConcatenation
+			? cloudTimelinePreparationKey(mediaKey, preparationSettings)
+			: mediaKey;
 	const preparationRequired =
 		!!state.inputTimeline &&
 		vodInputTimelineNeedsPreparation(state.inputTimeline);

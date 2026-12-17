@@ -13,7 +13,7 @@ export type TimelinePreparationSettings = {
 	cloudSupported: boolean;
 };
 
-/** Changing source addressing, edits, or the output invalidates the editor receipt immediately. */
+/** Both modes bind to the edit, source probe and output storage. */
 export function timelinePreparationKey(
 	document: VodInputTimelineDocument,
 	sources: WizardInputFile[],
@@ -24,7 +24,6 @@ export function timelinePreparationKey(
 	return JSON.stringify({
 		document: normalizeVodInputTimelineDocument(document),
 		probeId,
-		settings,
 		sources: sources
 			.filter((file) => file.purpose !== "FILTER_IMAGE")
 			.map(({ key, kind, credentialId, bucket, path }) => ({
@@ -35,9 +34,22 @@ export function timelinePreparationKey(
 				path,
 			})),
 		output: {
+			kind: settings?.outputKind,
 			credentialId: output.credentialId,
 			bucket: output.bucket,
 			prefix: output.prefix,
 		},
 	});
+}
+
+/** Only cloud concatenation depends on the downstream encoding graph. */
+export function cloudTimelinePreparationKey(
+	mediaKey: string,
+	settings: TimelinePreparationSettings,
+) {
+	return JSON.stringify([
+		mediaKey,
+		settings.encoderVersion,
+		settings.cloudSupported,
+	]);
 }

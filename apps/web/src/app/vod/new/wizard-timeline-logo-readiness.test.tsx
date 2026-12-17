@@ -87,6 +87,7 @@ const favorite = (kind: "IMAGE" | "AUDIO"): VodInputFavoriteWire => ({
 });
 let holdProbes = false;
 let filler: typeof cloudFiller | undefined;
+let completeFile: (() => void) | undefined;
 let heldProbes: Array<() => void> = [];
 const submissions = () =>
 	apiFetch.mock.calls
@@ -102,6 +103,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	holdProbes = false;
 	filler = undefined;
+	completeFile = undefined;
 	heldProbes = [];
 	seed = {
 		...DEFAULT_WIZARD_STATE,
@@ -186,6 +188,23 @@ beforeEach(() => {
 						result: { cloudConcatenation: filler ? { filler } : {} },
 					}),
 				};
+			if (request.kind === "TIMELINE_PREPARE")
+				return new Promise((resolve) => {
+					completeFile = () =>
+						resolve({
+							task: previewTask({
+								kind: "TIMELINE_PREPARE",
+								id: taskB,
+								result: {
+									preparation: {
+										...cloudFiller,
+										durationMs: 8000,
+										profile: "H264_CRF12_AAC320_SDR8_V1",
+									},
+								},
+							}),
+						});
+				});
 			if (request.kind === "PREVIEW")
 				return {
 					task: previewTask({
@@ -233,7 +252,7 @@ async function mountReady(action: Action = "Start encoding") {
 	await screen.findByText("Preview ready");
 }
 
-it("requires an explicit 3.0.0 pin and a current cloud preparation before Review can start an independent edit", async () => {
+async function mountIndependentEdit() {
 	seed.inputFiles.push({
 		key: "b",
 		inputKey: "b",
@@ -259,11 +278,69 @@ it("requires an explicit 3.0.0 pin and a current cloud preparation before Review
 			<VodWizard />
 		</DocumentOrganizationContext.Provider>,
 	);
-	const preparations = () =>
-		submissions().filter((request) => request.kind === "TIMELINE_PREPARE");
-	const pin = () => screen.getByLabelText("Pinned encoder version");
 	await userEvent.click(await screen.findByRole("button", { name: "Restore" }));
 	await screen.findByText("Preview ready");
+}
+const preparations = () =>
+	submissions().filter((request) => request.kind === "TIMELINE_PREPARE");
+const pin = () => screen.getByLabelText("Pinned encoder version");
+
+it.each([
+	"pending MP4",
+	"ready MP4",
+	"cloud",
+])("changes cloud eligibility with an output logo during %s preparation", async (mode) => {
+	seed.encoderVersion = "3.0.0";
+	await mountIndependentEdit();
+	const cloud = mode === "cloud";
+	const pending = mode === "pending MP4";
+	fireEvent.click(
+		screen.getByRole("button", {
+			name: cloud ? "Prepare cloud concatenation" : "Prepare encoding input",
+		}),
+	);
+	if (cloud)
+		await screen.findByRole("button", { name: "Cloud concatenation ready" });
+	else {
+		await waitFor(() => expect(completeFile).toBeDefined());
+		if (!pending) await act(async () => completeFile?.());
+	}
+	await userEvent.click(
+		screen.getByRole("button", { name: "Use Test logo as an output logo" }),
+	);
+	await screen.findByText(/Input previews do not display them/);
+	expect(
+		screen.queryByRole("button", { name: /cloud concatenation/i }),
+	).toBeNull();
+	if (cloud) {
+		expect(await review()).toBeDisabled();
+		expect(
+			JSON.parse(readVodPlanJson()).inputTimelinePreparation,
+		).toBeUndefined();
+	} else {
+		if (pending) {
+			expect(
+				screen.getByRole("button", { name: "Preparing encoding input…" }),
+			).toBeDisabled();
+			await act(async () => completeFile?.());
+		}
+		expect(
+			screen.getByRole("button", { name: "Encoding input ready" }),
+		).toBeDisabled();
+		await step(/^1\./);
+		fireEvent.change(pin(), { target: { value: "2.294.0" } });
+		expect(await review()).toBeEnabled();
+		expect(JSON.parse(readVodPlanJson())).toMatchObject({
+			inputTimelinePreparation: { taskId: taskB },
+			filters: [{ kind: "WATERMARK" }],
+		});
+	}
+	expect(probes()).toHaveLength(1);
+	expect(preparations()).toHaveLength(1);
+});
+
+it("requires an explicit 3.0.0 pin and a current cloud preparation before Review can start an independent edit", async () => {
+	await mountIndependentEdit();
 	expect(screen.getByText(/3.0.0 under Basics/)).toBeVisible();
 	expect(
 		screen.queryByRole("button", { name: "Prepare cloud concatenation" }),

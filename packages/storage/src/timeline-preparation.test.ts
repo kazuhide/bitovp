@@ -42,6 +42,7 @@ function verifier(
 			organizationId,
 			allowExpired,
 			findTask: async (id) => tasks.get(id) ?? null,
+			providerFor: async () => "AWS_S3",
 			browserFor: async () => browser,
 			signal: new AbortController().signal,
 		});
@@ -602,6 +603,16 @@ describe("cloud AV timeline admission", () => {
 			},
 			"source alias": ({ ingest }) => {
 				ingest.inputPath = "other.mp4";
+			},
+			"source provider kind": ({ plan }) => {
+				const input = plan.inputs.find((row) => row.key === "main");
+				if (input?.kind !== "S3") throw new Error("fixture");
+				Object.assign(input, { kind: "GENERIC_S3" });
+			},
+			"filler provider kind": ({ plan, filler }) => {
+				const input = plan.inputs.find((row) => row.key === filler.source.key);
+				if (input?.kind !== "S3") throw new Error("fixture");
+				Object.assign(input, { kind: "GCS" });
 			},
 			"stream position": ({ ingest }) => {
 				ingest.position = 5;

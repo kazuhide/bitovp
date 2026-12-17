@@ -23,6 +23,7 @@ import {
 	taskB,
 	taskId,
 } from "./test-fixtures";
+import { cloudTimelinePreparationKey } from "./timeline-preparation";
 
 vi.mock("@/lib/api", () => ({ apiFetch: vi.fn() }));
 afterEach(() => {
@@ -65,6 +66,10 @@ const gap = {
 	...request,
 	document: { ...request.document, durationMs: 9000 },
 };
+const cloudKey = cloudTimelinePreparationKey(
+	props.preparationKey,
+	props.settings,
+);
 const cloudButton = () =>
 	screen.getByRole("button", { name: "Prepare cloud concatenation" });
 const bakeButton = () =>
@@ -80,7 +85,7 @@ it("prepares a gapless edit only after an explicit click, and forgets that click
 	expect(apiFetch).not.toHaveBeenCalled();
 	fireEvent.click(cloudButton());
 	await screen.findByRole("button", { name: "Cloud concatenation ready" });
-	expect(onChange).toHaveBeenLastCalledWith({ key: "current", task });
+	expect(onChange).toHaveBeenLastCalledWith({ key: cloudKey, task });
 	expect(
 		JSON.parse(String(vi.mocked(apiFetch).mock.calls[0]?.[1]?.body)),
 	).toEqual(request);
@@ -126,7 +131,7 @@ it("accepts the expected black and silent filler and can switch back to the orig
 	expect(screen.getByText(/only a black and silent clip/)).toBeVisible();
 	fireEvent.click(cloudButton());
 	await waitFor(() =>
-		expect(onChange).toHaveBeenLastCalledWith({ key: "current", task }),
+		expect(onChange).toHaveBeenLastCalledWith({ key: cloudKey, task }),
 	);
 	fireEvent.click(bakeButton());
 	expect(onChange).toHaveBeenLastCalledWith(null);
@@ -206,7 +211,10 @@ it.each([
 	expect(bakeButton()).toBeEnabled();
 });
 
-it("cancels a cloud task after a probe change and never adopts its late create response", async () => {
+it.each([
+	"probe",
+	"eligibility",
+])("cancels a cloud task after a %s change and never restarts it or adopts its late create response", async (change) => {
 	let finish: (() => void) | undefined;
 	vi.mocked(apiFetch).mockImplementation((_url, init) => {
 		if (init?.method === "DELETE") return Promise.resolve(undefined);
@@ -218,9 +226,8 @@ it("cancels a cloud task after a probe change and never adopts its late create r
 		});
 	});
 	const onChange = vi.fn();
-	const { rerender } = renderLocalized(
-		<PrepareTimelineControl {...props} onChange={onChange} />,
-	);
+	const original = <PrepareTimelineControl {...props} onChange={onChange} />;
+	const { rerender } = renderLocalized(original);
 	fireEvent.click(cloudButton());
 	await waitFor(() => expect(finish).toBeDefined());
 	expect(bakeButton()).toBeDisabled();
@@ -228,10 +235,12 @@ it("cancels a cloud task after a probe change and never adopts its late create r
 		<PrepareTimelineControl
 			{...props}
 			onChange={onChange}
-			probeId={taskB}
-			preparationKey="next-probe"
+			{...(change === "probe"
+				? { probeId: taskB, preparationKey: "next-probe" }
+				: { settings: { ...props.settings, cloudSupported: false } })}
 		/>,
 	);
+	rerender(original);
 	await act(async () => finish?.());
 	expect(apiFetch).toHaveBeenCalledWith(`/api/vod/input-previews/${taskB}`, {
 		method: "DELETE",

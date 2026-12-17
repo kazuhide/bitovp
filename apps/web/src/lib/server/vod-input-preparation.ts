@@ -35,6 +35,7 @@ export async function validateVodInputPreparation(
 		allowExpired,
 		findTask: (id) =>
 			ctx.prisma.vodInputPreviewTask.findUnique({ where: { id } }),
+		providerFor: async (id) => (await ctx.credentials.get(id))?.provider,
 		browserFor: async (credentialId) => {
 			const browser = await browserForCredentialId(
 				ctx,

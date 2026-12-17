@@ -174,11 +174,14 @@ export function createVodInputPreviewProcessor(deps: {
 			deadline,
 			...(deps.signal ? [deps.signal] : []),
 		]);
-		const fence = () => ({
+		const owner = () => ({
 			id: taskId,
-			status: "RUNNING",
 			leaseToken: token,
 			leaseUntil: { gt: now() },
+		});
+		const fence = () => ({
+			...owner(),
+			status: "RUNNING",
 			expiresAt: { gt: now() },
 			cancelRequestedAt: null,
 		});
@@ -205,6 +208,57 @@ export function createVodInputPreviewProcessor(deps: {
 		heartbeat.unref();
 		let adopted = false;
 		let remoteObjectMayRemain = !cloud;
+		const cleanupData = () => {
+			const preparationCleanup =
+				remoteObjectMayRemain &&
+				intent.success &&
+				intent.data.kind === "TIMELINE_PREPARE"
+					? {
+							objectPrefix: `${[
+								intent.data.output.prefix.replace(/\/$/, ""),
+								"bitovp-generated-inputs",
+								row.organizationId,
+								taskId,
+							]
+								.filter(Boolean)
+								.join("/")}/`,
+							attemptId: token,
+							remoteObjectMayRemain: true as const,
+						}
+					: undefined;
+			return preparationCleanup ? { result: { preparationCleanup } } : {};
+		};
+		const failureData = (code: string, canceled = false) => ({
+			status: canceled ? "CANCELED" : "FAILED",
+			...cleanupData(),
+			stage: canceled ? "CANCELED" : "FAILED",
+			error: {
+				code,
+				message: errorMessages[code] ?? "CPU preview could not be completed.",
+			},
+			leaseToken: null,
+			leaseUntil: null,
+			finishedAt: now(),
+		});
+		// A live lease may still record cleanup after task expiry. Only an
+		// uncanceled running task may be marked failed. DELETE and the expiry
+		// sweep own the final state and timestamps if they won the race.
+		const releaseUnadopted = async () => {
+			const expired = await deps.prisma.vodInputPreviewTask.updateMany({
+				where: { ...fence(), expiresAt: { lte: now() } },
+				data: failureData("TASK_EXPIRED"),
+			});
+			if (expired.count) return { status: "FAILED" };
+			const released = await deps.prisma.vodInputPreviewTask.updateMany({
+				where: {
+					...owner(),
+					status: "CANCELED",
+					cancelRequestedAt: { not: null },
+				},
+				data: { ...cleanupData(), leaseToken: null, leaseUntil: null },
+			});
+			return { status: released.count ? "CANCELED" : "LEASE_LOST" };
+		};
 		try {
 			if (!intent.success) throw intent.error;
 			const request = intent.data;
@@ -412,75 +466,36 @@ export function createVodInputPreviewProcessor(deps: {
 				},
 			});
 			adopted = completed.count > 0;
-			return { status: adopted ? "SUCCEEDED" : "LEASE_LOST" };
+			if (!adopted) return await releaseUnadopted();
+			return { status: "SUCCEEDED" };
 		} catch (error) {
-			const preparationCleanup =
-				remoteObjectMayRemain &&
-				intent.success &&
-				intent.data.kind === "TIMELINE_PREPARE"
-					? {
-							objectPrefix: `${[
-								intent.data.output.prefix.replace(/\/$/, ""),
-								"bitovp-generated-inputs",
-								row.organizationId,
-								taskId,
-							]
-								.filter(Boolean)
-								.join("/")}/`,
-							attemptId: token,
-							remoteObjectMayRemain: true as const,
-						}
-					: undefined;
 			const latest = await deps.prisma.vodInputPreviewTask.findUnique({
 				where: { id: taskId },
 			});
-			const canceled =
-				!!latest?.cancelRequestedAt ||
-				latest?.status === "CANCELED" ||
-				deps.signal?.aborted;
-			const code =
-				latest && latest.expiresAt <= now()
-					? "TASK_EXPIRED"
-					: deadline.aborted
-						? "TIMED_OUT"
-						: error instanceof Error &&
-								["ResourceUnavailableError", "VmafResourceLeaseError"].includes(
-									error.name,
-								)
-							? "RESOURCE_UNAVAILABLE"
-							: error instanceof MediaOperationError
-								? error.code
-								: row.kind === "TIMELINE_PREPARE"
-									? "PREPARATION_FAILED"
-									: row.kind === "IMAGE_PREPARE"
-										? "IMAGE_PREPARE_FAILED"
-										: "PREVIEW_FAILED";
-			if (
-				latest?.leaseToken === token &&
-				latest.leaseUntil &&
-				latest.leaseUntil > now()
-			) {
-				await deps.prisma.vodInputPreviewTask.updateMany({
-					where: {
-						id: taskId,
-						leaseToken: token,
-						status: { in: ["RUNNING", "CANCELED"] },
-					},
-					data: {
-						status: canceled ? "CANCELED" : "FAILED",
-						...(preparationCleanup ? { result: { preparationCleanup } } : {}),
-						stage: canceled ? "CANCELED" : "FAILED",
-						error: {
-							code,
-							message:
-								errorMessages[code] ?? "CPU preview could not be completed.",
-						},
-						leaseToken: null,
-						leaseUntil: null,
-						finishedAt: now(),
-					},
-				});
-			}
+			if (latest?.status !== "RUNNING") return await releaseUnadopted();
+			const canceled = !!latest.cancelRequestedAt || deps.signal?.aborted;
+			const code = deadline.aborted
+				? "TIMED_OUT"
+				: error instanceof Error &&
+						["ResourceUnavailableError", "VmafResourceLeaseError"].includes(
+							error.name,
+						)
+					? "RESOURCE_UNAVAILABLE"
+					: error instanceof MediaOperationError
+						? error.code
+						: row.kind === "TIMELINE_PREPARE"
+							? "PREPARATION_FAILED"
+							: row.kind === "IMAGE_PREPARE"
+								? "IMAGE_PREPARE_FAILED"
+								: "PREVIEW_FAILED";
+			const settled = await deps.prisma.vodInputPreviewTask.updateMany({
+				where: {
+					...fence(),
+					cancelRequestedAt: latest.cancelRequestedAt ? { not: null } : null,
+				},
+				data: failureData(code, canceled),
+			});
+			if (!settled.count) return await releaseUnadopted();
 			return { status: canceled ? "CANCELED" : "FAILED" };
 		} finally {
 			clearInterval(heartbeat);

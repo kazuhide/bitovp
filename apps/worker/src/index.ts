@@ -1221,6 +1221,7 @@ const orchestrate = tenantService(() =>
 				allowExpired: true,
 				findTask: (id) =>
 					prisma.vodInputPreviewTask.findUnique({ where: { id } }),
+				providerFor: async (id) => (await credentials.get(id))?.provider,
 				browserFor: editingBrowserFor,
 				signal: AbortSignal.any([
 					editingShutdownController.signal,

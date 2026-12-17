@@ -135,12 +135,15 @@ export function matchesCloudTimelinePlan(
 				!!input &&
 				(input.kind === "S3" ||
 					input.kind === "GENERIC_S3" ||
-					input.kind === "GCS") &&
+					input.kind === "GCS" ||
+					input.kind === "GCS_SERVICE_ACCOUNT" ||
+					input.kind === "AZURE") &&
 				actual?.key === track.key &&
 				actual.selectionMode === track.selectionMode &&
 				actual.inputPath === file.objectKey &&
 				input.credentialId === file.credentialId &&
-				input.bucket === file.bucket
+				(input.kind === "AZURE" ? input.container : input.bucket) ===
+					file.bucket
 			);
 		}) &&
 		expected.trims.every((trim, i) => {

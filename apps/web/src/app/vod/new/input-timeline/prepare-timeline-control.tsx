@@ -12,9 +12,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ImageOutputLocation } from "./image-placement-dialog";
 import { usePreparationLabels } from "./preparation-labels";
-import type {
-	TimelinePreparation,
-	TimelinePreparationSettings,
+import {
+	cloudTimelinePreparationKey,
+	type TimelinePreparation,
+	type TimelinePreparationSettings,
 } from "./timeline-preparation";
 import { usePreviewTask } from "./use-preview-task";
 
@@ -32,7 +33,7 @@ type Props = {
 };
 
 export function PrepareTimelineControl(props: Props) {
-	// A fresh edit, probe, or eligibility change must forget the previous click.
+	// A fresh edit, probe, or destination must forget the previous click.
 	// Undoing the edit must not restart the old preparation.
 	return (
 		<PreparationActions
@@ -66,6 +67,15 @@ function PreparationActions({
 		[cloudEnabled, document, facts],
 	);
 	const [mode, setMode] = useState<"cloud" | "file" | null>(null);
+	// Removing a filter or reverting the encoder must never restart a
+	// canceled cloud request. An MP4 uses neither of those settings.
+	useEffect(() => {
+		if (mode === "cloud" && !cloud) setMode(null);
+	}, [mode, cloud]);
+	const receiptKey =
+		mode === "cloud" && settings
+			? cloudTimelinePreparationKey(preparationKey, settings)
+			: preparationKey;
 	const request =
 		mode && ready && probeId && output && (mode === "file" || cloud)
 			? {
@@ -89,8 +99,8 @@ function PreparationActions({
 	const callback = useRef(onChange);
 	callback.current = onChange;
 	useEffect(() => {
-		callback.current?.(receipt ? { key: preparationKey, task: receipt } : null);
-	}, [receipt, preparationKey]);
+		callback.current?.(receipt ? { key: receiptKey, task: receipt } : null);
+	}, [receipt, receiptKey]);
 	if (!required) return null;
 	const missingOutput = !output?.credentialId || !output.bucket;
 	const tooLong =

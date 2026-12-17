@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
-import { type EncodingPlan, matchesCloudTimelinePlan } from "@bitovp/core";
+import {
+	type EncodingPlan,
+	matchesCloudTimelinePlan,
+	providersForIoKind,
+} from "@bitovp/core";
 import {
 	getCloudTimelineRequirements,
 	getVodInputTimelineDurationMs,
@@ -183,6 +187,7 @@ export async function verifyInputTimelinePreparation(input: {
 	organizationId: string;
 	allowExpired?: boolean;
 	findTask: (id: string) => Promise<TimelinePreparationRow | null>;
+	providerFor: (credentialId: string) => Promise<string | undefined>;
 	browserFor: (credentialId: string) => Promise<ObjectStorageBrowser>;
 	signal: AbortSignal;
 	now?: Date;
@@ -269,6 +274,25 @@ export async function verifyInputTimelinePreparation(input: {
 			)
 		)
 			return fail();
+		// A probe identifies the tenant credential and object. The provider is
+		// resolved from that credential, never from the submitted input kind.
+		const used = new Set(input.plan.ingest.map((row) => row.inputKey));
+		const providers = new Map<string, string>();
+		for (const declaration of input.plan.inputs) {
+			if (!used.has(declaration.key)) continue;
+			if (!("credentialId" in declaration)) return fail();
+			const { credentialId, kind } = declaration;
+			input.signal.throwIfAborted();
+			const provider =
+				providers.get(credentialId) ??
+				(await pendingStorage(input.providerFor(credentialId), input.signal));
+			if (
+				!provider ||
+				!providersForIoKind(kind)?.some((candidate) => candidate === provider)
+			)
+				return fail();
+			providers.set(credentialId, provider);
+		}
 	} else if (
 		!result.preparation ||
 		result.preparation.durationMs !==

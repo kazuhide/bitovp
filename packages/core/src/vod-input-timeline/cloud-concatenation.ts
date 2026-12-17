@@ -35,6 +35,18 @@ function isStereo(audio: NonNullable<VodInputTimelineSourceFacts["audio"]>) {
 	return audio.sampleRate === 48000 && audio.channels === 2;
 }
 
+/** The first frame with a timestamp at or after in must precede out.
+ * A rounded boundary can advance at a half-frame without containing any sample. */
+function containsVideoTimestamp(
+	inMs: number,
+	durationMs: number,
+	rate: { num: number; den: number },
+) {
+	const nextFrame = (ms: number) =>
+		Math.ceil((ms * rate.num) / (1000 * rate.den));
+	return nextFrame(inMs) < nextFrame(inMs + durationMs);
+}
+
 function trimEnd(part: VodInputTimelineSegment | undefined) {
 	if (!part) return 0;
 	return part.kind === "gap" ? part.durationMs : part.inMs + part.durationMs;
@@ -95,6 +107,11 @@ export function getCloudTimelineRequirements(
 					video.durationMs,
 					stream.frameRate,
 				) < 1 ||
+				!containsVideoTimestamp(
+					video.inMs,
+					video.durationMs,
+					stream.frameRate,
+				) ||
 				!isSdr(stream)
 			)
 				return null;

@@ -1,3 +1,4 @@
+export * from "./cloud-concatenation";
 export * from "./contracts";
 export * from "./editing";
 export * from "./favorites";

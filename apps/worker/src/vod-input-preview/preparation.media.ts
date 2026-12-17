@@ -8,9 +8,12 @@ import test from "node:test";
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { runMediaProcess } from "../library-editing/process";
 import { probeVodInputSources, renderVodInputPreview } from "./media";
-import { prepareVodInputTimeline } from "./prepare-timeline";
+import {
+	prepareVodInputCloudTimeline,
+	prepareVodInputTimeline,
+} from "./prepare-timeline";
 
-test("full-resolution prepared input preserves five video cuts against three independent audio cuts", {
+test("cloud filler stays black and silent and full preparation preserves independent cuts", {
 	timeout: 120_000,
 }, async () => {
 	const directory = await mkdtemp(join(tmpdir(), "bitovp-av-preparation-"));
@@ -66,6 +69,7 @@ test("full-resolution prepared input preserves five video cuts against three ind
 				{ timeoutMs: 30_000 },
 			);
 		}
+		const reads: string[] = [];
 		const browserFor = async (): Promise<ObjectStorageBrowser> => ({
 			listBuckets: async () => [],
 			listObjects: async () => ({ objects: [], prefixes: [] }),
@@ -74,13 +78,14 @@ test("full-resolution prepared input preserves five video cuts against three ind
 				etag: `"${key}"`,
 			}),
 			getObject: async ({ key, range, expect }) => {
+				reads.push(key);
 				const path = paths.get(key);
 				assert.ok(path);
 				assert.ok(expect?.etag);
 				return createReadStream(path, { start: range?.start, end: range?.end });
 			},
 			putObject: async ({ key, filePath }) => {
-				const path = join(directory, "uploaded.mp4");
+				const path = join(directory, `uploaded-${paths.size}.mp4`);
 				await copyFile(filePath, path);
 				paths.set(key, path);
 			},
@@ -99,6 +104,94 @@ test("full-resolution prepared input preserves five video cuts against three ind
 			inMs: number,
 			outMs: number,
 		) => ({ id: randomUUID(), sourceKey, startMs, inMs, outMs });
+		for (const gap of [1000, 20_000]) {
+			const folder = join(directory, `cloud-${gap}`);
+			await mkdir(folder);
+			const readStart = reads.length;
+			const { filler } = await prepareVodInputCloudTimeline({
+				browserFor,
+				sources,
+				facts,
+				signal,
+				directory: folder,
+				organizationId: randomUUID(),
+				taskId: randomUUID(),
+				attemptId: randomUUID(),
+				request: {
+					kind: "TIMELINE_PREPARE",
+					mode: "CLOUD_CONCATENATION",
+					probeId: randomUUID(),
+					output: {
+						credentialId: "00000000-0000-4000-8000-000000000001",
+						bucket: "output",
+						prefix: "cloud/",
+					},
+					document: {
+						schemaVersion: 2,
+						id: randomUUID(),
+						audioEnabled: true,
+						durationMs: gap + 3000,
+						videoClips: [clip("a", 0, 0, 1000), clip("b", 1000 + gap, 0, 2000)],
+						audioClips: [clip("b", 0, 0, 2000), clip("a", 2000 + gap, 0, 1000)],
+					},
+				},
+			});
+			assert.ok(filler);
+			assert.deepEqual(
+				[...new Set(reads.slice(readStart))],
+				[filler.source.objectKey],
+			);
+			const seconds = gap === 1000 ? 12 : 20;
+			assert.equal(filler.facts.video?.durationMs, seconds * 1000);
+			assert.equal(filler.facts.audio?.durationMs, seconds * 1000);
+			const path = paths.get(filler.source.objectKey);
+			assert.ok(path);
+			const decode = ["-v", "error", "-nostdin", "-threads", "1", "-i", path];
+			const picture = await runMediaProcess("ffmpeg", [
+				...decode,
+				"-map",
+				"0:v:0",
+				"-pix_fmt",
+				"yuv420p",
+				"-f",
+				"framehash",
+				"-hash",
+				"sha256",
+				"-",
+			]);
+			const frames = picture.stdout
+				.split("\n")
+				.filter((line) => line.startsWith("0,"));
+			const black = createHash("sha256")
+				.update(Buffer.alloc(640 * 360, 16))
+				.update(Buffer.alloc(640 * 180, 128))
+				.digest("hex");
+			assert.equal(frames.length, seconds * 24);
+			assert.ok(frames.every((line) => line.trim().endsWith(black)));
+			const sound = await runMediaProcess("ffmpeg", [
+				...decode,
+				"-map",
+				"0:a:0",
+				"-c:a",
+				"pcm_s16le",
+				"-t",
+				String(seconds),
+				"-f",
+				"hash",
+				"-hash",
+				"sha256",
+				"-",
+			]);
+			const silence = createHash("sha256")
+				.update(Buffer.alloc(seconds * 48_000 * 2 * 2))
+				.digest("hex");
+			assert.equal(sound.stdout.trim(), `SHA256=${silence}`);
+			console.log("verified black and silent cloud filler", {
+				seconds,
+				frames: frames.length,
+				sha256: filler.sha256,
+			});
+		}
 		const work = join(directory, "work");
 		await mkdir(work);
 		const prepared = await prepareVodInputTimeline({

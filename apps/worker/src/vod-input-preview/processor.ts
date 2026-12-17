@@ -3,6 +3,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { vodInputPreviewJobSchema } from "@bitovp/core";
 import {
+	getCloudTimelineRequirements,
 	MAX_VOD_INPUT_IMAGE_PIXELS,
 	VOD_INPUT_IMAGE_OUTPUT_PROVIDERS,
 	vodInputPreviewRequestSchema,
@@ -11,7 +12,10 @@ import {
 import { type AppPrismaClient, DB_NULL, type Prisma } from "@bitovp/db";
 import { MediaOperationError } from "../library-editing/process";
 import { probeVodInputSources, renderVodInputPreview } from "./media";
-import { prepareVodInputTimeline } from "./prepare-timeline";
+import {
+	prepareVodInputCloudTimeline,
+	prepareVodInputTimeline,
+} from "./prepare-timeline";
 import type { VodInputBrowserFactory } from "./range-bridge";
 import { prepareVodInputImage } from "./still-image";
 
@@ -43,6 +47,8 @@ export function vodInputPreviewAttemptDirectory(
 }
 
 const errorMessages: Record<string, string> = {
+	TIMELINE_CLOUD_UNSUPPORTED:
+		"These edits or source formats cannot use cloud concatenation. Inspect the sources again or prepare the full timeline.",
 	PREPARATION_SOURCE_UNSUPPORTED:
 		"Preparation requires measured 8-bit BT.709 SDR video, square pixels and a known frame rate. Inspect the sources again or use a supported source.",
 	PREPARATION_OUTPUT_UNSUPPORTED:
@@ -102,6 +108,7 @@ export function createVodInputPreviewProcessor(deps: {
 	render?: typeof renderVodInputPreview;
 	prepareImage?: typeof prepareVodInputImage;
 	prepareTimeline?: typeof prepareVodInputTimeline;
+	prepareCloudTimeline?: typeof prepareVodInputCloudTimeline;
 	heartbeatMs?: number;
 }) {
 	const now = deps.now ?? (() => new Date());
@@ -152,11 +159,16 @@ export function createVodInputPreviewProcessor(deps: {
 			token,
 		);
 		const controller = new AbortController();
-		const deadline = AbortSignal.timeout(
-			row.kind === "TIMELINE_PREPARE"
+		const intent = vodInputPreviewRequestSchema.safeParse(row.request);
+		const cloud =
+			intent.success &&
+			intent.data.kind === "TIMELINE_PREPARE" &&
+			intent.data.mode === "CLOUD_CONCATENATION";
+		const timeoutMs =
+			row.kind === "TIMELINE_PREPARE" && !cloud
 				? 4 * 3600_000
-				: VOD_INPUT_PREVIEW_TASK_TIMEOUT_MS,
-		);
+				: VOD_INPUT_PREVIEW_TASK_TIMEOUT_MS;
+		const deadline = AbortSignal.timeout(timeoutMs);
 		const signal = AbortSignal.any([
 			controller.signal,
 			deadline,
@@ -192,8 +204,10 @@ export function createVodInputPreviewProcessor(deps: {
 		}, deps.heartbeatMs ?? 1000);
 		heartbeat.unref();
 		let adopted = false;
+		let remoteObjectMayRemain = !cloud;
 		try {
-			const request = vodInputPreviewRequestSchema.parse(row.request);
+			if (!intent.success) throw intent.error;
+			const request = intent.data;
 			if (
 				request.kind !== row.kind ||
 				createHash("sha256").update(JSON.stringify(request)).digest("hex") !==
@@ -273,6 +287,10 @@ export function createVodInputPreviewProcessor(deps: {
 				const facts = vodInputPreviewResultSchema.parse(probe.result).sources;
 				if (
 					probeRequest.kind !== "PROBE" ||
+					(cloud &&
+						createHash("sha256")
+							.update(JSON.stringify(probeRequest))
+							.digest("hex") !== probe.requestHash) ||
 					!facts ||
 					facts.length !== probeRequest.sources.length ||
 					facts.some(
@@ -284,44 +302,72 @@ export function createVodInputPreviewProcessor(deps: {
 					throw new MediaOperationError("PROBE_UNAVAILABLE");
 				sources = probeRequest.sources;
 				await mkdir(directory, { recursive: true, mode: 0o700 });
-				await renew("RENDERING");
+				await renew(cloud ? "PREPARING" : "RENDERING");
 				const pixels = Math.max(
 					0,
 					...facts.map((facts) =>
 						facts.video ? facts.video.width * facts.video.height : 0,
 					),
 				);
-				const rendered = await reserve(pixels, signal, async (permitSignal) =>
-					request.kind === "TIMELINE_PREPARE"
-						? (deps.prepareTimeline ?? prepareVodInputTimeline)({
-								...media,
-								signal: permitSignal,
-								timeoutMs: 4 * 3600_000,
-								sources,
-								facts,
-								request,
-								directory,
-								organizationId: row.organizationId,
-								taskId,
-								attemptId: token,
-							})
-						: (deps.render ?? renderVodInputPreview)({
-								...media,
-								signal: permitSignal,
-								sources,
-								facts,
-								request,
-								directory,
-							}),
-				);
 				if (request.kind === "TIMELINE_PREPARE") {
-					if (!("profile" in rendered))
-						throw new MediaOperationError("OUTPUT_INVALID");
-					result = { preparation: rendered };
-					sources = [...sources, rendered.source];
+					const input = {
+						...media,
+						timeoutMs,
+						sources,
+						facts,
+						request,
+						directory,
+						organizationId: row.organizationId,
+						taskId,
+						attemptId: token,
+					};
+					if (request.mode === "CLOUD_CONCATENATION") {
+						const requirements = getCloudTimelineRequirements(
+							request.document,
+							facts,
+						);
+						if (!requirements)
+							throw new MediaOperationError("TIMELINE_CLOUD_UNSUPPORTED");
+						const prepare = (permitSignal: AbortSignal) => {
+							remoteObjectMayRemain = requirements.fillerDurationMs > 0;
+							return (
+								deps.prepareCloudTimeline ?? prepareVodInputCloudTimeline
+							)({
+								...input,
+								signal: permitSignal,
+							});
+						};
+						const cloudConcatenation = requirements.fillerDurationMs
+							? await reserve(
+									requirements.width * requirements.height,
+									signal,
+									prepare,
+								)
+							: await prepare(signal);
+						result = { cloudConcatenation };
+						if (cloudConcatenation.filler)
+							sources = [...sources, cloudConcatenation.filler.source];
+					} else {
+						const preparation = await reserve(pixels, signal, (permitSignal) =>
+							(deps.prepareTimeline ?? prepareVodInputTimeline)({
+								...input,
+								signal: permitSignal,
+							}),
+						);
+						result = { preparation };
+						sources = [...sources, preparation.source];
+					}
 				} else {
-					if (!("path" in rendered))
-						throw new MediaOperationError("OUTPUT_INVALID");
+					const rendered = await reserve(pixels, signal, (permitSignal) =>
+						(deps.render ?? renderVodInputPreview)({
+							...media,
+							signal: permitSignal,
+							sources,
+							facts,
+							request,
+							directory,
+						}),
+					);
 					if (rendered.path !== join(directory, "preview.mp4"))
 						throw new MediaOperationError("OUTPUT_INVALID");
 					artifact = rendered;
@@ -368,12 +414,13 @@ export function createVodInputPreviewProcessor(deps: {
 			adopted = completed.count > 0;
 			return { status: adopted ? "SUCCEEDED" : "LEASE_LOST" };
 		} catch (error) {
-			const cleanupIntent = vodInputPreviewRequestSchema.safeParse(row.request);
 			const preparationCleanup =
-				cleanupIntent.success && cleanupIntent.data.kind === "TIMELINE_PREPARE"
+				remoteObjectMayRemain &&
+				intent.success &&
+				intent.data.kind === "TIMELINE_PREPARE"
 					? {
 							objectPrefix: `${[
-								cleanupIntent.data.output.prefix.replace(/\/$/, ""),
+								intent.data.output.prefix.replace(/\/$/, ""),
 								"bitovp-generated-inputs",
 								row.organizationId,
 								taskId,

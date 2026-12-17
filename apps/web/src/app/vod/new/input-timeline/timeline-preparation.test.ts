@@ -51,3 +51,30 @@ it("invalidates on trim, source addressing, probe version and output changes", (
 		key,
 	);
 });
+
+it("binds the receipt to the selected encoder, output provider and cloud eligibility", () => {
+	const settings = {
+		encoderVersion: "3.0.0",
+		outputKind: "S3" as const,
+		cloudSupported: true,
+	};
+	const key = timelinePreparationKey(
+		timeline(),
+		sources,
+		output,
+		taskId,
+		settings,
+	);
+	for (const change of [
+		{ encoderVersion: "STABLE" },
+		{ outputKind: "GCS" as const },
+		{ cloudSupported: false },
+	]) {
+		expect(
+			timelinePreparationKey(timeline(), sources, output, taskId, {
+				...settings,
+				...change,
+			}),
+		).not.toBe(key);
+	}
+});

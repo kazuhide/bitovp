@@ -15,6 +15,8 @@ export async function validateVodInputPreparation(
 	if (!ctx.tenant || ctx.tenant.isImpersonating)
 		throw new Error("INPUT_PREPARATION_INVALID");
 	if (copy) {
+		if (plan.inputTimelinePreparation)
+			throw new Error("INPUT_PREPARATION_INVALID");
 		if (
 			!process.env.BITOVP_CAPTURE_INPUT_BASE_URL ||
 			(process.env.BITOVP_CAPTURE_INPUT_SECRET?.length ?? 0) < 32

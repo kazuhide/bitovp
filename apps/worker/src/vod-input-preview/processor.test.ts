@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { VodInputPreviewRequest } from "@bitovp/core/vod-input-timeline";
 import type { AppPrismaClient } from "@bitovp/db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareVodInputCloudTimeline } from "./prepare-timeline";
 import { createVodInputPreviewProcessor } from "./processor";
 
 const org = "00000000-0000-4000-8000-000000000001";
@@ -209,6 +210,161 @@ function setup() {
 		}),
 	};
 }
+
+function cloudFixture(gapMs = 500) {
+	const f = setup();
+	const clip = { id, sourceKey: source.key, startMs: 0, inMs: 0, outMs: 1000 };
+	const request = {
+		kind: "TIMELINE_PREPARE" as const,
+		probeId,
+		document: {
+			schemaVersion: 2 as const,
+			id,
+			audioEnabled: true,
+			durationMs: 1000,
+			videoClips: [clip],
+			audioClips: [
+				{ ...clip, startMs: gapMs, inMs: 1000, outMs: 2000 - gapMs },
+			],
+		},
+		output: { credentialId: probeId, bucket: "output", prefix: "cloud" },
+		mode: "CLOUD_CONCATENATION" as const,
+	};
+	const media = {
+		...facts,
+		durationMs: 2000,
+		video: {
+			...facts.video,
+			durationMs: 2000,
+			pixelFormat: "yuv420p",
+			frameRate: { num: 30, den: 1 },
+		},
+		audio: { streamIndex: 1, sampleRate: 48000, channels: 2, durationMs: 2000 },
+	};
+	Object.assign(f.task, row(request));
+	const probe = {
+		...row({ kind: "PROBE", sources: [source] }, probeId),
+		status: "SUCCEEDED",
+		result: { sources: [media] },
+	};
+	f.rows.set(probeId, probe);
+	const prepareCloudTimeline = vi.fn(prepareVodInputCloudTimeline);
+	const reservations: number[] = [];
+	const process = createVodInputPreviewProcessor({
+		prisma: f.prisma as unknown as AppPrismaClient,
+		browserFor: f.browserFor,
+		workDir: directory,
+		render: f.render,
+		prepareTimeline: f.prepareTimeline,
+		prepareCloudTimeline,
+		reserve: async (pixels, signal, work) => {
+			reservations.push(pixels);
+			return work(signal);
+		},
+	});
+	return { ...f, process, probe, media, prepareCloudTimeline, reservations };
+}
+
+describe("cloud timeline preparation", () => {
+	it("retains a no-filler receipt without reserving a renderer or requiring output access", async () => {
+		const f = cloudFixture(0);
+		f.browserFor.mockResolvedValue({ headObject: async () => facts.identity });
+		expect(await f.process({ taskId: id })).toEqual({ status: "SUCCEEDED" });
+		expect(f.task.result).toEqual({ cloudConcatenation: {} });
+		expect(f.reservations).toEqual([]);
+		expect(f.browserFor).toHaveBeenCalledExactlyOnceWith(source.credentialId);
+		expect(f.render).not.toHaveBeenCalled();
+		expect(f.prepareTimeline).not.toHaveBeenCalled();
+		expect(await readdir(join(directory, org, id))).toEqual([]);
+	});
+
+	it.each([
+		"success",
+		"canceled",
+		"credential",
+	] as const)("fences one cloud filler and removes its local copy (%s)", async (mode) => {
+		const f = cloudFixture();
+		f.prepareCloudTimeline.mockImplementation(async (input) => {
+			await writeFile(join(input.directory, "prepared.mp4"), "filler");
+			if (mode === "canceled")
+				Object.assign(f.task, { cancelRequestedAt: new Date() });
+			if (mode === "credential") f.prisma.credential.count.mockResolvedValue(1);
+			const key = `prepared_${id.replaceAll("-", "")}`;
+			return {
+				filler: {
+					source: {
+						...source,
+						key,
+						credentialId: probeId,
+						bucket: "output",
+						objectKey: "owned.mp4",
+					},
+					facts: {
+						...f.media,
+						key,
+						durationMs: 12000,
+						video: {
+							...f.media.video,
+							width: 640,
+							height: 360,
+							durationMs: 12000,
+							frameRate: { num: 24, den: 1 },
+							displayAspectRatio: { num: 16, den: 9 },
+							colorSpace: "bt709",
+						},
+						audio: { ...f.media.audio, durationMs: 12000 },
+					},
+					durationMs: 12000,
+					sha256: "a".repeat(64),
+				},
+			};
+		});
+		await f.process({ taskId: id });
+		expect(f.task.status).toBe(
+			mode === "success"
+				? "SUCCEEDED"
+				: mode === "canceled"
+					? "CANCELED"
+					: "FAILED",
+		);
+		expect(f.reservations).toEqual([640 * 360]);
+		expect(f.prisma.credential.count).toHaveBeenCalledWith({
+			where: { id: { in: [source.credentialId, probeId] } },
+		});
+		expect(f.prepareTimeline).not.toHaveBeenCalled();
+		expect(f.render).not.toHaveBeenCalled();
+		expect(f.task.artifactPath).toBeNull();
+		if (mode === "success") {
+			expect(f.task.result).toMatchObject({
+				cloudConcatenation: { filler: { durationMs: 12000 } },
+			});
+		} else {
+			expect(f.task.result).toMatchObject({
+				preparationCleanup: { remoteObjectMayRemain: true },
+			});
+			expect(f.task.result).not.toHaveProperty("cloudConcatenation");
+		}
+		expect(await readdir(join(directory, org, id))).toEqual([]);
+	});
+
+	it.each([
+		"TIMELINE_CLOUD_UNSUPPORTED",
+		"PROBE_UNAVAILABLE",
+		"INVALID_INTENT",
+	])("preserves %s without falling back to a full render", async (code) => {
+		const f = cloudFixture();
+		if (code === "TIMELINE_CLOUD_UNSUPPORTED") f.media.audio.channels = 1;
+		if (code === "PROBE_UNAVAILABLE") f.probe.requestHash = "b".repeat(64);
+		if (code === "INVALID_INTENT") f.task.requestHash = "0".repeat(64);
+		expect(await f.process({ taskId: id })).toEqual({ status: "FAILED" });
+		expect(f.task.error).toMatchObject({ code });
+		expect(f.task.result).toBeNull();
+		expect(f.prepareCloudTimeline).not.toHaveBeenCalled();
+		expect(f.prepareTimeline).not.toHaveBeenCalled();
+		expect(f.render).not.toHaveBeenCalled();
+		expect(f.reservations).toEqual([]);
+	});
+});
 
 describe("durable CPU input preview ownership", () => {
 	it.each([

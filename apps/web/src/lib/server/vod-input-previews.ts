@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { masterKeyFromEnv } from "@bitovp/core";
 import {
+	getCloudTimelineRequirements,
 	getVodInputTimelineDurationMs,
 	MAX_VOD_INPUT_IMAGE_BYTES,
 	resolveVodInputTimeline,
@@ -301,6 +302,11 @@ export async function createVodInputPreviewTask(
 			throw new VodInputPreviewError(422, "PREVIEW_RANGE_INVALID");
 		await requireCredentials(ctx, await sourcesForRow(ctx, probe));
 		if (input.kind === "TIMELINE_PREPARE") {
+			if (
+				input.mode === "CLOUD_CONCATENATION" &&
+				!getCloudTimelineRequirements(input.document, result.sources ?? [])
+			)
+				throw new VodInputPreviewError(422, "TIMELINE_CLOUD_UNSUPPORTED");
 			const credentials = await requireCredentials(ctx, [input.output]);
 			requireImageOutputProvider(credentials, input.output.credentialId);
 		}

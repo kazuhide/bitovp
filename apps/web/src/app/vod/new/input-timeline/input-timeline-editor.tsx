@@ -49,12 +49,16 @@ export function VodInputTimelineEditor(props: VodInputTimelineEditorProps) {
 				<PrepareTimelineControl
 					document={document}
 					probeId={w.state.probeId}
+					facts={w.state.facts}
 					output={props.imageOutput}
+					settings={props.preparationSettings}
+					rejected={props.preparationRejected}
 					preparationKey={timelinePreparationKey(
 						document,
 						sources,
 						props.imageOutput ?? { credentialId: "", bucket: "", prefix: "" },
 						w.state.probeId,
+						props.preparationSettings,
 					)}
 					ready={w.state.ready}
 					disabled={disabled || w.dragging}

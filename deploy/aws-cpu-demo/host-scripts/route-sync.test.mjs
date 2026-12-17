@@ -182,3 +182,33 @@ test("a token-only orphan is reaped only after the staging window and a cross-te
 	await sync.reconcile();
 	assert.deepEqual(removed, [["token", ruleId]]);
 });
+test("a lost-slot reissue can be repeated after rollback only against the original committed generation", async () => {
+	const { row, params, send } = setup();
+	row.s3EventTokenHash = hash(token);
+	const issue = (newToken) =>
+		send("stageToken", {
+			newToken,
+			oldTokenHash: row.s3EventTokenHash,
+			tokenVersion: row.tokenVersion + 1,
+		});
+	await issue("B".repeat(43));
+	// No DB commit, including no hash write. An unrelated DB identity must fail.
+	await assert.rejects(send("repair"), /Cannot restore/);
+	row.s3EventTokenHash = hash("D".repeat(43));
+	await assert.rejects(issue("C".repeat(43)), /Committed token missing/);
+	row.s3EventTokenHash = hash(token);
+	row.tokenVersion++;
+	await assert.rejects(issue("C".repeat(43)), /Committed token missing/);
+	row.tokenVersion--;
+	const replacement = "E".repeat(43);
+	await issue(replacement);
+	row.s3EventTokenHash = hash(replacement);
+	row.tokenVersion++;
+	await send("repair");
+	assert.deepEqual(params.get("token"), {
+		current: replacement,
+		next: null,
+		tokenVersion: 3,
+		revoked: false,
+	});
+});

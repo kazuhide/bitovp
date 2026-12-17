@@ -572,7 +572,26 @@ ${scripts}wait-healthy.sh`);
 				ec2("stop-instances", app);
 		} else if (currentState === "running") {
 			await online();
+			// A successful receipt from a pre-release host may predate cleanup,
+			// provider-evidence and Watch reconciliation checks. Check both
+			// observations in case a deployment completed between SSM commands.
+			if (command === "stack-delete") {
+				const status = JSON.parse(await send(`${stop} --status`));
+				check(
+					status.ok === true && status.stopProtocol === 1,
+					"Update the host shutdown protocol before stack deletion.",
+				);
+			}
 			const result = JSON.parse(await send(`${stop} --poweroff`));
+			if (command === "stack-delete")
+				check(
+					result.stopProtocol === 1 &&
+						result.ok === true &&
+						result.poweroff === true &&
+						Array.isArray(result.blockers) &&
+						!result.blockers.length,
+					"Missing current shutdown protocol receipt. Stack retained.",
+				);
 			check(
 				result.ok && result.poweroff,
 				"Safe shutdown did not confirm poweroff",

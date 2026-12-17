@@ -1,6 +1,9 @@
+import { samplePresetPlan } from "@bitovp/core/presets";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const get = vi.fn();
+const transaction = vi.fn();
+const encrypt = vi.fn(async () => "encrypted");
 const update = vi.fn();
 const remove = vi.fn();
 
@@ -15,6 +18,8 @@ afterEach(() => {
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		credentials: { get, update, remove },
+		prisma: { $transaction: transaction },
+		cipher: { encrypt },
 	}),
 }));
 
@@ -72,6 +77,160 @@ describe("PATCH /api/credentials/[id]", () => {
 			config: undefined,
 			secret: JSON.stringify({ accessKeyId: "a", secretAccessKey: "s" }),
 		});
+	});
+
+	it("keeps an Azure key-only rotation independent of the watch graph", async () => {
+		get.mockResolvedValueOnce({ id: ID, provider: "AZURE_BLOB" });
+		update.mockResolvedValueOnce({ id: ID });
+		const secret = { accountKey: "replacement" };
+		expect((await PATCH(patchRequest({ secret }), params(ID))).status).toBe(
+			200,
+		);
+		expect(update).toHaveBeenCalledWith(
+			ID,
+			expect.objectContaining({ secret: JSON.stringify(secret) }),
+		);
+		expect(transaction).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["sourceacct", "template", 422],
+		["otheracct", "template", 200],
+		["deliveryacct", "template", 200],
+		["sourceacct", "snapshot", 200],
+		["sourceacct", "unrelated", 200],
+	] as const)("serializes Azure account changes and rolls back a new watch cycle (%s, %s)", async (accountName, binding, status) => {
+		const sourceId = "00000000-0000-4000-8000-0000000000c1";
+		const s3Id = "00000000-0000-4000-8000-0000000000c2";
+		const plan = samplePresetPlan("fixed-bitrate-hls-on-aws");
+		const shared = { kind: "AZURE", container: "shared" };
+		const s3 = { kind: "S3", bucket: "source-bucket", credentialId: s3Id };
+		const base = { prefix: "in/", outputPrefixTemplate: "in/{uuid}" };
+		// A portable template has no account pin. Its output account is
+		// resolved afresh for every upload, unlike a location override.
+		const rules = [
+			{
+				...base,
+				id: s3Id,
+				presetId: s3Id,
+				bucket: s3.bucket,
+				credentialId: s3Id,
+				credential: { provider: "AWS_S3" },
+				...(binding === "snapshot" && {
+					outputCredentialId: ID,
+					outputCredential: { provider: "AZURE_BLOB" },
+					outputAzureAccountName: "deliveryacct",
+					outputBucket: shared.container,
+				}),
+				preset: {
+					body: {
+						...plan,
+						inputs: [{ ...s3, key: "main" }],
+						outputs: [
+							{
+								...shared,
+								key: "origin",
+								credentialId: binding === "unrelated" ? sourceId : ID,
+							},
+						],
+					},
+				},
+			},
+			{
+				...base,
+				id: sourceId,
+				presetId: sourceId,
+				bucket: shared.container,
+				credentialId: sourceId,
+				credential: { provider: "AZURE_BLOB" },
+				azureAccountName: "sourceacct",
+				preset: {
+					body: {
+						...plan,
+						inputs: [{ ...shared, key: "main", credentialId: sourceId }],
+						outputs: [{ ...s3, key: "origin" }],
+					},
+				},
+			},
+		];
+		const provider = "AZURE_BLOB";
+		// The unlocked read may be stale even when it appears to match.
+		get.mockResolvedValueOnce({ id: ID, provider, config: { accountName } });
+		update.mockResolvedValue({ id: ID, provider, config: { accountName } });
+		const events: string[] = [];
+		let committed = {
+			config: { accountName: "deliveryacct" },
+			encryptedSecret: "original",
+		};
+		transaction.mockImplementationOnce(async (run) => {
+			let row = committed;
+			const result = await run({
+				$executeRaw: async (sql: TemplateStringsArray) => {
+					expect(sql.join("")).toContain("pg_advisory_xact_lock");
+					expect(sql.join("")).toContain("watch-rules:");
+					events.push("lock");
+				},
+				credential: {
+					findUnique: async () => {
+						events.push("read");
+						return { id: ID, provider, config: row.config };
+					},
+					findUniqueOrThrow: async () => ({ provider }),
+					update: async ({ data }: { data: typeof row }) => {
+						events.push("update");
+						row = { ...row, ...data };
+						return { id: ID, provider, config: row.config };
+					},
+					findMany: async () => {
+						events.push("resolve");
+						return [{ id: ID, config: row.config }];
+					},
+				},
+				watchRule: {
+					findMany: async () => {
+						events.push("rules");
+						return rules;
+					},
+				},
+			});
+			committed = row;
+			events.push("commit");
+			return result;
+		});
+		const secret = { accountKey: "replacement" };
+		const result = await PATCH(
+			patchRequest({ config: { accountName }, secret }),
+			params(ID.toUpperCase()),
+		);
+		expect(result.status).toBe(status);
+		expect(update).not.toHaveBeenCalled();
+		expect(encrypt).toHaveBeenCalledWith(
+			JSON.stringify(secret),
+			`credential:${ID}:AZURE_BLOB`,
+		);
+		expect(events).toEqual([
+			"lock",
+			"read",
+			"update",
+			...(accountName === "deliveryacct" ? [] : ["rules"]),
+			...(accountName !== "deliveryacct" && binding === "template"
+				? ["resolve"]
+				: []),
+			...(status === 200 ? ["commit"] : []),
+		]);
+		if (status === 422) {
+			expect(await result.json()).toMatchObject({
+				details: { code: "WATCH_RULE_CYCLE" },
+			});
+			expect(committed).toEqual({
+				config: { accountName: "deliveryacct" },
+				encryptedSecret: "original",
+			});
+		} else {
+			expect(committed.config.accountName).toBe(accountName);
+			expect(committed.encryptedSecret).toBe("encrypted");
+			expect(await result.json()).not.toHaveProperty("encryptedSecret");
+		}
 	});
 
 	it("rejects a secret of the wrong shape for the row's provider", async () => {

@@ -145,17 +145,25 @@ export function createSync({ db, store, origin, now = Date.now }) {
 						(t) => digest(t) === req.oldTokenHash,
 					);
 				// Only an explicit next-generation issuance can repair a lost slot.
-				// Missing and revoked slots have no usable primary. A read error or
-				// a mismatched live slot must still abort the rotation.
+				// A lost-slot repair can itself roll back after staging. Bind the
+				// temporary pair to both the original hash and the next generation.
+				// Promotion removes the marker. Never replace an unrelated live slot.
+				const recovery =
+					pair?.recoveryOf === req.oldTokenHash &&
+					pair?.tokenVersion === req.tokenVersion &&
+					pair?.current === pair?.next &&
+					pair?.revoked === false;
 				if (
 					req.oldTokenHash &&
 					!old &&
 					pair &&
+					!recovery &&
 					!(pair.revoked === true && !pair.current && !pair.next)
 				)
 					throw new Error("Committed token missing");
 				await put("token", {
 					current: old || req.newToken,
+					...(!old && req.oldTokenHash ? { recoveryOf: req.oldTokenHash } : {}),
 					next: req.newToken,
 					tokenVersion: req.tokenVersion,
 					revoked: false,

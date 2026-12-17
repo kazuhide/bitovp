@@ -1,4 +1,5 @@
 import {
+	encodingPlanSchema,
 	watchRuleGraphCycleIssues,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
@@ -121,16 +122,37 @@ export async function watchAccounts(
 	return accounts;
 }
 
-/** Graph and revisions use the same committed template/override snapshot. */
-export async function saveWatchChanges(
+function loadWatchRules(tx: Tx) {
+	return tx.watchRule.findMany({ include: includes });
+}
+
+/** Validate against the account just saved in this transaction. Location
+ * overrides have their own durable account pin and cannot follow the edit. */
+export async function checkAzureWatchCredential(tx: Tx, credentialId: string) {
+	const rules = await loadWatchRules(tx);
+	if (!rules.some((rule) => rule.azureAccountName)) return;
+	const affected = new Set<string>();
+	for (const rule of rules) {
+		if (rule.outputCredentialId) continue;
+		const plan = encodingPlanSchema.safeParse(rule.preset.body);
+		if (
+			plan.success &&
+			plan.data.outputs.some(
+				(output) =>
+					output.kind === "AZURE" &&
+					output.credentialId.toLowerCase() === credentialId,
+			)
+		)
+			affected.add(rule.id);
+	}
+	if (affected.size) await validateWatchGraph(tx, rules, affected);
+}
+
+async function validateWatchGraph(
 	tx: Tx,
-	actions: SyncActions,
-	changedIds: string[],
-	kind: "create" | "edit" | "toggle",
+	rules: Awaited<ReturnType<typeof loadWatchRules>>,
+	affected: ReadonlySet<string>,
 ) {
-	const rules = await tx.watchRule.findMany({ include: includes });
-	// Route UUIDs may be mixed-case. PostgreSQL returns canonical lowercase UUIDs.
-	const affected = new Set(changedIds.map((id) => id.toLowerCase()));
 	const graph = [];
 	const watchesAzure = rules.some((rule) => rule.azureAccountName);
 	const byPreset = new Map<string, Map<string, string>>();
@@ -178,6 +200,19 @@ export async function saveWatchChanges(
 				issues: cycles,
 			}),
 		);
+}
+
+/** Graph and revisions use the same committed template/override snapshot. */
+export async function saveWatchChanges(
+	tx: Tx,
+	actions: SyncActions,
+	changedIds: string[],
+	kind: "create" | "edit" | "toggle",
+) {
+	const rules = await loadWatchRules(tx);
+	// Route UUIDs may be mixed-case. PostgreSQL returns canonical lowercase UUIDs.
+	const affected = new Set(changedIds.map((id) => id.toLowerCase()));
+	await validateWatchGraph(tx, rules, affected);
 	for (const rule of rules) {
 		if (!affected.has(rule.id)) continue;
 		if (kind !== "toggle") {

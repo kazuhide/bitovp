@@ -59,7 +59,14 @@ function host(failAt, broken = false) {
 }
 test("locks through web, worker and gateway then rescans before poweroff", async () => {
 	const io = host();
-	assert.equal((await safeStop(io, "--poweroff")).poweroff, true);
+	const receipt = await safeStop(io, "--poweroff");
+	assert.deepEqual(receipt, {
+		ok: true,
+		poweroff: true,
+		blockers: [],
+		stopProtocol: 1,
+	});
+	assert.equal((await safeStop(host(), "--status")).stopProtocol, 1);
 	assert.deepEqual(io.calls, [
 		"draining",
 		"lock",

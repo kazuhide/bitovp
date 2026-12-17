@@ -5,6 +5,7 @@ import {
 	StorageEndpointBlockedError,
 	updateCredentialSchema,
 } from "@bitovp/core";
+import { azureWatchAccountName, createCredentialStore } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { customerErrorDetails } from "@/lib/customer-error";
 import { getServerContext } from "@/lib/server/context";
@@ -17,6 +18,10 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import {
+	checkAzureWatchCredential,
+	editWatchConfiguration,
+} from "@/lib/watch/configuration";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -81,15 +86,32 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 				throw err;
 			}
 		}
-		const row = await ctx.credentials.update(id, {
+		const patch = {
 			label: parsed.data.label,
 			config: parsed.data.config,
 			secret:
 				parsed.data.secret !== undefined
 					? JSON.stringify(parsed.data.secret)
 					: undefined,
-		});
-		return NextResponse.json(row);
+		};
+		if (existing.provider === "AZURE_BLOB" && patch.config !== undefined) {
+			// Changing an Azure account can redirect portable watch templates.
+			// Re-read after acquiring the same graph lock as rule/preset edits:
+			// the first lookup is only authoritative for the immutable provider.
+			return await editWatchConfiguration(ctx.prisma, async (tx) => {
+				const credentials = createCredentialStore(tx, ctx.cipher);
+				const prior = await credentials.get(id);
+				if (!prior) return jsonError(404, "Not found");
+				const row = await credentials.update(prior.id, patch);
+				if (
+					azureWatchAccountName(row.config) !==
+					azureWatchAccountName(prior.config)
+				)
+					await checkAzureWatchCredential(tx, row.id);
+				return NextResponse.json(row);
+			});
+		}
+		return NextResponse.json(await ctx.credentials.update(id, patch));
 	} catch (err) {
 		return routeError(err);
 	}

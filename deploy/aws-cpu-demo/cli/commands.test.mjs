@@ -122,7 +122,8 @@ function fixture(overrides = {}) {
 				return {
 					Status: "Success",
 					ResponseCode: 0,
-					StandardOutputContent: '{"ok":true,"poweroff":true}',
+					StandardOutputContent:
+						'{"ok":true,"stopProtocol":1,"blockers":[],"poweroff":true}',
 				};
 			case "get-bucket-location":
 				return { LocationConstraint: "ap-northeast-1" };
@@ -614,4 +615,27 @@ test("new non-S3 invoke permissions during shutdown reset the recorded retiremen
 	await assert.rejects(invoke("stack-delete"), /permissions changed/);
 	assert.equal(watch().describe().state, "open");
 	assert.ok(!calls.some(({ command }) => command === "delete-stack"));
+});
+
+test("delete refuses outdated hosts and rejects a legacy receipt even if the preflight was current", async () => {
+	for (const current of [false, true]) {
+		let sent = 0;
+		const { watch, clock, invoke, calls } = fixture({
+			"get-command-invocation": () => ({
+				Status: "Success",
+				ResponseCode: 0,
+				StandardOutputContent: JSON.stringify({
+					ok: true,
+					poweroff: true,
+					blockers: [],
+					...(++sent === 1 && current ? { stopProtocol: 1 } : {}),
+				}),
+			}),
+		});
+		watch().edit(true, () => {});
+		clock.now += retirementMs;
+		await assert.rejects(invoke("stack-delete"), /shutdown protocol/);
+		assert.equal(sent, current ? 2 : 1);
+		assert(!calls.some((c) => c.command === "delete-stack"));
+	}
 });

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { queueBlocked, queueSnapshot } from "./queues.mjs";
 import { checkLiveInventory, databaseBlockers, fence } from "./workload.mjs";
@@ -45,6 +45,9 @@ export function cleanExit(service, state) {
 }
 const failure = (code, blockers = []) => ({ ok: false, code, blockers });
 
+// Revision 1 includes pending reset cleanup, exact provider receipts,
+// managed route reconciliation and a post-quiescence rescan.
+const stopProtocol = 1;
 export async function safeStop(io, mode) {
 	const drain = io.drain;
 	let stage = "PREFLIGHT";
@@ -73,6 +76,7 @@ export async function safeStop(io, mode) {
 			const counts = {};
 			return {
 				ok: true,
+				stopProtocol,
 				healthy,
 				counts,
 				blockers: [
@@ -149,7 +153,12 @@ export async function safeStop(io, mode) {
 			stage = "POWEROFF_FAILED";
 			await io.poweroff();
 		}
-		return { ok: true, poweroff: mode === "--poweroff", blockers: [] };
+		return {
+			ok: true,
+			stopProtocol,
+			poweroff: mode === "--poweroff",
+			blockers: [],
+		};
 	} catch {
 		if (held) await held.release().catch(() => {});
 		if (stopping) {
@@ -237,7 +246,9 @@ export async function runtime() {
 				await run(
 					process.execPath,
 					[
-						"deploy/aws-cpu-demo/host-scripts/bitovp-watch-route-sync.mjs",
+						fileURLToPath(
+							new URL("./bitovp-watch-route-sync.mjs", import.meta.url),
+						),
 						"--reconcile",
 						"--for-stop",
 					],

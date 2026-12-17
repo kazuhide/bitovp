@@ -102,6 +102,9 @@ sudo sh -c 'cd /opt/bitovp && docker compose -f docker-compose.yml -f deploy/aws
 - 同じ `stack-deploy` を再実行しても通常は秘密情報を再生成しません。明示的に更新する場合は保守時間帯に `ROTATE_SECRETS_VERSION=2 scripts/aws-demo.sh stack-deploy dev01` を実行します。新しい鍵を作るときだけ世代を変更します。起動中は Gateway を再作成し、ホスト内の正常性と CloudFront 経由の `/api/health` でランチャーの準備完了を確認します。SSM や公開 URL の確認で中断した場合は、配備・停止処理の終了を確認し、原因を修正して**同じ世代を明示したまま**コマンドを再実行します。停止中は自動起動しません。次回の `scripts/aws-demo.sh up dev01` で新しい鍵の反映と公開 URL を確認します。確認後に新しい初回コードを `launcher-code --burn` で配布します。直前にパラメータを削除した場合は 30 秒以上待ってください。
 - EC2 はプライベートサブネット内にあり SSH は閉鎖されています。管理は SSM 経由です。`docker-compose.aws.yml` のみで CPU モード、固定 URL、信頼するプロキシ、Gateway を設定します。EC2 上の `.env`、`.env.gateway`、`.env.migrate` は 0600 のまま管理します。リポジトリの基本 Compose だけで直接起動しないでください。
 - 配備中に起動に失敗した場合は、Drain を手動解除せず、原因を修正して同じテナントに `deploy` を再実行します。全 5 サービスが正常になるまで旧版とイメージの参照を `/opt/bitovp/.deploy-pending/previous` に保持します。このディレクトリには秘密情報が含まれます。DB のマイグレーションは巻き戻しません。停止を確認できない処理や所有者の不一致がある場合は再配備を中断します。
+- 配備記録導入前の試作版で起動に失敗し、`journal.json` と `install-drain.mjs` が両方なく、Drain だけが残る場合に限り、管理者が SSM から復旧を承認できます。`/run/bitovp-gateway/draining` の `ownerRunId` と当該配備の記録を照合し、`docker inspect` で従来の PostgreSQL と Redis のデータボリュームおよびコンテナ ID を確認します。確証がなければ中断します。
+  - `sudo install -d -m 0700 /opt/bitovp/.deploy-pending` の後、同ディレクトリに root 所有、権限 `0600` の `legacy.json` を用意します。内容は `{"ownerRunId":"確認したUUID","postgres":"64桁のID","redis":"64桁のID"}` です。
+  - 同一テナントに `deploy` を再実行します。新しい配備処理が所有者と既存ストアを再照合し、排他中とアプリケーション停止後の両方で未完了の処理を検査します。通常の再配備や安全停止の復旧にはこのファイルを使いません。
 - 安全停止は、リセット後に残った外部処理、Live 再作成前のエンコーダー、SSM への未同期も検査します。VOD ではリセット時の確認印だけで停止を許可しません。各外部 ID について終端確認か、未送信の開始手順と外部 `CREATED` の両方が必要です。
 - 安全停止中に失敗した場合はサービスの復旧を試みます。復旧できない場合は `recovery_pending` で新規変更を遮断し続けます。SNS、`journalctl -u bitovp-compose.service`、`systemctl status bitovp-watch-route-sync.socket` とコンテナ状態を調べ、原因を修正します。復旧は SSM から `sudo /opt/bitovp/deploy/aws-cpu-demo/host-scripts/bitovp-aws-safe-stop.sh --resume` で行います。Drain ファイルは手動で削除しないでください。
 - `down dev01 --force` とコンソールからの直接停止は例外的な強制停止です。アプリの稼働中処理を保護しません。NAT インスタンスは EC2 状態イベントに加え 15 分間隔でも実状態を照合します。停止確認の前後でアプリの再起動があった場合は NAT の起動を再試行します。
@@ -151,6 +154,7 @@ Lean は有効期間、世代の照合、停止根拠、復旧時の受付遮断
 
 ### 初回の実機確認
 
+- VMAF の画面を試すときは、管理者が「設定」→「機能」（`/settings/features`）で「VMAF ラボと QC」を有効にします。初期状態では機能が無効なため、`/qc` は 404 を返します。有効化後もローカル GPU の自動選択は表示されません。
 - 起動画面とアプリの両方を確認し、停止後も同じ URL で再起動できること、CloudFront の検証ヘッダー不一致が拒否されること、セッション管理と Run Command が使えることを確認します。
 - VOD と Live の署名付き Webhook を実送信し、Live の Signed Push Heartbeat とポーリングを区別して確認します。処理中に「安全に停止」が拒否され、完了後に停止できることを確認します。
 - Watch Folder の稼働中自動登録、無効中の無視、停止中の SQS 退避、再送の重複防止、版違い保留・承認を確認します。CPU モードの画面で動画・音声の素材準備と GPU 専用機能の制限を確認します。

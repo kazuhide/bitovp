@@ -2,10 +2,11 @@
 // The incoming release owns recovery. Never boot the failed candidate to stop it.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { cleanExit, runtime } from "./safe-stop.mjs";
 
 const exec = promisify(execFile);
@@ -105,14 +106,56 @@ export async function ensureStores(before, services, run) {
 	}
 }
 
+// The old service may itself be the broken component. Keep systemd's
+// listening socket open (Compose Requires it) and replace only its single
+// server. The CLI deletes the incoming tree even on failure, so pin this
+// repair under the private journal until a replacement has been installed.
+export async function repairWatchServer({
+	run = exec,
+	source = fileURLToPath(new URL(".", import.meta.url)),
+	pending = resolve(dirname(journal)),
+	units = "/etc/systemd/system",
+} = {}) {
+	const service = "bitovp-watch-route-sync.service";
+	const directory = await mkdtemp(join(pending, "watch-"));
+	const server = "bitovp-watch-route-sync.mjs";
+	await run("cp", [
+		"-a",
+		join(source, server),
+		join(source, "route-sync.mjs"),
+		join(source, "node_modules"),
+		directory,
+	]);
+	const dropin = join(units, `${service}.d`);
+	await mkdir(dropin, { recursive: true });
+	const path = join(dropin, "bitovp-deploy.conf");
+	const tmp = `${path}.tmp`;
+	await writeFile(
+		tmp,
+		`[Service]\nExecStart=\nExecStart=/usr/bin/node ${join(directory, server)}\n`,
+	);
+	await rename(tmp, path);
+	await run("systemctl", ["daemon-reload"]);
+	await run("systemctl", ["reset-failed", service]);
+	await run("systemctl", ["restart", service]);
+}
+
+export async function appRestartPolicy(services, policy, run = exec) {
+	const ids = apps.map((name) => services[name]?.id);
+	if (!ids.every((id) => /^[a-f0-9]{64}$/.test(id)))
+		throw new Error("INVALID_CONTAINER_ID");
+	await run("docker", ["update", `--restart=${policy}`, ...ids]);
+}
+
 async function requireIdle(io) {
 	if ((await io.blockers()).length) throw new Error("DEPLOYMENT_ACTIVE_WORK");
 }
 
 export async function quiesceCandidate(io, record) {
 	const services = await io.inventory();
-	if (unchanged(record, services)) return;
+	if (record.phase !== "legacy" && unchanged(record, services)) return;
 	await io.ensureStores(record.before, services);
+	await io.repairWatch?.();
 	await io.reconcile();
 	const held = await io.fence();
 	try {
@@ -145,16 +188,60 @@ async function save(entry, path) {
 }
 
 async function claim(io, record, path) {
-	await io.drain.write({
+	const marker = {
 		ownerRunId: record.ownerRunId,
 		state: "deploying",
 		startedAt: new Date().toISOString(),
-	});
+	};
+	await io.drain.write(marker);
+	// Publish the tmpfiles source before marking this journal prepared.
+	await save(marker, join(dirname(path), "draining"));
 	await save({ ...record, phase: "prepared" }, path);
 }
 
 export async function transition(io, operation, path = journal) {
 	const drain = await io.drain.read();
+	// A pre-journal installer can leave a failed release behind a drain.
+	// Its stop command would try to boot that release. An operator must
+	// independently identify both existing stores and the specific gate.
+	if (operation === "legacy") {
+		const approval = JSON.parse(
+			await readFile(join(dirname(path), "legacy.json"), "utf8"),
+		);
+		if (
+			!["draining", "recovery_pending"].includes(drain?.state) ||
+			!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+				drain.ownerRunId,
+			) ||
+			drain.ownerRunId !== approval.ownerRunId
+		)
+			throw new Error("DRAIN_CHANGED");
+		const before = await io.inventory();
+		for (const name of ["postgres", "redis"]) {
+			if (
+				!/^[a-f0-9]{64}$/.test(approval[name]) ||
+				before[name]?.id !== approval[name]
+			)
+				throw new Error("DEPLOYMENT_STORE_CHANGED");
+		}
+		await quiesceCandidate(io, { phase: "legacy", before });
+		const after = await io.inventory();
+		offline(after);
+		if (
+			["postgres", "redis"].some((name) => after[name]?.id !== approval[name])
+		)
+			throw new Error("DEPLOYMENT_STORE_CHANGED");
+		if (!isDeepStrictEqual(drain, await io.drain.read()))
+			throw new Error("DRAIN_CHANGED");
+		const record = {
+			ownerRunId: drain.ownerRunId,
+			priorState: drain.state,
+			before: after,
+			phase: "claiming",
+		};
+		await save(record, path);
+		return claim(io, record, path);
+	}
 	if (operation === "fresh" || operation === "stopped") {
 		const before = await io.inventory();
 		offline(before);
@@ -169,7 +256,6 @@ export async function transition(io, operation, path = journal) {
 			ownerRunId,
 			before,
 			phase: "claiming",
-			first: operation === "fresh",
 		};
 		await save(record, path);
 		return claim(io, record, path);
@@ -180,12 +266,16 @@ export async function transition(io, operation, path = journal) {
 	if (operation === "retry" && record.phase === "claiming") {
 		const services = await io.inventory();
 		offline(services);
-		const fresh = record.first && !drain && !Object.keys(services).length;
+		// A reboot before the durable marker was created can lose /run.
+		// Resume only a claiming journal with the exact prior inventory.
+		const fresh = !drain && isDeepStrictEqual(record.before, services);
 		if (
 			!record.ownerRunId ||
 			(!fresh &&
 				(drain?.ownerRunId !== record.ownerRunId ||
-					!["draining", "deploying"].includes(drain.state))) ||
+					![record.priorState ?? "draining", "deploying"].includes(
+						drain.state,
+					))) ||
 			!unchanged({ ...record, phase: "prepared" }, services)
 		)
 			throw new Error("DRAIN_CHANGED");
@@ -212,10 +302,15 @@ export async function transition(io, operation, path = journal) {
 			!unchanged(record, before)
 		)
 			throw new Error("DEPLOYMENT_CHANGED");
+		await io.appRestartPolicy(before, "no");
 		await save({ ...record, phase: "starting", before }, path);
 	} else if (operation === "activate" && record.phase === "starting") {
 		await io.healthy();
+		const services = await io.inventory();
+		if (!apps.every((name) => services[name]?.id === record.before[name]?.id))
+			throw new Error("DEPLOYMENT_CHANGED");
 		await io.drain.clear(record.ownerRunId, "deploying");
+		await io.appRestartPolicy(services, "unless-stopped");
 	} else throw new Error("INVALID_DEPLOYMENT_PHASE");
 }
 
@@ -227,6 +322,9 @@ if (
 	try {
 		io = await runtime();
 		io.inventory = inventory;
+		io.appRestartPolicy = appRestartPolicy;
+		if (process.env.BITOVP_AWS_WATCH_SYNC_SOCKET)
+			io.repairWatch = repairWatchServer;
 		io.ensureStores = (before, services) =>
 			ensureStores(before, services, exec);
 		await transition(io, process.argv[2]);

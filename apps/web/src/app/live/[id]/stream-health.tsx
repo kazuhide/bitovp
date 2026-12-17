@@ -7,7 +7,9 @@ import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import type { HeartbeatReception } from "../live-shared";
+import type { MetricAccess } from "./metric-window";
 import { mergePushTimeline } from "./push-timeline";
+import { RunMonitor } from "./run-monitor";
 import { RunTimelineChart } from "./run-timeline-chart";
 
 /* Advance the chart clock between polling responses so its right edge and allocation elapsed time remain current. Finished runs use endedAt and remain static. */
@@ -163,6 +165,8 @@ export function useRunHealth(
 }
 
 export function StreamHealth({
+	metricAccess,
+	clockOffsetMs,
 	channelId,
 	runId,
 	mode,
@@ -173,13 +177,15 @@ export function StreamHealth({
 	runId: string;
 	mode: "live" | "finished";
 	lamps?: boolean;
+	metricAccess?: MetricAccess;
+	clockOffsetMs?: number;
 	reception?: HeartbeatReception;
 }) {
 	const { t } = useT();
 	const health = useRunHealth(channelId, runId, mode === "live");
 	// The axis clock ticks independently of the fetch: the chart's right
 	// edge advances every ~2s while live, between data arrivals.
-	const tickingNowMs = useTickingNow(mode === "live");
+	const tickingNowMs = useTickingNow(mode === "live") + (clockOffsetMs ?? 0);
 	if (health.isPending) {
 		return <p className="text-xs text-zinc-500">{t("live.health.loading")}</p>;
 	}
@@ -216,6 +222,30 @@ export function StreamHealth({
 				tickingNowMs,
 			)
 		: [];
+	// Old mirrored runs may lack a recorded end. Freeze the viewing window
+	// at the last known observation without manufacturing a stop event.
+	const terminal =
+		mode === "finished" || run.status === "STOPPED" || run.status === "ERROR";
+	const windowEnd =
+		timeline?.window.endMs ??
+		(terminal && timeline
+			? Math.max(
+					timeline.events.find((e) => e.kind === "ENCODER_RUNNING")?.atMs ??
+						timeline.window.startMs,
+					points.at(-1)?.atMs ?? 0,
+				)
+			: undefined);
+	const chart = timeline
+		? {
+				window: { ...timeline.window, endMs: windowEnd },
+				events: displayEvents,
+				points,
+				outputObservable,
+				nowMs: tickingNowMs,
+				pushTimeline,
+				laneSources,
+			}
+		: null;
 	return (
 		<div className="space-y-2">
 			{mode === "live" ? (
@@ -268,6 +298,7 @@ export function StreamHealth({
 				/>
 			) : null}
 			{timeline &&
+			chart &&
 			(timeline.events.some((e) => e.kind === "ENCODER_RUNNING") ||
 				points.length > 0 ||
 				displayEvents.some((e) => e.source === "push")) ? (
@@ -277,15 +308,25 @@ export function StreamHealth({
 				// shows its event dots on the _axis anchors. The points arm
 				// keeps legacy runs whose mirror never wrote runningSince
 				// drawable (their axis falls back to the window start).
-				<RunTimelineChart
-					window={timeline.window}
-					events={displayEvents}
-					points={points}
-					outputObservable={outputObservable}
-					nowMs={tickingNowMs}
-					pushTimeline={pushTimeline}
-					laneSources={laneSources}
-				/>
+				metricAccess && run.id === runId ? (
+					<RunMonitor
+						key={`${metricAccess.scope}:${channelId}:${runId}`}
+						access={metricAccess}
+						channelId={channelId}
+						runId={runId}
+						chart={chart}
+						start={
+							timeline.events.find((e) => e.kind === "ENCODER_RUNNING")?.atMs ??
+							timeline.window.startMs
+						}
+						end={windowEnd ?? tickingNowMs}
+						ended={windowEnd !== undefined}
+						estimatedEnd={terminal && timeline.window.endMs === undefined}
+						hls={outputObservable}
+					/>
+				) : (
+					<RunTimelineChart {...chart} />
+				)
 			) : null}
 			{points.length === 0 && mode === "finished" ? (
 				<p className="text-xs text-zinc-500">{t("live.health.noData")}</p>

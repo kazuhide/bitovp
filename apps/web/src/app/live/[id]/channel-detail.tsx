@@ -94,6 +94,7 @@ import { LifecycleStrip } from "./lifecycle-strip";
 import { LiveAnnouncer, StatusAnnouncer } from "./live-announcer";
 import { deliveryDiagnosis, selectLiveTelemetry } from "./live-telemetry";
 import { LiveToVodPanel } from "./live-to-vod-panel";
+import type { MetricAccess } from "./metric-window";
 import { MoqPlayerPreview } from "./moq-player-preview";
 import { NextActionPanel } from "./next-action-panel";
 import { OriginPlaybackEditor } from "./origin-playback-editor";
@@ -139,6 +140,7 @@ import { StatusStrip } from "./status-strip";
 const SWEEP_GRACE_MS = (DEFAULT_SCHEDULE_START_GRACE_MINUTES * 60 + 30) * 1000;
 
 type ChannelDetailProps = {
+	metricAccess?: MetricAccess;
 	grafanaDashboard?: string;
 	id: string;
 	player?: PlayerClientConfig;
@@ -158,6 +160,7 @@ export function ChannelDetail(props: ChannelDetailProps) {
 }
 
 function ChannelConsole({
+	metricAccess,
 	grafanaDashboard,
 	id,
 	player,
@@ -2041,6 +2044,22 @@ function ChannelConsole({
 				) : null}
 				{phase !== "prepare" ? (
 					<DeliveryStatusPanel
+						clockOffsetMs={
+							clockAnchor
+								? Date.parse(clockAnchor.serverNow) - clockAnchor.receivedAtMs
+								: undefined
+						}
+						metricAccess={
+							metricAccess &&
+							monitoringAllowed &&
+							(!aisaRow || aisaOperatorAllowed)
+								? {
+										...metricAccess,
+										available:
+											metricAccess.available && !!run?.bitmovinEncodingId,
+									}
+								: undefined
+						}
 						channelId={id}
 						run={
 							run

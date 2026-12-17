@@ -203,6 +203,28 @@ tests):
   strict descending keyset, including same-time ties. Invalid input400, foreign
   run404, read failure5xx (not empty success). No provider call or mutation.
 
+### Live run metrics
+
+`GET /api/live-channels/<id>/runs/<runId>/metrics` requires OPERATOR access or higher and permission to view that broadcast. Use the run UUID from the channel’s history. The display number does not identify the run.
+
+| Query parameter | Value |
+| --- | --- |
+| `from`, `to` | ISO 8601 timestamps in UTC ending in `Z`. Each bound accepts up to three fractional second digits. A finer precision returns 400. The interval must be positive and at most 60 minutes. |
+| `metrics` | Comma-separated selection of one to eight distinct keys. Input bitrate in Mbps (`bit`), frame rate (`fps`), keyframe interval in ms (`key`), corrupt packet increase (`corrupt`), mean segment processing time in ms (`seg`), time since HLS update in seconds (`hls`), rebuffering ratio (`rebuf`), peak concurrent viewers (`views`). |
+| `streamId` | Optional video stream ID from `streamIds`. Use the returned ID when multiple video inputs are present. |
+
+Supply each parameter once. The server rejects unknown parameters and resolves the organization and encoding from the authenticated request and its run. Clients can echo the `x-bitovp-metrics-scope` response header on subsequent requests to detect a change of identity or access. This value grants no permission.
+
+Use `HEAD /api/live-channels/<id>/runs/<runId>/metrics` with no query parameters to recheck the same permissions and broadcast without retrieving metrics. Send the previous `x-bitovp-metrics-scope` header to detect an access change. A successful check returns 200 with the current scope header, the broadcast status in `x-bitovp-run-status` and the current display start in `x-bitovp-run-window-start`. Only a recorded end time appears in `x-bitovp-run-ended-at`. A closed run also returns its display boundary in `x-bitovp-run-window-end`. HEAD returns no body and rejects query parameters with 400.
+
+GET reports the display start in `windowStart`, the recorded end in `endedAt` and the fixed chart boundary in `windowEnd`. All timestamps use UTC ISO 8601. For every status, the display start uses `runningSince` or the run creation time when absent. Recovery can change this start while earlier data from the same run remains queryable.
+
+For a legacy STOPPED or ERROR run without a recorded end, `endedAt` stays null and `windowEnd` uses the latest of the valid Poll and Push heartbeat clocks and the last valid observation. The Poll clock includes the stored heartbeat’s `at` field and the timestamps of recorded Polls on the health timeline. A migration-generated `lastHeartbeatAt` alone provides no evidence of a sample. The server rounds fractional milliseconds up so the final sample remains visible. If no heartbeat or observation is available, the boundary is the run start. A resumed run clears the fixed boundary.
+
+The private GET response includes the effective time bounds, run status, stream IDs and a `series` array. Check each series’ `state` and `truncated` flag. A point with a null `value` is missing. A numeric zero is an observation. Playback uses [the configured audience gateway](../deploy/observability/README.md#enable-playback-in-live-run-details) and covers only complete UTC minutes, from `at` inclusive to `until` exclusive. Multiply the mean rebuffering ratio by 100 once for display as a percentage.
+
+An invalid query or stream ID returns 400. Insufficient access or a scope mismatch returns 403. A run outside the channel returns 404. If one source fails, the response can still include usable series alongside an `error` state. If all requested series fail, the route returns 503.
+
 ## Encoding API coverage
 
 The JSON response contains `postParameterCoverage`, with the POST definition

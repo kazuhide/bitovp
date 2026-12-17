@@ -258,6 +258,13 @@ describe("the §4 decisions", () => {
 	it("run diagnostics are OPERATOR and final telemetry download is ADMIN", () => {
 		const run = "/api/live-channels/channel/runs/run";
 		for (const method of ["GET", "HEAD"]) {
+			expect(evaluateRole("VIEWER", `${run}/metrics`, method)).toMatchObject({
+				allowed: false,
+				minRole: "OPERATOR",
+			});
+			expect(evaluateRole("OPERATOR", `${run}/metrics`, method).allowed).toBe(
+				true,
+			);
 			expect(evaluateRole("VIEWER", `${run}/diagnostics`, method).allowed).toBe(
 				false,
 			);
@@ -622,7 +629,8 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			expect(evaluateRole("VIEWER", path, method).allowed).toBe(false);
 			expect(evaluateRole("OPERATOR", path, method).allowed).toBe(true);
 		}
-		expect(guarded.length).toBe(255);
-		expect(methods.length).toBe(356);
+		// Run metrics add operator-only GET and HEAD handlers.
+		expect(guarded.length).toBe(256);
+		expect(methods.length).toBe(358);
 	});
 });

@@ -2,6 +2,7 @@ import "server-only";
 import {
 	type EncodingPlan,
 	encodingPlanSchema,
+	isLocalGpuEnabled,
 	planHasErrors,
 	renditionFamily,
 	submitEncodingJob,
@@ -135,6 +136,7 @@ export async function reRunJob(
 		});
 	}
 	const outcome = await submitEncodingJob(plan, {
+		localGpuEnabled: isLocalGpuEnabled(),
 		validateInputPreparation: (plan) => validateVodInputPreparation(plan, true),
 		internalHevcV2AccountId: process.env.BITOVP_INTERNAL_HEVC_V2_ACCOUNT_ID,
 		//  (review-265 131-A2): a re-run hands us a plan authored

@@ -8,6 +8,8 @@ import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 import { readBoundedJson } from "@/lib/server/request-body";
 import { MAX_S3_WATCH_BODY_BYTES } from "@/lib/server/request-body-limits";
 import { isWatchedObject, parseWatchEvents } from "@/lib/watch/cloud-events";
+import { acceptManagedEvents } from "@/lib/watch/managed-events";
+import { parseS3WatchEvents } from "@/lib/watch/s3-events";
 
 const paramsSchema = z.object({ organizationId: z.uuid(), id: z.uuid() });
 const limiter = createFixedWindowLimiter({
@@ -35,11 +37,18 @@ export async function POST(
 	try {
 		const context = await getWatchDeliveryContext(organizationId, id, hash);
 		if (!context) return jsonError(404, "Not found");
-		if (!context.enabled) return jsonError(409, "The watch folder is paused");
+		if (!context.awsManagedEventRouting && !context.enabled)
+			return jsonError(409, "The watch folder is paused");
 
 		const body = await readBoundedJson(req, MAX_S3_WATCH_BODY_BYTES);
 		if (body.tooLarge) return jsonError(413, "Payload too large");
-		const events = parseWatchEvents(context.triggerMode, body.value);
+		const managed = context.awsManagedEventRouting
+			? parseS3WatchEvents(body.value, true)
+			: undefined;
+		const events =
+			managed === undefined
+				? parseWatchEvents(context.triggerMode, body.value)
+				: managed;
 		if (!events) return jsonError(400, "Invalid storage event");
 		if (events.length === 0) return accepted(0);
 
@@ -49,6 +58,8 @@ export async function POST(
 			const [rule] = await tx.$queryRaw<
 				{
 					eventEnabled: boolean;
+					awsManagedEventRouting: boolean;
+					configRevision: number;
 					bucket: string;
 					prefix: string;
 					extensions: string[];
@@ -56,7 +67,7 @@ export async function POST(
 					accountName: string | null;
 					azureAccountName: string | null;
 				}[]
-			>`SELECT rule."eventEnabled", rule.bucket, rule.prefix, rule.extensions,
+			>`SELECT rule."awsManagedEventRouting",rule."configRevision", rule."eventEnabled", rule.bucket, rule.prefix, rule.extensions,
 					cred.provider, rule."azureAccountName", cred.config->>'accountName' AS "accountName"
 				FROM "WatchRule" AS rule JOIN "Credential" AS cred ON cred.id = rule."credentialId"
 					AND cred."organizationId" = rule."organizationId"
@@ -66,7 +77,7 @@ export async function POST(
 				FOR UPDATE OF rule`;
 
 			if (!rule) return jsonError(404, "Not found");
-			if (!rule.eventEnabled)
+			if (!rule.awsManagedEventRouting && !rule.eventEnabled)
 				return jsonError(409, "The watch folder is paused");
 			if (
 				watchEventTriggerFor(rule.provider) !== context.triggerMode ||
@@ -78,6 +89,11 @@ export async function POST(
 					409,
 					"The watch folder credential no longer matches its event source",
 				);
+			if (rule.awsManagedEventRouting) {
+				if (!managed || context.triggerMode !== "AWS_S3_EVENT")
+					return jsonError(400, "Invalid storage event");
+				return acceptManagedEvents(tx, { id, ...rule }, managed);
+			}
 			const data = events
 				.filter(
 					({ s3Event }) =>

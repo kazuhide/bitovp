@@ -3,6 +3,9 @@ import { loadEnv } from "./env";
 import {
 	AVC_ENCODERS,
 	avcDeviceArgs,
+	FILE_QC_GPU_REMEDIATION_KINDS,
+	isGpuRemediationRecipe,
+	isLocalGpuEnabled,
 	planLocalAvc,
 	resolveAvcHardware,
 } from "./local-avc";
@@ -109,4 +112,25 @@ describe("local AVC command policy", () => {
 			planLocalAvc({ kind: "live", profile: "high422" }, nvenc),
 		).toThrow(/profile/);
 	});
+});
+
+it("only explicit false or 0 disables the GPU and exactly four remediation recipes require it", () => {
+	for (const value of [undefined, "", "1", "true", "false", "0"])
+		expect(isLocalGpuEnabled({ BITOVP_LOCAL_GPU_ENABLED: value })).toBe(
+			value !== "false" && value !== "0",
+		);
+	expect(FILE_QC_GPU_REMEDIATION_KINDS).toHaveLength(4);
+	for (const kind of [
+		"INVERSE_TELECINE",
+		"HARD_TELECINE",
+		"PILLARBOX_SCALE_PAD",
+		"NORMALIZE_INTERMEDIATE_CODEC",
+	])
+		expect(isGpuRemediationRecipe(kind)).toBe(true);
+	for (const kind of [
+		"LOUDNESS_2PASS_NORMALIZE",
+		"REMUX_TIMECODE",
+		"REMUX_AUDIO_PASSTHROUGH",
+	])
+		expect(isGpuRemediationRecipe(kind)).toBe(false);
 });

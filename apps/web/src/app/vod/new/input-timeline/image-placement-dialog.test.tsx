@@ -1,7 +1,9 @@
 import type { VodInputFavoriteWire } from "@bitovp/core/vod-input-timeline";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderLocalized } from "@/test/render";
+import { FavoriteImageActions } from "./favorite-image-actions";
 import { ImagePlacementDialog } from "./image-placement-dialog";
 import { credentialId, facts, previewTask } from "./test-fixtures";
 
@@ -204,4 +206,29 @@ it("clears the intent on loss of permission and ignores a late completed task", 
 	expect(useTask.mock.lastCall?.[0]).toBeNull();
 	expect(place).not.toHaveBeenCalled();
 	expect(close).not.toHaveBeenCalled();
+});
+
+it("CPU-only disables V1 image conversion and preserves the output logo action", () => {
+	const onLogo = vi.fn(),
+		onClip = vi.fn();
+	renderLocalized(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<FavoriteImageActions
+				item={favorite}
+				canUseMedia
+				canUseLogo
+				blocked={false}
+				reason={null}
+				onLogo={onLogo}
+				onClip={onClip}
+			/>
+		</FeatureFlagsProvider>,
+	);
+	expect(
+		screen.getByText(/Placing an image on V1 requires a local GPU/),
+	).toBeVisible();
+	expect(screen.getByRole("button", { name: /on V1/ })).toBeDisabled();
+	fireEvent.click(screen.getByRole("button", { name: /output logo/ }));
+	expect(onLogo).toHaveBeenCalledOnce();
+	expect(onClip).not.toHaveBeenCalled();
 });

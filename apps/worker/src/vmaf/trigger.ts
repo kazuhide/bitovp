@@ -1,5 +1,7 @@
 import {
 	type EncodingPlan,
+	isLocalGpuEnabled,
+	planLocalGpuDisabledIssue,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	VMAF_SCORING_VERSION,
 	type VmafCloudProfile,
@@ -77,6 +79,8 @@ export function createVmafTrigger(deps: VmafTriggerDeps) {
 		owner?: MeasurementOwner;
 	}): Promise<void> {
 		const { owner } = args;
+		if (planLocalGpuDisabledIssue(args.plan, isLocalGpuEnabled()))
+			throw new Error("LOCAL_GPU_DISABLED");
 		const parked = owner?.status === "AWAITING_QC";
 		// A parked encoding depends on this hook. A refusal must reach the
 		// fenced failure write, even if a flag changed after the boundary.

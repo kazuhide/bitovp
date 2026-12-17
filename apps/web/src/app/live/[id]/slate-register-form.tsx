@@ -15,6 +15,7 @@ import {
 	localizedCustomerError,
 	slateDifferencesOf,
 } from "@/lib/customer-error";
+import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -150,11 +151,13 @@ export function SlateRegisterForm({
 		refetchInterval: (query) =>
 			query.state.data?.status === "PENDING" ? POLL_MS : false,
 	});
+	const localGpuEnabled = useLocalGpuEnabled();
 	const verdict = armed ? preflight.data : undefined;
 	// : for a PICKED file the server converts what does not match (or
 	// waits for the input), so only a refusal keeps the button off. The raw
 	// input-id shape has no credential to write with and keeps the C36 gate.
 	const canRegister =
+		(localGpuEnabled || verdict?.preparation?.action !== "NORMALIZE") &&
 		verdict?.status === "DONE" &&
 		(draft?.kind === "source" && verdict.preparation
 			? verdict.preparation.action !== "REFUSE"
@@ -458,6 +461,7 @@ function PreflightVerdict({
 	picked: boolean;
 }) {
 	const { t } = useT();
+	const localGpuEnabled = useLocalGpuEnabled();
 	if (errorMessage !== null) {
 		return (
 			<p role="alert" className="mt-3 text-red-400 text-sm">
@@ -486,36 +490,45 @@ function PreflightVerdict({
 			: dto.verdict === "INCOMPATIBLE"
 				? "error"
 				: "neutral";
-	const headline = preparation
-		? preparation.action === "REGISTER_AS_IS"
-			? t(
-					preparation.reason === "IMAGE"
-						? "contentInsertion.prepImage"
-						: "contentInsertion.prepAsIs",
-				)
-			: preparation.action === "NORMALIZE"
-				? t("contentInsertion.prepNormalize", {
-						reasons: preparation.reasons
-							.map((attribute) => mediaAttributeLabel(t, attribute))
-							.join(", "),
-					})
-				: preparation.action === "WAIT_FOR_INPUT"
-					? t("contentInsertion.prepWait")
-					: t(refuseReasonKey(preparation.reason))
-		: dto.verdict === "OK"
-			? t("contentInsertion.verdictOk")
-			: dto.verdict === "INCOMPATIBLE"
-				? t("contentInsertion.verdictIncompatible")
-				: t("contentInsertion.verdictUnverified");
-	const badge = preparation
-		? preparation.action === "REGISTER_AS_IS"
-			? "OK"
-			: preparation.action === "NORMALIZE"
-				? "CONVERT"
-				: preparation.action === "WAIT_FOR_INPUT"
-					? "WAIT"
-					: "REFUSED"
-		: dto.verdict;
+	const gpuRequired = !localGpuEnabled && preparation?.action === "NORMALIZE";
+	const headline = gpuRequired
+		? t("localGpu.slate")
+		: preparation
+			? preparation.action === "REGISTER_AS_IS"
+				? t(
+						preparation.reason === "IMAGE"
+							? "contentInsertion.prepImage"
+							: "contentInsertion.prepAsIs",
+					)
+				: preparation.action === "NORMALIZE"
+					? t("contentInsertion.prepNormalize", {
+							reasons: preparation.reasons
+								.map((attribute) => mediaAttributeLabel(t, attribute))
+								.join(", "),
+						})
+					: preparation.action === "WAIT_FOR_INPUT"
+						? t(
+								localGpuEnabled
+									? "contentInsertion.prepWait"
+									: "localGpu.slateWait",
+							)
+						: t(refuseReasonKey(preparation.reason))
+			: dto.verdict === "OK"
+				? t("contentInsertion.verdictOk")
+				: dto.verdict === "INCOMPATIBLE"
+					? t("contentInsertion.verdictIncompatible")
+					: t("contentInsertion.verdictUnverified");
+	const badge = gpuRequired
+		? "GPU"
+		: preparation
+			? preparation.action === "REGISTER_AS_IS"
+				? "OK"
+				: preparation.action === "NORMALIZE"
+					? "CONVERT"
+					: preparation.action === "WAIT_FOR_INPUT"
+						? "WAIT"
+						: "REFUSED"
+			: dto.verdict;
 	const summary = summarizeProbe(dto.probe);
 	return (
 		<div
@@ -527,7 +540,9 @@ function PreflightVerdict({
 				<Badge tone={tone}>{badge}</Badge>
 				<span className="text-zinc-200">{headline}</span>
 			</div>
-			{preparation?.action === "NORMALIZE" && dto.conversionDestination ? (
+			{!gpuRequired &&
+			preparation?.action === "NORMALIZE" &&
+			dto.conversionDestination ? (
 				<p className="text-xs text-zinc-400">
 					{t(
 						dto.conversionDestination.sameAsSource
@@ -581,7 +596,7 @@ function PreflightVerdict({
 			{dto.differences && dto.differences.length > 0 ? (
 				<DifferenceList
 					differences={dto.differences}
-					converts={preparation?.action === "NORMALIZE"}
+					converts={!gpuRequired && preparation?.action === "NORMALIZE"}
 				/>
 			) : null}
 			{summary ? (

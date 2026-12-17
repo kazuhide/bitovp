@@ -1,5 +1,6 @@
 import {
 	encodingPlanSchema,
+	isLocalGpuEnabled,
 	masterKeyFromEnv,
 	publicStorageDiagnostic,
 	standaloneVodAnalysisSchema,
@@ -59,6 +60,7 @@ import {
 import { publicFileQcEncodingError } from "@/lib/server/file-qc";
 import {
 	jsonError,
+	localGpuDisabledResponse,
 	readJson,
 	routeError,
 	validationError,
@@ -558,6 +560,7 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 			plan = resolved.plan;
 		}
 		const outcome = await submitEncodingJob(plan, {
+			localGpuEnabled: isLocalGpuEnabled(),
 			validateInputPreparation: validateVodInputPreparation,
 			validateIntakeQc: (plan) => validateIntakeQc(ctx, plan),
 			loadDeliveryPreset: (presetId) =>
@@ -695,6 +698,8 @@ export const POST = withWorkOrderAdmission(async (req, workOrder) => {
 			},
 		});
 		if (!outcome.ok) {
+			if (outcome.code === "LOCAL_GPU_DISABLED")
+				return localGpuDisabledResponse();
 			if (outcome.code === "PARSE") {
 				return validationError(outcome.details as z.ZodError);
 			}

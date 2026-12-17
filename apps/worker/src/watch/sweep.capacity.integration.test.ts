@@ -1837,6 +1837,76 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 				return { ok: true, id: job.id, plan: {} as never, issues: [] };
 			};
 
+		it.each([
+			"admission",
+			"validation",
+			"refusal",
+		] as const)("holds managed receipts after a revision race at %s", async (phase) => {
+			const {
+				rule,
+				objects: [receipt],
+			} = await fixture(1, ["in/show.mp4"], "AWS_S3_EVENT");
+			if (!receipt) throw Error("Missing fixture");
+			await first.watchRule.update({
+				where: { id: rule.id },
+				data: { awsManagedEventRouting: true },
+			});
+			await first.watchedObject.update({
+				where: { id: receipt.id },
+				data: { acceptedConfigRevision: 1, acceptedEventTime: now },
+			});
+			if (phase === "validation")
+				await first.preset.update({
+					where: { id: rule.presetId },
+					data: { body: {} },
+				});
+			let stale = true;
+			const edit = async () => {
+				if (!stale) return;
+				stale = false;
+				await second.watchRule.update({
+					where: { id: rule.id },
+					data: { configRevision: { increment: 1 } },
+				});
+			};
+			const submit = queueEventJob(first);
+			const controller = createWatchSweep({
+				prisma: phase === "validation" ? observeRuleLock(first, edit) : first,
+				listPage: async () => {
+					throw Error("Not a polling rule");
+				},
+				headObject: async () => ({
+					size: 200,
+					etag: eventEtag,
+					versionId: "version-0",
+				}),
+				submitPlan: async (...args) => {
+					await edit();
+					if (phase === "refusal")
+						return {
+							ok: false,
+							message: "Refused",
+							code: "VALIDATION",
+							issues: [],
+						};
+					return submit(...args);
+				},
+				now: () => now,
+				uuid: randomUUID,
+			});
+			const before = await first.encodingJob.count();
+			await controller.processEventRule(rule.id);
+			expect(stale).toBe(false);
+			expect(await first.encodingJob.count()).toBe(before);
+			expect(
+				await first.watchedObject.findUnique({ where: { id: receipt.id } }),
+			).toMatchObject({
+				state: "ERROR",
+				holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+				acceptedConfigRevision: 1,
+				encodingJobId: null,
+			});
+		});
 		it("defers stale event plans and checks output collisions after refreshing the rule", async () => {
 			const keys = ["in/a/film.mp4", "in/b/film.mov", "in/c/other.mp4"];
 			const { rule } = await fixture(3, keys, "AWS_S3_EVENT");

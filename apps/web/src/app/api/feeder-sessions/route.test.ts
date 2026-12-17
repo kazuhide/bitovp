@@ -989,3 +989,19 @@ describe("GET /api/feeder-sessions", () => {
 		expect(body.items[0]?.queued).toBeNull();
 	});
 });
+
+it("CPU-only rejects a new feeder without claiming the channel", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const res = await POST(postRequest(rtmpBody));
+	expect(res.status).toBe(409);
+	expect(await res.json()).toMatchObject({
+		details: { code: "LOCAL_GPU_DISABLED" },
+	});
+	expect(sessionCreate).not.toHaveBeenCalled();
+	expect(queueAdd).not.toHaveBeenCalled();
+});

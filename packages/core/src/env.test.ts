@@ -205,3 +205,43 @@ describe("worker history retention", () => {
 		).toBe(0);
 	});
 });
+
+describe("CPU-only deployment configuration", () => {
+	it.each([
+		undefined,
+		"",
+		"true",
+		"1",
+		"false",
+		"0",
+	])("accepts explicit flag %s", (value) => {
+		expect(
+			loadEnv({ BITOVP_LOCAL_GPU_ENABLED: value }).BITOVP_LOCAL_GPU_ENABLED,
+		).toBe(value || "true");
+	});
+	it.each([
+		"off",
+		"TRUE",
+		"00",
+		"yes",
+		" false ",
+	])("fails fast for %s", (value) => {
+		expect(() => loadEnv({ BITOVP_LOCAL_GPU_ENABLED: value })).toThrow(
+			/BITOVP_LOCAL_GPU_ENABLED/,
+		);
+	});
+	it.each([
+		["BITOVP_AVC_ENCODER", "h264_nvenc"],
+		["BITOVP_VAAPI_DEVICE", "/dev/dri/renderD128"],
+		["BITOVP_LOCAL_SEMANTIC_ENABLED", "1"],
+		["VMAF_DECODE_BACKEND", "auto"],
+		["VMAF_DECODE_BACKEND", "cuda"],
+		["VMAF_SCORING_BACKEND", "vulkan"],
+		["VMAF_SCORING_BACKEND", "cuda"],
+	])("rejects %s=%s", (name, value) => {
+		for (const flag of ["false", "0"])
+			expect(() =>
+				loadEnv({ BITOVP_LOCAL_GPU_ENABLED: flag, [name]: value }),
+			).toThrow(name);
+	});
+});

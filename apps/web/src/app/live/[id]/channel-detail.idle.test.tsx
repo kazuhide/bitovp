@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery } from "@/test/render";
 import { ChannelDetail } from "./channel-detail";
 
@@ -150,4 +151,20 @@ it("offers a retry after the channel detail read fails", async () => {
 				.length,
 		).toBe(count + 1),
 	);
+});
+
+it("CPU-only omits feeder and capture sections without polling feeder sessions", async () => {
+	mockChannel();
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<ChannelDetail id={ID} />
+		</FeatureFlagsProvider>,
+	);
+	await screen.findByText("eve-idle");
+	expect(document.querySelector("#sec-feeders, #sec-vmaf")).toBeNull();
+	expect(
+		apiFetch.mock.calls.some(([url]) =>
+			String(url).includes("feeder-sessions"),
+		),
+	).toBe(false);
 });

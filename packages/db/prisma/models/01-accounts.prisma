@@ -67,7 +67,8 @@ model Credential {
   inspections          StorageInspection[]
   notificationChannels NotificationChannel[]
 
-  watchRules WatchRule[]
+  watchRules WatchRule[] @relation("WatchSourceCredential")
+  outputWatchRules WatchRule[] @relation("WatchOutputCredential")
   libraryMediaVersions LibraryMediaVersion[] @relation("EditingSourceCredential")
   outputLibraryMediaVersions LibraryMediaVersion[] @relation("EditingOutputCredential")
   renderOutputRuns RenderRun[] @relation("RenderOutputCredential")
@@ -176,6 +177,7 @@ model StorageLocationPreset {
   bucket       String
   prefix       String      @default("")
   role         StorageRole
+  outputWatchRules WatchRule[]
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 

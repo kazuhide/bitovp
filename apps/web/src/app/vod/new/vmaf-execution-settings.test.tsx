@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { renderWithQuery } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -245,4 +246,45 @@ it("shows the CPU gate exception only for automatic VOD processing with a gate",
 	expect(
 		screen.queryByText("QC の判定に使う測定は CPU で実行します。"),
 	).not.toBeInTheDocument();
+});
+
+it("CPU-only retains saved AUTO visibly, blocks submission, then allows explicit CPU", async () => {
+	apiFetch.mockResolvedValue({ items: profiles });
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<Harness initial={{ backend: "LOCAL", localMode: "AUTO" }} />
+		</FeatureFlagsProvider>,
+	);
+	const target = screen.getByLabelText("Run on");
+	expect(target).toHaveValue(":auto");
+	expect(target.querySelector('option[value=":auto"]')).toBeDisabled();
+	expect(screen.getByRole("alert")).toHaveTextContent(
+		/automatic GPU selection/i,
+	);
+	expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+	await userEvent.selectOptions(target, "");
+	expect(saved()).toEqual({ backend: "LOCAL", localMode: "CPU" });
+	expect(target.querySelector('option[value=":auto"]')).toBeNull();
+	expect(screen.queryByRole("alert")).toBeNull();
+	expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+});
+it("CPU-only blocks a restored LOCAL/AUTO draft even when the wizard is not querying cloud profiles", () => {
+	function RestoredDraft() {
+		const { invalid } = useVmafExecutionValidation(
+			{ backend: "LOCAL", localMode: "AUTO" },
+			false,
+		);
+		return (
+			<button type="button" disabled={invalid}>
+				Start
+			</button>
+		);
+	}
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<RestoredDraft />
+		</FeatureFlagsProvider>,
+	);
+	expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+	expect(apiFetch).not.toHaveBeenCalled();
 });

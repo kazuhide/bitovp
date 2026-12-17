@@ -478,3 +478,26 @@ it("returns only verified output measurements, suppressing mismatched and foreig
 	});
 	for (const other of jobs.slice(1)) expect(other.verification).toBeUndefined();
 });
+
+it("CPU-only rejects the four GPU recipes and keeps loudness repair available", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	for (const recipe of [
+		{ kind: "HARD_TELECINE" },
+		{ kind: "INVERSE_TELECINE", order: "tff" },
+		{ kind: "PILLARBOX_SCALE_PAD", width: 1920, height: 1080 },
+		{ kind: "NORMALIZE_INTERMEDIATE_CODEC", codec: "H264_INTRA_8BIT" },
+	]) {
+		const res = await startJob({ requestId, recipe });
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "LOCAL_GPU_DISABLED" },
+		});
+	}
+	expect(mocks.create).not.toHaveBeenCalled();
+	expect((await startJob()).status).toBe(202);
+});

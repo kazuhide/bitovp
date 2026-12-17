@@ -12,6 +12,12 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import { watchSocket } from "@/lib/watch/aws-route-sync";
+import {
+	editWatchConfiguration,
+	outputSnapshot,
+	saveWatchChanges,
+} from "@/lib/watch/configuration";
 import { watchRuleCreateSchema, watchRuleResponse } from "@/lib/watch/schemas";
 
 /**
@@ -46,6 +52,9 @@ export async function GET() {
 		return NextResponse.json(
 			rules.map((rule) => ({
 				...watchRuleResponse(rule),
+				watchLambdaArn: rule.awsManagedEventRouting
+					? process.env.BITOVP_AWS_WATCH_LAMBDA_ARN
+					: undefined,
 				credentialLabel: rule.credential.label,
 				presetName: rule.preset.name,
 				credential: undefined,
@@ -65,86 +74,100 @@ export async function POST(req: Request) {
 	}
 	try {
 		const ctx = await getServerContext();
-		const preset = await ctx.prisma.preset.findUnique({
-			where: { id: parsed.data.presetId },
-			select: { kind: true, body: true },
-		});
-		if (preset?.kind !== "FULL_PLAN") {
-			return jsonError(422, "Preset must exist and be a FULL_PLAN preset", {
-				code: "WATCH_PRESET_UNAVAILABLE",
+		return await editWatchConfiguration(ctx.prisma, async (tx, actions) => {
+			const preset = await tx.preset.findUnique({
+				where: { id: parsed.data.presetId },
+				select: { kind: true, body: true },
 			});
-		}
-		// Resolved BEFORE the template checks, because one of them needs the
-		// provider: a credential that cannot back the template's input kind is
-		// a rule that claims objects and then fails per-object in the worker
-		//
-		const credential = await ctx.prisma.credential.findUnique({
-			where: { id: parsed.data.credentialId },
-			select: { id: true, provider: true, config: true },
-		});
-		if (!credential) {
-			return jsonError(422, "Credential does not exist", {
-				code: "WATCH_CREDENTIAL_UNAVAILABLE",
-			});
-		}
-		const azureAccountName =
-			credential.provider === "AZURE_BLOB"
-				? azureWatchAccountName(credential.config)
-				: null;
-		const data = { ...parsed.data, azureAccountName };
-		if (data.triggerMode !== "POLL") {
-			if (watchEventTriggerFor(credential.provider) !== data.triggerMode) {
-				return jsonError(
-					422,
-					"Choose a storage credential that supports this event trigger",
-					{ code: "WATCH_TRIGGER_CREDENTIAL_MISMATCH" },
-				);
-			}
-			if (data.prefix && !data.prefix.endsWith("/")) data.prefix += "/";
-			if (
-				data.prefix.startsWith("/") ||
-				data.prefix.endsWith("//") ||
-				Buffer.byteLength(data.prefix) > 1024
-			) {
-				return jsonError(422, "Choose a valid folder prefix", {
-					code: "WATCH_FOLDER_PREFIX_INVALID",
+			if (preset?.kind !== "FULL_PLAN") {
+				return jsonError(422, "Preset must exist and be a FULL_PLAN preset", {
+					code: "WATCH_PRESET_UNAVAILABLE",
 				});
 			}
-		}
-		const templateIssues = [
-			...watchTemplateIssues(preset.body, {
-				credentialProvider: credential.provider,
-			}),
-			// The rule's own outputs must not land where it is watching
-			// checked HERE and on the PATCH,
-			// which can move outputPrefixTemplate under the watched prefix.
-			...watchSelfIntersectionIssues(preset.body, {
-				...data,
-				azureOutputAccounts: await watchAzureOutputAccounts(
-					ctx.prisma,
-					preset.body,
-				),
-			}),
-		];
-		if (templateIssues.length > 0) {
-			return jsonError(422, "Preset cannot serve as a watch template", {
-				issues: templateIssues,
+			// Resolved BEFORE the template checks, because one of them needs the
+			// provider: a credential that cannot back the template's input kind is
+			// a rule that claims objects and then fails per-object in the worker
+			//
+			const credential = await tx.credential.findUnique({
+				where: { id: parsed.data.credentialId },
+				select: { id: true, provider: true, config: true },
 			});
-		}
-		if (credential.provider === "AZURE_BLOB" && !azureAccountName)
-			return jsonError(
-				422,
-				"Choose an Azure credential with a valid storage account name",
-				{ code: "WATCH_AZURE_ACCOUNT_INVALID" },
-			);
-		const rule = await ctx.prisma.watchRule.create({
-			data:
-				data.triggerMode !== "POLL"
-					? { ...data, enabled: false, eventEnabled: data.enabled }
-					: data,
-			omit: { s3EventTokenHash: true },
+			if (!credential) {
+				return jsonError(422, "Credential does not exist", {
+					code: "WATCH_CREDENTIAL_UNAVAILABLE",
+				});
+			}
+			const azureAccountName =
+				credential.provider === "AZURE_BLOB"
+					? azureWatchAccountName(credential.config)
+					: null;
+			const { outputLocationPresetId, ...values } = parsed.data;
+			const output = await outputSnapshot(tx, outputLocationPresetId);
+			const awsManagedEventRouting =
+				values.triggerMode === "AWS_S3_EVENT" && !!watchSocket();
+			const data = {
+				...values,
+				azureAccountName,
+				...output,
+				...(awsManagedEventRouting ? { awsManagedEventRouting: true } : {}),
+			};
+			if (data.triggerMode !== "POLL") {
+				if (watchEventTriggerFor(credential.provider) !== data.triggerMode) {
+					return jsonError(
+						422,
+						"Choose a storage credential that supports this event trigger",
+						{ code: "WATCH_TRIGGER_CREDENTIAL_MISMATCH" },
+					);
+				}
+				if (data.prefix && !data.prefix.endsWith("/")) data.prefix += "/";
+				if (
+					data.prefix.startsWith("/") ||
+					data.prefix.endsWith("//") ||
+					Buffer.byteLength(data.prefix) > 1024
+				) {
+					return jsonError(422, "Choose a valid folder prefix", {
+						code: "WATCH_FOLDER_PREFIX_INVALID",
+					});
+				}
+			}
+			const templateIssues = [
+				...watchTemplateIssues(preset.body, {
+					credentialProvider: credential.provider,
+				}),
+				// The rule's own outputs must not land where it is watching
+				// checked HERE and on the PATCH,
+				// which can move outputPrefixTemplate under the watched prefix.
+				...(outputLocationPresetId
+					? []
+					: watchSelfIntersectionIssues(preset.body, {
+							...data,
+							azureOutputAccounts: await watchAzureOutputAccounts(
+								tx,
+								preset.body,
+							),
+						})),
+			];
+			if (templateIssues.length > 0) {
+				return jsonError(422, "Preset cannot serve as a watch template", {
+					issues: templateIssues,
+				});
+			}
+			if (credential.provider === "AZURE_BLOB" && !azureAccountName)
+				return jsonError(
+					422,
+					"Choose an Azure credential with a valid storage account name",
+					{ code: "WATCH_AZURE_ACCOUNT_INVALID" },
+				);
+			const rule = await tx.watchRule.create({
+				data:
+					data.triggerMode !== "POLL"
+						? { ...data, enabled: false, eventEnabled: data.enabled }
+						: data,
+				omit: { s3EventTokenHash: true },
+			});
+			await saveWatchChanges(tx, actions, [rule.id], "create");
+			return NextResponse.json(watchRuleResponse(rule), { status: 201 });
 		});
-		return NextResponse.json(watchRuleResponse(rule), { status: 201 });
 	} catch (err) {
 		if (
 			typeof err === "object" &&

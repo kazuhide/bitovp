@@ -487,3 +487,28 @@ describe("createSlatePreparer", () => {
 		});
 	});
 });
+
+it("CPU-only refuses only NORMALIZE after a WAIT_FOR_INPUT recheck", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const { deps, runner } = makeDeps({ recorded: MP4 });
+	const prepare = createSlatePreparer(deps);
+	expect(
+		(await prepare({ label: "cpu", source: SOURCE, ingest: null })).kind,
+	).toBe("WAIT");
+	expect(
+		await prepare({ label: "cpu", source: SOURCE, ingest: INGEST }),
+	).toEqual({ kind: "REFUSED", reason: "LOCAL_GPU_DISABLED" });
+	for (const recorded of [TS, PNG]) {
+		const compatible = createSlatePreparer(makeDeps({ recorded }).deps);
+		expect(
+			await compatible({ label: "cpu", source: SOURCE, ingest: INGEST }),
+		).toMatchObject({ kind: "READY", normalized: false });
+	}
+	expect(runner.run).not.toHaveBeenCalled();
+	expect(getObject).not.toHaveBeenCalled();
+});

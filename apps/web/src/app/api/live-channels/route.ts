@@ -7,6 +7,7 @@ import {
 	initStepLog,
 	isAisaManagedLivePlan,
 	isFeederSupportedProvider,
+	isLocalGpuEnabled,
 	isSlateSupportedProvider,
 	liveChannelPlanSchema,
 	liveProgramScheduleSchema,
@@ -53,6 +54,7 @@ import {
 } from "@/lib/server/create-request";
 import {
 	jsonError,
+	localGpuDisabledResponse,
 	readJson,
 	routeError,
 	validationError,
@@ -598,6 +600,8 @@ export async function POST(req: Request) {
 	if (!parsedPlan.success) {
 		return validationError(parsedPlan.error);
 	}
+	if (body.data.schedule?.programFeed && !isLocalGpuEnabled())
+		return localGpuDisabledResponse();
 	const plan = parsedPlan.data;
 	const aisaManaged = isAisaManagedLivePlan(plan);
 	if (aisaManaged && !aisaLiveAccessAllowed(ctx.tenant))

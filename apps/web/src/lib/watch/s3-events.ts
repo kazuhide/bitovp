@@ -39,13 +39,21 @@ const s3TestEvent = z.object({
 });
 
 export type S3WatchObject = {
+	eventTime?: Date;
 	bucket: string;
 	objectKey: string;
 	size: number;
 	s3Event: { etag: string; sequencer: string; versionId?: string };
 };
 
-export function parseS3WatchEvents(body: unknown): S3WatchObject[] | null {
+export const watchEventTime = z.iso
+	.datetime({ precision: 3 })
+	.transform((value) => new Date(value));
+
+export function parseS3WatchEvents(
+	body: unknown,
+	managed = false,
+): S3WatchObject[] | null {
 	if (s3TestEvent.safeParse(body).success) return [];
 	const batch = recordEnvelope.safeParse(body);
 	if (!batch.success) return null;
@@ -74,7 +82,12 @@ export function parseS3WatchEvents(body: unknown): S3WatchObject[] | null {
 		const sequencer = object.sequencer
 			.toLowerCase()
 			.replace(/^0+(?=[0-9a-f])/, "");
+		const time = managed
+			? watchEventTime.safeParse(record.eventTime)
+			: undefined;
+		if (time && !time.success) return null;
 		objects.push({
+			...(time ? { eventTime: time.data } : {}),
 			bucket: bucket.name,
 			objectKey,
 			size: object.size,

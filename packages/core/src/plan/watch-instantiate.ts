@@ -47,6 +47,7 @@ export type WatchTemplateIssue = {
 		| "VERIFIED_AUDIO_SOURCE"
 		| "UNSUPPORTED_SOURCE"
 		| "OUTPUT_PATH"
+		| "WATCH_RULE_CYCLE"
 		| "SELF_INTERSECTION"
 		| "INPUT_KIND"
 		| "CREDENTIAL_PROVIDER";
@@ -163,13 +164,138 @@ function literalHead(template: string): string {
  * credential IS the location) match on credential alone; in practice a watch
  * rule's credential is an object-storage one, so that arm rarely fires.
  */
-type WatchedStorage = {
+export type WatchOutputOverride = {
+	outputCredentialId?: string | null;
+	outputBucket?: string | null;
+	outputBasePrefix?: string | null;
+	outputAzureAccountName?: string | null;
+	outputCredential?: { provider: string } | null;
+};
+
+type WatchedStorage = WatchOutputOverride & {
 	credentialId: string;
 	bucket: string;
 	prefix: string;
 	azureAccountName?: string | null;
 	azureOutputAccounts?: ReadonlyMap<string, string>;
 };
+
+// Preserve every output key and therefore every muxing/manifest binding. Never
+// let a missing snapshot silently fall back to a template's destination.
+function bindDestinations(
+	plan: EncodingPlan,
+	rule: WatchOutputOverride,
+): EncodingPlan | null {
+	if (!rule.outputCredentialId && !rule.outputBucket) return plan;
+	const { outputCredentialId: credentialId, outputBucket: bucket } = rule;
+	if (!credentialId || !bucket) return null;
+	const provider = rule.outputCredential?.provider;
+	const kind =
+		provider === "AWS_S3"
+			? "S3"
+			: provider === "AWS_S3_ROLE_BASED"
+				? "S3_ROLE_BASED"
+				: provider === "GCS_SERVICE_ACCOUNT"
+					? "GCS_SERVICE_ACCOUNT"
+					: provider === "GCS_HMAC"
+						? "GCS"
+						: provider === "AZURE_BLOB"
+							? "AZURE"
+							: [
+										"OCI_OBJECT_STORAGE",
+										"AKAMAI_OBJECT_STORAGE",
+										"GENERIC_S3",
+									].includes(provider ?? "")
+								? "GENERIC_S3"
+								: null;
+	if (!kind || (kind === "AZURE" && !rule.outputAzureAccountName)) return null;
+	const parsed = encodingPlanSchema.safeParse({
+		...plan,
+		outputs: plan.outputs.map(({ key, name }) => ({
+			key,
+			name,
+			credentialId,
+			kind,
+			...(kind === "AZURE"
+				? {
+						container: bucket,
+						expectedAccountName: rule.outputAzureAccountName,
+					}
+				: { bucket }),
+		})),
+	});
+	return parsed.success ? parsed.data : null;
+}
+
+function watchDestinationTemplate(
+	rule: WatchOutputOverride & { outputPrefixTemplate: string },
+) {
+	return (
+		asDir(rule.outputBasePrefix ?? "") +
+		rule.outputPrefixTemplate.replace(/^\/+/, "")
+	);
+}
+
+function invalidDestination(): WatchTemplateIssue {
+	return {
+		code: "CREDENTIAL_PROVIDER",
+		message: "Choose an available output storage location.",
+	};
+}
+
+export type WatchGraphRule = WatchedStorage & {
+	id: string;
+	presetBody: unknown;
+	outputPrefixTemplate: string;
+};
+
+/** Detect multi-rule cycles even across credentials for the same bucket. */
+export function watchRuleGraphCycleIssues(
+	rules: readonly WatchGraphRule[],
+): WatchTemplateIssue[] {
+	const nodes = rules.flatMap((rule) => {
+		const parsed = encodingPlanSchema.safeParse(rule.presetBody);
+		if (!parsed.success) return [];
+		const plan = bindDestinations(parsed.data, rule);
+		return plan
+			? [{ rule, plan, head: literalHead(watchDestinationTemplate(rule)) }]
+			: [];
+	});
+	const edges = nodes.map(({ rule, plan, head }) =>
+		nodes.flatMap(({ rule: other, plan: source }, index) => {
+			if (other.id === rule.id) return [];
+			const intersection = watchOutputIntersectionIssues(
+				{ ...plan, inputs: source.inputs },
+				{ ...other, azureOutputAccounts: rule.azureOutputAccounts },
+				head,
+			);
+			return intersection.some((issue) => issue.code === "SELF_INTERSECTION")
+				? [index]
+				: [];
+		}),
+	);
+	const incoming = edges.map(() => 0);
+	for (const children of edges)
+		for (const child of children) incoming[child] = (incoming[child] ?? 0) + 1;
+	const pending = incoming.flatMap((count, index) =>
+		count === 0 ? [index] : [],
+	);
+	for (const index of pending) {
+		for (const child of edges[index] ?? []) {
+			incoming[child] = (incoming[child] ?? 0) - 1;
+			if (incoming[child] === 0) pending.push(child);
+		}
+	}
+	return pending.length === nodes.length
+		? []
+		: [
+				{
+					code: "WATCH_RULE_CYCLE",
+					message:
+						"These watch folders send output back to a watched input. Choose a separate output bucket or folder.",
+				},
+			];
+}
 
 export function watchSelfIntersectionIssues(
 	presetBody: unknown,
@@ -180,23 +306,26 @@ export function watchSelfIntersectionIssues(
 		// NOT_A_PLAN is watchTemplateIssues' to report; do not double-report.
 		return [];
 	}
-	if (!safeWatchPath(rule.outputPrefixTemplate)) return [outputPathIssue()];
+	const plan = bindDestinations(parsed.data, rule);
+	if (!plan) return [invalidDestination()];
+	const template = watchDestinationTemplate(rule);
 	if (
-		hasInjectedDirectoryToken(
-			parsed.data,
-			rule.outputPrefixTemplate.replace(TEMPLATE_TOKEN, "-"),
-		)
+		!safeWatchPath(template) ||
+		!safeWatchPath(rule.outputPrefixTemplate) ||
+		/[{}]/.test(rule.outputBasePrefix ?? "")
 	)
+		return [outputPathIssue()];
+	if (hasInjectedDirectoryToken(plan, template.replace(TEMPLATE_TOKEN, "-")))
 		return [watchTokenIssue()];
 	const issues = watchOutputIntersectionIssues(
-		parsed.data,
+		plan,
 		rule,
-		literalHead(rule.outputPrefixTemplate),
+		literalHead(template),
 	);
 	if (issues.length) return issues;
 	return watchOutputIssues({
-		...parsed.data,
-		outputs: boundWatchOutputs(parsed.data, rule),
+		...plan,
+		outputs: boundWatchOutputs(plan, rule),
 	});
 }
 
@@ -599,7 +728,13 @@ export function instantiateWatchPlan(
 	if (issues.length > 0) {
 		return { ok: false, issues };
 	}
-	const template = encodingPlanSchema.parse(input.presetBody);
+	const template = bindDestinations(
+		encodingPlanSchema.parse(input.presetBody),
+		input.rule,
+	);
+	if (!template) return { ok: false, issues: [invalidDestination()] };
+	if (/[{}]/.test(input.rule.outputBasePrefix ?? ""))
+		return { ok: false, issues: [outputPathIssue()] };
 	const soleInput = template.inputs[0];
 	if (!soleInput) {
 		// watchTemplateIssues guarantees one input; belt for the type.
@@ -620,7 +755,7 @@ export function instantiateWatchPlan(
 		};
 	}
 	const outputPrefix = renderWatchOutputPrefix(
-		input.rule.outputPrefixTemplate,
+		watchDestinationTemplate(input.rule),
 		{
 			objectKey: input.objectKey,
 			ruleName: input.rule.name,

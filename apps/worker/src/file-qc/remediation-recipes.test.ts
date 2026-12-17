@@ -554,3 +554,23 @@ describe("File QC remediation recipes", () => {
 		).toThrow("different local file");
 	});
 });
+
+it("CPU-only rejects video conversion before running a tool and keeps rewrap available", ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const input = media([video]);
+	for (const recipe of [
+		{ kind: "HARD_TELECINE" },
+		{ kind: "INVERSE_TELECINE", order: "tff" },
+		{ kind: "PILLARBOX_SCALE_PAD", width: 1920, height: 1080 },
+		{ kind: "NORMALIZE_INTERMEDIATE_CODEC", codec: "H264_INTRA_8BIT" },
+	] as const)
+		expect(() => compile(input, recipe)).toThrow("LOCAL_GPU_DISABLED");
+	expect(
+		compile(input, { kind: "REMUX_TIMECODE", timecode: "00:00:00;00" }).args,
+	).toContain("copy");
+});

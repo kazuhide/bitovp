@@ -53,7 +53,10 @@ import { apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { RoleAccess, useMutationAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
-import { useQcVmafEnabled } from "@/lib/feature-flags/context";
+import {
+	useLocalGpuEnabled,
+	useQcVmafEnabled,
+} from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 import { relaySourcePrefix } from "@/lib/live-delivery";
 import type { LiveScheduleDto } from "@/lib/live-runtime/schemas";
@@ -184,6 +187,7 @@ function ChannelConsole({
 		window.addEventListener("hashchange", update);
 		return () => window.removeEventListener("hashchange", update);
 	}, []);
+	const localGpuEnabled = useLocalGpuEnabled();
 	const qcVmafEnabled = useQcVmafEnabled();
 	const canReadMoqPlayback = useMutationAccess("live.channel.heartbeat-log");
 	// review-260 127-A7: freshness is a function of time, but nothing
@@ -281,7 +285,7 @@ function ChannelConsole({
 			apiFetch<LiveScheduleDto[]>(`/api/live-channels/${id}/schedules`),
 	});
 	const feeders = useQuery({
-		enabled: channel.isSuccess,
+		enabled: localGpuEnabled && channel.isSuccess,
 		queryKey: ["feeder-sessions", id],
 		// Mirror FeederPanel's own condition: observers each keep their own
 		// timer and the UNION wins, so an unconditional interval here would
@@ -708,6 +712,7 @@ function ChannelConsole({
 		: (alerts.data?.open.length ?? 0);
 	const nextActionAllowed = monitoringAllowed || displayStatus !== "RUNNING";
 	const nextAction = liveNextAction({
+		localGpuEnabled,
 		//  PR3: the derived status — liveNextAction now speaks
 		// IDLE and answers STOPPED with START_NEW_RUN (the honest verb).
 		status: displayStatus,
@@ -944,7 +949,8 @@ function ChannelConsole({
 				"sec-advanced",
 			);
 	}
-	if (!qcVmafEnabled) {
+	if (!localGpuEnabled) omittedSections.push("sec-feeders");
+	if (!qcVmafEnabled || !localGpuEnabled) {
 		omittedSections.push("sec-vmaf");
 	}
 	if (!run) {

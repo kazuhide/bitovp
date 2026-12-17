@@ -75,6 +75,13 @@ const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
  */
 export const ROUTE_RULES: readonly RouteRule[] = [
 	{
+		prefix: "/api/watch-rules/[id]/revisions",
+		methods: ["GET", "HEAD"],
+		minRole: "OPERATOR",
+		reason:
+			"Review retained storage destinations before approving a paid encoding.",
+	},
+	{
 		prefix: "/api/encoding-jobs/[id]/output-access",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

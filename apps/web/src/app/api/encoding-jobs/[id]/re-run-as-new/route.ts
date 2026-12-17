@@ -5,6 +5,7 @@ import { getServerContext } from "@/lib/server/context";
 import {
 	invalidIdResponse,
 	jsonError,
+	localGpuDisabledResponse,
 	readJson,
 	routeError,
 	validationError,
@@ -72,6 +73,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 			);
 		} catch (reRunErr) {
 			if (reRunErr instanceof ReRunPlanError) {
+				if (reRunErr.message === "LOCAL_GPU_DISABLED")
+					return localGpuDisabledResponse();
 				return jsonError(400, reRunErr.message, reRunErr.details);
 			}
 			throw reRunErr;

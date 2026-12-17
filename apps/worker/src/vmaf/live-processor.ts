@@ -12,6 +12,7 @@ import {
 	enumerateLiveCaptureTargets,
 	estimatePeriodFrames,
 	historicalLiveChannelPlanSchema,
+	isLocalGpuEnabled,
 	type LiveCaptureTarget,
 	type LiveChannelPlan,
 	type LoopProfile,
@@ -553,9 +554,37 @@ export function maskedByRuns(
 }
 
 export function createLiveVmafProcessor(deps: LiveVmafProcessorDeps) {
+	// Pending-only CAS: stale deliveries must never rewrite terminal evidence.
+	async function refuseGpuDisabled(vmafJobId: string): Promise<LiveVmafResult> {
+		const { count } = await deps.prisma.vmafJob.updateMany({
+			where: { id: vmafJobId, mode: "LIVE", status: "PENDING" },
+			data: { status: "ERROR", error: "LOCAL_GPU_DISABLED" },
+		});
+		if (count) {
+			await deps.emitEvent?.({
+				kind: "VMAF_ERROR",
+				vmafJobId,
+				error: "LOCAL_GPU_DISABLED",
+				path: `/qc/${vmafJobId}`,
+			});
+			return { acknowledged: true, vmafJobId, status: "ERROR", results: 0 };
+		}
+		const current = await deps.prisma.vmafJob.findUnique({
+			where: { id: vmafJobId },
+			select: { status: true },
+		});
+		return {
+			acknowledged: true,
+			vmafJobId,
+			status: current?.status ?? "MISSING",
+			results: 0,
+		};
+	}
 	return {
+		refuseGpuDisabled,
 		async process(jobData: unknown): Promise<LiveVmafResult> {
 			const { vmafJobId } = vmafJobSchema.parse(jobData);
+			if (!isLocalGpuEnabled()) return refuseGpuDisabled(vmafJobId);
 			try {
 				return await whileRowExists(
 					async () =>

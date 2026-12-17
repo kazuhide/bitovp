@@ -22,7 +22,12 @@ import {
 } from "@/lib/creation-submission-contract";
 import { getServerContext } from "@/lib/server/context";
 import { changedCreationSession } from "@/lib/server/create-request";
-import { jsonError, routeError, validationError } from "@/lib/server/http";
+import {
+	jsonError,
+	localGpuDisabledResponse,
+	routeError,
+	validationError,
+} from "@/lib/server/http";
 import {
 	confirmWorkOrderEnqueue,
 	registerWorkOrderBatch,
@@ -211,6 +216,8 @@ export async function POST(req: Request) {
 		);
 		if (submit) {
 			const prepared = result.prepared[0];
+			if (prepared?.row.errors.includes("LOCAL_GPU_DISABLED"))
+				return localGpuDisabledResponse();
 			if (prepared?.row.launchDigest !== submit.digest || !prepared.launchBody)
 				return jsonError(
 					409,

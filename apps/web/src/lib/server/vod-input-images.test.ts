@@ -302,3 +302,18 @@ describe("image preparation submission boundary", () => {
 		expect(db.vodInputPreviewTask.updateMany).not.toHaveBeenCalled();
 	});
 });
+
+it("CPU-only denies image preparation before object access", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	await expect(createVodInputPreviewTask(input)).rejects.toMatchObject({
+		status: 409,
+		code: "LOCAL_GPU_DISABLED",
+	});
+	expect(mocks.browser).not.toHaveBeenCalled();
+	expect(mocks.add).not.toHaveBeenCalled();
+});

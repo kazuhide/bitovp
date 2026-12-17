@@ -1,0 +1,10 @@
+[Unit]
+Description=Try safe shutdown of idle bitovp tenant
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/bitovp
+EnvironmentFile=/opt/bitovp/.env
+ExecStart=/opt/bitovp/deploy/aws-cpu-demo/host-scripts/idle-watchdog.sh
+TimeoutStartSec=600

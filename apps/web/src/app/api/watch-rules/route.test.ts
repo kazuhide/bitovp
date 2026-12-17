@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * discovers an unusable rule at fire time.
  */
 
-const ruleFindMany = vi.fn();
+const ruleFindMany = vi.fn().mockResolvedValue([]);
 const ruleCreate = vi.fn();
 const groupBy = vi.fn();
 const presetFindUnique = vi.fn();
@@ -16,6 +16,11 @@ const credentialFindMany = vi.fn();
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
+			$transaction<T>(run: (tx: unknown) => Promise<T>) {
+				return run(this);
+			},
+			$executeRaw: vi.fn(async () => 0),
+			$queryRaw: vi.fn(async () => []),
 			watchRule: { findMany: ruleFindMany, create: ruleCreate },
 			watchedObject: { groupBy },
 			preset: { findUnique: presetFindUnique },

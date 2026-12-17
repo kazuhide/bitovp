@@ -42,7 +42,10 @@ import { WizardSectionHeader } from "@/components/wizard-section-header";
 import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
-import { useVodClippingEnabled } from "@/lib/feature-flags/context";
+import {
+	useLocalGpuEnabled,
+	useVodClippingEnabled,
+} from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -416,6 +419,7 @@ export function VodWizard({
 	submitLabel?: string;
 	timelinePreviewNotice?: string;
 }) {
+	const localGpuEnabled = useLocalGpuEnabled();
 	const { t, locale } = useT();
 	const router = useRouter();
 	const [activeFlow, setActiveFlow] = useState(flow);
@@ -1064,13 +1068,15 @@ export function VodWizard({
 	);
 	const qcExecutionMessage = !qcExecutionValidation.invalid
 		? ""
-		: qcExecutionValidation.profiles.isError
-			? t("qc.executionProfilesUnavailable")
-			: qcExecutionValidation.profiles.isFetching
-				? t("common.loading")
-				: qcExecutionValidation.missingProfile
-					? t("qc.measureProfileMissing")
-					: t("qc.executionBudgetInvalid");
+		: qcExecutionValidation.unavailableAuto
+			? t("localGpu.auto")
+			: qcExecutionValidation.profiles.isError
+				? t("qc.executionProfilesUnavailable")
+				: qcExecutionValidation.profiles.isFetching
+					? t("common.loading")
+					: qcExecutionValidation.missingProfile
+						? t("qc.measureProfileMissing")
+						: t("qc.executionBudgetInvalid");
 
 	const creation = useCreationSubmission(
 		"vod",
@@ -2026,7 +2032,11 @@ export function VodWizard({
 										timelinePreviewNotice === undefined ? (
 											<HelpOverlay label={t("vodTimeline.title")}>
 												<span className="whitespace-pre-line">
-													{t("vodTimeline.help")}
+													{t(
+														localGpuEnabled
+															? "vodTimeline.help"
+															: "localGpu.timelineHelp",
+													)}
 												</span>
 											</HelpOverlay>
 										) : null

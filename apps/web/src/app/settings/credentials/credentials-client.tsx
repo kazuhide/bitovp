@@ -19,6 +19,7 @@ import { RoleAccess } from "@/lib/auth/use-role-access";
 import { localizedCustomerError } from "@/lib/customer-error";
 import { useT } from "@/lib/i18n/context";
 import { CredentialForm } from "./credential-form";
+import { CredentialWatch } from "./credential-watch";
 import { GROUP_HEADING } from "./groups";
 import { PROVIDER_CONFIG_SUMMARY } from "./provider-fields";
 import type { CredentialDto } from "./types";
@@ -256,6 +257,9 @@ export function CredentialsClient() {
 													</Button>
 												</div>
 											</RoleAccess>
+											{cred.provider === "AWS_S3" ? (
+												<CredentialWatch credentialId={cred.id} />
+											) : null}
 										</li>
 									))}
 							</ul>

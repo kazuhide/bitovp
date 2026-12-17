@@ -212,6 +212,8 @@ const KEEPS = [
 	"preset",
 	"qcProfile",
 	"watchRule",
+	"watchRuleEventWindow",
+	"watchRuleConfigRevision",
 	"notificationChannel",
 	"notificationRule",
 	"apiToken",

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh bitovp launcher readiness while the application is up
+After=bitovp-compose.service
+PartOf=bitovp-compose.service
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=4s
+AccuracySec=1s

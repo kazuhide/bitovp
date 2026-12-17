@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import type { cipherFromEnv, Env } from "@bitovp/core";
-import { vmafJobSchema, vmafModelNeedsFile } from "@bitovp/core";
+import {
+	isLocalGpuEnabled,
+	vmafJobSchema,
+	vmafModelNeedsFile,
+} from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import {
 	createVmafComputeCredentialStore,
@@ -58,7 +62,10 @@ export async function createVmafWorkerServices({
 	const automaticVmafSelectionState: { failure?: Error } = {};
 	// Read-only pair validation precedes replacing the legacy local execution path.
 	const automaticVmafRuntime =
-		mode !== "producer" && process.platform === "linux" && env.VMAF_NATIVE_PATH
+		isLocalGpuEnabled(env) &&
+		mode !== "producer" &&
+		process.platform === "linux" &&
+		env.VMAF_NATIVE_PATH
 			? await createAvailableAutomaticVmafRuntime({
 					runner: vmafRunner,
 					redis: wakePublisher,
@@ -205,6 +212,8 @@ export async function createVmafWorkerServices({
 			select: { mode: true, params: true },
 		});
 		if (job?.mode === "LIVE") {
+			if (!isLocalGpuEnabled(env))
+				return liveVmafProcessor.refuseGpuDisabled(vmafJobId);
 			return localVmafExecution(() => liveVmafProcessor.process(jobData));
 		}
 		const params = job?.params as { execution?: { backend?: string } } | null;

@@ -3,6 +3,7 @@ import {
 	HDR_VMAF_SCORING_VERSION,
 	historicalEncodingPlanSchema,
 	isHdrVmafModel,
+	isLocalGpuEnabled,
 	qcMirrorOutputCollisions,
 	recoveryGenerationIncrement,
 	stepLogSchema,
@@ -43,7 +44,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 class RetryConflict extends Error {
 	constructor(
 		readonly publicMessage: string,
-		readonly code?: keyof typeof watchRetryMessages,
+		readonly code?: keyof typeof watchRetryMessages | "LOCAL_GPU_DISABLED",
 	) {
 		super(publicMessage);
 	}
@@ -133,6 +134,8 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					throw new RetryConflict(
 						"Retry cloud measurements from VMAF Lab with an explicit compute budget",
 					);
+				if (execution.data.localMode === "AUTO" && !isLocalGpuEnabled())
+					throw new RetryConflict("LOCAL_GPU_DISABLED", "LOCAL_GPU_DISABLED");
 				if (
 					execution.data.deadlineAt &&
 					Date.parse(execution.data.deadlineAt) <= Date.now()

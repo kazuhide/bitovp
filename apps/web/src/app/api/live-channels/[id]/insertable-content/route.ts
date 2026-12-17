@@ -1,5 +1,5 @@
 import { InsertableContent, InsertableContentInput } from "@bitmovin/api-sdk";
-import { masterKeyFromEnv } from "@bitovp/core";
+import { isLocalGpuEnabled, masterKeyFromEnv } from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { customerErrorDetails } from "@/lib/customer-error";
@@ -15,6 +15,7 @@ import { getServerContext } from "@/lib/server/context";
 import {
 	invalidIdResponse,
 	jsonError,
+	localGpuDisabledResponse,
 	readJson,
 	routeError,
 	validationError,
@@ -174,6 +175,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 		}
 		//  — the picker's shape acts on the preparation verdict.
 		const preparation = preflight.dto.preparation;
+		if (preparation?.action === "NORMALIZE" && !isLocalGpuEnabled())
+			return localGpuDisabledResponse();
 		if (content.source && preparation?.action === "REFUSE") {
 			const details: SlateIncompatibleDetails = {
 				code: "SLATE_INCOMPATIBLE",

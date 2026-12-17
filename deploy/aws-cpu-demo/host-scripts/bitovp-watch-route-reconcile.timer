@@ -1,0 +1,8 @@
+[Unit]
+Description=Repair interrupted watch route updates
+[Timer]
+OnBootSec=30
+OnUnitInactiveSec=15
+AccuracySec=1
+[Install]
+WantedBy=timers.target

@@ -4,6 +4,7 @@ import { extname, join } from "node:path";
 import {
 	buildSlateNormalizeArgs,
 	decideSlatePreparation,
+	isLocalGpuEnabled,
 	type MediaAttributes,
 	type ProbeResult,
 	redactSecrets,
@@ -252,6 +253,9 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 			case "REFUSE":
 				return { kind: "REFUSED", reason: decision.reason };
 			case "NORMALIZE":
+				// Shared by direct, promoted WAITING_FOR_INPUT and scheduled registration.
+				if (!isLocalGpuEnabled())
+					return { kind: "REFUSED", reason: "LOCAL_GPU_DISABLED" };
 				break;
 		}
 		const { target, reasons } = decision;

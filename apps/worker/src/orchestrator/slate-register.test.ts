@@ -697,3 +697,21 @@ describe("row #330: the preparer replaces the refuse-on-mismatch check", () => {
 		expect(sdk.createLiveInsertableContent).not.toHaveBeenCalled();
 	});
 });
+
+it("CPU-only blocks deferred NORMALIZE with a stable code and retains the schedule claim", async () => {
+	const { deps, sdk, row } = makeDeps({});
+	const result = await registerSlateContent(
+		{
+			...deps,
+			prepareSlate: async () => ({
+				kind: "REFUSED",
+				reason: "LOCAL_GPU_DISABLED",
+			}),
+		},
+		{ scheduleId: SCHEDULE_ID, source: SOURCE, encodingId: ENCODING_ID },
+	);
+	expect(result).toEqual({ outcome: "FAILED", reason: "LOCAL_GPU_DISABLED" });
+	expect(row.error).toBe("LOCAL_GPU_DISABLED");
+	expect(row.contentClaimedAt).not.toBeNull();
+	expect(sdk.createLiveInsertableContent).not.toHaveBeenCalled();
+});

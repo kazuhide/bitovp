@@ -1,7 +1,10 @@
-import type {
-	VodInputPreviewTask,
-	VodInputTimelineSourceFacts,
-	VodInputTimelineV1Document,
+import { createHash } from "node:crypto";
+import {
+	type VodInputPreviewTask,
+	type VodInputTimelinePrepareRequest,
+	type VodInputTimelineSourceFacts,
+	type VodInputTimelineV1Document,
+	vodInputPreviewSubmissionSchema,
 } from "@bitovp/core/vod-input-timeline";
 
 export const sequenceId = "10000000-0000-4000-8000-000000000001";
@@ -27,6 +30,32 @@ const sourceFact = (key: string): VodInputTimelineSourceFacts => ({
 });
 export const facts: [VodInputTimelineSourceFacts, VodInputTimelineSourceFacts] =
 	[sourceFact("a"), sourceFact("b")];
+
+export const cloudFacts: VodInputTimelineSourceFacts[] = facts.map((fact) => ({
+	...fact,
+	video: fact.video && {
+		...fact.video,
+		durationMs: fact.durationMs,
+		pixelFormat: "yuv420p",
+		displayAspectRatio: { num: 16, den: 9 },
+	},
+	audio: fact.audio && { ...fact.audio, durationMs: fact.durationMs },
+}));
+
+export function cloudTask(
+	request: VodInputTimelinePrepareRequest,
+	partial: Partial<VodInputPreviewTask> = {},
+) {
+	return previewTask({
+		kind: "TIMELINE_PREPARE",
+		id: taskB,
+		requestHash: createHash("sha256")
+			.update(JSON.stringify(vodInputPreviewSubmissionSchema.parse(request)))
+			.digest("hex"),
+		result: { cloudConcatenation: {} },
+		...partial,
+	});
+}
 
 export function timeline(): VodInputTimelineV1Document {
 	return {
@@ -62,3 +91,35 @@ export function previewTask(
 		...partial,
 	};
 }
+
+export const cloudFiller = {
+	source: {
+		key: `prepared_${taskB.replaceAll("-", "")}`,
+		credentialId,
+		bucket: "output",
+		objectKey: `test-only/bitovp-generated-inputs/${organizationId}/${taskB}/${clipA}.mp4`,
+	},
+	facts: {
+		key: `prepared_${taskB.replaceAll("-", "")}`,
+		identity: { size: 4096, etag: "etag" },
+		durationMs: 12000,
+		video: {
+			streamIndex: 0,
+			width: 640,
+			height: 360,
+			pixelFormat: "yuv420p",
+			colorSpace: "bt709",
+			durationMs: 12000,
+			frameRate: { num: 24, den: 1 },
+			displayAspectRatio: { num: 16, den: 9 },
+		},
+		audio: {
+			streamIndex: 1,
+			sampleRate: 48000,
+			channels: 2,
+			durationMs: 12000,
+		},
+	},
+	durationMs: 12000,
+	sha256: "f".repeat(64),
+};

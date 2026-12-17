@@ -877,6 +877,7 @@ export {
 	audioMixStreamSchema,
 } from "./plan/audio-mix";
 export { conditionTreeLimits } from "./plan/bounded-condition-tree";
+export { matchesCloudTimelinePlan } from "./plan/cloud-timeline";
 export type {
 	AV1DetailControls,
 	DetailCodec,

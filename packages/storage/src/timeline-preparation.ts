@@ -1,10 +1,18 @@
 import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";
-import type { EncodingPlan } from "@bitovp/core";
 import {
+	type EncodingPlan,
+	matchesCloudTimelinePlan,
+	providersForIoKind,
+} from "@bitovp/core";
+import {
+	getCloudTimelineRequirements,
 	getVodInputTimelineDurationMs,
 	getVodInputTimelineUsedSourceKeys,
 	MAX_VOD_INPUT_PREPARATION_BYTES,
+	matchesCloudTimelineFiller,
+	type VodInputTimelinePrepareRequest,
+	type VodInputTimelineSource,
 	vodInputPreviewRequestSchema,
 	vodInputPreviewResultSchema,
 } from "@bitovp/core/vod-input-timeline";
@@ -91,8 +99,24 @@ export async function verifyTimelineObjectDigest(input: {
 	}
 }
 
+function hasImmutableVersion(identity: ObjectIdentity): boolean {
+	const version = identity.versionId?.trim();
+	return Boolean(
+		(version && version !== "null") || identity.generation?.trim(),
+	);
+}
+
+function hasVersion(identity: ObjectIdentity): boolean {
+	return Boolean(identity.etag?.trim() || hasImmutableVersion(identity));
+}
+
+function requestDigest(request: unknown) {
+	return createHash("sha256").update(JSON.stringify(request)).digest("hex");
+}
+
 export type TimelinePreparationRow = {
 	id: string;
+	probeId: string | null;
 	organizationId: string;
 	kind: string;
 	status: string;
@@ -103,64 +127,30 @@ export type TimelinePreparationRow = {
 	cancelRequestedAt: Date | null;
 };
 
-/** One admission contract for create, rerun, retry and delayed Worker execution. */
-export async function verifyInputTimelinePreparation(input: {
-	plan: EncodingPlan;
-	organizationId: string;
-	allowExpired?: boolean;
-	findTask: (id: string) => Promise<TimelinePreparationRow | null>;
-	browserFor: (credentialId: string) => Promise<ObjectStorageBrowser>;
-	signal: AbortSignal;
-	now?: Date;
-}) {
-	const ref = input.plan.inputTimelinePreparation;
-	if (!ref) return;
-	const fail = (): never => {
-		throw new Error("INPUT_PREPARATION_INVALID");
-	};
-	const row = await input.findTask(ref.taskId);
-	if (
-		!row ||
-		row.organizationId !== input.organizationId ||
-		row.kind !== "TIMELINE_PREPARE" ||
-		row.status !== "SUCCEEDED" ||
-		row.cancelRequestedAt ||
-		row.requestHash !== ref.requestHash ||
-		(!input.allowExpired && row.expiresAt <= (input.now ?? new Date()))
-	)
-		return fail();
-	const request = vodInputPreviewRequestSchema.parse(row.request);
-	if (
-		request.kind !== "TIMELINE_PREPARE" ||
-		createHash("sha256").update(JSON.stringify(request)).digest("hex") !==
-			ref.requestHash
-	)
-		return fail();
-	const prepared = vodInputPreviewResultSchema.parse(row.result).preparation;
-	if (
-		!prepared ||
-		prepared.source.credentialId !== request.output.credentialId ||
-		prepared.source.bucket !== request.output.bucket ||
-		prepared.durationMs !== getVodInputTimelineDurationMs(request.document) ||
-		prepared.facts.identity.size > MAX_VOD_INPUT_PREPARATION_BYTES
-	)
-		return fail();
+function ownsGeneratedObject(
+	row: TimelinePreparationRow,
+	output: VodInputTimelinePrepareRequest["output"],
+	source: VodInputTimelineSource,
+) {
 	const prefix = `${[
-		request.output.prefix.replace(/\/$/, ""),
+		output.prefix.replace(/\/$/, ""),
 		"bitovp-generated-inputs",
-		input.organizationId,
+		row.organizationId,
 		row.id,
 	]
 		.filter(Boolean)
 		.join("/")}/`;
-	if (
-		!prepared.source.objectKey.startsWith(prefix) ||
-		!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.mp4$/.test(
-			prepared.source.objectKey.slice(prefix.length),
+	return (
+		source.credentialId === output.credentialId &&
+		source.bucket === output.bucket &&
+		source.objectKey.startsWith(prefix) &&
+		/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.mp4$/.test(
+			source.objectKey.slice(prefix.length),
 		)
-	)
-		return fail();
-	const { plan } = input;
+	);
+}
+
+function matchesBakedPlan(plan: EncodingPlan, source: VodInputTimelineSource) {
 	// No residual trim, alternate source graph, or rendition may escape the baked program.
 	if (
 		plan.encodings?.length ||
@@ -173,35 +163,142 @@ export async function verifyInputTimelinePreparation(input: {
 		plan.hdr10PlusStreams.length ||
 		plan.audioMixStreams.length
 	)
-		return fail();
+		return false;
 	const ingest = plan.ingest[0];
 	if (
 		ingest?.selectionMode !== "AUTO" ||
-		ingest.inputPath !== prepared.source.objectKey ||
+		ingest.inputPath !== source.objectKey ||
 		plan.renditions.some((rendition) => rendition.ingestKey !== ingest.key)
 	)
-		return fail();
-	const declared = plan.inputs.find((source) => source.key === ingest.inputKey);
+		return false;
+	const declared = plan.inputs.find((item) => item.key === ingest.inputKey);
+	return (
+		!!declared &&
+		"bucket" in declared &&
+		declared.bucket === source.bucket &&
+		"credentialId" in declared &&
+		declared.credentialId === source.credentialId
+	);
+}
+
+/** One admission contract for create, rerun, retry and delayed Worker execution. */
+export async function verifyInputTimelinePreparation(input: {
+	plan: EncodingPlan;
+	organizationId: string;
+	allowExpired?: boolean;
+	findTask: (id: string) => Promise<TimelinePreparationRow | null>;
+	providerFor: (credentialId: string) => Promise<string | undefined>;
+	browserFor: (credentialId: string) => Promise<ObjectStorageBrowser>;
+	signal: AbortSignal;
+	now?: Date;
+}) {
+	const ref = input.plan.inputTimelinePreparation;
+	if (!ref) return;
+	const fail = (): never => {
+		throw new Error("INPUT_PREPARATION_INVALID");
+	};
+	const row = await input.findTask(ref.taskId);
 	if (
-		!declared ||
-		!("bucket" in declared) ||
-		declared.bucket !== prepared.source.bucket ||
-		!("credentialId" in declared) ||
-		declared.credentialId !== prepared.source.credentialId
+		!row ||
+		row.id !== ref.taskId ||
+		row.organizationId !== input.organizationId ||
+		row.kind !== "TIMELINE_PREPARE" ||
+		row.status !== "SUCCEEDED" ||
+		row.cancelRequestedAt ||
+		row.requestHash !== ref.requestHash ||
+		(!input.allowExpired && row.expiresAt <= (input.now ?? new Date()))
+	)
+		return fail();
+	const request = vodInputPreviewRequestSchema.parse(row.request);
+	if (
+		request.kind !== "TIMELINE_PREPARE" ||
+		row.probeId !== request.probeId ||
+		request.mode !== ref.mode ||
+		requestDigest(request) !== ref.requestHash
+	)
+		return fail();
+	const result = vodInputPreviewResultSchema.parse(row.result);
+	if (Object.keys(result).length !== 1) return fail();
+	const prepared = result.preparation ?? result.cloudConcatenation?.filler;
+	if (
+		prepared &&
+		(!ownsGeneratedObject(row, request.output, prepared.source) ||
+			!hasVersion(prepared.facts.identity) ||
+			prepared.facts.identity.size > MAX_VOD_INPUT_PREPARATION_BYTES)
 	)
 		return fail();
 	const probe = await input.findTask(request.probeId);
 	if (
 		!probe ||
+		probe.id !== request.probeId ||
 		probe.organizationId !== input.organizationId ||
 		probe.kind !== "PROBE" ||
 		probe.status !== "SUCCEEDED" ||
-		probe.cancelRequestedAt
+		probe.cancelRequestedAt ||
+		(!input.allowExpired && probe.expiresAt <= (input.now ?? new Date()))
 	)
 		return fail();
 	const sourceRequest = vodInputPreviewRequestSchema.parse(probe.request);
-	const facts = vodInputPreviewResultSchema.parse(probe.result).sources;
-	if (sourceRequest.kind !== "PROBE" || !facts) return fail();
+	const probeResult = vodInputPreviewResultSchema.parse(probe.result);
+	const { sources: facts } = probeResult;
+	if (
+		sourceRequest.kind !== "PROBE" ||
+		requestDigest(sourceRequest) !== probe.requestHash ||
+		Object.keys(probeResult).length !== 1 ||
+		!facts ||
+		facts.length !== sourceRequest.sources.length ||
+		new Set(facts.map((fact) => fact.key)).size !== facts.length ||
+		facts.some(
+			(fact) =>
+				!hasVersion(fact.identity) ||
+				!sourceRequest.sources.some((source) => source.key === fact.key),
+		)
+	)
+		return fail();
+	if (request.mode === "CLOUD_CONCATENATION") {
+		const { cloudConcatenation } = result;
+		if (!cloudConcatenation) return fail();
+		const { filler } = cloudConcatenation;
+		const requirements = getCloudTimelineRequirements(request.document, facts);
+		if (
+			!requirements ||
+			Boolean(filler) !== Boolean(requirements.fillerDurationMs) ||
+			(filler &&
+				(filler.source.key !== `prepared_${row.id.replaceAll("-", "")}` ||
+					!matchesCloudTimelineFiller(requirements, filler))) ||
+			!matchesCloudTimelinePlan(
+				input.plan,
+				request.document,
+				sourceRequest.sources,
+				filler?.source,
+			)
+		)
+			return fail();
+		// A probe identifies the tenant credential and object. The provider is
+		// resolved from that credential, never from the submitted input kind.
+		// The compiler provisions every declaration, including unused inputs.
+		const providers = new Map<string, string>();
+		for (const declaration of input.plan.inputs) {
+			if (!("credentialId" in declaration)) continue;
+			const { credentialId, kind } = declaration;
+			input.signal.throwIfAborted();
+			const provider =
+				providers.get(credentialId) ??
+				(await pendingStorage(input.providerFor(credentialId), input.signal));
+			if (
+				!provider ||
+				!providersForIoKind(kind)?.some((candidate) => candidate === provider)
+			)
+				return fail();
+			providers.set(credentialId, provider);
+		}
+	} else if (
+		!result.preparation ||
+		result.preparation.durationMs !==
+			getVodInputTimelineDurationMs(request.document) ||
+		!matchesBakedPlan(input.plan, result.preparation.source)
+	)
+		return fail();
 	const browsers = new Set<ObjectStorageBrowser>();
 	try {
 		for (const key of getVodInputTimelineUsedSourceKeys(request.document)) {
@@ -230,6 +327,9 @@ export async function verifyInputTimelinePreparation(input: {
 			)
 				return fail();
 		}
+		input.signal.throwIfAborted();
+		// Gap-free cloud concatenation reads only the verified original objects.
+		if (!prepared) return;
 		const browser = await pendingStorage(
 			input.browserFor(prepared.source.credentialId),
 			input.signal,
@@ -246,7 +346,7 @@ export async function verifyInputTimelinePreparation(input: {
 		);
 		if (!sameTimelineObject(head, prepared.facts.identity)) return fail();
 		// An immutable version can be checked by HEAD. ETag-only storage needs a current full SHA reread.
-		if ((!head.versionId || head.versionId === "null") && !head.generation)
+		if (!hasImmutableVersion(head))
 			await verifyTimelineObjectDigest({
 				browser,
 				bucket: prepared.source.bucket,

@@ -743,6 +743,41 @@ describe("VOD lifecycle through the SDK transport", () => {
 		return h;
 	}
 
+	it.each([
+		"CREATED",
+		"FINISHED",
+	])("reconciles %s before checking cloud source versions for a resumed START", async (status) => {
+		const h = setupVodStartRetry();
+		(h.row.plan as Record<string, unknown>).inputTimelinePreparation = {
+			taskId: "00000000-0000-4000-8000-000000000001",
+			requestHash: "a".repeat(64),
+			mode: "CLOUD_CONCATENATION",
+		};
+		const events: string[] = [];
+		h.deps.validateInputPreparation = async () => {
+			events.push("validate");
+			throw new Error("INPUT_PREPARATION_INVALID");
+		};
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const { pathname } = new URL(url);
+			if (
+				pathname === `${resource}/status` &&
+				(init.method ?? "GET") === "GET"
+			) {
+				events.push("status");
+				return reply({ status, progress: 100 });
+			}
+			throw Error("Unexpected VOD Retry transport request");
+		});
+		const run = h.processor({ encodingJobId: JOB_ID });
+		if (status === "FINISHED") {
+			await expect(run).resolves.toMatchObject({ status: "FINISHED" });
+			expect(events).toEqual(["status", "status"]);
+		} else {
+			await expect(run).rejects.toThrow("INPUT_PREPARATION_INVALID");
+			expect(events.slice(0, 2)).toEqual(["status", "validate"]);
+		}
+	});
 	it("reconciles a previously dispatched VOD START when Retry reseeds it as PENDING", async () => {
 		const h = setupVodStartRetry();
 		const calls: string[] = [];
@@ -2121,6 +2156,41 @@ describe("orchestrator processor", () => {
 		expect(f.row.status).toBe("ERROR");
 		expect(f.sdk.createEncoding).not.toHaveBeenCalled();
 		expect(f.sdk.startEncoding).not.toHaveBeenCalled();
+	});
+	it.each([
+		"provisioning",
+		"backoff",
+	])("blocks a changed cloud source after %s before sending START", async (phase) => {
+		const h = setup();
+		(h.row.plan as Record<string, unknown>).inputTimelinePreparation = {
+			taskId: "00000000-0000-4000-8000-000000000001",
+			requestHash: "a".repeat(64),
+			mode: "CLOUD_CONCATENATION",
+		};
+		let changed = false;
+		const check = vi.fn(async () => {
+			if (
+				changed ||
+				(phase === "provisioning" &&
+					vi.mocked(h.sdk.createEncoding).mock.calls.length)
+			)
+				throw new Error("INPUT_PREPARATION_INVALID");
+		});
+		h.deps.validateInputPreparation = check;
+		h.deps.makeSdk = (options) => ({
+			...h.sdk,
+			startEncoding: async (...args: Parameters<SdkOps["startEncoding"]>) => {
+				await options.startControl?.beforeSend?.(false);
+				changed = true; // Simulate SDK backoff and a remote CREATED response.
+				await options.startControl?.beforeSend?.(true);
+				return h.sdk.startEncoding(...args);
+			},
+		});
+		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"INPUT_PREPARATION_INVALID",
+		);
+		expect(check).toHaveBeenCalledTimes(phase === "provisioning" ? 2 : 3);
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
 	});
 	it("acknowledges an ERROR row without reporting a held lease", async () => {
 		const { processor, updateMany, updates, sdk } = setup({ status: "ERROR" });

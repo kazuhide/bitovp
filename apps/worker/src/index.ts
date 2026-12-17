@@ -1201,6 +1201,8 @@ const orchestrate = tenantService(() =>
 		validateWatchSourceForDelivery,
 		validateInputPreparation: async (plan) => {
 			if (plan.renditions.some((r) => r.codec === "AUDIO_PASSTHROUGH")) {
+				if (plan.inputTimelinePreparation)
+					throw new Error("INPUT_PREPARATION_INVALID");
 				if (
 					!process.env.BITOVP_CAPTURE_INPUT_BASE_URL ||
 					(process.env.BITOVP_CAPTURE_INPUT_SECRET?.length ?? 0) < 32
@@ -1219,6 +1221,7 @@ const orchestrate = tenantService(() =>
 				allowExpired: true,
 				findTask: (id) =>
 					prisma.vodInputPreviewTask.findUnique({ where: { id } }),
+				providerFor: async (id) => (await credentials.get(id))?.provider,
 				browserFor: editingBrowserFor,
 				signal: AbortSignal.any([
 					editingShutdownController.signal,

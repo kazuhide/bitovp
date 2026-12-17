@@ -24,11 +24,16 @@ import {
 import { FILE_OUTPUT_DEFAULT_STATE } from "./file-output";
 import {
 	clipA,
+	clipB,
+	cloudFacts,
+	cloudFiller,
+	cloudTask,
 	credentialId,
 	facts,
 	organizationId,
 	previewTask,
 	sequenceId,
+	taskB,
 } from "./input-timeline/test-fixtures";
 import { VodWizard } from "./wizard";
 
@@ -81,6 +86,8 @@ const favorite = (kind: "IMAGE" | "AUDIO"): VodInputFavoriteWire => ({
 	inputKind: "S3",
 });
 let holdProbes = false;
+let filler: typeof cloudFiller | undefined;
+let completeFile: (() => void) | undefined;
 let heldProbes: Array<() => void> = [];
 const submissions = () =>
 	apiFetch.mock.calls
@@ -95,6 +102,8 @@ const probes = () =>
 beforeEach(() => {
 	vi.clearAllMocks();
 	holdProbes = false;
+	filler = undefined;
+	completeFile = undefined;
 	heldProbes = [];
 	seed = {
 		...DEFAULT_WIZARD_STATE,
@@ -155,7 +164,10 @@ beforeEach(() => {
 						kind: "PROBE",
 						result: {
 							sources: request.sources.map((source) => ({
-								...facts[0],
+								...(seed.inputTimeline?.schemaVersion === 2
+									? (cloudFacts.find((fact) => fact.key === source.key) ??
+										facts[0])
+									: facts[0]),
 								key: source.key,
 							})),
 						},
@@ -167,6 +179,32 @@ beforeEach(() => {
 					);
 				return response;
 			}
+			if (
+				request.kind === "TIMELINE_PREPARE" &&
+				request.mode === "CLOUD_CONCATENATION"
+			)
+				return {
+					task: cloudTask(request, {
+						result: { cloudConcatenation: filler ? { filler } : {} },
+					}),
+				};
+			if (request.kind === "TIMELINE_PREPARE")
+				return new Promise((resolve) => {
+					completeFile = () =>
+						resolve({
+							task: previewTask({
+								kind: "TIMELINE_PREPARE",
+								id: taskB,
+								result: {
+									preparation: {
+										...cloudFiller,
+										durationMs: 8000,
+										profile: "H264_CRF12_AAC320_SDR8_V1",
+									},
+								},
+							}),
+						});
+				});
 			if (request.kind === "PREVIEW")
 				return {
 					task: previewTask({
@@ -213,6 +251,199 @@ async function mountReady(action: Action = "Start encoding") {
 	await step(/^2\./);
 	await screen.findByText("Preview ready");
 }
+
+async function mountIndependentEdit() {
+	seed.inputFiles.push({
+		key: "b",
+		inputKey: "b",
+		kind: "S3",
+		credentialId,
+		bucket: "sources",
+		path: "b.mp4",
+	});
+	seed.inputTimeline = {
+		schemaVersion: 2,
+		id: sequenceId,
+		audioEnabled: true,
+		durationMs: 8000,
+		videoClips: [
+			{ id: clipA, sourceKey: "a", startMs: 0, inMs: 0, outMs: 8000 },
+		],
+		audioClips: [
+			{ id: clipB, sourceKey: "b", startMs: 0, inMs: 1000, outMs: 9000 },
+		],
+	};
+	renderWithQuery(
+		<DocumentOrganizationContext.Provider value={organizationId}>
+			<VodWizard />
+		</DocumentOrganizationContext.Provider>,
+	);
+	await userEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	await screen.findByText("Preview ready");
+}
+const preparations = () =>
+	submissions().filter((request) => request.kind === "TIMELINE_PREPARE");
+const pin = () => screen.getByLabelText("Pinned encoder version");
+
+it.each([
+	"pending MP4",
+	"ready MP4",
+	"cloud",
+])("changes cloud eligibility with an output logo during %s preparation", async (mode) => {
+	seed.encoderVersion = "3.0.0";
+	await mountIndependentEdit();
+	const cloud = mode === "cloud";
+	const pending = mode === "pending MP4";
+	fireEvent.click(
+		screen.getByRole("button", {
+			name: cloud ? "Prepare cloud concatenation" : "Prepare encoding input",
+		}),
+	);
+	if (cloud)
+		await screen.findByRole("button", { name: "Cloud concatenation ready" });
+	else {
+		await waitFor(() => expect(completeFile).toBeDefined());
+		if (!pending) await act(async () => completeFile?.());
+	}
+	await userEvent.click(
+		screen.getByRole("button", { name: "Use Test logo as an output logo" }),
+	);
+	await screen.findByText(/Input previews do not display them/);
+	expect(
+		screen.queryByRole("button", { name: /cloud concatenation/i }),
+	).toBeNull();
+	if (cloud) {
+		expect(await review()).toBeDisabled();
+		expect(
+			JSON.parse(readVodPlanJson()).inputTimelinePreparation,
+		).toBeUndefined();
+	} else {
+		if (pending) {
+			expect(
+				screen.getByRole("button", { name: "Preparing encoding input…" }),
+			).toBeDisabled();
+			await act(async () => completeFile?.());
+		}
+		expect(
+			screen.getByRole("button", { name: "Encoding input ready" }),
+		).toBeDisabled();
+		await step(/^1\./);
+		fireEvent.change(pin(), { target: { value: "2.294.0" } });
+		expect(await review()).toBeEnabled();
+		expect(JSON.parse(readVodPlanJson())).toMatchObject({
+			inputTimelinePreparation: { taskId: taskB },
+			filters: [{ kind: "WATERMARK" }],
+		});
+	}
+	expect(probes()).toHaveLength(1);
+	expect(preparations()).toHaveLength(1);
+});
+
+it("requires an explicit 3.0.0 pin and a current cloud preparation before Review can start an independent edit", async () => {
+	await mountIndependentEdit();
+	expect(screen.getByText(/3.0.0 under Basics/)).toBeVisible();
+	expect(
+		screen.queryByRole("button", { name: "Prepare cloud concatenation" }),
+	).toBeNull();
+	expect(await review()).toBeDisabled();
+	expect(
+		screen.getByRole("button", {
+			name: /Sources.*prepare cloud concatenation/,
+		}),
+	).toBeVisible();
+	await step(/^1\./);
+	expect(pin()).toHaveValue(DEFAULT_WIZARD_STATE.encoderVersion);
+	fireEvent.change(pin(), { target: { value: "3.0.0" } });
+	await step(/^2\./);
+	await screen.findByText("Preview ready");
+	expect(preparations()).toHaveLength(0);
+	await userEvent.click(
+		screen.getByRole("button", { name: "Prepare cloud concatenation" }),
+	);
+	await screen.findByRole("button", { name: "Cloud concatenation ready" });
+	expect(JSON.parse(readVodPlanJson())).toMatchObject({
+		bitmovin: { encoderVersion: "3.0.0" },
+		inputTimelinePreparation: { taskId: taskB, mode: "CLOUD_CONCATENATION" },
+		ingest: [
+			{ selectionMode: "VIDEO_RELATIVE", inputPath: "a.mp4" },
+			{ selectionMode: "AUDIO_RELATIVE", inputPath: "b.mp4" },
+		],
+		trimmingStreams: [
+			{ offset: 0, duration: 8 },
+			{ offset: 1, duration: 8 },
+		],
+	});
+	expect(await review()).toBeEnabled();
+	expect(screen.getByText("Cloud concatenation (Encoder 3.0.0)")).toBeVisible();
+	await step(/^1\./);
+	fireEvent.change(pin(), { target: { value: "2.294.0" } });
+	fireEvent.change(pin(), { target: { value: "3.0.0" } });
+	expect(await review()).toBeDisabled();
+	expect(
+		JSON.parse(readVodPlanJson()).inputTimelinePreparation,
+	).toBeUndefined();
+	expect(preparations()).toHaveLength(1);
+	expect(
+		apiFetch.mock.calls.some(
+			([url, init]) =>
+				init?.method === "POST" && url !== "/api/vod/input-previews",
+		),
+	).toBe(false);
+});
+
+it.each([
+	false,
+	true,
+])("validates the gap filler before showing cloud readiness, foreign task = %s", async (foreign) => {
+	seed.encoderVersion = "3.0.0";
+	seed.inputTimeline = {
+		schemaVersion: 2,
+		id: sequenceId,
+		audioEnabled: true,
+		durationMs: 8000,
+		videoClips: [
+			{ id: clipA, sourceKey: "a", startMs: 0, inMs: 0, outMs: 8000 },
+		],
+		audioClips: [
+			{ id: clipB, sourceKey: "a", startMs: 1000, inMs: 0, outMs: 7000 },
+		],
+	};
+	filler = structuredClone(cloudFiller);
+	if (foreign) {
+		filler.source.key = "foreign";
+		filler.facts.key = "foreign";
+	}
+	renderWithQuery(
+		<DocumentOrganizationContext.Provider value={organizationId}>
+			<VodWizard />
+		</DocumentOrganizationContext.Provider>,
+	);
+	await userEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	await screen.findByText("Preview ready");
+	await userEvent.click(
+		screen.getByRole("button", { name: "Prepare cloud concatenation" }),
+	);
+	if (foreign) {
+		await screen.findByText(/does not match the current edit/);
+		expect(
+			screen.getByRole("button", { name: "Prepare encoding input" }),
+		).toBeEnabled();
+		expect(await review()).toBeDisabled();
+		return;
+	}
+	await screen.findByRole("button", { name: "Cloud concatenation ready" });
+	const plan = JSON.parse(readVodPlanJson());
+	expect(plan.ingest).toContainEqual(
+		expect.objectContaining({
+			selectionMode: "AUDIO_RELATIVE",
+			inputPath: cloudFiller.source.objectKey,
+		}),
+	);
+	expect(JSON.stringify(plan.concatenationStreams)).not.toMatch(
+		/paddingBefore|paddingAfter/,
+	);
+	expect(await review()).toBeEnabled();
+});
 
 it("repairs a keyframe validation issue in Sources while preserving the input timeline", async () => {
 	seed.sources = { ...seed.sources, keyframes: [{ key: "", time: 2 }] };

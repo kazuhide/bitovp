@@ -1288,7 +1288,7 @@ export type WizardState = {
 	/** Manual, CPU-previewed input sequence. Absent preserves the ordinary wizard graph. */
 	inputTimeline?: import("../vod-input-timeline/contracts").VodInputTimelineDocument;
 	intakeQc?: EncodingPlanInput["intakeQc"];
-	inputTimelinePreparation?: { taskId: string; requestHash: string };
+	inputTimelinePreparation?: EncodingPlanInput["inputTimelinePreparation"];
 	/** Internal account-gated profile; never inferred from the selected account. */
 	internal?: EncodingPlanInput["internal"];
 	name: string;

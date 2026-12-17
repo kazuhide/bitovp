@@ -1,16 +1,59 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
-import { encodingPlanSchema } from "@bitovp/core";
+import { type EncodingPlan, encodingPlanSchema } from "@bitovp/core";
+import {
+	type VodInputTimelineSource,
+	type VodInputTimelineSourceFacts,
+	vodInputTimelinePrepareRequestSchema,
+} from "@bitovp/core/vod-input-timeline";
+import {
+	applyPreparedVodInputTimeline,
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	type WizardState,
+} from "@bitovp/core/wizard";
 import { describe, expect, it, vi } from "vitest";
 import {
 	type TimelinePreparationRow,
 	verifyInputTimelinePreparation,
 	verifyTimelineObjectDigest,
 } from "./timeline-preparation";
-import type { ObjectStorageBrowser } from "./types";
+import type { ObjectIdentity, ObjectStorageBrowser } from "./types";
 
-function fixture() {
+function requestDigest(request: unknown) {
+	return createHash("sha256").update(JSON.stringify(request)).digest("hex");
+}
+
+function verifier(
+	row: TimelinePreparationRow,
+	probe: TimelinePreparationRow,
+	plan: EncodingPlan,
+	browser: ObjectStorageBrowser,
+) {
+	const tasks = new Map([
+		[row.id, row],
+		[probe.id, probe],
+	]);
+	const { organizationId } = row;
+	return (allowExpired = false) =>
+		verifyInputTimelinePreparation({
+			plan,
+			organizationId,
+			allowExpired,
+			findTask: async (id) => tasks.get(id) ?? null,
+			providerFor: async () => "AWS_S3",
+			browserFor: async () => browser,
+			signal: new AbortController().signal,
+		});
+}
+
+const sourceIdentity = (objectKey: string) => ({
+	size: 8,
+	etag: `${objectKey}-v1`,
+});
+
+function testStorage() {
 	const org = randomUUID(),
 		taskId = randomUUID(),
 		probeId = randomUUID(),
@@ -24,12 +67,75 @@ function fixture() {
 		bucket: "input",
 		objectKey: "a.mp4",
 	};
+	const output = {
+		credentialId: randomUUID(),
+		bucket: "output",
+		prefix: "edits/",
+	};
+	const outputHead: ObjectIdentity = { size: bytes.length, etag: "output-v1" };
+	const browser = {
+		listBuckets: async () => [],
+		listObjects: async () => ({ objects: [], prefixes: [] }),
+		dispose: vi.fn(),
+		headObject: vi.fn(
+			async ({ key: readKey }: { key: string }): Promise<ObjectIdentity> =>
+				readKey === key ? { ...outputHead } : sourceIdentity(readKey),
+		),
+		getObject: vi.fn(async () => Readable.from([bytes])),
+	} satisfies ObjectStorageBrowser;
+	function tasks(
+		request: unknown,
+		result: unknown,
+		sources: VodInputTimelineSource[],
+		facts: VodInputTimelineSourceFacts[],
+	) {
+		const row: TimelinePreparationRow = {
+			id: taskId,
+			probeId,
+			organizationId: org,
+			kind: "TIMELINE_PREPARE",
+			status: "SUCCEEDED",
+			request,
+			requestHash: requestDigest(request),
+			result,
+			cancelRequestedAt: null,
+			expiresAt: new Date("2099-01-01"),
+		};
+		const probeRequest = { kind: "PROBE", sources };
+		const probe: TimelinePreparationRow = {
+			...row,
+			id: probeId,
+			probeId: null,
+			kind: "PROBE",
+			request: probeRequest,
+			requestHash: requestDigest(probeRequest),
+			result: { sources: facts },
+		};
+		return { row, probe };
+	}
+	return {
+		tasks,
+		probeId,
+		taskId,
+		output,
+		outputHead,
+		source,
+		key,
+		sha256,
+		bytes,
+		browser,
+	};
+}
+
+function fixture() {
+	const storage = testStorage();
+	const { probeId, output, outputHead, source, key, sha256 } = storage;
 	const facts = {
 		key: source.key,
 		durationMs: 1000,
 		video: { width: 960, height: 540, streamIndex: 0 },
 		audio: null,
-		identity: { size: 8, etag: "source-v1" },
+		identity: sourceIdentity(source.objectKey),
 	};
 	const request = {
 		kind: "TIMELINE_PREPARE",
@@ -42,46 +148,22 @@ function fixture() {
 				{ id: randomUUID(), sourceKey: source.key, inMs: 0, outMs: 1000 },
 			],
 		},
-		output: { credentialId, bucket: "output", prefix: "edits/" },
+		output,
 	};
-	const requestHash = createHash("sha256")
-		.update(JSON.stringify(request))
-		.digest("hex");
-	const row: TimelinePreparationRow = {
-		id: taskId,
-		organizationId: org,
-		kind: "TIMELINE_PREPARE",
-		status: "SUCCEEDED",
+	const { credentialId, bucket } = output;
+	const preparation = {
+		source: { key: "prepared", credentialId, bucket, objectKey: key },
+		facts: { ...facts, key: "prepared", identity: { ...outputHead } },
+		sha256,
+		durationMs: 1000,
+		profile: "H264_CRF12_AAC320_SDR8_V1",
+	};
+	const { row, probe } = storage.tasks(
 		request,
-		requestHash,
-		cancelRequestedAt: null,
-		expiresAt: new Date("2099-01-01"),
-		result: {
-			preparation: {
-				source: {
-					key: "prepared",
-					credentialId,
-					bucket: "output",
-					objectKey: key,
-				},
-				facts: {
-					...facts,
-					key: "prepared",
-					identity: { size: bytes.length, etag: "output-v1" },
-				},
-				sha256,
-				durationMs: 1000,
-				profile: "H264_CRF12_AAC320_SDR8_V1",
-			},
-		},
-	};
-	const probe: TimelinePreparationRow = {
-		...row,
-		id: probeId,
-		kind: "PROBE",
-		request: { kind: "PROBE", sources: [source] },
-		result: { sources: [facts] },
-	};
+		{ preparation },
+		[source],
+		[facts],
+	);
 	const base = JSON.parse(
 		readFileSync(
 			new URL(
@@ -106,37 +188,162 @@ function fixture() {
 			...rendition,
 			ingestKey: "prepared",
 		})),
-		inputTimelinePreparation: { taskId, requestHash },
+		inputTimelinePreparation: { taskId: row.id, requestHash: row.requestHash },
 	});
-	const browser = {
-		listBuckets: async () => [],
-		listObjects: async () => ({ objects: [], prefixes: [] }),
-		headObject: vi.fn(async ({ key: readKey }: { key: string }) =>
-			readKey === key
-				? { size: bytes.length, etag: "output-v1" }
-				: { size: 8, etag: "source-v1" },
-		),
-		getObject: vi.fn(async () => Readable.from([bytes])),
-	} satisfies ObjectStorageBrowser;
-	const findTask = vi.fn(async (id: string) =>
-		id === taskId ? row : id === probeId ? probe : null,
-	);
 	return {
-		org,
+		...storage,
 		row,
 		probe,
 		plan,
-		browser,
-		bytes,
+		verify: verifier(row, probe, plan, storage.browser),
+	};
+}
+
+function cloudFixture(gaps = true) {
+	const storage = testStorage();
+	const { taskId, probeId, source, key, sha256, output, outputHead } = storage;
+	const sources = [source, { ...source, key: "sound", objectKey: "b.mp4" }];
+	const clip = (sourceKey: string, startMs: number, outMs: number) => ({
+		id: randomUUID(),
+		sourceKey,
+		startMs,
+		inMs: startMs,
+		outMs,
+	});
+	const document = {
+		schemaVersion: 2 as const,
+		id: randomUUID(),
+		audioEnabled: true,
+		durationMs: 12000,
+		videoClips: [
+			clip(source.key, 0, 4000),
+			clip(source.key, gaps ? 6000 : 4000, 12000),
+		],
+		audioClips: [
+			clip("sound", 0, 6000),
+			clip("sound", gaps ? 8000 : 6000, 12000),
+		],
+	};
+	const facts = (key: string, identity: ObjectIdentity) => ({
+		key,
+		durationMs: 12000,
+		video: {
+			streamIndex: 0,
+			width: 640,
+			height: 360,
+			frameRate: { num: 24, den: 1 },
+			displayAspectRatio: { num: 16, den: 9 },
+			colorSpace: "bt709",
+			pixelFormat: "yuv420p",
+			durationMs: 12000,
+		},
+		audio: {
+			streamIndex: 1,
+			sampleRate: 48000,
+			channels: 2,
+			durationMs: 12000,
+		},
+		identity,
+	});
+	const sourceFacts = sources.map(({ key, objectKey }) =>
+		facts(key, sourceIdentity(objectKey)),
+	);
+	const request = vodInputTimelinePrepareRequestSchema.parse({
+		kind: "TIMELINE_PREPARE",
+		probeId,
+		mode: "CLOUD_CONCATENATION",
+		document,
+		output,
+	});
+	const fillerKey = `prepared_${taskId.replaceAll("-", "")}`;
+	const filler = {
+		source: {
+			key: fillerKey,
+			credentialId: output.credentialId,
+			bucket: output.bucket,
+			objectKey: key,
+		},
+		facts: facts(fillerKey, { ...outputHead }),
+		durationMs: 12000,
 		sha256,
-		verify: () =>
-			verifyInputTimelinePreparation({
-				plan,
-				organizationId: org,
-				findTask,
-				browserFor: async () => browser,
-				signal: new AbortController().signal,
+	};
+	const result = { cloudConcatenation: gaps ? { filler } : {} };
+	const { row, probe } = storage.tasks(request, result, sources, sourceFacts);
+	const wizard: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		name: "Verified cloud AV edit",
+		accountId: randomUUID(),
+		encoderVersion: "3.0.0",
+		inputTimeline: document,
+		inputFiles: sources.map(({ key, credentialId, bucket, objectKey }) => ({
+			key,
+			inputKey: "main",
+			kind: "S3",
+			credentialId,
+			bucket,
+			path: objectKey,
+		})),
+		output: {
+			...DEFAULT_WIZARD_STATE.output,
+			credentialId: output.credentialId,
+			bucket: output.bucket,
+			basePath: output.prefix,
+		},
+		videos: [
+			{
+				codec: "H264",
+				height: 360,
+				bitrate: 400000,
+				muxing: {
+					kind: "MP4",
+					filename: "sequence.mp4",
+					muxedAudioKeys: ["a128"],
+				},
+			},
+		],
+		audios: [
+			{
+				codec: "AAC",
+				bitrate: 128000,
+				rate: 48000,
+				channelLayout: "CL_STEREO",
+				muxing: { ownContainer: false },
+			},
+		],
+		manifests: { hls: false, dash: false },
+	};
+	const plan = encodingPlanSchema.parse(
+		buildPlan(
+			applyPreparedVodInputTimeline(wizard, {
+				id: row.id,
+				kind: "TIMELINE_PREPARE",
+				status: "SUCCEEDED",
+				stage: "READY",
+				createdAt: new Date().toISOString(),
+				expiresAt: row.expiresAt.toISOString(),
+				requestHash: row.requestHash,
+				result,
 			}),
+		),
+	);
+	const { inputTimelinePreparation: ref } = plan;
+	const trim = plan.trimmingStreams[0],
+		ingest = plan.ingest[0];
+	const [picture, sound] = sourceFacts;
+	if (!ref || !picture || !sound || !ingest || trim?.kind !== "TIME_BASED")
+		throw new Error("Expected a prepared cloud graph");
+	return {
+		...storage,
+		plan,
+		ref,
+		trim,
+		ingest,
+		row,
+		probe,
+		filler,
+		picture,
+		sound,
+		verify: verifier(row, probe, plan, storage.browser),
 	};
 }
 
@@ -184,6 +391,27 @@ describe("prepared input admission before queue/provider", () => {
 		}
 		if (change === "expired") f.row.expiresAt = new Date(0);
 		await expect(f.verify()).rejects.toThrow();
+	});
+	it.each([
+		"task id",
+		"probe link",
+		"probe id",
+		"probe digest",
+		"expired probe",
+		"duplicate facts",
+	])("rejects a stale or ambiguous %s before reading objects", async (change) => {
+		const f = fixture();
+		if (change === "task id") f.row.id = randomUUID();
+		if (change === "probe link") f.row.probeId = randomUUID();
+		if (change === "probe id") f.probe.id = randomUUID();
+		if (change === "probe digest") f.probe.requestHash = "b".repeat(64);
+		if (change === "expired probe") f.probe.expiresAt = new Date(0);
+		if (change === "duplicate facts") {
+			const { sources } = f.probe.result as { sources: unknown[] };
+			sources.push(sources[0]);
+		}
+		await expect(f.verify()).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		expect(f.browser.headObject).not.toHaveBeenCalled();
 	});
 	it("refuses an unused HDR10+ input even when all renditions consume the verified prepared program", async () => {
 		const f = fixture();
@@ -249,5 +477,198 @@ describe("prepared input admission before queue/provider", () => {
 		await pending;
 		expect(result).toBe("canceled");
 		expect(late.destroyed).toBe(true);
+	});
+});
+
+describe("cloud AV timeline admission", () => {
+	it.each([
+		true,
+		false,
+	])("checks both original objects and only a required shared filler (gaps %s)", async (gaps) => {
+		const f = cloudFixture(gaps);
+		expect(f.ref.mode).toBe("CLOUD_CONCATENATION");
+		expect(f.plan.concatenationStreams).toHaveLength(2);
+		// A suspended S3 bucket can return a literal null version on HEAD.
+		f.outputHead.versionId = "null";
+		await f.verify();
+		const key = f.filler.source.objectKey;
+		expect(f.browser.headObject.mock.calls.map(([head]) => head.key)).toEqual([
+			"a.mp4",
+			"b.mp4",
+			...(gaps ? [key, key] : []),
+		]);
+		expect(f.browser.getObject).toHaveBeenCalledTimes(gaps ? 1 : 0);
+		if (gaps)
+			expect(f.browser.getObject).toHaveBeenCalledWith({
+				bucket: "output",
+				key,
+				expect: f.outputHead,
+				range: { start: 0, end: f.bytes.length - 1 },
+			});
+		expect(f.browser.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("checks the immutable filler version twice without downloading it", async () => {
+		const f = cloudFixture();
+		f.outputHead.versionId = f.filler.facts.identity.versionId = "v1";
+		await f.verify();
+		expect(f.browser.headObject).toHaveBeenCalledTimes(4);
+		expect(f.browser.getObject).not.toHaveBeenCalled();
+		f.outputHead.versionId = "v2";
+		await expect(f.verify(true)).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		expect(f.browser.headObject).toHaveBeenCalledTimes(7);
+	});
+
+	it("refuses to reinterpret an existing baked request as cloud media", async () => {
+		const f = fixture();
+		const ref = f.plan.inputTimelinePreparation;
+		if (!ref) throw new Error("Missing fixture reference");
+		ref.mode = "CLOUD_CONCATENATION";
+		await expect(f.verify()).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		expect(f.browser.headObject).not.toHaveBeenCalled();
+	});
+
+	it("refuses unnecessary filler even with a complete gap-free graph", async () => {
+		const f = cloudFixture(false);
+		f.row.result = { cloudConcatenation: { filler: f.filler } };
+		await expect(f.verify()).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		expect(f.browser.headObject).not.toHaveBeenCalled();
+	});
+
+	const changes: Record<string, (f: ReturnType<typeof cloudFixture>) => void> =
+		{
+			"missing mode": ({ ref }) => {
+				delete ref.mode;
+			},
+			"missing filler": ({ row }) => {
+				row.result = { cloudConcatenation: {} };
+			},
+			"baked receipt": ({ row, filler }) => {
+				row.result = {
+					preparation: { ...filler, profile: "H264_CRF12_AAC320_SDR8_V1" },
+				};
+			},
+			"mixed receipt": ({ row, filler, picture }) => {
+				row.result = { cloudConcatenation: { filler }, sources: [picture] };
+			},
+			"filler credential": ({ filler }) => {
+				filler.source.credentialId = randomUUID();
+			},
+			"filler bucket": ({ filler }) => {
+				filler.source.bucket = "other";
+			},
+			"filler owned by another task even when the plan agrees": ({
+				row,
+				filler,
+				plan,
+			}) => {
+				const original = filler.source.objectKey;
+				filler.source.objectKey = original.replace(row.id, randomUUID());
+				for (const ingest of plan.ingest)
+					if (ingest.inputPath === original)
+						ingest.inputPath = filler.source.objectKey;
+			},
+			"filler key": ({ filler }) => {
+				filler.source.key = filler.facts.key = "other";
+			},
+			"filler identity": ({ filler }) => {
+				delete filler.facts.identity.etag;
+			},
+			"oversized filler": ({ filler }) => {
+				filler.facts.identity.size = 64 * 1024 ** 2 + 1;
+			},
+			"filler duration": ({ filler }) => {
+				filler.durationMs -= 1000;
+			},
+			"short filler audio": ({ filler }) => {
+				filler.facts.audio.durationMs = 2000;
+			},
+			"wrong filler geometry": ({ filler }) => {
+				filler.facts.video.width = 320;
+			},
+			"unknown source identity": ({ picture }) => {
+				picture.identity = { size: 8, versionId: "null" };
+			},
+			"cross-tenant probe": ({ probe }) => {
+				probe.organizationId = randomUUID();
+			},
+			"canceled probe": ({ probe }) => {
+				probe.cancelRequestedAt = new Date();
+			},
+			"duplicate source key": ({ picture, sound }) => {
+				sound.key = picture.key;
+			},
+			"short source audio": ({ sound }) => {
+				sound.audio.durationMs = 1000;
+			},
+			"source alias": ({ ingest }) => {
+				ingest.inputPath = "other.mp4";
+			},
+			"unused but provisioned provider kind": ({ plan, ingest }) => {
+				const input = plan.inputs.find((row) => row.key === ingest.inputKey);
+				if (input?.kind !== "S3") throw new Error("fixture");
+				plan.inputs.push({ ...input, key: "other", kind: "GENERIC_S3" });
+			},
+			"source provider kind": ({ plan }) => {
+				const input = plan.inputs.find((row) => row.key === "main");
+				if (input?.kind !== "S3") throw new Error("fixture");
+				Object.assign(input, { kind: "GENERIC_S3" });
+			},
+			"filler provider kind": ({ plan, filler }) => {
+				const input = plan.inputs.find((row) => row.key === filler.source.key);
+				if (input?.kind !== "S3") throw new Error("fixture");
+				Object.assign(input, { kind: "GCS" });
+			},
+			"stream position": ({ ingest }) => {
+				ingest.position = 5;
+			},
+			"changed trim": ({ trim }) => {
+				trim.offset = 1;
+			},
+			"unqualified encoder version": ({ plan }) => {
+				plan.bitmovin.encoderVersion = "STABLE";
+			},
+		};
+	it.each(
+		Object.entries(changes),
+	)("rejects %s before storage access, even on rerun", async (_change, mutate) => {
+		const f = cloudFixture();
+		mutate(f);
+		await expect(f.verify(true)).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		expect(f.browser.headObject).not.toHaveBeenCalled();
+	});
+
+	it("allows expired receipts only for replay and rechecks original versions", async () => {
+		const f = cloudFixture();
+		f.row.expiresAt = f.probe.expiresAt = new Date(0);
+		await expect(f.verify()).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		await f.verify(true);
+		f.sound.identity.etag = "old";
+		await expect(f.verify(true)).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		expect(f.browser.getObject).toHaveBeenCalledOnce();
+	});
+
+	it("rejects changed filler bytes behind identical ETag and size", async () => {
+		const f = cloudFixture();
+		f.browser.getObject.mockImplementation(async () =>
+			Readable.from([Buffer.alloc(f.bytes.length)]),
+		);
+		await expect(f.verify(true)).rejects.toThrow(
+			"PREPARATION_OUTPUT_UNVERIFIED",
+		);
+		expect(f.browser.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("rejects filler replaced after the conditional reread", async () => {
+		const f = cloudFixture();
+		f.browser.getObject.mockImplementation(async () => {
+			f.browser.headObject.mockResolvedValueOnce({
+				size: f.bytes.length,
+				etag: "new",
+			});
+			return Readable.from([f.bytes]);
+		});
+		await expect(f.verify(true)).rejects.toThrow("INPUT_PREPARATION_INVALID");
+		expect(f.browser.getObject).toHaveBeenCalledOnce();
 	});
 });

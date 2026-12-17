@@ -1,10 +1,14 @@
 "use client";
 
 import {
+	getVodInputTimelineDurationMs,
 	type VodInputPreviewSubmission,
 	type VodInputPreviewTask,
+	vodInputPreviewSubmissionSchema,
 	vodInputPreviewTaskSchema,
 } from "@bitovp/core/vod-input-timeline";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 
@@ -33,34 +37,46 @@ function delay(ms: number, signal: AbortSignal) {
 	});
 }
 
-function readTask(value: unknown, request: VodInputPreviewSubmission) {
+/** Gapless cloud preparations carry no media evidence. Bind even the
+ * first response to the exact normalized request and probe. */
+function expectedCloudHash(request: VodInputPreviewSubmission) {
+	if (
+		request.kind !== "TIMELINE_PREPARE" ||
+		request.mode !== "CLOUD_CONCATENATION"
+	)
+		return undefined;
+	const body = JSON.stringify(vodInputPreviewSubmissionSchema.parse(request));
+	return bytesToHex(sha256(new TextEncoder().encode(body)));
+}
+
+function readTask(
+	value: unknown,
+	request: VodInputPreviewSubmission,
+	cloudRequestHash?: string,
+) {
 	const task = vodInputPreviewTaskSchema.safeParse(
 		(value as { task?: unknown } | null)?.task,
 	);
-	if (!task.success || task.data.kind !== request.kind)
-		throw new Error("invalidResponse");
-	if (Date.parse(task.data.expiresAt) <= Date.now()) throw new Error("expired");
 	if (
-		task.data.status === "SUCCEEDED" &&
-		!(request.kind === "PROBE"
-			? task.data.result?.sources
-			: request.kind === "IMAGE_PREPARE"
-				? task.data.result?.prepared
-				: request.kind === "TIMELINE_PREPARE"
-					? task.data.result?.preparation
-					: task.data.result?.preview)
+		!task.success ||
+		task.data.kind !== request.kind ||
+		(cloudRequestHash && task.data.requestHash !== cloudRequestHash)
 	)
 		throw new Error("invalidResponse");
-	const preview = task.data.result?.preview;
+	if (Date.parse(task.data.expiresAt) <= Date.now()) throw new Error("expired");
+	if (task.data.status !== "SUCCEEDED") return task.data;
+	const result = task.data.result;
+	if (!result || (request.kind === "PROBE" && !result.sources))
+		throw new Error("invalidResponse");
+	const preview = result.preview;
 	if (
-		task.data.status === "SUCCEEDED" &&
 		request.kind === "PREVIEW" &&
 		(preview?.startMs !== request.range.startMs ||
 			preview.durationMs !== request.range.durationMs)
 	)
 		throw new Error("invalidResponse");
-	if (task.data.status === "SUCCEEDED" && request.kind === "IMAGE_PREPARE") {
-		const prepared = task.data.result?.prepared;
+	if (request.kind === "IMAGE_PREPARE") {
+		const prepared = result.prepared;
 		if (
 			prepared?.requestedDurationMs !== request.durationMs ||
 			prepared.source.credentialId !== request.output.credentialId ||
@@ -68,11 +84,20 @@ function readTask(value: unknown, request: VodInputPreviewSubmission) {
 		)
 			throw new Error("invalidResponse");
 	}
-	if (task.data.status === "SUCCEEDED" && request.kind === "TIMELINE_PREPARE") {
-		const prepared = task.data.result?.preparation;
+	if (request.kind === "TIMELINE_PREPARE") {
+		const cloud = request.mode === "CLOUD_CONCATENATION";
+		const prepared = cloud
+			? result.cloudConcatenation?.filler
+			: result.preparation;
 		if (
-			prepared?.source.credentialId !== request.output.credentialId ||
-			prepared.source.bucket !== request.output.bucket
+			Object.keys(result).length !== 1 ||
+			(cloud && !result.cloudConcatenation) ||
+			(!cloud &&
+				prepared?.durationMs !==
+					getVodInputTimelineDurationMs(request.document)) ||
+			(prepared &&
+				(prepared.source.credentialId !== request.output.credentialId ||
+					prepared.source.bucket !== request.output.bucket))
 		)
 			throw new Error("invalidResponse");
 	}
@@ -106,6 +131,7 @@ export function usePreviewTask(
 		setState({ key: executionKey, task: null, error: null });
 		async function run() {
 			try {
+				const cloudRequestHash = expectedCloudHash(current);
 				// Keep creation alive until its durable ID is known. An inactive
 				// editor must still receive that ID and cancel the late task below.
 				task = readTask(
@@ -114,6 +140,7 @@ export function usePreviewTask(
 						body,
 					}),
 					current,
+					cloudRequestHash,
 				);
 				if (!active) return cancel(task);
 				setState({ key: executionKey, task, error: null });
@@ -124,6 +151,7 @@ export function usePreviewTask(
 							signal: polling.signal,
 						}),
 						current,
+						cloudRequestHash,
 					);
 					if (next.id !== task.id || next.requestHash !== task.requestHash)
 						throw new Error("invalidResponse");

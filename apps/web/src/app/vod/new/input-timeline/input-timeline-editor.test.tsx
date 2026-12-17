@@ -345,10 +345,10 @@ it("CPU-only keeps probe, editing and preparation without automatic preview rend
 	expect(
 		screen.getByRole("checkbox", { name: "Whole sequence" }),
 	).toBeDisabled();
-	const prepare = screen.getByRole("button", {
-		name: "Prepare encoding input",
-	});
-	await waitFor(() => expect(prepare).toBeEnabled());
+	// The preparation control remounts when a new probe becomes ready.
+	const prepare = () =>
+		screen.getByRole("button", { name: "Prepare encoding input" });
+	await waitFor(() => expect(prepare()).toBeEnabled());
 	expect(screen.getByText(/AV1 CRF 24/)).toBeInTheDocument();
 	const add = screen.getByRole("button", { name: "Add A.mp4 to sequence" });
 	expect(add).toBeEnabled();
@@ -367,7 +367,7 @@ it("CPU-only keeps probe, editing and preparation without automatic preview rend
 		screen.getByRole("button", { name: "Replace selected interval" }),
 	);
 	expect(changed.mock.lastCall?.[0].videoClips[0].sourceKey).toBe("b");
-	fireEvent.click(prepare);
+	fireEvent.click(prepare());
 	await waitFor(() => expect(kinds()).toContain("TIMELINE_PREPARE"));
 	expect(kinds()).not.toContain("PREVIEW");
 });

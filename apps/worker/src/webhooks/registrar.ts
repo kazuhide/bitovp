@@ -107,6 +107,7 @@ export type RegistrarProviderApi = PerEncodingHeartbeatProvider & {
 	readNotificationHistory(
 		resourceId: string,
 		notificationId: string,
+		allowConfirmation?: () => boolean,
 	): Promise<HistorySummary>;
 	/** Manifests use a separate ownership lookup before deletion. */
 	remove(
@@ -591,7 +592,15 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						) {
 							const started = performance.now();
 							const summary = await api
-								.readNotificationHistory(row.encodingId, providerWebhookId)
+								.readNotificationHistory(
+									row.encodingId,
+									providerWebhookId,
+									() =>
+										budget > (manifest ? 2 : 0) &&
+										performance.now() - started < historyMs &&
+										now().getTime() + 20_000 < claimUntil.getTime() &&
+										spend(),
+								)
 								.catch(() => unavailableHistory);
 							if (!canSend(claimUntil))
 								throw new Error("Deletion claim expired");

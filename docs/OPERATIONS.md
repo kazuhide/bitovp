@@ -607,8 +607,12 @@ display estimate includes refresh and rendering time for new events in
 the foreground history list. Clock skew can affect cross-host estimates.
 
 The worker requests up to 100 state entries before removing an owned
-notification at the end of an encoding or broadcast. A missing history or
-partial page cannot establish a count difference. The comparison uses the
+notification at the end of an encoding or broadcast. Bitmovin may advertise a
+next page even when the first page contains the reported total. If the cleanup
+budget permits, the worker checks once for entries beyond that count on the
+same resource. Only an empty page with the same total confirms the snapshot.
+A missing history or partial page cannot establish a count difference.
+The comparison uses the
 50 most recently updated job registrations in the window. Complete histories
 show FIRED less muted entries alongside receipts for the same notification,
 resource and owner. A difference is a diagnostic signal. The state history

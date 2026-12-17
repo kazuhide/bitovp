@@ -1061,6 +1061,7 @@ describe("terminal provider history", () => {
 			expect(read.mock.calls[i]).toEqual([
 				row.encodingId,
 				row.providerWebhookId,
+				expect.any(Function),
 			]);
 			expect(read.mock.invocationCallOrder[i]).toBeLessThan(
 				remove.mock.invocationCallOrder[i] as number,
@@ -1114,7 +1115,7 @@ describe("terminal provider history", () => {
 		});
 	});
 	it.each([
-		3, 4,
+		3, 4, 5,
 	])("reserves both possible manifest calls before an optional history GET (budget %s)", async (budget) => {
 		const h = harness();
 		job(h.db, "job", null, "RUNNING");
@@ -1137,6 +1138,13 @@ describe("terminal provider history", () => {
 			now: () => T0,
 			maxProviderCallsPerTick: budget,
 		});
+		const confirmations: (boolean | undefined)[] = [];
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockImplementation(
+			async (_id, _notificationId, confirm) => {
+				confirmations.push(confirm?.());
+				return history;
+			},
+		);
 		const allowed: (boolean | undefined)[] = [];
 		vi.spyOn(h.provider.api, "remove").mockImplementation(
 			async (_id, _kind, _hook, more) => {
@@ -1150,6 +1158,7 @@ describe("terminal provider history", () => {
 		expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(
 			budget === 3 ? 0 : 1,
 		);
+		expect(confirmations).toEqual(budget === 3 ? [] : [budget === 5]);
 		expect(allowed).toEqual([true, true]);
 	});
 	it("stops optional history reads at the elapsed time budget while retiring all hooks", async () => {
@@ -1158,18 +1167,21 @@ describe("terminal provider history", () => {
 		await h.registrar.tick();
 		(h.db.jobs[0] as Row).status = "FINISHED";
 		let elapsed = 0;
+		const confirmations: (boolean | undefined)[] = [];
 		const clock = vi
 			.spyOn(performance, "now")
 			.mockImplementation(() => elapsed);
 		try {
 			vi.mocked(h.provider.api.readNotificationHistory).mockImplementation(
-				async () => {
+				async (_id, _notificationId, confirm) => {
 					elapsed += 2_500;
+					confirmations.push(confirm?.());
 					return history;
 				},
 			);
 			expect(await h.registrar.tick()).toMatchObject({ retired: 4, failed: 0 });
 			expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(2);
+			expect(confirmations).toEqual([true, false]);
 		} finally {
 			clock.mockRestore();
 		}

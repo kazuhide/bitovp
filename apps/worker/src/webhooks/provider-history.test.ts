@@ -32,52 +32,90 @@ const unknownHistory = {
 	lastFiredAt: null,
 };
 
-describe("resource-scoped notification history", () => {
-	it("uses one exact GET on the pinned SDK, accepts wire strings, and never persists state IDs or bodies in the audit", async () => {
-		const calls: string[] = [];
-		const auditRows: unknown[] = [];
-		const sdkFetch = registrarFetch(async (url, init) => {
-			calls.push(String(url));
-			expect(init?.method).toBe("GET");
-			expect(init?.redirect).toBe("error");
-			expect(init?.signal).toBeDefined();
-			const result = {
-				offset: 0,
-				totalCount: 5,
-				items: [
-					{
-						...state("PRIVATE_STATE_1", last),
-						muted: "false",
-						url: "PRIVATE_STATE_URL",
-					},
-					{ ...state("PRIVATE_STATE_2"), state: "RESOLVED" },
-					{ ...state("PRIVATE_STATE_3", new Date(0)), muted: true },
-					{ ...state("PRIVATE_STATE_4", new Date(0)), muted: "true" },
-					state("PRIVATE_STATE_5"),
-				],
-			};
-			return Response.json({ status: "SUCCESS", data: { result } });
-		});
-		const provider = await createRegistrarProvider({
-			prisma: {
-				auditLog: { create: async (args: unknown) => auditRows.push(args) },
-			} as unknown as AppPrismaClient,
-			revealBitmovinAccount: async () => ({
-				apiKey: "PRIVATE_STATE_KEY",
-				tenantOrgId: null,
-				resourceScopeVersion: "one",
-			}),
-			makeApi: (args) => new BitmovinApi({ ...args, fetch: sdkFetch }),
-		})("account");
+const links = {
+	previous: "https://example.invalid/PRIVATE_STATE_PREVIOUS",
+	next: "https://example.invalid/PRIVATE_STATE_NEXT?offset=999",
+};
+
+async function readPages(
+	page: Record<string, unknown>,
+	allowConfirmation?: () => boolean,
+	tail?: unknown,
+) {
+	const calls: { url: URL; init?: RequestInit }[] = [];
+	const auditRows: unknown[] = [];
+	const sdkFetch = registrarFetch(async (url, init) => {
+		const result = calls.length ? tail : page;
+		calls.push({ url: new URL(String(url)), init });
+		if (result instanceof Error) throw result;
+		return Response.json({ status: "SUCCESS", data: { result } });
+	});
+	const provider = await createRegistrarProvider({
+		prisma: {
+			auditLog: { create: async (args: unknown) => auditRows.push(args) },
+		} as unknown as AppPrismaClient,
+		revealBitmovinAccount: async () => ({
+			apiKey: "PRIVATE_STATE_KEY",
+			tenantOrgId: null,
+			resourceScopeVersion: "one",
+		}),
+		makeApi: (args) => new BitmovinApi({ ...args, fetch: sdkFetch }),
+	})("account");
+	try {
 		const history = await provider.readNotificationHistory(
 			resourceId,
 			notificationId,
+			allowConfirmation,
 		);
-		expect(calls).toHaveLength(1);
-		const request = new URL(calls[0] as string);
-		expect(request.pathname).toBe("/v1/notifications/hook-1/states/enc-1");
-		expect(request.searchParams.get("offset")).toBe("0");
-		expect(request.searchParams.get("limit")).toBe("100");
+		expect(JSON.stringify(history)).not.toContain("PRIVATE_STATE");
+		return history;
+	} finally {
+		const offsets =
+			tail === undefined ? [0] : [0, Math.max(1, Number(page.totalCount))];
+		const path = "/notifications/hook-1/states/enc-1";
+		expect(calls).toHaveLength(offsets.length);
+		expect(auditRows).toHaveLength(offsets.length);
+		for (const [i, { url, init }] of calls.entries()) {
+			expect(init?.method).toBe("GET");
+			expect(init?.redirect).toBe("error");
+			expect(init?.signal).toBeDefined();
+			expect(url.origin + url.pathname).toBe(
+				`https://api.bitmovin.com/v1${path}`,
+			);
+			expect(url.searchParams.get("offset")).toBe(String(offsets[i]));
+			expect(url.searchParams.get("limit")).toBe("100");
+			expect(auditRows[i]).toMatchObject({
+				data: {
+					method: "GET",
+					path,
+					request: { offset: offsets[i], limit: 100 },
+				},
+			});
+		}
+		expect(JSON.stringify(auditRows)).not.toMatch(
+			/PRIVATE_STATE|"(items|next|previous)":/,
+		);
+	}
+}
+
+describe("resource-scoped notification history", () => {
+	it("uses one exact GET on the pinned SDK, accepts wire strings, and never persists state IDs or bodies in the audit", async () => {
+		const result = {
+			offset: 0,
+			totalCount: 5,
+			items: [
+				{
+					...state("PRIVATE_STATE_1", last),
+					muted: "false",
+					url: "PRIVATE_STATE_URL",
+				},
+				{ ...state("PRIVATE_STATE_2"), state: "RESOLVED" },
+				{ ...state("PRIVATE_STATE_3", new Date(0)), muted: true },
+				{ ...state("PRIVATE_STATE_4", new Date(0)), muted: "true" },
+				state("PRIVATE_STATE_5"),
+			],
+		};
+		const history = await readPages(result);
 		expect(history).toEqual({
 			status: "complete",
 			total: 5,
@@ -87,8 +125,89 @@ describe("resource-scoped notification history", () => {
 			lastFiredAt: last.toISOString(),
 			firedTimesMs: [+first, +last],
 		});
-		expect(auditRows).toHaveLength(1);
-		expect(JSON.stringify([history, auditRows])).not.toContain("PRIVATE_STATE");
+	});
+	it("confirms a terminal next link once on the pinned resource, even at zero states", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.integer({ min: 0, max: 100 }),
+				fc.boolean(),
+				async (totalCount, echoesOffset) => {
+					const page = {
+						totalCount,
+						items: Array.from({ length: totalCount }, (_, i) =>
+							state(`PRIVATE_STATE_${i}`),
+						),
+					};
+					const allow = vi.fn(() => true);
+					const history = await readPages({ ...page, ...links }, allow, {
+						...links,
+						items: [],
+						totalCount,
+						...(echoesOffset ? { offset: Math.max(1, totalCount) } : {}),
+					});
+					expect(allow).toHaveBeenCalledTimes(1);
+					expect(history).toEqual(
+						summarizeHistory(resourceId, notificationId, page),
+					);
+				},
+			),
+			{
+				numRuns: 16,
+				examples: [
+					[0, false],
+					[17, false],
+					[17, true],
+					[100, true],
+				],
+			},
+		);
+	});
+	it("keeps first-page evidence partial without budget or a matching empty confirmation", async () => {
+		const page = {
+			...links,
+			items: [state("PRIVATE_STATE_ONE")],
+			totalCount: 1,
+		};
+		const partial = summarizeHistory(resourceId, notificationId, page);
+		expect(partial.status).toBe("partial");
+		expect(await readPages(page)).toEqual(partial);
+		const deny = vi.fn(() => false);
+		expect(await readPages(page, deny)).toEqual(partial);
+		expect(deny).toHaveBeenCalledTimes(1);
+		for (const tail of [
+			{ totalCount: 1 },
+			{ totalCount: 1, items: null },
+			{ totalCount: 1, items: [], offset: 0 },
+			{ totalCount: 1, items: [], offset: null },
+			{ totalCount: 1, items: [], limit: 0 },
+			{ totalCount: 1, items: [state("PRIVATE_STATE_TWO")] },
+			{ totalCount: 2, items: [] },
+			{ items: [] },
+			new Error("PRIVATE_STATE_RESPONSE_LOST"),
+		]) {
+			expect(await readPages(page, () => true, tail)).toEqual(partial);
+		}
+	});
+	it("does not spend confirmation budget on short, invalid or already complete pages", async () => {
+		const allow = vi.fn(() => true);
+		const items = [state("PRIVATE_STATE_ONE")];
+		for (const page of [
+			{ ...links, items, totalCount: 2 },
+			{ ...links, items },
+			{ ...links, items, totalCount: 1, offset: 1 },
+			{ ...links, items, totalCount: 1, limit: 0 },
+			{ ...links, items: [...items, ...items], totalCount: 2 },
+			{ items, totalCount: 1 },
+		]) {
+			expect(await readPages(page, allow)).toEqual(
+				summarizeHistory(resourceId, notificationId, page),
+			);
+		}
+		// The SDK maps absent items to [], which cannot prove zero states.
+		await expect(readPages({ ...links, totalCount: 0 }, allow)).rejects.toThrow(
+			/Invalid notification history page/,
+		);
+		expect(allow).not.toHaveBeenCalled();
 	});
 	it("never retries a lost history read at the transport layer", async () => {
 		const lost = vi.fn(async () => {

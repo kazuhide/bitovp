@@ -35,6 +35,7 @@ export const unavailableHistory: HistorySummary = {
 
 type HistoryPage = {
 	offset?: number;
+	limit?: number;
 	next?: string;
 	totalCount?: number;
 	items?: {
@@ -57,7 +58,10 @@ export function summarizeHistory(
 	if (
 		!Array.isArray(items) ||
 		items.length > HISTORY_LIMIT ||
-		(page.offset != null && page.offset !== 0) ||
+		(page.offset !== undefined && page.offset !== 0) ||
+		(page.limit !== undefined &&
+			(!Number.isSafeInteger(page.limit) ||
+				page.limit < Math.max(1, items.length))) ||
 		(total != null && (!Number.isSafeInteger(total) || total < items.length))
 	)
 		return unavailableHistory;

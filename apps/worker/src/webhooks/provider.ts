@@ -337,7 +337,11 @@ export function createRegistrarProvider(deps: {
 				}
 				return { id: created.id };
 			},
-			async readNotificationHistory(resourceId, notificationId) {
+			async readNotificationHistory(
+				resourceId,
+				notificationId,
+				allowConfirmation,
+			) {
 				if (
 					![resourceId, notificationId].every((id) =>
 						/^[A-Za-z0-9_-]{1,128}$/.test(id),
@@ -345,23 +349,58 @@ export function createRegistrarProvider(deps: {
 				) {
 					throw new Error("Invalid notification history path");
 				}
-				const query = { offset: 0, limit: HISTORY_LIMIT };
+				const path = `/notifications/${notificationId}/states/${resourceId}`;
+				const first = { offset: 0, limit: HISTORY_LIMIT };
+				const summarize = (page: Parameters<typeof summarizeHistory>[2]) =>
+					summarizeHistory(resourceId, notificationId, page);
+				const page = await audited(
+					"GET",
+					path,
+					first,
+					() =>
+						api.notifications.states.list(notificationId, resourceId, first),
+					summarize,
+				);
+				const summary = summarize(page);
+				// Bitmovin can supply a next link even for 0 of 0. Only probe a
+				// fully accounted first page. Never follow an arbitrary link or
+				// trade a DELETE slot for optional history.
+				if (
+					summary.status !== "partial" ||
+					typeof page.next !== "string" ||
+					!page.next ||
+					summary.total === null ||
+					summary.total !== page.items?.length ||
+					!allowConfirmation?.()
+				)
+					return summary;
+				const probe = {
+					offset: Math.max(1, summary.total),
+					limit: HISTORY_LIMIT,
+				};
 				return audited(
 					"GET",
-					`/notifications/${notificationId}/states/${resourceId}`,
-					query,
-					async () =>
-						summarizeHistory(
-							resourceId,
+					path,
+					probe,
+					async () => {
+						const tail = await api.notifications.states.list(
 							notificationId,
-							await api.notifications.states.list(
-								notificationId,
-								resourceId,
-								query,
-							),
-						),
-					(summary) => summary,
-				);
+							resourceId,
+							probe,
+						);
+						if (
+							tail.totalCount !== summary.total ||
+							(tail.offset !== undefined && tail.offset !== probe.offset) ||
+							(tail.limit !== undefined &&
+								(!Number.isSafeInteger(tail.limit) || tail.limit <= 0)) ||
+							!Array.isArray(tail.items) ||
+							tail.items.length !== 0
+						)
+							return summary;
+						return summarize({ ...page, next: undefined });
+					},
+					(result) => result,
+				).catch(() => summary);
 			},
 			async remove(encodingId, kind, webhookId, allowAdditionalCall) {
 				const adapter = isWebhookRegistrationKind(kind)
@@ -441,7 +480,25 @@ export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 		const individual =
 			(method === "GET" || method === "DELETE") &&
 			/\/notifications\/[^/]+\/?$/.test(path);
-		return method === "POST" || individual || history
+		if (history) {
+			// The pinned SDK maps missing or null items to []. Do not let an
+			// invalid successful response certify that a page was empty.
+			return fetchImpl(url, guarded).then(async (response) => {
+				if (response.ok) {
+					const wire = (await response
+						.clone()
+						.json()
+						.catch(() => null)) as {
+						data?: { result?: { items?: unknown } };
+					} | null;
+					if (!Array.isArray(wire?.data?.result?.items)) {
+						throw new Error("Invalid notification history page");
+					}
+				}
+				return response;
+			});
+		}
+		return method === "POST" || individual
 			? fetchImpl(url, guarded)
 			: retrying(url, guarded);
 	};

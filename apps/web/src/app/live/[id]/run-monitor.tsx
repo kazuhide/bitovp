@@ -135,11 +135,14 @@ export function RunMonitor({
 		setHover(null);
 		setSelection(pinTime(view, ms, start, limit, !open));
 	}
-	// A focus-only placeholder has no navigation targets. Wait for the
-	// new observations instead of jumping to a range endpoint.
+	// Events may be available before the measurements between them.
+	// Keep the slider focused and wait for the complete navigation list.
 	const stepDisabled =
-		(feed.waiting || feed.failed) &&
-		!times.some((ms) => ms >= bounds.fromMs && ms <= bounds.toMs);
+		feed.waiting ||
+		(feed.failed &&
+			!times.some(
+				(ms) => ms !== at && ms >= bounds.fromMs && ms <= bounds.toMs,
+			));
 	const cursor: Cursor = {
 		stepDisabled,
 		...bounds,

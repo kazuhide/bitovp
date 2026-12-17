@@ -107,6 +107,75 @@ function health(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe("StreamHealth", () => {
+	it("does not jump to the left edge from the only visible point during a reload", async () => {
+		const end = T0 + 3600000;
+		const base = health();
+		apiFetch.mockResolvedValue({
+			...base,
+			points: [{ ...base.latest, atMs: end }],
+			run: { ...base.run, status: "STOPPED" },
+			timeline: timeline({ window: { startMs: T0, endMs: end }, events: [] }),
+		});
+		const waiting = Promise.withResolvers<Response>();
+		const fetcher = vi.fn(() => waiting.promise);
+		vi.stubGlobal("fetch", fetcher);
+		try {
+			wrap(
+				<StreamHealth
+					channelId="ch-1"
+					runId="run-1"
+					mode="finished"
+					metricAccess={{
+						scope: "scope",
+						organizationId: "org",
+						actor: null,
+						user: null,
+						role: "ADMIN",
+						available: false,
+						intervalSeconds: 60,
+					}}
+				/>,
+			);
+			const slider = await screen.findByRole("slider");
+			fireEvent.click(screen.getByRole("button", { name: /Detailed charts/i }));
+			fireEvent.keyDown(slider, { key: "ArrowLeft" });
+			expect(slider).toHaveAttribute("aria-valuenow", String(end));
+			expect(
+				screen.getByRole("button", { name: "Previous observation" }),
+			).toBeDisabled();
+			expect(fetcher).toHaveBeenCalledTimes(1);
+			await act(async () =>
+				waiting.resolve(
+					Response.json(
+						{
+							channelId: "ch-1",
+							runId: "run-1",
+							streamIds: [],
+							series: [
+								{
+									key: "bit",
+									state: "ok",
+									points: [
+										{ at: new Date(end - 5000).toISOString(), value: 2 },
+									],
+								},
+							],
+						},
+						{ headers: { "x-bitovp-metrics-scope": "scope" } },
+					),
+				),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: "Previous observation" }),
+				).toBeEnabled(),
+			);
+			fireEvent.keyDown(slider, { key: "ArrowLeft" });
+			expect(slider).toHaveAttribute("aria-valuenow", String(end - 5000));
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 	it.each([
 		31000, 20000,
 	])("uses a measured legacy bound of %d ms for both the axis and transferred selection", async (until) => {

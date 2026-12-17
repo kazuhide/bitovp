@@ -63,6 +63,44 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 describe("additional run measurements", () => {
+	it("does not reuse a clipped empty result as evidence for a corrected interval", async () => {
+		const stamp = new Date(1200000).toISOString();
+		const waiting = Promise.withResolvers<Response>();
+		fetcher
+			.mockResolvedValueOnce(
+				reply(200, "scope", {
+					from: stamp,
+					to: stamp,
+					status: "STOPPED",
+					windowEnd: stamp,
+					series: [{ key: "bit", state: "empty", points: [] }],
+				}),
+			)
+			.mockImplementationOnce(() => waiting.promise);
+		const { result, rerender } = renderHook(
+			(end: number) => useMetricFeed({ ...source, ended: true, end }, true),
+			{ initialProps: 3600000 },
+		);
+		await advance();
+		rerender(1200000);
+		expect(result.current.waiting).toBe(true);
+		expect(result.current.series[0]).toMatchObject({
+			loading: true,
+			points: [],
+		});
+		waiting.resolve(
+			reply(200, "scope", {
+				from: new Date(0).toISOString(),
+				to: stamp,
+				series: [
+					{ key: "bit", state: "ok", points: [{ at: stamp, value: 9 }] },
+				],
+			}),
+		);
+		await advance();
+		expect(result.current.waiting).toBe(false);
+		expect(result.current.series[0]?.points[0]?.value).toBe(9);
+	});
 	it("never polls while folded, freezes a selected window and stops after the terminal response", async () => {
 		const { result, rerender } = renderHook(
 			({ open, view }) => useMetricFeed({ ...source, view }, open),

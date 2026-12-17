@@ -241,21 +241,21 @@ function useSeries(
 		fixed,
 		retry,
 	]);
-	// Moving between live and pinned views of the same data must not
-	// remove the focused slider. Only reuse samples for the same stream,
-	// duration and identity, within one refresh of its previous right edge.
-	const right = fixed ?? source.end;
-	const nearby =
+	// A corrected end can clip the old request to an empty interval.
+	// Across request changes only reuse an identical response window.
+	const target = timeWindow(start, source.end, view);
+	const sameWindow =
 		snapshot?.data &&
-		Math.abs(Date.parse(snapshot.data.to) - right) <= interval + 20000;
+		Date.parse(snapshot.data.from) === target.fromMs &&
+		Date.parse(snapshot.data.to) === target.toMs;
 	const current =
 		enabled &&
 		keys &&
 		snapshot?.family === family &&
-		(snapshot.request === request || nearby)
+		(snapshot.request === request || sameWindow)
 			? snapshot
 			: undefined;
-	// If the window moved too far, retain the row for keyboard focus only.
+	// If the window changed, retain the row for keyboard focus only.
 	// No values or coverage from the old window are shown while loading.
 	const pending = enabled && !!keys && !current;
 	const display = useMemo(() => {

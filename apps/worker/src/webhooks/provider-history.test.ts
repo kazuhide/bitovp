@@ -180,7 +180,7 @@ describe("resource-scoped notification history", () => {
 			{ totalCount: 1, items: [], offset: 0 },
 			{ totalCount: 1, items: [], offset: null },
 			{ totalCount: 1, items: [], limit: 0 },
-			{ totalCount: 1, items: [state("PRIVATE_STATE_TWO")] },
+			{ totalCount: -1, items: [] },
 			{ totalCount: 2.5, items: [] },
 			{ totalCount: 2, items: [], offset: 0 },
 			{ totalCount: 2, items: [], limit: 0 },
@@ -350,6 +350,52 @@ const claim = {
 };
 
 describe("history capture under the exact registration lease", () => {
+	it.each([
+		[1, 2, 1],
+		[1, 3, 2],
+		[2, 1, 0],
+		[2, 2, 1],
+		[0, 2, 1],
+	])("keeps conflicts sticky across a retry from 2 to %i to %i with %i tail rows", async (count, totalCount, size) => {
+		const items = [state("a"), state("b")];
+		const prior = {
+			...summarizeHistory(resourceId, notificationId, { items, totalCount: 2 }),
+			capturedAt: first.toISOString(),
+		};
+		let configuration: Record<string, unknown> = { providerHistory: prior };
+		const db = {
+			webhookRegistration: {
+				findMany: async () => [{ configuration }],
+				updateMany: async ({
+					data,
+				}: {
+					data: { configuration: Record<string, unknown> };
+				}) => {
+					configuration = data.configuration;
+					return { count: 1 };
+				},
+			},
+		} as unknown as AppPrismaClient;
+		const retry = await readPages(
+			{ ...links, totalCount: count, items: items.slice(0, count) },
+			() => true,
+			{
+				totalCount,
+				offset: Math.max(1, count),
+				items: Array.from({ length: size }, (_, i) => ({
+					...state("later-" + i),
+					state: NotificationStates.RESOLVED,
+				})),
+			},
+		);
+		await recordHistory(db, claim, {
+			...retry,
+			capturedAt: last.toISOString(),
+		});
+		expect(configuration.providerHistory).toMatchObject({ conflicted: true });
+		await recordHistory(db, claim, prior);
+		expect(configuration.providerHistory).toMatchObject({ conflicted: true });
+	});
 	it("invalidates a complete count when a retry observes growth on the confirmation page", async () => {
 		await fc.assert(
 			fc.asyncProperty(

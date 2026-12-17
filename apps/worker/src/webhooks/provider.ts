@@ -6,6 +6,7 @@ import {
 import { type AppPrismaClient, writeAuditLog } from "@bitovp/db";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import { createRetryingFetch } from "../orchestrator/retrying-fetch";
+import { classifyHistoryProbe } from "./history-counts";
 import { HISTORY_LIMIT, summarizeHistory } from "./provider-history";
 import type { RegistrarProviderApi } from "./registrar";
 import {
@@ -393,6 +394,7 @@ export function createRegistrarProvider(deps: {
 						if (
 							typeof total !== "number" ||
 							!Number.isSafeInteger(total) ||
+							total < 0 ||
 							(tail.offset !== undefined && tail.offset !== probe.offset) ||
 							!Array.isArray(tail.items) ||
 							tail.items.length > HISTORY_LIMIT ||
@@ -404,11 +406,16 @@ export function createRegistrarProvider(deps: {
 						// A state may arrive between reads. Keep the new lower bound
 						// so a retry cannot restore a stale complete denominator.
 						// The second page is never added to the first page's counts.
-						if (total > firstTotal && total >= probe.offset + tail.items.length)
-							return { ...summary, total };
-						return total === firstTotal && tail.items.length === 0
-							? summarize({ ...page, next: undefined })
-							: summary;
+						switch (
+							classifyHistoryProbe(firstTotal, total, tail.items.length)
+						) {
+							case "complete":
+								return summarize({ ...page, next: undefined });
+							case "grew":
+								return { ...summary, firstPageTotal: firstTotal, total };
+							case "conflict":
+								return { ...summary, conflicted: true as const };
+						}
 					},
 					(result) => result,
 				).catch(() => summary);

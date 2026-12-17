@@ -7,6 +7,7 @@ import {
 } from "@bitovp/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pruneTenantHistory } from "./history-retention";
+import { createInspectionPrune } from "./inspect/prune";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 const appUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
@@ -50,6 +51,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			const where = { organizationId: { in: [...ids] } };
 			try {
 				await admin.appSetting.deleteMany({ where });
+				await admin.credential.deleteMany({ where });
 				await admin.alertEvent.deleteMany({ where });
 				await admin.alertRule.deleteMany({ where });
 				await admin.liveChannel.deleteMany({ where });
@@ -62,6 +64,81 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			} finally {
 				await Promise.all([admin.$disconnect(), app.$disconnect()]);
 			}
+		});
+
+		it("times out inspection pruning under the deployment lock and retries only expired rows in its tenant", async () => {
+			const seed = async (client: AppPrismaClient, times: Date[]) => {
+				const { id: credentialId } = await client.credential.create({
+					data: {
+						label: "Retention",
+						provider: "AWS_S3",
+						encryptedSecret: "fixture",
+					},
+				});
+				await client.storageInspection.createMany({
+					data: times.map((createdAt) => ({
+						credentialId,
+						bucket: "inputs",
+						objectKey: "clip.mov",
+						status: "FINISHED" as const,
+						createdAt,
+					})),
+				});
+			};
+			const cutoff = stale;
+			const expired = new Date(+cutoff - 1);
+			const fresh = new Date(+cutoff + 1);
+			await seed(a, [expired, cutoff, fresh]);
+			await seed(b, [expired]);
+			const prune = createInspectionPrune({
+				prisma: a,
+				retentionDays: 1,
+				now: () => new Date(+cutoff + 86_400_000).toISOString(),
+			});
+
+			let attempt: Promise<number> | undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await admin.$transaction(
+					async (tx) => {
+						// Same lock mode as deploy/main/watch_admission.py. Allow a
+						// concurrent fixture's credential cascade to finish first.
+						await tx.$executeRaw`LOCK TABLE ONLY public."StorageInspection" IN EXCLUSIVE MODE`;
+						attempt = prune();
+						const deadline = new Promise<never>((_, reject) => {
+							timer = setTimeout(
+								() =>
+									reject(new Error("Inspection prune still waiting after 2s")),
+								2_000,
+							);
+						});
+						await expect(Promise.race([attempt, deadline])).rejects.toThrow(
+							/55P03|lock timeout/i,
+						);
+						expect(
+							await tx.storageInspection.count({
+								where: { organizationId: { in: [...ids] } },
+							}),
+						).toBe(4);
+					},
+					{ statementTimeoutMs: 1_500 },
+				);
+			} finally {
+				clearTimeout(timer);
+				// On a regression, release the lock before draining the blocked DELETE.
+				if (attempt) await Promise.allSettled([attempt]);
+			}
+
+			await expect(prune()).resolves.toBe(1);
+			expect(
+				await a.storageInspection.findMany({
+					select: { createdAt: true },
+					orderBy: { createdAt: "asc" },
+				}),
+			).toEqual([{ createdAt: cutoff }, { createdAt: fresh }]);
+			expect(
+				await b.storageInspection.findMany({ select: { createdAt: true } }),
+			).toEqual([{ createdAt: expired }]);
 		});
 
 		it("limits each tenant batch, skips locked rows, and preserves write provenance and recent records", async () => {

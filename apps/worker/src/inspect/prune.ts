@@ -27,9 +27,17 @@ export function createInspectionPrune(deps: {
 		const cutoff = new Date(
 			new Date(deps.now()).getTime() - days * 24 * 60 * 60 * 1000,
 		);
-		const { count } = await deps.prisma.storageInspection.deleteMany({
-			where: { createdAt: { lt: cutoff } },
-		});
+		// Native deployment holds an exclusive admission lock until Worker
+		// exit. Even a DELETE matching no rows could otherwise keep Prisma's
+		// disconnect waiting for that lock. Abort inside PostgreSQL so the
+		// whole transaction rolls back and the next sweep can retry.
+		const { count } = await deps.prisma.$transaction(
+			async (tx) =>
+				tx.storageInspection.deleteMany({
+					where: { createdAt: { lt: cutoff } },
+				}),
+			{ lockTimeoutMs: 250, statementTimeoutMs: 4_500 },
+		);
 		return count;
 	};
 }

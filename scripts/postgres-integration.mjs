@@ -97,7 +97,7 @@ export const GROUPS = [
 			"src/library-editing/dialogue-source.integration.test.ts": 2,
 			"src/vod-input-preview/preparation.integration.test.ts": 1,
 			"src/operation-analytics/retention.integration.test.ts": 1,
-			"src/history-retention.integration.test.ts": 2,
+			"src/history-retention.integration.test.ts": 3,
 			"src/webhooks/provider-history.integration.test.ts": 1,
 			"src/usage/statistics-scope.integration.test.ts": 2,
 		},

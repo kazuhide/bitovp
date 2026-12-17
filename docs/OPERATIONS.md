@@ -606,9 +606,20 @@ percentile sample. The
 display estimate includes refresh and rendering time for new events in
 the foreground history list. Clock skew can affect cross-host estimates.
 
+New Live input subscriptions request a
+[connection state change](https://community.bitmovin.com/t/sending-alerts-from-your-bitmovin-live-encodings/1779)
+with `connection_status_just_changed == true`. Check for a signed
+`LIVE_INPUT_STREAM_CHANGED` receipt after connecting and disconnecting the
+input. A connection event inside a heartbeat does not confirm delivery of
+the separate notification. Existing subscriptions keep their original conditions.
+
 The worker requests up to 100 state entries before removing an owned
-notification at the end of an encoding or broadcast. A missing history or
-partial page cannot establish a count difference. The comparison uses the
+notification at the end of an encoding or broadcast. Bitmovin may advertise a
+next page even when the first page contains the reported total. If the cleanup
+budget permits, the worker checks once for entries beyond that count on the
+same resource. Only an empty page with the same total confirms the snapshot.
+A missing history or partial page cannot establish a count difference.
+The comparison uses the
 50 most recently updated job registrations in the window. Complete histories
 show FIRED less muted entries alongside receipts for the same notification,
 resource and owner. A difference is a diagnostic signal. The state history
@@ -976,6 +987,13 @@ producer queues before disconnecting. Repeated stop signals join the same
 shutdown. When shutdown takes longer than expected, look for the phase and
 queue name in the worker's ten-second pending messages. A service manager
 timeout alone does not identify the outstanding operation.
+
+Native deployment holds an exclusive lock on `StorageInspection` during
+service shutdown. Even an empty age-based delete needs a conflicting lock.
+The inspection retention sweep sets a transaction-local lock timeout of
+250 ms and a statement timeout of 4.5 seconds. A timeout rolls back that
+attempt. The next sweep recalculates the cutoff. Investigate repeated
+retention failures outside deployments, since expired rows then accumulate.
 
 Stop feeders, channels, jobs, and cloud quality compute before stopping their
 monitoring services. Confirm provider terminal state and cleanup. Revoke temporary

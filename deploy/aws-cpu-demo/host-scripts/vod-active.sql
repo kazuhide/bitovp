@@ -19,8 +19,9 @@ OR (j.status NOT IN ('FINISHED', 'QC_FAILED', 'DRAFT') AND EXISTS (
     UNION SELECT id FROM creates
   )
   SELECT 1 FROM ids WHERE (
-    (e = j."bitmovinEncodingId" AND e = j."encoderStoppedConfirmedFor")
-    OR e = ANY(j."confirmedTerminalEncodingIds")
+    -- A reset stamp can represent CREATED or an absent resource. It does
+    -- not prove that a pending START cannot still reach the provider.
+    e = ANY(j."confirmedTerminalEncodingIds")
     OR (
       j.status IN ('CANCELED','ERROR') AND j."attemptClaimedAt" IS NULL
       AND e = ANY(j."confirmedNeverStartedEncodingIds")

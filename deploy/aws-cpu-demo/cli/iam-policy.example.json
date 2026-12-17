@@ -123,6 +123,12 @@
       "Resource": "arn:aws:s3:::private-artifact-bucket/bitovp/dev01/releases/*.tgz"
     },
     {
+      "Sid": "GuardWatchRetirement",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Resource": "arn:aws:s3:::private-artifact-bucket/bitovp/dev01/watch-retirement/*"
+    },
+    {
       "Sid": "ConnectExistingBucket",
       "Effect": "Allow",
       "Action": ["s3:GetBucketLocation", "s3:GetBucketNotification", "s3:PutBucketNotification"],

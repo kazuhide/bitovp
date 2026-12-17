@@ -70,11 +70,15 @@ tests):
   token to GET `/api/watch-rules/{id}/revisions?eventTime=<ISO-UTC>`
   or `/api/watch-rules/{id}/revisions?from=<revision>&to=<revision>`.
   Review both snapshots before authorizing the current billable configuration.
+  GET `/api/watch-rules/{id}?held=1` lists up to 100 outstanding holds.
+  Pass `nextHeldCursor` as `after` with `held=1` to read the next page.
   POST `{"expectedAcceptedRevision":1,"approvedConfigRevision":2}` to
   `/api/watch-rules/{id}/objects/{objectId}/approve-revision` for an existing
-  hold. For a queued delivery POST those fields and `record` (one original
-  S3 record) to `/api/watch-rules/{id}/replay-event`. Wait for HTTP 202
-  before deleting the queue message. A conflicting revision requires a
+  hold. Approval returns 422 when the current rule excludes the file extension.
+  For a queued delivery POST those fields and `record` (one original
+  S3 record) to `/api/watch-rules/{id}/replay-event`. Verify HTTP 202 and the
+  receipt for every affected record before deleting the queue message.
+  A conflicting revision requires a
   fresh review. Ordinary re-arm cannot bypass a hold.
 - **After a detection history reset**, `PATCH /api/watch-rules/{id}` with
   `{"enabled":true}` returns 409 even for a previously paused rule. Reload the

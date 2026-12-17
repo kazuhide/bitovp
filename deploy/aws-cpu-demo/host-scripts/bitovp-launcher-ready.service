@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish a short-lived bitovp readiness signal for the gateway
+After=bitovp-compose.service
+Requisite=bitovp-compose.service
+PartOf=bitovp-compose.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/bitovp
+ExecStart=/opt/bitovp/deploy/aws-cpu-demo/host-scripts/wait-healthy.sh --publish
+TimeoutStartSec=9s

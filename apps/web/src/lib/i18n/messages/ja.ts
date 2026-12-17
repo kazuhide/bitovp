@@ -9407,6 +9407,10 @@ export const ja = {
 		awsArn: "転送 Lambda の ARN",
 		awsTokenInfo:
 			"イベントトークンはサーバーが管理します。初回のみバケットをこの Lambda に接続してください。",
+		awsHeldOnly: "承認待ちのアップロードのみ表示",
+		awsNoHolds: "このページに承認待ちの項目はありません。",
+		awsPrevious: "前のページ",
+		awsNext: "次のページ",
 		awsApproval: "差分を確認",
 		awsApprove: "設定 v{version} で承認・再開",
 		awsBefore: "アップロード時",

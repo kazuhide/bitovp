@@ -42,19 +42,63 @@ else
   exit 2
 fi
 
-if [[ -f "$stop" ]]; then
-  flock -u 9
-  "$stop"
-  flock -w 30 9
+cd "$root"
+pending=.deploy-pending
+managed=(deploy packages scripts docker-compose.yml tsconfig.base.json package.json)
+for path in "${managed[@]}"; do [[ -e "$stage/$path" ]]; done
+# Use the incoming recovery code before replacing any files. Keep fd 9 held
+# through the last health check; a concurrent safe-stop must not take our gate.
+control() {
+  NODE_PATH="$1/$scripts/node_modules" node --env-file=.env "$1/$scripts/install-drain.mjs" "$2"
+}
+if [[ -f "$pending/healthy" && ! -e /run/bitovp-gateway/draining ]]; then
+  # The last installer cleared its gate but exited before discarding the
+  # backup. Require the normal live shutdown checks for this deployment.
+  mv "$pending" "$stage/already-activated"
+fi
+if [[ -f "$pending/journal.json" ]]; then
+  rm -f "$pending/healthy"
+  # A timed-out SSM caller can leave an in-flight systemd start job.
+  if [[ -f /etc/systemd/system/bitovp-compose.service ]]; then
+    state=$(systemctl show bitovp-compose.service -p ActiveState --value)
+    [[ "$state" == active || "$state" == inactive || "$state" == failed ]]
+  fi
+  # The read-only inventory check must not require the failed worker image.
+  BITOVP_WORKER_IMAGE="$worker" control "$stage" retry
+  if [[ -f /etc/systemd/system/bitovp-compose.service ]]; then
+    systemctl stop bitovp-compose.service
+  fi
+else
+  mode=fresh
+  if [[ -f "$stop" ]]; then
+    # The installed schema and the installed normal shutdown protocol match.
+    # Call it under the existing lock, without invoking its flock wrapper.
+    NODE_PATH="$root/$scripts/node_modules" node --env-file=.env "$scripts/safe-stop.mjs"
+    mode=stopped
+  else
+    [[ ! -e docker-compose.yml && ! -e deploy ]]
+  fi
+  # The CLI deletes its incoming directory even on failure. Keep an independent
+  # backup of the last good release and its exact image references, never DB data.
+  install -d -m 0700 "$pending/previous"
+  for path in .env "${managed[@]}"; do
+    if [[ -e "$path" || -L "$path" ]]; then cp -a "$path" "$pending/previous/"; fi
+  done
+  control "$stage" "$mode"
+fi
+# /run is volatile. Restore this exact gate before Docker starts after a
+# reboot. The private journal and backup themselves stay outside the gateway.
+install -m 0600 /run/bitovp-gateway/draining "$pending/draining"
+printf '%s\n' 'd /run/bitovp-gateway 0755 root root -' \
+  'C /run/bitovp-gateway/draining 0644 root root - /opt/bitovp/.deploy-pending/draining' \
+  > /etc/tmpfiles.d/bitovp-deploy.conf
+if [[ -f /etc/systemd/system/bitovp-watch-route-sync.socket ]]; then
   systemctl stop bitovp-watch-route-reconcile.timer bitovp-watch-route-reconcile.service
   systemctl stop bitovp-watch-route-sync.socket bitovp-watch-route-sync.service
 fi
-cd "$root"
-# Only replace managed files. Keep DB volumes, secrets and local state outside the release.
-for path in deploy packages scripts docker-compose.yml tsconfig.base.json package.json; do
-  if [[ -e "$path" || -L "$path" ]]; then
-    mv "$path" "$stage/old-$path"
-  fi
+
+for path in "${managed[@]}"; do
+  if [[ -e "$path" || -L "$path" ]]; then mv "$path" "$stage/displaced-$path"; fi
   mv "$stage/$path" "$path"
 done
 install -d -m 0750 -o 1000 -g 1000 verify-runs
@@ -63,17 +107,29 @@ sed -E '/^BITOVP_(WEB|WORKER)_IMAGE=/d' .env > "$envfile"
 printf 'BITOVP_WEB_IMAGE=%s\nBITOVP_WORKER_IMAGE=%s\n' "$web" "$worker" >> "$envfile"
 mv -f "$envfile" .env
 install -m 0644 "$scripts"/*.service "$scripts"/*.socket "$scripts"/*.timer /etc/systemd/system/
+# A candidate must not restart itself while the next deployment is checking it.
+dropin=/etc/systemd/system/bitovp-compose.service.d
+install -d -m 0755 "$dropin"
+printf '[Service]\nRestart=no\n' > "$dropin/bitovp-deploy.conf"
 systemctl daemon-reload
 systemctl enable --now bitovp-watch-route-sync.socket
-systemctl enable bitovp-compose.service
+install -d -m 0700 -o 101 -g 101 /run/bitovp-activity
+# Record never-started container identities, including for a first migration
+# failure where no application tables exist yet.
+docker compose -f docker-compose.yml -f deploy/aws-cpu-demo/docker-compose.aws.yml up --no-start
+control "$root" start
 systemctl start bitovp-compose.service
 "$health"
-flock -u 9
-if [[ -f /run/bitovp-gateway/draining ]]; then "$stop" --resume; fi
 if grep -q '^BITOVP_AWS_WATCH_LAMBDA_ARN=arn:' .env; then
   systemctl enable --now bitovp-watch-route-reconcile.timer
 else
   systemctl disable --now bitovp-watch-route-reconcile.timer
 fi
 systemctl enable --now idle-watchdog.timer
+systemctl enable bitovp-compose.service
+touch "$pending/healthy"
+control "$root" activate
+mv "$pending" "$stage/activated"
+rm "$dropin/bitovp-deploy.conf" /etc/tmpfiles.d/bitovp-deploy.conf
+systemctl daemon-reload
 echo "Five services healthy."

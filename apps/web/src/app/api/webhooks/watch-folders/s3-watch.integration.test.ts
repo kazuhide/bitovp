@@ -1619,8 +1619,11 @@ describe.runIf(appUrl && adminUrl)(
 						body: JSON.stringify(body),
 					});
 				const params = () => ({ params: Promise.resolve({ id }) });
+				// UUID case must not affect generation changes, windows, token or sync.
 				const patch = (body: unknown) =>
-					updateRule(request(body, "PATCH"), params());
+					updateRule(request(body, "PATCH"), {
+						params: Promise.resolve({ id: id.toUpperCase() }),
+					});
 				// Old registrations keep their manual delivery and token behavior even with a socket.
 				const legacy = { ...mainRecord, eventTime: new Date().toISOString() };
 				expect(await (await send({ Records: [legacy] })).json()).toEqual({
@@ -1770,6 +1773,39 @@ describe.runIf(appUrl && adminUrl)(
 						holdReason: "WATCH_CONFIG_REVISION_CHANGED",
 						error: "Review",
 					},
+				});
+				// Newer activity cannot hide a held upload or make it impossible to approve.
+				const later = Array.from({ length: 100 }, (_, index) => ({
+					watchRuleId: id,
+					objectKey: `in/history/${index}.mp4`,
+					contentId: "s3-upload",
+					acceptedConfigRevision: 1,
+					acceptedEventTime: first.enabledAt,
+					state: "ERROR" as const,
+					holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+					error: "Review",
+				}));
+				await prisma.watchedObject.createMany({ data: later });
+				const page = async (query: string) =>
+					(
+						await ruleDetails(
+							new Request(`http://test/rule?${query}`),
+							params(),
+						)
+					).json();
+				const front = await page("held=1");
+				expect(front.objects).toHaveLength(100);
+				expect(front.nextHeldCursor).toBe(front.objects[99].id);
+				const tail = await page(`held=1&after=${front.nextHeldCursor}`);
+				expect(tail.objects).toHaveLength(1);
+				expect(tail.nextHeldCursor).toBeUndefined();
+				const ids = new Set(
+					[...front.objects, ...tail.objects].map((row) => row.id),
+				);
+				expect(ids.size).toBe(101);
+				expect(ids.has(receipt.id)).toBe(true);
+				await prisma.watchedObject.deleteMany({
+					where: { watchRuleId: id, objectKey: { startsWith: "in/history/" } },
 				});
 				const resume = (approvedConfigRevision: number) =>
 					approve(request({ ...decision, approvedConfigRevision }), {

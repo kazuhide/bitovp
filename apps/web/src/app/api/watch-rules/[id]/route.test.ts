@@ -10,6 +10,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 const ruleFindUnique = vi.fn();
+const findRules = vi.fn();
+const findCredentials = vi.fn();
+const createRevision = vi.fn();
+const updateRevision = vi.fn();
 const ruleUpdateMany = vi.fn();
 const ruleDeleteMany = vi.fn();
 const objectFindMany = vi.fn();
@@ -23,11 +27,14 @@ vi.mock("@/lib/server/context", () => ({
 			$executeRaw: vi.fn(async () => 0),
 			$queryRaw: vi.fn(async () => []),
 			watchRule: {
-				findMany: vi.fn(async () => []),
+				findMany: findRules,
+				update: updateRevision,
 				findUnique: ruleFindUnique,
 				updateMany: ruleUpdateMany,
 				deleteMany: ruleDeleteMany,
 			},
+			watchRuleConfigRevision: { create: createRevision },
+			credential: { findMany: findCredentials },
 			watchedObject: { findMany: objectFindMany },
 		},
 	}),
@@ -57,6 +64,8 @@ const RULE = {
 beforeEach(() => {
 	vi.clearAllMocks();
 	ruleFindUnique.mockResolvedValue({ ...RULE });
+	findRules.mockResolvedValue([]);
+	findCredentials.mockResolvedValue([]);
 	objectFindMany.mockResolvedValue([
 		{
 			id: "obj-1",
@@ -80,6 +89,28 @@ describe("GET /api/watch-rules/[id]", () => {
 		expect(body.objects[0].size).toBe(123);
 	});
 
+	it("rejects malformed cursors and pages only unlinked receipts awaiting review", async () => {
+		const get = (query: string) =>
+			GET(new Request(`http://test/rule?${query}`), params);
+		expect((await get("held=1&after=not-an-id")).status).toBe(400);
+		expect(objectFindMany).not.toHaveBeenCalled();
+		const response = await get(`held=1&after=${RULE_ID}`);
+		expect(response.status).toBe(200);
+		expect(objectFindMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					watchRuleId: RULE_ID,
+					holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+					state: "ERROR",
+					encodingJobId: null,
+					id: { gt: RULE_ID },
+				},
+				take: 101,
+				orderBy: { id: "asc" },
+				omit: { s3Event: true },
+			}),
+		);
+	});
 	it("404 on unknown rule", async () => {
 		ruleFindUnique.mockResolvedValue(null);
 		expect((await GET(new Request("http://test"), params)).status).toBe(404);
@@ -87,6 +118,37 @@ describe("GET /api/watch-rules/[id]", () => {
 });
 
 describe("PATCH /api/watch-rules/[id]", () => {
+	it("stores the revision for an uppercase path UUID returned in lowercase by PostgreSQL", async () => {
+		findRules.mockResolvedValueOnce([
+			{
+				...RULE,
+				configRevision: 3,
+				presetId: RULE_ID,
+				preset: { ...RULE.preset, revision: 7 },
+				extensions: ["mov"],
+			},
+		]);
+		const result = await PATCH(
+			new Request("http://test", {
+				method: "PATCH",
+				body: JSON.stringify({ extensions: ["mov"] }),
+			}),
+			{ params: Promise.resolve({ id: RULE_ID.toUpperCase() }) },
+		);
+		expect(result.status).toBe(200);
+		expect(updateRevision).toHaveBeenCalledWith({
+			where: { id: RULE_ID },
+			data: { configRevision: 4 },
+		});
+		expect(createRevision).toHaveBeenCalledWith({
+			data: expect.objectContaining({
+				watchRuleId: RULE_ID,
+				revision: 4,
+				presetRevision: 7,
+				extensions: ["mov"],
+			}),
+		});
+	});
 	const patch = (body: unknown) =>
 		PATCH(
 			new Request("http://test", {
@@ -96,6 +158,86 @@ describe("PATCH /api/watch-rules/[id]", () => {
 			params,
 		);
 
+	it.each([
+		["template", "deliveryacct", 200],
+		["template", "sourceacct", 422],
+		["template", null, 422],
+		["snapshot", "deliveryacct", 200],
+		["snapshot", "sourceacct", 422],
+	] as const)("checks Azure accounts for an unchanged %s destination (%s) before deciding a multi-rule cycle", async (binding, accountName, status) => {
+		const s3Id = "00000000-0000-4000-8000-0000000000c2";
+		const azureId = "00000000-0000-4000-8000-0000000000c3";
+		const azure = { kind: "AZURE", container: "shared" };
+		const s3 = { kind: "S3", bucket: "source-bucket", credentialId: s3Id };
+		// S3 -> Azure and Azure -> S3 close a loop only when the matching
+		// Azure container and prefix are in the same storage account.
+		const existing = {
+			...RULE,
+			id: s3Id,
+			presetId: s3Id,
+			bucket: s3.bucket,
+			credentialId: s3Id,
+			enabled: false,
+			outputPrefixTemplate: "in/{uuid}",
+			preset: {
+				...RULE.preset,
+				body: {
+					...RULE.preset.body,
+					inputs: [{ ...s3, key: "main" }],
+					outputs: [
+						binding === "template"
+							? { ...azure, key: "origin", credentialId: azureId }
+							: { ...s3, key: "origin", bucket: "ignored" },
+					],
+				},
+			},
+			...(binding === "snapshot" && {
+				outputBucket: azure.container,
+				outputCredentialId: azureId,
+				outputCredential: { provider: "AZURE_BLOB" },
+				outputAzureAccountName: accountName,
+			}),
+		};
+		const changed = {
+			...RULE,
+			configRevision: 3,
+			presetId: RULE_ID,
+			bucket: azure.container,
+			azureAccountName: "sourceacct",
+			credential: { provider: "AZURE_BLOB" },
+			outputPrefixTemplate: "in/{uuid}",
+			preset: {
+				...RULE.preset,
+				revision: 7,
+				body: {
+					...RULE.preset.body,
+					inputs: [{ ...azure, key: "main", credentialId: RULE_ID }],
+					outputs: [{ ...s3, key: "origin" }],
+				},
+			},
+		};
+		findRules.mockResolvedValueOnce([existing, changed]);
+		if (accountName)
+			findCredentials.mockResolvedValue([
+				{ id: azureId, config: { accountName } },
+			]);
+		const result = await patch({ extensions: ["mp4"] });
+		if (status === 422) {
+			expect(await result.json()).toMatchObject({
+				details: { code: "WATCH_RULE_CYCLE" },
+			});
+			expect(createRevision).not.toHaveBeenCalled();
+		}
+		expect(result.status).toBe(status);
+		if (binding === "snapshot") expect(findCredentials).not.toHaveBeenCalled();
+		else
+			expect(findCredentials).toHaveBeenCalledWith(
+				expect.objectContaining({
+					where: { id: { in: [azureId] }, provider: "AZURE_BLOB" },
+				}),
+			);
+		if (status === 200) expect(createRevision).toHaveBeenCalledOnce();
+	});
 	it.each([
 		"POLL",
 		"AWS_S3_EVENT",

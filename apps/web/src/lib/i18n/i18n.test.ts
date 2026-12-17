@@ -267,7 +267,7 @@ describe("catalogue parity", () => {
 		// Webhook delivery intervals, counters and matching labels.
 		// Distinct processing-unconfirmed label for provisional heartbeats.
 		// Includes the CPU-only and AWS Watch Folder labels.
-		pinWithDriftAid(short.size, 4586, "short");
+		pinWithDriftAid(short.size, 4588, "short");
 	});
 
 	/**

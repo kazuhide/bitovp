@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createRequire } from "node:module";
@@ -11,6 +12,7 @@ import {
 import { createSync } from "../deploy/aws-cpu-demo/host-scripts/route-sync.mjs";
 import {
 	aisaBlocked,
+	checkLiveInventory,
 	conditions,
 	databaseBlockers,
 	fence,
@@ -45,6 +47,17 @@ async function run({ env, directory }) {
 			assert.equal(row, undefined),
 		);
 		await watchFixture({ admin, app, db, org, directory });
+		await liveArchiveFixture(admin, app, other, env.BITOVP_TENANT_TEST_APP_URL);
+		await admin.query(
+			`INSERT INTO "ResetCleanupTask" (id,"organizationId","encryptedPayload","entityKeys","nextAttemptAt","updatedAt") VALUES ($1,$2,'fixture',ARRAY['cleanup'],now()+interval '1 day',now())`,
+			[id, other],
+		);
+		assert.deepEqual(await databaseBlockers(app), ["ResetCleanupTask"]);
+		await admin.query(
+			'UPDATE "ResetCleanupTask" SET "settledAt"=now() WHERE id=$1',
+			[id],
+		);
+		assert.deepEqual(await databaseBlockers(app), []);
 		assert.equal(
 			await aisaBlocked({ aisaAnalysisId: id, aisaStatus: "CREATED" }, {}),
 			true,
@@ -107,7 +120,6 @@ async function run({ env, directory }) {
 						[...new Set([...ids, ...(pointer ? [pointer] : [])])].some(
 							(e) =>
 								!(
-									(e === pointer && e === stamp) ||
 									terminal.includes(e) ||
 									(created.includes(e) &&
 										ids.includes(e) &&
@@ -215,7 +227,9 @@ async function watchFixture({ admin, app, db, org, directory }) {
 			[createHash("sha256").update(newToken).digest("hex"), ruleId],
 		);
 		await client.query("COMMIT");
-		await request("reconcile");
+		assert.deepEqual(await databaseBlockers(app), ["WatchRule"]);
+		await request("reconcileForStop");
+		assert.deepEqual(await databaseBlockers(app), []);
 		assert.equal(params.get("meta").pendingTransition, null);
 		assert.equal(params.get("meta").enabled, true);
 		assert.deepEqual(params.get("meta").windows, [
@@ -230,4 +244,70 @@ async function watchFixture({ admin, app, db, org, directory }) {
 		client.release(true);
 		server.close();
 	}
+}
+
+// Run the probe under the same cwd and module graph as the short-lived
+// inspection container, using the runtime role, including behind the fence.
+async function liveArchiveFixture(admin, app, org, connectionString) {
+	const channel = randomUUID(),
+		run = randomUUID(),
+		account = randomUUID(),
+		archived = randomUUID();
+	await admin.query(
+		`INSERT INTO "LiveChannel" (id,"organizationId",name,plan,status,"updatedAt") VALUES ($1,$2,'fixture',$3,'STOPPED',now())`,
+		[channel, org, { bitmovin: { accountId: account } }],
+	);
+	await admin.query(
+		`INSERT INTO "LiveChannelRun" (id,"organizationId","liveChannelId",seq,"outputPrefix",status,"previousProviderEncodingIds","updatedAt") VALUES ($1,$2,$3,1,'fixture','STOPPED',ARRAY[$4::text],now())`,
+		[run, org, channel, archived],
+	);
+	const inspect = () =>
+		checkLiveInventory(async (...args) => {
+			assert.deepEqual(args.slice(0, 7), [
+				"run",
+				"--rm",
+				"--no-deps",
+				"--pull",
+				"never",
+				"-T",
+				"worker",
+			]);
+			return execFileSync(process.execPath, args.slice(8), {
+				cwd: new URL("../apps/worker", import.meta.url),
+				env: { ...process.env, DATABASE_URL: connectionString },
+				encoding: "utf8",
+				timeout: 30000,
+			});
+		});
+	const lock = await fence(app);
+	try {
+		assert.deepEqual(await databaseBlockers(app, {}, inspect), [
+			"LiveEncoderHistory",
+		]);
+	} finally {
+		await lock.release();
+	}
+	for (const accountId of [randomUUID(), account]) {
+		const proof = [
+			{
+				accountId,
+				encodingId: archived,
+				disposition: "TERMINAL",
+				providerStatus: "CANCELED",
+				observedAt: new Date().toISOString(),
+			},
+		];
+		await admin.query(
+			'UPDATE "LiveChannelRun" SET "rtmpRetirementEvidence"=$1 WHERE id=$2',
+			[JSON.stringify(proof), run],
+		);
+		assert.deepEqual(
+			await databaseBlockers(app, {}, inspect),
+			account === accountId ? [] : ["LiveEncoderHistory"],
+		);
+	}
+	await admin.query('DELETE FROM "LiveChannel" WHERE id=$1', [channel]);
+	console.log(
+		"Live encoder archive checks honor both the account and the terminal receipt",
+	);
 }

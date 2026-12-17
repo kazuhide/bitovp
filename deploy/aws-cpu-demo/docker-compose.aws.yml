@@ -79,7 +79,7 @@ services:
         unset ORIGIN_VERIFY
         exec nginx -c /tmp/nginx.conf -g 'daemon off;'
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null --header=\"X-Bitovp-Origin-Verify: $$ORIGIN_VERIFY\" http://127.0.0.1:8080/api/health"]
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null --header=\"x-bitovp-origin-verify: $$ORIGIN_VERIFY\" http://127.0.0.1:8080/api/health"]
       interval: 10s
       timeout: 5s
       retries: 3

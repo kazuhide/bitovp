@@ -129,13 +129,32 @@ export async function saveWatchChanges(
 	kind: "create" | "edit" | "toggle",
 ) {
 	const rules = await tx.watchRule.findMany({ include: includes });
-	const affected = new Set(changedIds);
+	// Route UUIDs may be mixed-case. PostgreSQL returns canonical lowercase UUIDs.
+	const affected = new Set(changedIds.map((id) => id.toLowerCase()));
 	const graph = [];
+	const watchesAzure = rules.some((rule) => rule.azureAccountName);
+	const byPreset = new Map<string, Map<string, string>>();
 	for (const rule of rules) {
 		const presetBody = rule.preset.body;
-		const azureOutputAccounts = affected.has(rule.id)
-			? await watchAccounts(tx, rule, presetBody)
-			: undefined;
+		let azureOutputAccounts: Map<string, string> | undefined;
+		if (affected.has(rule.id)) {
+			azureOutputAccounts = await watchAccounts(tx, rule, presetBody);
+		} else if (watchesAzure) {
+			// Every edge into an Azure container needs the sender's account.
+			// An override is pinned: the worker refuses dispatch if that pin drifts.
+			if (rule.outputCredentialId) {
+				if (rule.outputAzureAccountName)
+					azureOutputAccounts = new Map([
+						[rule.outputCredentialId, rule.outputAzureAccountName],
+					]);
+			} else {
+				azureOutputAccounts = byPreset.get(rule.presetId);
+				if (!azureOutputAccounts) {
+					azureOutputAccounts = await watchAzureOutputAccounts(tx, presetBody);
+					byPreset.set(rule.presetId, azureOutputAccounts);
+				}
+			}
+		}
 		const node = { ...rule, azureOutputAccounts, presetBody };
 		if (affected.has(rule.id)) {
 			const issues = [

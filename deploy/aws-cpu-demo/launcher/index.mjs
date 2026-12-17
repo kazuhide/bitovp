@@ -286,10 +286,14 @@ export function createHandler({
 		if (appState === "running") {
 			try {
 				const result = await health(`${env.PUBLIC_BASE_URL}/api/health`, {
+					headers: { "x-bitovp-launcher-probe": "1" },
 					signal: AbortSignal.timeout(3500),
 					redirect: "error",
 				});
-				answer.healthy = result.status === 200;
+				// A Web-only response (including an old origin during rollout) is insufficient.
+				answer.healthy =
+					result.status === 200 &&
+					result.headers.get("x-bitovp-launcher-ready") === "1";
 				await result.body?.cancel();
 			} catch {
 				// Running does not imply the application is healthy.

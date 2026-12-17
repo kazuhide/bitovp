@@ -212,3 +212,17 @@ test("BullMQ queue contract catches incomplete lists and resource leases", async
 			}),
 		);
 });
+test("a failed watch reconciliation prevents poweroff before and after shutdown", async () => {
+	for (const failure of [1, 2]) {
+		const io = host();
+		let attempts = 0;
+		io.reconcile = async () => {
+			if (++attempts === failure) throw new Error("SSM offline");
+		};
+		const result = await safeStop(io, "--poweroff");
+		assert.equal(result.ok, false);
+		assert(!io.calls.includes("poweroff"));
+		assert.equal(io.calls.includes("up"), failure === 2);
+		assert.equal(await io.drain.read(), null);
+	}
+});

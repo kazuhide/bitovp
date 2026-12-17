@@ -14,6 +14,8 @@ export const conditions = {
 	LiveChannelRun: live,
 	LiveSchedule: `status='ARMED' OR (status='FIRED' AND "dispatchedAt" IS NULL)`,
 	LiveEffectClaim: "state NOT IN ('ACKED','FAILED','RESOLVED')",
+	WatchRule:
+		'"awsManagedEventRouting" AND ("syncVersion" <> "syncedVersion" OR "lastSyncError" IS NOT NULL OR "lastSyncedAt" IS NULL)',
 	WatchedObject: `(state IN ('SEEN','STABLE') OR (state='SUBMITTED' AND "encodingJobId" IS NULL))
      AND EXISTS (SELECT 1 FROM "WatchRule" r WHERE r.id=j."watchRuleId" AND
        CASE WHEN r."triggerMode"='POLL' THEN r.enabled ELSE r."eventEnabled" END)`,
@@ -21,6 +23,7 @@ export const conditions = {
 	EncodingResourceRemoval: "state IN ('SENDING','UNKNOWN')",
 	NativeCodecConfiguration: `state IN ('CREATING','DELETING') OR "pendingCreateRequest" IS NOT NULL OR "deleteToken" IS NOT NULL`,
 	DnsMappingWriteFence: "TRUE",
+	ResetCleanupTask: '"settledAt" IS NULL',
 	VodClipOperation: "state NOT IN ('FINISHED','FAILED')",
 	VmafJob: running,
 	VmafComputeTask: '"cleanedAt" IS NULL',
@@ -63,7 +66,37 @@ const counts = Object.entries(conditions)
 	)
 	.join("\nUNION ALL\n");
 
-export async function databaseBlockers(pool, details) {
+// Reuse the application's evidence parser and generated client. Running
+// only this read-only command keeps Web and Worker quiescent during rescan.
+export async function checkLiveInventory(compose) {
+	const source = readFileSync(
+		new URL("./live-inventory.mjs", import.meta.url),
+		"utf8",
+	);
+	const { remaining } = JSON.parse(
+		await compose(
+			"run",
+			"--rm",
+			"--no-deps",
+			"--pull",
+			"never",
+			"-T",
+			"worker",
+			"node",
+			"--import",
+			"tsx",
+			"--input-type=module",
+			"--eval",
+			source,
+		),
+	);
+	if (!Number.isSafeInteger(remaining) || remaining < 0)
+		throw new Error("Invalid live inventory");
+	return remaining;
+}
+
+export async function databaseBlockers(pool, details, inspectLive) {
+	let hasChannels = false;
 	const blockers = new Set();
 	const client = await pool.connect();
 	try {
@@ -82,6 +115,10 @@ export async function databaseBlockers(pool, details) {
 				if (details) details[blocker] = (details[blocker] ?? 0) + n;
 				if (n !== 0) blockers.add(blocker);
 			}
+			if (!hasChannels)
+				hasChannels =
+					(await client.query('SELECT 1 FROM public."LiveChannel" LIMIT 1'))
+						.rowCount > 0;
 			const aisa =
 				await client.query(`SELECT to_jsonb(r) AS run,to_jsonb(c) AS channel
     FROM public."LiveChannelRun" r LEFT JOIN public."LiveChannel" c
@@ -94,6 +131,11 @@ export async function databaseBlockers(pool, details) {
 				}
 			await client.query("COMMIT");
 		}
+		if (hasChannels) {
+			const pending = await inspectLive();
+			if (details) details.LiveEncoderHistory = pending;
+			if (pending) blockers.add("LiveEncoderHistory");
+		}
 		return [...blockers];
 	} catch (e) {
 		await client.query("ROLLBACK").catch(() => {});
@@ -105,7 +147,7 @@ export async function databaseBlockers(pool, details) {
 
 // Dedicated connection. A reconnect must never silently replace a lost lock.
 export async function fence(pool) {
-	const tables = [...Object.keys(conditions), "WatchRule"].sort();
+	const tables = Object.keys(conditions).sort();
 	const client = await pool.connect();
 	let lost = false;
 	const onError = () => {

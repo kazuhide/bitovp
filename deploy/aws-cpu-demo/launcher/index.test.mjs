@@ -72,9 +72,12 @@ function system(overrides = {}) {
 		compute,
 		control,
 		publish: async (...args) => calls.push(args),
-		health: async (url) => {
+		health: async (url, { headers }) => {
 			assert.equal(url, `${env.PUBLIC_BASE_URL}/api/health`);
-			return { status: 200 };
+			assert.equal(headers["x-bitovp-launcher-probe"], "1");
+			return new Response(null, {
+				headers: { "x-bitovp-launcher-ready": "1" },
+			});
 		},
 		...overrides,
 	});
@@ -129,7 +132,18 @@ test("login rejects wrong code and origins; expired or altered cookies cannot tr
 test("202 start orders NAT first, polls until HTTP healthy and never checks health when stopped", async () => {
 	let probes = 0;
 	const { handle, login, calls, state } = system({
-		health: async () => ({ status: ++probes === 1 ? 503 : 200 }),
+		health: async (url, { headers }) => {
+			probes++;
+			if (
+				url !== `${env.PUBLIC_BASE_URL}/api/health` ||
+				headers["x-bitovp-launcher-probe"] !== "1"
+			)
+				return new Response(null);
+			return new Response(null, {
+				status: probes === 1 ? 503 : 200,
+				headers: probes === 2 ? {} : { "x-bitovp-launcher-ready": "1" },
+			});
+		},
 	});
 	const cookie = await login();
 	const status = async () =>
@@ -143,7 +157,8 @@ test("202 start orders NAT first, polls until HTTP healthy and never checks heal
 	assert.equal((await status()).app, "pending");
 	assert.equal(probes, 0);
 	state.app = "running";
-	assert.equal((await status()).healthy, false);
+	assert.equal((await status()).healthy, false); // Drain or stale holder.
+	assert.equal((await status()).healthy, false); // HTTP 200 from a Web-only origin.
 	assert.equal((await status()).healthy, true);
 });
 test("202 stop returns before command completion; proof binds status to its session", async () => {

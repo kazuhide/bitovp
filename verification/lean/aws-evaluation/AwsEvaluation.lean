@@ -90,27 +90,29 @@ structure Evidence where
   starts : Nat → List Bool
 
 def proven (e : Evidence) (id : Nat) : Prop :=
-  (e.pointer = some id ∧ e.stamp = some id) ∨ id ∈ e.terminal ∨
+  id ∈ e.terminal ∨
   (id ∈ e.created ∧ e.starts id ≠ [] ∧ ∀ b ∈ e.starts id, b = true)
 
 def safe (e : Evidence) (createdIds : List Nat) : Prop :=
   ∀ id, (e.pointer = some id ∨ id ∈ createdIds) → proven e id
 
-theorem pointerDoesNotCoverSibling (e : Evidence) (ids : List Nat) (a b : Nat)
-    (ptr : e.pointer = some a) (other : b ≠ a) (member : b ∈ ids)
+-- Reset can stamp CREATED even when there is no proof of non-dispatch.
+theorem resetStampCannotChangeDecision (e : Evidence) (ids : List Nat) (s : Option Nat) :
+    safe {e with stamp := s} ids ↔ safe e ids := Iff.rfl
+
+theorem everyPointerAndSiblingNeedsEvidence (e : Evidence) (ids : List Nat) (b : Nat)
+    (member : e.pointer = some b ∨ b ∈ ids)
     (ok : safe e ids) : b ∈ e.terminal ∨ b ∈ e.created := by
-  rcases ok b (.inr member) with matched | term | created
-  · exact False.elim (other (Option.some.inj (matched.1.symm.trans ptr)))
+  rcases ok b member with term | created
   · exact Or.inl term
   · exact Or.inr created.1
 
 theorem uncertainStartBlocks (e : Evidence) (ids : List Nat) (id : Nat)
-    (member : id ∈ ids) (unstamped : ¬ (e.pointer = some id ∧ e.stamp = some id))
+    (member : e.pointer = some id ∨ id ∈ ids)
     (unconfirmed : id ∉ e.terminal) (damage : e.starts id = [] ∨ false ∈ e.starts id) :
     ¬ safe e ids := by
   intro ok
-  rcases ok id (.inr member) with matched | term | ⟨_, existsStep, all⟩
-  · exact unstamped matched
+  rcases ok id member with term | ⟨_, existsStep, all⟩
   · exact unconfirmed term
   · rcases damage with missing | attempted
     · exact existsStep missing

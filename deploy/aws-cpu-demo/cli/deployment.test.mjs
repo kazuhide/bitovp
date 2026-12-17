@@ -140,7 +140,7 @@ test("regional stack isolates networking, token paths and the only public entry 
 	);
 	assert.equal(
 		distribution.Origins[0].OriginCustomHeaders[0].HeaderName,
-		"X-Bitovp-Origin-Verify",
+		"x-bitovp-origin-verify",
 	);
 	assert.equal(resources.LauncherUrl.Properties.AuthType, "AWS_IAM");
 	assert.equal(

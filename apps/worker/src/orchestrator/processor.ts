@@ -353,7 +353,7 @@ class StagingWriteOutcomeUnknown extends AttemptLeaseLostError {
 
 class JitCommitReadbackUnavailable extends Error {}
 
-/** Only this refusal proves that the current attempt did not send START. */
+/** This attempt was refused before sending CREATE or START. Keep any prior dispatch evidence. */
 class LocalGpuDisabledBeforeSend extends Error {
 	constructor() {
 		super("LOCAL_GPU_DISABLED");
@@ -1869,7 +1869,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 		const captureIngestInput = stagedPublication
 			? undefined
 			: deps.captureIngestInput;
-		const assertGpuBeforeStart = () => {
+		const assertGpuBeforeDispatch = () => {
 			if (planLocalGpuDisabledIssue(plan, isLocalGpuEnabled()))
 				throw new LocalGpuDisabledBeforeSend();
 		};
@@ -1889,7 +1889,10 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				checkIntake ||
 				!isLocalGpuEnabled()
 					? () => {
-							assertGpuBeforeStart();
+							// Manifest starts share this callback. Let already-started
+							// encodings finish cloud-side delivery and its usual checks.
+							if (activeEntry?.kind === "START_ENCODING")
+								assertGpuBeforeDispatch();
 							return beforeOutputDispatch(false);
 						}
 					: undefined,
@@ -2290,11 +2293,18 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					isVerificationRun &&
 					entry.kind === "CREATE_ENCODING" &&
 					(entry.startedAt !== undefined || entry.finishedAt !== undefined);
+				const adoptExisting =
+					wasRunning || wasVerificationCreateAttempt || reconcileCreate;
 				const inspectStartOnResume =
 					wasRunning ||
 					((entry.kind === "START_ENCODING" || retiredManifestStart(entry)) &&
 						hasStartAttempt);
 				try {
+					// A retry may retain startedAt even when the provider refused a
+					// CREATE or DNS failed. A fresh POST still needs admission, but
+					// adoption of a possibly committed CREATE must remain reachable.
+					if (entry.kind === "CREATE_ENCODING" && !adoptExisting)
+						assertGpuBeforeDispatch();
 					if (retiredManifests.has(entry.step))
 						throw new Error(retiredOutputMessage);
 					// A poll can span a credential change. Recheck at the next
@@ -2381,7 +2391,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						!hasStartAttempt &&
 						entry.status === "PENDING"
 					)
-						assertGpuBeforeStart();
+						assertGpuBeforeDispatch();
 					// A preflight must not create evidence of an unsent START.
 					if (
 						(entry.kind === "START_ENCODING" ||
@@ -2420,8 +2430,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					// preserves its timing. A managed encoding or recorded child
 					// CREATE may have committed. Reconcile its exact marker before
 					// allowing any fresh dispatch.
-					stampAdopt =
-						wasRunning || wasVerificationCreateAttempt || reconcileCreate;
+					stampAdopt = adoptExisting;
 					let jitNote: JitFallbackNote | undefined;
 					let result: Awaited<ReturnType<typeof executeStep>> | undefined;
 					let downgrade: JitDowngrade | undefined;

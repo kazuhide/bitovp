@@ -122,3 +122,63 @@ test("bounded history delegates older events and counts UTF8 bytes", () => {
 	assert.equal(meta.windowOverflowBeforeMs, 2);
 	assert.throws(() => routeMeta({ ...row, prefix: "あ".repeat(1450) }, url));
 });
+test("explicit token reissue repairs missing or revoked SSM slots but refuses an unrelated active token", async () => {
+	for (const pair of [
+		undefined,
+		{ revoked: true, current: null, next: null, tokenVersion: 2 },
+		{ revoked: false, current: "Q".repeat(43), tokenVersion: 2 },
+	]) {
+		const { row, send, params } = setup();
+		row.s3EventTokenHash = hash(token);
+		if (pair) params.set("token", pair);
+		await assert.rejects(send("repair"), /Cannot restore/);
+		const newToken = "N".repeat(43);
+		const staged = send("stageToken", {
+			oldTokenHash: hash(token),
+			tokenVersion: 3,
+			newToken,
+		});
+		if (pair && !pair.revoked) {
+			await assert.rejects(staged);
+			continue;
+		}
+		await staged;
+		row.tokenVersion = 3;
+		row.s3EventTokenHash = hash(newToken);
+		await send("promoteToken", { tokenVersion: 3 });
+		assert.deepEqual(params.get("token"), {
+			revoked: false,
+			current: newToken,
+			next: null,
+			tokenVersion: 3,
+		});
+	}
+});
+test("a token-only orphan is reaped only after the staging window and a cross-tenant absence check", async () => {
+	const removed = [];
+	let exists = false,
+		foundMeta = false,
+		age = 1;
+	const sync = createSync({
+		db: { list: async () => [], absent: async () => !exists },
+		store: {
+			list: async () => [
+				{ ruleId, tokenOnly: true, modifiedMs: Date.now() - age },
+			],
+			get: async () => (foundMeta ? {} : null),
+			remove: async (kind, id) => removed.push([kind, id]),
+		},
+		origin: url,
+	});
+	await sync.reconcile();
+	age = 150000;
+	exists = true;
+	await sync.reconcile();
+	exists = false;
+	foundMeta = true;
+	await sync.reconcile();
+	assert.deepEqual(removed, []);
+	foundMeta = false;
+	await sync.reconcile();
+	assert.deepEqual(removed, [["token", ruleId]]);
+});

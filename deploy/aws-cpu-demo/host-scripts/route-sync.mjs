@@ -79,8 +79,11 @@ export function createSync({ db, store, origin, now = Date.now }) {
 					(!meta ||
 						(meta.pendingTransition &&
 							now() - meta.pendingTransition.sinceMs < 120000))
-				)
+				) {
+					if (req.strict && meta?.pendingTransition)
+						throw new Error("Transition still pending");
 					return;
+				}
 				// Check absence across RLS scopes before deleting token-only orphans.
 				if (!meta && !(await db.absent?.(id))) return;
 				await store.remove("token", id);
@@ -141,7 +144,15 @@ export function createSync({ db, store, origin, now = Date.now }) {
 					[pair?.current, pair?.next].find(
 						(t) => digest(t) === req.oldTokenHash,
 					);
-				if (req.oldTokenHash && !old)
+				// Only an explicit next-generation issuance can repair a lost slot.
+				// Missing and revoked slots have no usable primary. A read error or
+				// a mismatched live slot must still abort the rotation.
+				if (
+					req.oldTokenHash &&
+					!old &&
+					pair &&
+					!(pair.revoked === true && !pair.current && !pair.next)
+				)
 					throw new Error("Committed token missing");
 				await put("token", {
 					current: old || req.newToken,
@@ -228,10 +239,12 @@ export function createSync({ db, store, origin, now = Date.now }) {
 	async function request(req) {
 		if (!uuid.test(req?.ruleId) || !uuid.test(req.organizationId))
 			throw new Error("Invalid rule identity");
-		const id = req.ruleId;
+		return serialized(req.ruleId, () => handle(req));
+	}
+	async function serialized(id, action) {
 		const tail = (queues.get(id) ?? Promise.resolve())
 			.catch(() => {})
-			.then(() => handle(req));
+			.then(action);
 		queues.set(id, tail);
 		try {
 			await tail;
@@ -239,22 +252,35 @@ export function createSync({ db, store, origin, now = Date.now }) {
 			if (queues.get(id) === tail) queues.delete(id);
 		}
 	}
-	async function reconcile() {
+	async function reconcile({ strict = false } = {}) {
 		const existing = new Map(
 			(await db.list()).map((item) => [item.ruleId, item]),
 		);
-		for (const { ruleId, organizationId } of await store.list()) {
-			if (!existing.has(ruleId))
-				existing.set(ruleId, { organizationId, ruleId });
+		for (const item of await store.list()) {
+			if (!existing.has(item.ruleId)) existing.set(item.ruleId, item);
 		}
 		let errors = 0;
 		for (const item of existing.values()) {
 			try {
-				await request({ ...item, operation: "repair" });
+				if (item.tokenOnly) {
+					const id = item.ruleId;
+					if (!uuid.test(id) || !Number.isFinite(item.modifiedMs))
+						throw new Error("Missing token metadata");
+					// A new row can still be uncommitted. Only reap an old slot if it
+					// still has neither metadata nor a rule in any RLS scope.
+					if (now() - item.modifiedMs < 120000) continue;
+					await serialized(id, async () => {
+						if ((await store.get("meta", id)) || !(await db.absent(id))) return;
+						await store.remove("token", id);
+						deleted.set(id, now());
+						written.delete(id);
+					});
+				} else await request({ ...item, operation: "repair", strict });
 			} catch (e) {
-				if (e.code !== "55P03") {
+				if (strict || e.code !== "55P03") {
 					errors++;
-					await db.failed?.(item).catch(() => {});
+					if (!item.tokenOnly && e.code !== "55P03")
+						await db.failed?.(item).catch(() => {});
 				}
 			}
 		}

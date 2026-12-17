@@ -79,6 +79,10 @@ function mockApi(
 	over: {
 		rules?: (typeof RULE)[];
 		objects?: unknown[];
+		heldPage?: (after: string | null) => {
+			objects: unknown[];
+			nextHeldCursor?: string;
+		};
 		reArmError?: Error;
 		templateIssues?: unknown[];
 		createError?: ApiError;
@@ -173,6 +177,10 @@ function mockApi(
 				...RULE,
 				...over.rules?.find((rule) => path.endsWith(rule.id)),
 				objects: over.objects ?? [],
+				...(path.includes("?held=1") &&
+					over.heldPage?.(
+						new URL(path, "http://test").searchParams.get("after"),
+					)),
 				webhookPath: WEBHOOK_PATH,
 				eventTokenConfigured: tokenConfigured,
 			};
@@ -452,6 +460,67 @@ describe("WatchFoldersClient", () => {
 						approvedConfigRevision: 3,
 					}),
 				}),
+			),
+		);
+	});
+	it("finds a receipt beyond the first 100 held rows and opens the matching review", async () => {
+		const managed = {
+			...RULE,
+			triggerMode: "AWS_S3_EVENT" as const,
+			awsManagedEventRouting: true,
+			configRevision: 3,
+		};
+		const held = (id: string) => ({
+			id,
+			objectKey: `in/${id}.mp4`,
+			state: "ERROR",
+			error: "Review",
+			holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+			acceptedConfigRevision: 2,
+		});
+		mockApi({
+			rules: [managed],
+			objects: [],
+			heldPage: (after) =>
+				after === RULE.id
+					? { objects: [held("last")] }
+					: { objects: [held("first")], nextHeldCursor: RULE.id },
+		});
+		renderWithQuery(<WatchFoldersClient />);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Events & objects" }),
+		);
+		const only = screen.getByRole("checkbox", {
+			name: "Show only uploads awaiting approval",
+		});
+		await userEvent.click(only);
+		await screen.findByText("in/first.mp4");
+		expect(
+			screen.getByRole("button", { name: "Previous page" }),
+		).toBeDisabled();
+		await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+		await screen.findByText("in/last.mp4");
+		expect(screen.queryByText("in/first.mp4")).toBeNull();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Previous page" }),
+		);
+		await screen.findByText("in/first.mp4");
+		await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+		await screen.findByText("in/last.mp4");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Review changes" }),
+		);
+		const dialog = within(await screen.findByRole("dialog"));
+		await dialog.findByText("in/last.mp4");
+		await userEvent.click(
+			await dialog.findByRole("button", {
+				name: "Approve revision 3 and resume",
+			}),
+		);
+		await waitFor(() =>
+			expect(apiFetch).toHaveBeenCalledWith(
+				`/api/watch-rules/${RULE.id}/objects/last/approve-revision`,
+				expect.objectContaining({ method: "POST" }),
 			),
 		);
 	});

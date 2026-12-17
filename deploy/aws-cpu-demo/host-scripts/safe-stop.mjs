@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { queueBlocked, queueSnapshot } from "./queues.mjs";
-import { databaseBlockers, fence } from "./workload.mjs";
+import { checkLiveInventory, databaseBlockers, fence } from "./workload.mjs";
 
 export function drainFile(dir) {
 	const path = `${dir}/draining`;
@@ -111,6 +111,8 @@ export async function safeStop(io, mode) {
 			return { ok: true, resumed: true };
 		}
 		await drain.write(mine);
+		stage = "WATCH_ROUTE_SYNC_FAILED";
+		await io.reconcile?.();
 		stage = "LOCK_BUSY";
 		held = await io.fence();
 		stage = "WORKLOAD_CHECK_FAILED";
@@ -135,6 +137,8 @@ export async function safeStop(io, mode) {
 		const lock = held;
 		held = null;
 		await lock.release();
+		stage = "WATCH_ROUTE_SYNC_FAILED";
+		await io.reconcile?.();
 		stage = "QUIESCENCE_FAILED";
 		blockers = await io.blockers();
 		if (blockers.length) throw new Error(stage);
@@ -198,7 +202,7 @@ export async function supervisedStop(stop, verify, period = 400) {
 	}
 	if (failed || lost) throw new Error(lost ? "LOCK_LOST" : "STOP_FAILED");
 }
-async function runtime() {
+export async function runtime() {
 	const { Pool } = await import("pg");
 	const { Redis } = await import("ioredis");
 	const pool = new Pool({
@@ -221,17 +225,37 @@ async function runtime() {
 	return {
 		drain: drainFile("/run/bitovp-gateway"),
 		async blockers(counts) {
-			const db = await databaseBlockers(pool, counts);
+			const db = await databaseBlockers(pool, counts, () =>
+				checkLiveInventory(compose),
+			);
 			if (queueBlocked(await queueSnapshot(redis)))
 				db.push("QUEUE_ACTIVE_WORK");
 			return db;
 		},
+		async reconcile() {
+			if (process.env.BITOVP_AWS_WATCH_SYNC_SOCKET)
+				await run(
+					process.execPath,
+					[
+						"deploy/aws-cpu-demo/host-scripts/bitovp-watch-route-sync.mjs",
+						"--reconcile",
+						"--for-stop",
+					],
+					70000,
+				);
+		},
 		fence: () => fence(pool),
-		async stop(service, verify) {
-			const id = await compose("ps", "-q", service);
+		async stop(service, verify, candidateId) {
+			// During a failed deployment, Compose ps may omit restarting
+			// containers. Stop the exact ID from the checked project inventory.
+			const id = candidateId ?? (await compose("ps", "-q", service));
 			if (!/^[0-9a-f]{12,64}$/.test(id)) throw new Error("CONTAINER_MISSING");
 			await verify();
-			await supervisedStop(() => compose("stop", service), verify);
+			await supervisedStop(
+				() =>
+					candidateId ? run("docker", ["stop", id]) : compose("stop", service),
+				verify,
+			);
 			return JSON.parse(
 				await run("docker", ["inspect", "--format", "{{json .State}}", id]),
 			);

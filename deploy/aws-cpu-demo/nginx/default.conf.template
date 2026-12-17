@@ -15,6 +15,12 @@ http {
     /api/health 0;
     ~^/api/webhooks/ 0;
   }
+  # Same host clock as wait-healthy.sh. Divide Unix seconds by 10 and
+  # ignore fractions. If sampling dies, the last two slots expire by themselves.
+  map $msec $readiness_slot {
+    ~^([0-9]+)[0-9][.] $1;
+    default invalid;
+  }
   log_format activity '1';
   map "$request_method:$uri" $drain_guard {
     default /run/bitovp-gateway/draining;
@@ -34,12 +40,26 @@ http {
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     proxy_set_header Host $host;
-    proxy_set_header X-Bitovp-Origin-Verify "";
+    proxy_set_header x-bitovp-origin-verify "";
     proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_read_timeout 60s;
     client_max_body_size 64m;
+    proxy_hide_header x-bitovp-launcher-ready;
+    location = /api/health {
+      # Docker and the host must still see Web health during recovery.
+      if ($http_x_bitovp_launcher_probe = "1") { rewrite ^ /_internal/launcher-ready last; }
+      proxy_pass $backend;
+    }
+    location = /_internal/launcher-ready {
+      internal;
+      access_log off;
+      if (-f /run/bitovp-gateway/draining) { return 503; }
+      if (!-f /run/bitovp-gateway/launcher-ready-$readiness_slot) { return 503; }
+      add_header x-bitovp-launcher-ready 1;
+      proxy_pass $backend/api/health;
+    }
     location ^~ /api/webhooks/ {
       client_max_body_size 2m;
       proxy_request_buffering on;

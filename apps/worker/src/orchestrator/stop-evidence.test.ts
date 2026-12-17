@@ -83,7 +83,7 @@ describe("AWS VOD stop evidence", () => {
 		const updated = await readStopEvidence(entries, status.keys(), sdk, proof);
 		expect(updated.confirmedTerminalEncodingIds).toEqual(["a", "b", "c"]);
 	});
-	it("rechecks canceled jobs, skips the stamped pointer and fences concurrent retry", async () => {
+	it("rechecks a reset-stamped pointer and fences concurrent retry", async () => {
 		const row = {
 			id: "job",
 			status: "CANCELED",
@@ -94,7 +94,7 @@ describe("AWS VOD stop evidence", () => {
 			queueGeneration: 5,
 			confirmedTerminalEncodingIds: [],
 			confirmedNeverStartedEncodingIds: [],
-			stepLog: [create("a"), create("b"), start("a")],
+			stepLog: [create("a"), create("b"), start("a"), start("b", true)],
 		};
 		const updateMany = vi.fn().mockResolvedValue({ count: 0 });
 		const read = vi.fn().mockResolvedValue({ status: "CREATED" });
@@ -107,7 +107,7 @@ describe("AWS VOD stop evidence", () => {
 			makeSdk: () => ({ getEncodingStatus: read }),
 		} as unknown as StopRemoteDeps);
 		await refresh();
-		expect(read.mock.calls).toEqual([["a"]]);
+		expect(read.mock.calls).toEqual([["a"], ["b"]]);
 		expect(updateMany).toHaveBeenCalledWith({
 			where: expect.objectContaining({
 				id: row.id,

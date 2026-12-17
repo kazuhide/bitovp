@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { withArtifact } from "./artifacts.mjs";
+import { watchRetirement } from "./cli/watch-retirement.mjs";
 
 const region = "ap-northeast-1";
 const edge = "us-east-1";
@@ -74,7 +75,7 @@ function formatStack(stack) {
 			item.ParameterValue,
 		]),
 	);
-	return { output, params };
+	return { id: stack.StackId, output, params };
 }
 
 export function selectZone(zones, preferred) {
@@ -141,6 +142,7 @@ export async function run(
 		env = process.env,
 		aws = cliAws,
 		wait = sleep,
+		health = fetch,
 		print = console.log,
 		pack = withArtifact,
 	} = {},
@@ -251,10 +253,38 @@ export async function run(
 	const state = (id) => instance(id).State.Name;
 	async function until(test, attempts, ms, message) {
 		for (let i = 0; i < attempts; i++) {
-			if (test()) return;
-			await wait(ms);
+			if (await test()) return;
+			if (i + 1 < attempts) await wait(ms);
 		}
 		throw new Error(message);
+	}
+	async function publicHealth(url) {
+		check(
+			url === `https://${tenant}.${params.EvalBaseDomain}`,
+			"Unexpected public application URL",
+		);
+		await until(
+			async () => {
+				try {
+					const response = await health(`${url}/api/health`, {
+						headers: { "x-bitovp-launcher-probe": "1" },
+						signal: AbortSignal.timeout(5000),
+						redirect: "error",
+						cache: "no-store",
+					});
+					await response.body?.cancel();
+					return (
+						response.status === 200 &&
+						response.headers.get("x-bitovp-launcher-ready") === "1"
+					);
+				} catch {
+					return false;
+				}
+			},
+			24,
+			5000,
+			"Public CloudFront health check failed. Check the gateway. After a rotation, retry stack-deploy with the same ROTATE_SECRETS_VERSION.",
+		);
 	}
 	async function online() {
 		await until(
@@ -395,8 +425,17 @@ export async function run(
 			WatchFolderLambdaEnabled: "WATCH_FOLDER_LAMBDA_ENABLED",
 		}))
 			if (env[variable] !== undefined) values[key] = env[variable];
+		if (values.RotateSecretsVersion !== undefined)
+			check(
+				values.RotateSecretsVersion.trim(),
+				"ROTATE_SECRETS_VERSION cannot be blank",
+			);
 		// Never silently replace the app disk, mutate a running host, or detach an existing watch.
 		if (current) {
+			check(
+				!output.WatchForwarderLambdaArn || bucket === output.ArtifactBucket,
+				"Keep the original ARTIFACT_BUCKET for Watch retirement records",
+			);
 			for (const key of [
 				"AvailabilityZone",
 				"EvalBaseDomain",
@@ -420,24 +459,41 @@ export async function run(
 			});
 		});
 		const final = stack();
-		if (
-			current &&
-			values.RotateSecretsVersion &&
-			values.RotateSecretsVersion !== params.RotateSecretsVersion &&
-			state(app) === "running"
-		) {
-			await online();
-			await send(
-				"set -eu\ncd /opt/bitovp\nif test -x " +
-					scripts +
-					"refresh-origin.sh; then\n" +
-					scripts +
-					"refresh-origin.sh\ndocker compose -f docker-compose.yml -f " +
-					templates +
-					"/docker-compose.aws.yml up --no-deps --force-recreate -d gateway\n" +
-					scripts +
-					"wait-healthy.sh\nfi",
+		// A previous deployment may have committed the CloudFormation update but
+		// lost its Run Command. Explicit retries must also refresh the live gateway.
+		if (current && values.RotateSecretsVersion) {
+			check(
+				final.id === current.id &&
+					final.output.TenantCode === tenant &&
+					final.output.AppInstanceId === app &&
+					final.params.RotateSecretsVersion === values.RotateSecretsVersion,
+				"Unexpected stack identity or rotation version after deployment",
 			);
+			const power = state(app);
+			if (power === "stopped") {
+				print(
+					"Gateway refresh deferred until boot. Run up to verify public health.",
+				);
+			} else {
+				check(
+					power === "running",
+					"Retry rotation when the instance state is stable.",
+				);
+				await online();
+				await send(`#!/bin/bash
+set -euo pipefail
+cd /opt/bitovp
+exec 8>/run/bitovp-deploy.lock
+flock -n 8
+exec 9>/run/bitovp-safe-stop.lock
+flock -n 9
+test ! -e /run/bitovp-gateway/draining
+test ! -e .deploy-pending/journal.json
+${scripts}refresh-origin.sh
+docker compose -f docker-compose.yml -f ${templates}/docker-compose.aws.yml up --no-deps --force-recreate -d gateway
+${scripts}wait-healthy.sh`);
+				await publicHealth(final.output.AppUrl);
+			}
 		}
 		print(final.output.LauncherUrl);
 		if (!current)
@@ -462,30 +518,26 @@ export async function run(
 			...names,
 		]);
 		return names.reduce((sum, key) => {
-			const count = Number(result.Attributes?.[key]);
+			const value = result.Attributes?.[key];
+			check(
+				typeof value === "string" && /^\d+$/.test(value),
+				"Unknown queue state",
+			);
+			const count = Number(value);
 			check(Number.isSafeInteger(count) && count >= 0, "Unknown queue state");
 			return sum + count;
 		}, 0);
 	}
-	function requireDetached() {
-		if (!output.WatchForwarderLambdaArn) return;
-		let policy;
-		try {
-			const value = aws("lambda", "get-policy", [
-				"--function-name",
-				output.WatchForwarderLambdaArn,
-			]);
-			policy = JSON.parse(value.Policy);
-		} catch (error) {
-			if (error.awsCode !== "ResourceNotFoundException") throw error;
-		}
-		check(
-			!policy ||
-				(Array.isArray(policy.Statement) && policy.Statement.length === 0),
-			"External bucket permissions remain. Use scripts/aws-demo.sh watch-detach-bucket " +
-				tenant +
-				" <bucket> first.",
-		);
+	function watch() {
+		if (
+			params.WatchFolderLambdaEnabled === "false" &&
+			!output.WatchForwarderLambdaArn &&
+			!output.WatchFailureQueueUrl
+		)
+			return;
+		return watchRetirement(aws, current.id, output);
+	}
+	function drained() {
 		check(dlq() === 0, "Drain the watch queue before deleting the stack.");
 	}
 	async function start(id) {
@@ -622,6 +674,7 @@ export async function run(
 		await start(app);
 		await online();
 		await send(`${scripts}wait-healthy.sh`);
+		await publicHealth(output.AppUrl);
 		print(output.AppUrl);
 		print(output.LauncherUrl);
 		return;
@@ -639,6 +692,7 @@ export async function run(
 			url: output.AppUrl,
 			launcher: output.LauncherUrl,
 			watchQueueApproximate: dlq() ?? "disabled",
+			watchRetirement: watch()?.describe() ?? "disabled",
 		});
 		if (state(app) === "running") {
 			await online();
@@ -657,15 +711,20 @@ export async function run(
 			env.CONFIRM_STACK_DELETE === tenant,
 			`Set CONFIRM_STACK_DELETE=${tenant} to delete all tenant data.`,
 		);
-		requireDetached();
+		const retirement = watch();
+		const proof = retirement?.ready();
+		if (retirement) drained();
 		await shutdown();
-		requireDetached();
+		if (retirement) {
+			retirement.seal(proof);
+			drained();
+		}
 		check(state(app) === "stopped", "App has restarted");
-		aws("cloudformation", "delete-stack", ["--stack-name", name]);
+		aws("cloudformation", "delete-stack", ["--stack-name", current.id]);
 		aws("cloudformation", "wait", [
 			"stack-delete-complete",
 			"--stack-name",
-			name,
+			current.id,
 		]);
 		print(
 			"Deleted " +

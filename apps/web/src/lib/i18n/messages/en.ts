@@ -9453,6 +9453,10 @@ export const en = {
 		awsArn: "Forwarder Lambda ARN",
 		awsTokenInfo:
 			"The server manages the event token. Connect the bucket to this Lambda once.",
+		awsHeldOnly: "Show only uploads awaiting approval",
+		awsNoHolds: "No uploads await approval on this page.",
+		awsPrevious: "Previous page",
+		awsNext: "Next page",
 		awsApproval: "Review changes",
 		awsApprove: "Approve revision {version} and resume",
 		awsBefore: "At upload",

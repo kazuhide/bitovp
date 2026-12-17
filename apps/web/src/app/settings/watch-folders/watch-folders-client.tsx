@@ -79,6 +79,7 @@ type RuleRow = {
 };
 
 type RuleDetail = RuleRow & {
+	nextHeldCursor?: string;
 	objects: ObjectRow[];
 	webhookPath?: string;
 	eventTokenConfigured?: boolean;
@@ -214,6 +215,15 @@ export function WatchFoldersClient({
 		initialRuleId ?? null,
 	);
 
+	// null shows recent activity. An empty stack starts at the first held page.
+	const [heldPages, setHeldPages] = useState<string[] | null>(null);
+	const after = heldPages?.at(-1);
+	const filter =
+		heldPages === null
+			? ""
+			: after
+				? `?held=1&after=${encodeURIComponent(after)}`
+				: "?held=1";
 	const rulesKey = ["watch-rules"];
 	const rules = useQuery({
 		queryKey: rulesKey,
@@ -246,10 +256,11 @@ export function WatchFoldersClient({
 		}
 	};
 	const detail = useQuery({
-		queryKey: ["watch-rule", expanded],
+		queryKey: ["watch-rule", expanded, filter],
 		enabled: expanded !== null,
 		refetchInterval: 15_000,
-		queryFn: () => apiFetch<RuleDetail>(`/api/watch-rules/${expanded}`),
+		queryFn: () =>
+			apiFetch<RuleDetail>(`/api/watch-rules/${expanded}${filter}`),
 	});
 
 	const invalidate = () => {
@@ -267,7 +278,10 @@ export function WatchFoldersClient({
 			}),
 		onSuccess: (rule, payload) => {
 			setName("");
-			if (payload.triggerMode !== "POLL") setExpanded(rule.id);
+			if (payload.triggerMode !== "POLL") {
+				setHeldPages(null);
+				setExpanded(rule.id);
+			}
 			invalidate();
 		},
 	});
@@ -639,6 +653,7 @@ export function WatchFoldersClient({
 									variant="secondary"
 									onClick={() => {
 										setReArmConfirmId(null);
+										setHeldPages(null);
 										setExpanded(expanded === rule.id ? null : rule.id);
 									}}
 								>
@@ -721,6 +736,53 @@ export function WatchFoldersClient({
 											/>
 										</RoleAccess>
 									) : null}
+									{rule.awsManagedEventRouting && (
+										<div className="flex flex-wrap items-center gap-2 py-2">
+											<label className="inline-flex items-center gap-2 text-sm text-zinc-300">
+												<input
+													type="checkbox"
+													className="accent-emerald-500"
+													checked={heldPages !== null}
+													onChange={(event) => {
+														setReArmConfirmId(null);
+														setHeldPages(event.target.checked ? [] : null);
+													}}
+												/>
+												{t("watch.awsHeldOnly")}
+											</label>
+											{heldPages &&
+												(heldPages.length > 0 ||
+													detail.data?.nextHeldCursor) && (
+													<>
+														<Button
+															type="button"
+															size="sm"
+															variant="secondary"
+															disabled={!heldPages.length}
+															onClick={() =>
+																setHeldPages(heldPages.slice(0, -1))
+															}
+														>
+															{t("watch.awsPrevious")}
+														</Button>
+														<Button
+															type="button"
+															size="sm"
+															variant="secondary"
+															disabled={
+																!detail.data?.nextHeldCursor || detail.isError
+															}
+															onClick={() => {
+																const next = detail.data?.nextHeldCursor;
+																if (next) setHeldPages([...heldPages, next]);
+															}}
+														>
+															{t("watch.awsNext")}
+														</Button>
+													</>
+												)}
+										</div>
+									)}
 									{detail.isLoading ? (
 										<p className="text-xs text-zinc-500">
 											{t("common.loading")}
@@ -739,7 +801,11 @@ export function WatchFoldersClient({
 										</p>
 									) : (detail.data?.objects ?? []).length === 0 ? (
 										<p className="text-xs text-zinc-500">
-											{t("watch.noObjects")}
+											{t(
+												heldPages === null
+													? "watch.noObjects"
+													: "watch.awsNoHolds",
+											)}
 										</p>
 									) : (
 										<ul className="space-y-1">

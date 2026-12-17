@@ -2,8 +2,11 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { watchRetirement } from "../deploy/aws-cpu-demo/cli/watch-retirement.mjs";
+import { cliAws } from "../deploy/aws-cpu-demo/cli.mjs";
 
 const region = "ap-northeast-1";
 const sha = (value) =>
@@ -219,7 +222,7 @@ export function routes(call, tenant) {
 }
 
 export async function replay(
-	{ invoke, retire, api, display },
+	{ invoke, retire, api, display, confirm },
 	envelope,
 	allow = false,
 ) {
@@ -259,7 +262,14 @@ export async function replay(
 			const diff = await api(
 				`${route}/revisions?eventTime=${encodeURIComponent(record.eventTime)}`,
 			);
-			display({ id, eventTime: record.eventTime, ...diff });
+			display({
+				id,
+				index,
+				bucket: record.s3.bucket.name,
+				key: record.s3.object.key,
+				eventTime: record.eventTime,
+				...diff,
+			});
 			demand(
 				diff.enabled && diff.from.revision !== diff.to.revision,
 				"Rule is paused or conflicted. Message retained.",
@@ -277,6 +287,12 @@ export async function replay(
 			allow,
 			"Review the differences before passing --allow-current-config. Message retained.",
 		);
+		// A standard SQS queue can return a different head on every invocation.
+		// Show and confirm this exact message before the first billable POST.
+		demand(
+			await confirm?.(approvals),
+			"Approval missing or declined. Message retained.",
+		);
 		for (const { route, body } of approvals) {
 			const receipt = await api(`${route}/replay-event`, body);
 			demand(
@@ -290,6 +306,24 @@ export async function replay(
 			"Incomplete watch delivery",
 		);
 	await retire();
+}
+
+async function confirmReplay(messageId, approvals) {
+	const code = sha(JSON.stringify([messageId, approvals])).slice(0, 12);
+	if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+	const terminal = createInterface({
+		input: process.stdin,
+		output: process.stdout,
+	});
+	try {
+		const answer = await terminal.question(
+			`Approve the displayed changes for ${messageId} and start encoding? Type ${code} to approve: `,
+			{ signal: AbortSignal.timeout(120000) },
+		);
+		return answer.trim() === code;
+	} finally {
+		terminal.close();
+	}
 }
 
 async function main([command, tenant, ...args]) {
@@ -317,14 +351,28 @@ async function main([command, tenant, ...args]) {
 				(args.length === 3 && args[1] === "--prefix" && args[2]),
 			"Specify BUCKET [--prefix path/]",
 		);
-		configureBucket(aws, {
-			arn,
-			tenant,
+		const detach = command === "watch-detach-bucket";
+		const retirement = watchRetirement(
+			cliAws,
+			stack.StackId,
+			out,
+			process.env.WATCH_EDIT_RECOVERY,
+		);
+		const state = retirement.edit(detach, () =>
+			configureBucket(aws, {
+				arn,
+				tenant,
+				bucket: args[0],
+				prefix: args[2],
+				detach,
+			}),
+		);
+		return display({
+			ok: true,
+			command,
 			bucket: args[0],
-			prefix: args[2],
-			detach: command === "watch-detach-bucket",
+			watchRetirement: state,
 		});
-		return display({ ok: true, command, bucket: args[0] });
 	}
 	demand(
 		command === "watch-replay" &&
@@ -393,6 +441,7 @@ async function main([command, tenant, ...args]) {
 							{ FunctionName: arn, InvocationType: "RequestResponse" },
 							payload,
 						),
+					confirm: (approvals) => confirmReplay(message.MessageId, approvals),
 					retire: () => aws("sqs", "delete-message", receipt),
 					api,
 					display,

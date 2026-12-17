@@ -148,7 +148,13 @@ describe("API usage documentation contract", () => {
 			return /(?:jsonError|liveToVodRequestError)\(\s*422\b/.test(t);
 		});
 
-		expect(withA422).toHaveLength(20);
+		expect(withA422).toHaveLength(21);
+		expect(withA422).toContain(
+			"apps/web/src/app/api/watch-rules/[id]/objects/[objectId]/approve-revision/route.ts",
+		);
+		expect(DOC).toContain(
+			"Approval returns 422 when the current rule excludes the file extension",
+		);
 		expect(DOC).toContain(
 			"Per-Title encoding import also returns 422 when its resource limit is exceeded",
 		);

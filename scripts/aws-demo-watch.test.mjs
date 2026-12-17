@@ -138,9 +138,27 @@ test("Lambda conflict receipt requires explicit approval, exact revision pair an
 	await assert.rejects(forward(event.requestPayload));
 	await assert.rejects(replay(deps, event), /allow-current/);
 	assert.deepEqual(calls, ["diff"]);
-	await replay(deps, event, true);
-	assert.deepEqual(calls.slice(1), [
+	await assert.rejects(
+		replay({ ...deps, confirm: async () => false }, event, true),
+		/approval/i,
+	);
+	assert.deepEqual(calls, ["diff", "diff"]);
+	await replay(
+		{
+			...deps,
+			confirm: async (approval) => {
+				assert.equal(approval[0].body.record.s3.object.key, "v.mp4");
+				assert.equal(approval[0].body.approvedConfigRevision, 2);
+				calls.push("confirmed");
+				return true;
+			},
+		},
+		event,
+		true,
+	);
+	assert.deepEqual(calls.slice(2), [
 		"diff",
+		"confirmed",
 		{
 			record: event.requestPayload.Records[0],
 			expectedAcceptedRevision: 1,

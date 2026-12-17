@@ -47,10 +47,10 @@
 ### 事前に用意するもの
 
 - Route 53 の公開ホストゾーン、評価用のサブドメイン（例 `eval.example.org`）、通知用メールアドレスを用意します。個別の環境名は `dev01`、`t01` のような抽象コードに限定します。共有 ACM 証明書はワイルドカード 1 枚です。DNS と CT ログに組織名を出さない運用にしてください。ベースドメインに既存の CAA がある場合は競合を先に確認します。
-- 同じアカウントの東京リージョンに、配布用の既存プライベート S3 バケットを指定します。Block Public Access は 4 項目すべてを有効にします。CLI は `bitovp/<tenant>/` 配下にパッケージを書き込みます。SSE-S3 を許可し、評価用の入力バケットとは分けてください。テンプレートは S3 バケットを作成しません。
-- Node.js 24 以上、Git、AWS CLI v2、Session Manager plugin、`zip`、`tar` が必要です。署名済みイメージを使う場合は GitHub CLI、Docker Buildx、Linux ARM64 の Docker デーモンも用意します。
+- 同じアカウントの東京リージョンに、配布用の既存プライベート S3 バケットを指定します。Block Public Access は 4 項目すべてを有効にします。CLI は `bitovp/<tenant>/` 配下にパッケージを書き込みます。SSE-S3 を許可し、評価用の入力バケットとは分けてください。テンプレートは S3 バケットを作成しません。Watch を配備する場合は、同じ配布用バケットを評価終了まで使用し、`bitovp/<tenant>/watch-retirement/` の管理記録をライフサイクル削除の対象から外してください。
+- Node.js 24 以上、Git、`s3api put-object` の `--if-match` と `--if-none-match` に対応した AWS CLI v2、Session Manager plugin、`zip`、`tar` が必要です。署名済みイメージを使う場合は GitHub CLI、Docker Buildx、Linux ARM64 の Docker デーモンも用意します。
 - 東京リージョンで VPC Origin、ARM64 EC2、Lambda の予約済み同時実行数 5、CloudFront、EventBridge Scheduler、AWS Budgets の利用枠と権限を確認します。コスト配分タグ `Tenant` を有効化します。タグが付かない料金や反映前の料金はテナント予算に含まれないため、請求全体も確認してください。
-- [CLI 実行者用 IAM ポリシー例](../deploy/aws-cpu-demo/cli/iam-policy.example.json) の `000000000000`、`dev01`、`private-artifact-bucket`、`existing-input-bucket` を置換します。環境を追加するときは ARN と条件をテナントごとに設定します。`watch-routes/meta` のみを読み、トークンの取得権限は付与しません。配備・SSM 実行権限は管理者専用です。評価者に AWS 権限を渡す必要はありません。
+- [CLI 実行者用 IAM ポリシー例](../deploy/aws-cpu-demo/cli/iam-policy.example.json) の `000000000000`、`dev01`、`private-artifact-bucket`、`existing-input-bucket` を置換します。環境を追加するときは ARN と条件をテナントごとに設定します。Watch の SSM 参照先は `watch-routes/meta` のみで、トークンの取得権限は付与しません。接続と削除の競合を防ぐため、配布用バケットの `bitovp/<tenant>/watch-retirement/*` に限り、管理記録の `s3:GetObject` と `s3:PutObject` を許可します。配備・SSM 実行権限は管理者専用です。評価者に AWS 権限を渡す必要はありません。
 - IAM 例は別途用意した CloudFormation 実行ロールを渡す構成です。共有用は ACM、Route 53、WAFv2 の管理権限、テナント用は [テンプレート](../deploy/aws-cpu-demo/tenant-stack-ap-northeast-1.yaml) 内のリソースを管理する権限と配布用 `bitovp/dev01/*.zip` への `s3:GetObject` が必要です。初回のサービスリンクロール作成権限も確認します。テナント用実行ロールでの `iam:PassRole` は対象スタックが作るロールに限定し、`iam:PassedToService` は `ec2.amazonaws.com`、`lambda.amazonaws.com`、`scheduler.amazonaws.com` に限定します。CLI から実行ロールを渡す場合の対象サービスは `cloudformation.amazonaws.com` です。
 
 ### 初回配備
@@ -99,8 +99,10 @@ sudo sh -c 'cd /opt/bitovp && docker compose -f docker-compose.yml -f deploy/aws
 
 - `--branch` はローカル Git で解決可能な参照を使います。`--prebuilt` は [署名検証](../scripts/verified-images.mjs) が両イメージのダイジェスト、現在のソースリビジョン、公開処理、アーキテクチャを検証します。取得や検証に失敗した場合は中断します。再配備時は先にイメージを準備し、安全停止の成功後に切り替えます。着手前に復元可能なバックアップを用意してください。
 - 初期値は `INSTANCE_TYPE=t4g.xlarge`、`EGRESS_MODE=nat-instance`、`WATCH_FOLDER_LAMBDA_ENABLED=true`、`IDLE_SHUTDOWN_MINUTES=60`、`NIGHTLY_STOP_CRON_JST='cron(0 22 * * ? *)'` です。アイドル判定は 10 分間隔です。EC2 停止後も EBS 料金がかかります。`EGRESS_MODE=nat-gateway` では NAT Gateway の固定料金も継続します。構成や配置先の変更によるディスク置換と既存ルールの切断を防ぐため、CLI は既存テナントの初期構成変更を制限します。
-- 同じ `stack-deploy` を再実行しても通常は秘密情報を再生成しません。明示的に更新する場合は保守時間帯に `ROTATE_SECRETS_VERSION=2 scripts/aws-demo.sh stack-deploy dev01` を実行します。以前と異なる世代を指定してください。起動中は Gateway を再作成し、停止中は次回起動時に新しい値を取得します。新しい初回コードを `launcher-code --burn` で配布します。直前にパラメータを削除した場合は 30 秒以上待ってください。
+- 同じ `stack-deploy` を再実行しても通常は秘密情報を再生成しません。明示的に更新する場合は保守時間帯に `ROTATE_SECRETS_VERSION=2 scripts/aws-demo.sh stack-deploy dev01` を実行します。新しい鍵を作るときだけ世代を変更します。起動中は Gateway を再作成し、ホスト内の正常性と CloudFront 経由の `/api/health` でランチャーの準備完了を確認します。SSM や公開 URL の確認で中断した場合は、配備・停止処理の終了を確認し、原因を修正して**同じ世代を明示したまま**コマンドを再実行します。停止中は自動起動しません。次回の `scripts/aws-demo.sh up dev01` で新しい鍵の反映と公開 URL を確認します。確認後に新しい初回コードを `launcher-code --burn` で配布します。直前にパラメータを削除した場合は 30 秒以上待ってください。
 - EC2 はプライベートサブネット内にあり SSH は閉鎖されています。管理は SSM 経由です。`docker-compose.aws.yml` のみで CPU モード、固定 URL、信頼するプロキシ、Gateway を設定します。EC2 上の `.env`、`.env.gateway`、`.env.migrate` は 0600 のまま管理します。リポジトリの基本 Compose だけで直接起動しないでください。
+- 配備中に起動に失敗した場合は、Drain を手動解除せず、原因を修正して同じテナントに `deploy` を再実行します。全 5 サービスが正常になるまで旧版とイメージの参照を `/opt/bitovp/.deploy-pending/previous` に保持します。このディレクトリには秘密情報が含まれます。DB のマイグレーションは巻き戻しません。停止を確認できない処理や所有者の不一致がある場合は再配備を中断します。
+- 安全停止は、リセット後に残った外部処理、Live 再作成前のエンコーダー、SSM への未同期も検査します。VOD ではリセット時の確認印だけで停止を許可しません。各外部 ID について終端確認か、未送信の開始手順と外部 `CREATED` の両方が必要です。
 - 安全停止中に失敗した場合はサービスの復旧を試みます。復旧できない場合は `recovery_pending` で新規変更を遮断し続けます。SNS、`journalctl -u bitovp-compose.service`、`systemctl status bitovp-watch-route-sync.socket` とコンテナ状態を調べ、原因を修正します。復旧は SSM から `sudo /opt/bitovp/deploy/aws-cpu-demo/host-scripts/bitovp-aws-safe-stop.sh --resume` で行います。Drain ファイルは手動で削除しないでください。
 - `down dev01 --force` とコンソールからの直接停止は例外的な強制停止です。アプリの稼働中処理を保護しません。NAT インスタンスは EC2 状態イベントに加え 15 分間隔でも実状態を照合します。停止確認の前後でアプリの再起動があった場合は NAT の起動を再試行します。
 
@@ -119,6 +121,8 @@ scripts/aws-demo.sh watch-replay dev01
 - 停止中も対象ファイルはバケットに残ります。Lambda が通知を再試行し、失敗が続けば SQS に退避します。キューの保持期間は 14 日です。`--dry-run` は最大 10 件を確認します。実行時はアプリを起動してから、通常の `watch-replay` を 1 件ずつ実行します。Lambda の同期呼び出しで関数エラーと処理結果を検証した後にメッセージを削除します。
 - 版違い時は、オペレーターまたは管理者の API トークンを `BITOVP_API_TOKEN` に安全に設定し、再度 `watch-replay dev01` を実行して差分を確認します。承認する場合に限り `scripts/aws-demo.sh watch-replay dev01 --allow-current-config` を実行します。使用後は `unset BITOVP_API_TOKEN` を実行してください。通知受理後の版変更で保留された行は、監視フォルダー画面から承認します。
 - 既存の手動 Watch Folder 連携はこの SSM 自動同期の対象外です。東京以外の既存バケットは定期確認を利用します。
+
+再取得時に別の通知が届くことがあります。`--allow-current-config` を指定しても、今回のメッセージ ID、対象ファイル、変更前後の設定を確認し、端末に表示された確認コードを入力するまでは版違いのファイルを投入しません。対象が異なる場合は空欄で Enter を押します。承認しなかった通知はキューに残ります。
 
 ### 配備前の確認
 
@@ -153,8 +157,13 @@ Lean は有効期間、世代の照合、停止根拠、復旧時の受付遮断
 
 ### 評価終了時
 
-通知元ごとに `scripts/aws-demo.sh watch-detach-bucket dev01 existing-input-bucket` を実行します。特定の接続だけを外す場合は `--prefix incoming/` を付けます。処理残件と SQS を確認し、必要なデータを退避します。
+1. 新規アップロードを止め、通知元ごとに `scripts/aws-demo.sh watch-detach-bucket dev01 existing-input-bucket` を実行します。特定の接続だけを外す場合は `--prefix incoming/` を付けます。すべての通知と呼び出し許可を外すと、`watchRetirement.deleteAfter` に削除を再試行できる UTC 時刻が表示されます。
+2. **最終解除から 6 時間 5 分**、Lambda と SQS を残します。非同期通知の最大保持 6 時間、実行上限 2 分、配送とキュー件数の反映に 3 分を見込みます。待機中は EC2 を安全停止できます。`scripts/aws-demo.sh status dev01` で期限とキュー件数を確認します。Watch 未配備時は待機不要です。配備済みで解除記録がない場合は、未接続でも初回の `stack-delete` で計時を始め、停止・削除せずに終了します。
+3. 期限後にアプリを起動し、SQS に残った通知を `watch-replay` で処理します。ジョブの完了を確認し、DB と必要なデータを退避します。
+4. **EC2 上の DB と保存データも削除されます。** `CONFIRM_STACK_DELETE=dev01 scripts/aws-demo.sh stack-delete dev01` を実行すると、起動中のアプリで安全停止し、NAT の停止を確認します。停止の前後で呼び出し許可と SQS の可視・処理中・遅延件数を確認し、未処理、確認不能、接続の変更があればスタックを残します。停止後に残件が見つかった場合は `up` と `watch-replay` を行い、再度安全停止を含む削除コマンドを実行してください。
 
-`CONFIRM_STACK_DELETE=dev01 scripts/aws-demo.sh stack-delete dev01` は起動中のアプリで安全停止を実行し、NAT の停止と外部通知の解除を再確認してスタックを削除します。**EC2 上の DB と保存データも削除されます。** 共有 ACM、共有 WAF、既存 S3 バケットは残ります。配布用の Lambda ZIP とバケット内の旧バージョンは保管ポリシーに従い個別に整理してください。
+通知の変更には全員が同じ版の CLI を使います。接続を追加すると待機記録は無効になり、解除を再実行すると、その時点から待機時間を数え直します。CLI 外の権限変更や同一アカウントからの直接の非同期呼び出しは、CLI には検出できないため行わないでください。行った場合は他の呼び出し元を止めてから、最後の `watch-detach-bucket` を再実行します。編集が中断して `editing` が残った場合は、他の管理者の作業とコマンドが終了したことを確認し、再実行時に表示される `WATCH_EDIT_RECOVERY` をその 1 回だけ指定して接続操作をやり直します。
+
+共有 ACM、共有 WAF、既存 S3 バケットは残ります。スタック削除完了後、配布用の Lambda ZIP、管理記録とバケット内の旧バージョンは保管ポリシーに従い個別に整理してください。
 
 関連資料は [CloudFront VPC Origins](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)、[Lambda Function URL と OAC](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html)、[SSM Agent の通信](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-setting-up-messageAPIs.html) を参照してください。

@@ -33,7 +33,7 @@ type RouteParams = { params: Promise<{ id: string }> };
  * Rule detail : the rule + its recent object rows with job
  * linkage — the operator's answer to "what happened to my file".
  */
-export async function GET(_req: Request, { params }: RouteParams) {
+export async function GET(req: Request, { params }: RouteParams) {
 	const { id } = await params;
 	const invalid = invalidIdResponse(id);
 	if (invalid) {
@@ -51,10 +51,28 @@ export async function GET(_req: Request, { params }: RouteParams) {
 		if (!rule) {
 			return jsonError(404, "Not found");
 		}
+		// The activity view is intentionally bounded. Held receipts have their own
+		// stable order so approving a row cannot shift another one past the cursor.
+		const query = new URL(req.url).searchParams;
+		const held = query.get("held") === "1";
+		const after = query.get("after");
+		if (held && after !== null) {
+			const invalid = invalidIdResponse(after);
+			if (invalid) return invalid;
+		}
+		const limit = 100;
 		const objects = await ctx.prisma.watchedObject.findMany({
-			where: { watchRuleId: id },
-			orderBy: { updatedAt: "desc" },
-			take: 100,
+			where: {
+				watchRuleId: id,
+				...(held && {
+					holdReason: "WATCH_CONFIG_REVISION_CHANGED",
+					state: "ERROR",
+					encodingJobId: null,
+					...(after && { id: { gt: after } }),
+				}),
+			},
+			orderBy: held ? { id: "asc" } : { updatedAt: "desc" },
+			take: held ? limit + 1 : limit,
 			omit: { s3Event: true },
 			include: {
 				encodingJob: { select: { id: true, status: true, name: true } },
@@ -76,7 +94,9 @@ export async function GET(_req: Request, { params }: RouteParams) {
 			presetName: rule.preset.name,
 			credential: undefined,
 			preset: undefined,
-			objects: objects.map((object) => ({
+			...(held &&
+				objects.length > limit && { nextHeldCursor: objects[limit - 1]?.id }),
+			objects: objects.slice(0, limit).map((object) => ({
 				...object,
 				// BigInt cannot serialize; the UI only displays it.
 				size: object.size === null ? null : Number(object.size),

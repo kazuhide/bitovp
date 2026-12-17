@@ -2,7 +2,7 @@
 Description=bitovp Docker Compose stack
 Requires=docker.service bitovp-watch-route-sync.socket
 After=docker.service network-online.target bitovp-watch-route-sync.socket
-Wants=network-online.target
+Wants=network-online.target bitovp-launcher-ready.timer
 
 [Service]
 Type=oneshot
@@ -11,11 +11,13 @@ Restart=on-failure
 RestartSec=90
 WorkingDirectory=/opt/bitovp
 ExecStartPre=/usr/bin/install -d -m 0755 /run/bitovp-gateway
+ExecStartPre=/opt/bitovp/deploy/aws-cpu-demo/host-scripts/wait-healthy.sh --invalidate
 ExecStartPre=/usr/bin/install -d -m 0700 -o 101 -g 101 /run/bitovp-activity
 ExecStartPre=/opt/bitovp/deploy/aws-cpu-demo/host-scripts/refresh-origin.sh
 ExecStart=/usr/bin/docker compose -f docker-compose.yml -f deploy/aws-cpu-demo/docker-compose.aws.yml up -d --remove-orphans
 ExecStartPost=/opt/bitovp/deploy/aws-cpu-demo/host-scripts/wait-healthy.sh
 ExecStop=/usr/bin/docker compose -f docker-compose.yml -f deploy/aws-cpu-demo/docker-compose.aws.yml stop
+ExecStopPost=/opt/bitovp/deploy/aws-cpu-demo/host-scripts/wait-healthy.sh --invalidate
 TimeoutStartSec=300
 TimeoutStopSec=150
 

@@ -140,24 +140,36 @@ export async function parameters(tenant, region) {
 			await call(new DeleteParameterCommand({ Name: key(kind, id) }));
 		},
 		async list() {
-			const items = [];
-			let NextToken;
-			do {
-				const resp = await call(
-					new GetParametersByPathCommand({
-						Path: `${path}meta`,
-						NextToken,
-						Recursive: false,
-					}),
-				);
-				for (const { Name, Value } of resp.Parameters ?? [])
-					items.push({
-						ruleId: Name.split("/").at(-1),
-						organizationId: JSON.parse(Value).organizationId,
-					});
-				NextToken = resp.NextToken;
-			} while (NextToken);
-			return items;
+			const items = new Map();
+			for (const kind of ["token", "meta"]) {
+				let NextToken;
+				do {
+					const resp = await call(
+						new GetParametersByPathCommand({
+							Path: path + kind,
+							NextToken,
+							Recursive: false,
+							WithDecryption: false,
+						}),
+					);
+					for (const { Name, Value, LastModifiedDate } of resp.Parameters ??
+						[]) {
+						const ruleId = Name.split("/").at(-1);
+						items.set(
+							ruleId,
+							kind === "token"
+								? {
+										ruleId,
+										tokenOnly: true,
+										modifiedMs: LastModifiedDate?.getTime(),
+									}
+								: { ruleId, organizationId: JSON.parse(Value).organizationId },
+						);
+					}
+					NextToken = resp.NextToken;
+				} while (NextToken);
+			}
+			return [...items.values()];
 		},
 	};
 }
@@ -172,7 +184,11 @@ export function createSocket(sync) {
 		async function respond(line) {
 			try {
 				const request = JSON.parse(line);
-				if (request.operation === "reconcile") {
+				if (request.operation === "reconcileForStop") {
+					// Always observe a fresh snapshot after the drain, even during timer repair.
+					await reconciliation;
+					await sync.reconcile({ strict: true });
+				} else if (request.operation === "reconcile") {
 					reconciliation ??= sync.reconcile().finally(() => {
 						reconciliation = undefined;
 					});
@@ -210,7 +226,12 @@ if (
 		socket.setTimeout(64000, () =>
 			socket.destroy(new Error("Watch reconciliation timed out")),
 		);
-		socket.on("connect", () => socket.write('{"operation":"reconcile"}\n'));
+		const operation = process.argv.includes("--for-stop")
+			? "reconcileForStop"
+			: "reconcile";
+		socket.on("connect", () =>
+			socket.write(`${JSON.stringify({ operation })}\n`),
+		);
 		let response = "";
 		for await (const part of socket) response += part;
 		if (!JSON.parse(response).ok)

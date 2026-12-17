@@ -112,6 +112,8 @@ beforeEach(() => {
 		async (run: (tx: unknown) => Promise<unknown>) =>
 			run({
 				$queryRaw: vi.fn(),
+				$executeRaw: vi.fn(async () => 0),
+				preset: { findFirst: mocks.preset, updateMany: mocks.update },
 				liveChannel: { findUnique: mocks.channel, update: mocks.update },
 			}),
 	);

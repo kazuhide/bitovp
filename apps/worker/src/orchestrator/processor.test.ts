@@ -7615,6 +7615,67 @@ describe("CPU-only VOD admission and recovery", () => {
 		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
 	});
 	it.each([
+		{ providerCreateNotDispatched: true },
+		{ providerCreateRefused: true, httpStatusCode: 429 },
+	])("blocks a fresh CREATE after an unadmitted attempt (%j)", async (response) => {
+		const h = setup({ plan });
+		const entries = h.row.stepLog as StepLogEntry[];
+		const create = entries.find((entry) => entry.kind === "CREATE_ENCODING");
+		if (!create) throw new Error("Missing CREATE");
+		create.status = "FAILED";
+		create.startedAt = "2026-06-10T00:00:00.000Z";
+		create.response = response;
+		h.row.stepLog = reseedFailedSteps(entries);
+
+		// The retry was queued before this worker switched to CPU-only.
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		await expect(h.processor({ encodingJobId: JOB_ID })).rejects.toThrow(
+			"LOCAL_GPU_DISABLED",
+		);
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(h.sdk.startEncoding).not.toHaveBeenCalled();
+		expect(h.row.status).toBe("ERROR");
+		expect(h.row.stepLog).toContainEqual(
+			expect.objectContaining({
+				kind: "CREATE_ENCODING",
+				status: "PENDING",
+				startedAt: create.startedAt,
+				response,
+			}),
+		);
+	});
+	it("resumes cloud post-encoding manifest generation after a GPU mode switch", async () => {
+		const post = encodingPlanSchema.parse({
+			...plan,
+			generation: { timing: "POST_ENCODING" },
+		});
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "true");
+		const h = setup({ plan: post, stepLog: initStepLog(compilePlan(post)) });
+		await h.processor({ encodingJobId: JOB_ID });
+		const entries = h.row.stepLog as StepLogEntry[];
+		const startIndex = entries.findIndex(
+			(e) => e.kind === "START_MANIFEST_HLS",
+		);
+		expect(startIndex).toBeGreaterThan(-1);
+		for (const entry of entries.slice(startIndex)) {
+			entry.status = "PENDING";
+			entry.startedAt = undefined;
+			entry.finishedAt = undefined;
+			entry.response = undefined;
+		}
+		h.row.status = "RUNNING";
+		vi.mocked(h.sdk.startHlsManifest).mockClear();
+
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{
+				status: "FINISHED",
+			},
+		);
+		expect(h.sdk.startEncoding).toHaveBeenCalledOnce();
+		expect(h.sdk.startHlsManifest).toHaveBeenCalledOnce();
+	});
+	it.each([
 		"first",
 		"retried",
 		"running",

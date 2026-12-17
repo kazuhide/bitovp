@@ -83,7 +83,6 @@ export function createEvidenceReconciler(deps: StopRemoteDeps) {
 				bitmovinAccountId: true,
 				stepLog: true,
 				queueGeneration: true,
-				encoderStoppedConfirmedFor: true,
 				confirmedTerminalEncodingIds: true,
 				confirmedNeverStartedEncodingIds: true,
 			},
@@ -100,11 +99,9 @@ export function createEvidenceReconciler(deps: StopRemoteDeps) {
 			for (const entry of parsed.data)
 				if (entry.kind === "CREATE_ENCODING" && entry.resourceId)
 					ids.add(entry.resourceId);
-			if (row.bitmovinEncodingId) {
-				if (row.encoderStoppedConfirmedFor === row.bitmovinEncodingId)
-					ids.delete(row.bitmovinEncodingId);
-				else ids.add(row.bitmovinEncodingId);
-			}
+			// A legacy reset stamp can also mean CREATED without a dispatch
+			// receipt. Only the evidence arrays carry the exact disposition.
+			if (row.bitmovinEncodingId) ids.add(row.bitmovinEncodingId);
 			for (const id of [
 				...row.confirmedTerminalEncodingIds,
 				...row.confirmedNeverStartedEncodingIds,

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+	Condition,
+	ConditionOperator,
 	type Notification,
 	SignatureType,
 	WebhookHttpMethod,
@@ -112,8 +114,18 @@ export function resourceNotification(
 		};
 		switch (kind) {
 			case "encodingStatusChanged":
-			case "liveInputStreamChanged":
 				return group.encodings[kind].createByEncodingId(id, body);
+			case "liveInputStreamChanged":
+				// Match the transition itself in both directions, independently
+				// of periodic heartbeat samples and their connection history.
+				return group.encodings[kind].createByEncodingId(id, {
+					...body,
+					conditions: new Condition({
+						attribute: "connection_status_just_changed",
+						operator: ConditionOperator.EQUAL,
+						value: "true",
+					}),
+				});
 			case "manifestFinished":
 				return group.manifest.finished.createByManifestId(id, body);
 			case "manifestError":

@@ -422,7 +422,36 @@ def deliveryCases : List Json :=
   [false,true].flatMap fun b => ns.flatMap fun f => ns.flatMap fun m => ns.map fun r =>
     Json.arr #[toJson b, toJson f, toJson m, toJson r, toJson (gap b f m r), toJson (apiFirst b f r)]
 
+/-- A probe checks the row immediately after an apparently full page.
+    Probing a zero total uses offset one to avoid repeating the first read. -/
+def probeDecision (first total rows : Nat) : String :=
+  if total = first ∧ rows = 0 then "complete"
+  else if first < total ∧ max 1 first + rows ≤ total then "grew"
+  else "conflict"
+
+theorem onlyMatchingEmptyProbe (first total rows : Nat) :
+    probeDecision first total rows = "complete" ↔ total = first ∧ rows = 0 := by
+  unfold probeDecision
+  split
+  · rename_i h
+    exact iff_of_true rfl h
+  · rename_i h
+    apply iff_of_false _ h
+    split <;> decide
+
+theorem growthLeavesCountOpen (first total rows : Nat) (h : first < total) :
+    probeDecision first total rows ≠ "complete" := by
+  rw [Ne, onlyMatchingEmptyProbe]
+  omega
+
+def probeCases : List Json :=
+  let counts := [0, 1, 2, 15, 17, 99, 100, 101, 200]
+  counts.flatMap fun first => counts.flatMap fun total =>
+    [0, 1, 2, 100].map fun rows =>
+      Json.arr #[toJson first, toJson total, toJson rows, toJson (probeDecision first total rows)]
+
 def vectors : Json := Json.mkObj [
+  ("probeCases", toJson probeCases),
   ("removalCases", toJson removalCases),
   ("subscriptionCases", toJson subscriptionCases),
   ("deliveryCases", toJson deliveryCases),

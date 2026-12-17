@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import { classifyHistoryProbe } from "../../../apps/worker/src/webhooks/history-counts.ts";
 import {
  coversCompletion,
  coversRemoval,
@@ -27,6 +28,7 @@ type StageFixture = {
 };
 
 type Cases = {
+	probeCases: [number, number, number, string][];
 	removalCases: [boolean, boolean, number | null, number | null, boolean][];
 	subscriptionCases: [number, number, number | null, number | null, number, boolean][];
 	deliveryCases: [boolean, number | null, number | null, number | null, number | null, boolean | null][];
@@ -195,6 +197,13 @@ test("a retained or replaced subscription cannot establish API order across a re
     for (const [created, purged, registered, finish, through, valid] of checks.subscriptionCases) {
         assert.equal(coversCompletion(created, purged, registered, finish, through), valid);
     }
+});
+
+test("only a matching empty probe confirms first-page totals", () => {
+	assert.equal(checks.probeCases.length, 324);
+	for (const [first, total, rows, expected] of checks.probeCases) {
+		assert.equal(classifyHistoryProbe(first, total, rows), expected);
+	}
 });
 
 test("unknown coverage, signed count differences and API-first evidence agree with Lean",()=>{

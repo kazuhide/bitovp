@@ -85,7 +85,10 @@ it("prepares a gapless edit only after an explicit click, and forgets that click
 	expect(apiFetch).not.toHaveBeenCalled();
 	fireEvent.click(cloudButton());
 	await screen.findByRole("button", { name: "Cloud concatenation ready" });
-	expect(onChange).toHaveBeenLastCalledWith({ key: cloudKey, task });
+	// The parent receives the result in an effect after the button renders.
+	await waitFor(() =>
+		expect(onChange).toHaveBeenLastCalledWith({ key: cloudKey, task }),
+	);
 	expect(
 		JSON.parse(String(vi.mocked(apiFetch).mock.calls[0]?.[1]?.body)),
 	).toEqual(request);

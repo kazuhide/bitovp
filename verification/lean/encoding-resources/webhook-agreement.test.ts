@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { classifyProviderStatusWord } from "../../../packages/core/src/live/provider-lifecycle.ts";
 import {
-	canWaitForVodWebhooks,compareStage,
+	canWaitForVodWebhooks,
+	compareStage,
+	webhookRouteIdentity,
 	deliveryIdentity,
 	mergeEncodingStages,
 	readEncodingStage,
@@ -11,7 +13,7 @@ import {
 import { resolveHeartbeatMode } from "../../../packages/core/src/webhooks/heartbeat-registration.ts";
 
 type Cases = {
-coverage:{age:number;key:string;keys:string[];accepted:boolean}[];
+	coverage: { age: number; key: string; keys: string[]; accepted: boolean }[];
 	versions: (string | null)[];
 	modes: string[][];
 	deliveries: {
@@ -40,9 +42,25 @@ const checks: Cases = JSON.parse(
 	}),
 );
 
-test("only fresh samples and complete terminal coverage on the same key reduce polling",()=>{
-	assert.equal(checks.coverage.length,405);
-	for (const {age,key,keys,accepted} of checks.coverage) assert.equal(canWaitForVodWebhooks(age,key||null,keys.map(k=>k||null)),accepted);
+test("only fresh samples and complete terminal coverage on the same key and ingress reduce polling", () => {
+	const identity = (value: string, n: number) => {
+		const [id, origin] = value.split("@");
+		return webhookRouteIdentity(
+			id || null,
+			origin
+				? "https://" +
+						origin +
+						".test/api/webhooks/bitmovin/j/" +
+						String(n).repeat(22)
+				: null,
+		);
+	};
+	assert.equal(checks.coverage.length, 1280);
+	for (const { age, key, keys, accepted } of checks.coverage)
+		assert.equal(
+			canWaitForVodWebhooks(age, identity(key, 9), keys.map(identity)),
+			accepted,
+		);
 });
 test("a heartbeat subscription requires a supported resolved release", () => {
 	const { versions, modes } = checks;

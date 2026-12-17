@@ -291,6 +291,24 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			).toBeNull();
 			await send("ENCODING_FINISHED");
 			expect(await db.webhookEvent.count({ where: owner })).toBe(2);
+			// SET NULL removes the registration owner while the historical inbox
+			// keeps its original owner ID. The token's identity is unchanged.
+			await db.encodingJob.delete({ where: { id: job.id } });
+			expect(
+				(
+					await db.webhookRegistration.findUniqueOrThrow({
+						where: { id: reg.id },
+					})
+				).encodingJobId,
+			).toBeNull();
+			expect(await send("ENCODING_FINISHED", {}, eventId)).toMatchObject({
+				duplicate: true,
+			});
+			expect(
+				await db.webhookEvent.count({
+					where: { receiverTokenHash: reg.tokenHash },
+				}),
+			).toBe(2);
 		});
 
 		it("reports partial coverage while matching receipts to the stamped account, including singleton jobs", async () => {

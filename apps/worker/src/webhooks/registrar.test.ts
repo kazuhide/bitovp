@@ -1262,6 +1262,81 @@ describe("targeted pre-start registration and recovery", () => {
 			),
 		).toBe(true);
 	});
+	it("honors Live's persisted CREATE account on preflight, retries and retirement", async () => {
+		const h = harness();
+		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+		const create = completed("CREATE_ENCODING", encId);
+		create.resourceAccount.version = "original";
+		const run = {
+			id: "run",
+			liveChannelId: "channel",
+			status: "PROVISIONING",
+			bitmovinEncodingId: encId,
+			stepLog: [create],
+		};
+		h.db.runs.push(run);
+		await h.registrar.registerFor({ liveChannelRunId: "run" });
+		await h.registrar.tick();
+		expect(h.provider.created).toHaveLength(0);
+		create.resourceAccount.version = "one";
+		await h.registrar.tick();
+		expect(h.provider.created).toHaveLength(5);
+		create.resourceAccount.version = "original";
+		run.status = "STOPPED";
+		await h.registrar.tick();
+		expect(h.provider.removed).toHaveLength(0);
+	});
+	it.each([
+		true,
+		false,
+	])("recovers the replacement URL of a failed legacy rotation instead of trusting its retired ID (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "FAILED",
+			configuration: { createAttempted: true },
+			providerWebhookId: "retired",
+			deletedAt: T0,
+			registeredAt: T0,
+		});
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["replacement"]);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			providerWebhookId: "replacement",
+			status: terminal ? "DELETED" : "ACTIVE",
+		});
+		expect(
+			h.provider.removed
+				.filter((call) => call.kind === "finished")
+				.map((call) => call.webhookId),
+		).toEqual(terminal ? ["replacement"] : []);
+		expect(h.provider.created).toHaveLength(4);
+	});
+	it("never looks up or deletes an unresolved legacy rotation via a newly selected credential", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "FAILED",
+			configuration: { createAttempted: true },
+			providerWebhookId: "retired",
+			deletedAt: T0,
+		});
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.provider.api.resourceScopeVersion = "new";
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			note: "provider: account scope changed",
+		});
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.provider.removed).toEqual([]);
+	});
 	it("retires the replaced Live encoder on an RTMP rebuild without waiting for the new airing to finish", async () => {
 		const h = harness();
 		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
@@ -1373,6 +1448,7 @@ describe("targeted pre-start registration and recovery", () => {
 			"encodingStatusChanged",
 			url,
 			expect.any(Function),
+			configuration,
 		);
 		expect(r).toMatchObject({
 			url,
@@ -1640,6 +1716,64 @@ describe("targeted pre-start registration and recovery", () => {
 		expect((await h.registrar.tick()).registered).toBe(1);
 		expect(find).toHaveBeenCalledTimes(2);
 		expect(pages).toEqual(Array(198).fill(true));
+	});
+	it.each([
+		false,
+		true,
+	])("journals a partial account scan by claim and clears the cursor only after adoption (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		const r = h.db.registrations.find(
+			(row) => row.kind === "encodingStatusChanged",
+		) as Row;
+		const url = r.url;
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		const cursor = {
+			binding: "hash",
+			offset: 10000,
+			total: 10001,
+			boundary: "digest",
+			candidate: null,
+			candidateHash: null,
+		};
+		const recover = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce({ resume: cursor })
+			.mockResolvedValueOnce(["confirmed"]);
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(r).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			url,
+			claimedUntil: null,
+			configuration: {
+				createAttempted: true,
+				resourceScopeVersion: "one",
+				notificationCursor: cursor,
+			},
+		});
+		expect(
+			h.provider.removed.find((call) => call.kind === "encodingStatusChanged"),
+		).toBeUndefined();
+		const stored = structuredClone(r.configuration);
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(recover).toHaveBeenLastCalledWith(
+			encId,
+			"encodingStatusChanged",
+			url,
+			expect.any(Function),
+			stored,
+		);
+		expect(r).toMatchObject({
+			status: terminal ? "DELETED" : "ACTIVE",
+			providerWebhookId: "confirmed",
+		});
+		expect(r.configuration).not.toHaveProperty("notificationCursor");
+		expect(h.provider.created).toHaveLength(3);
 	});
 	it("holds on to an uncertain URL during an ingress outage and reconciles the remote hook after terminal", async () => {
 		const h = harness();

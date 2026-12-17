@@ -195,12 +195,12 @@ def signals : List Signal :=
       fun word => ⟨api, word⟩
 
 /-- Only a recent provider observation and three terminal subscriptions
-    with the same signing key allow a longer status read interval. -/
+    with the same key and receiver base allow a longer status read interval. -/
 def covered (age : Int) (key : String) (keys : List String) : Bool :=
   decide (0 ≤ age ∧ age ≤ 60000 ∧ key ≠ "" ∧ keys.length = 3) &&
     keys.all fun k => k == key
 
-theorem coverageRequiresSameKey (age : Int) (key : String) (keys : List String) :
+theorem coverageRequiresSameRoute (age : Int) (key : String) (keys : List String) :
     covered age key keys = true ↔
     (0 ≤ age ∧ age ≤ 60000 ∧ key ≠ "" ∧ keys.length = 3) ∧
     ∀ k ∈ keys, k = key := by
@@ -214,7 +214,7 @@ structure Coverage where
   deriving ToJson
 
 def coverage : List Coverage :=
-  let values := ["", "current", "previous"]
+  let values := ["", "a@current", "b@current", "a@retired"]
   [-1, 0, 59999, 60000, 60001].flatMap fun age =>
     values.flatMap fun key => values.flatMap fun a =>
       values.flatMap fun b => values.map fun c =>

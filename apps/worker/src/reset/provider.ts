@@ -10,8 +10,10 @@ import {
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import {
 	findResourceNotifications,
+	legacyRotation,
 	registrationIntent,
 	resourceNotification,
+	scanWebhookPages,
 } from "../webhooks/resource-notifications";
 import {
 	RESET_ENCODING_ABSENT,
@@ -19,15 +21,17 @@ import {
 	type ResetMutationWindow,
 } from "./cleanup";
 
+type HookPage = {
+	items?: { id?: string; url?: string }[];
+	offset?: number;
+	totalCount?: number;
+};
 type Hooks = {
 	listByEncodingId(
 		id: string,
 		query: { offset: number; limit: number },
-	): Promise<{ items?: { id?: string; url?: string }[] }>;
-	list(query: {
-		offset: number;
-		limit: number;
-	}): Promise<{ items?: { id?: string; url?: string }[] }>;
+	): Promise<HookPage>;
+	list(query: { offset: number; limit: number }): Promise<HookPage>;
 	deleteByEncodingIdAndWebhookId(id: string, hookId: string): Promise<unknown>;
 	deleteByWebhookId(id: string): Promise<unknown>;
 };
@@ -141,7 +145,8 @@ export function resetCleanupProvider(
 				if (hook.accountId !== account.id) return false;
 				const intent = registrationIntent(hook.configuration);
 				const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
-				if (hook.providerWebhookId) ownedIds.add(hook.providerWebhookId);
+				if (hook.providerWebhookId && !legacyRotation(hook))
+					ownedIds.add(hook.providerWebhookId);
 				if (hook.scope === "j") {
 					if (
 						!ownedIds.size &&
@@ -170,11 +175,14 @@ export function resetCleanupProvider(
 							hook.encodingId,
 							hook.kind,
 							hook.url,
+							undefined,
+							hook.configuration,
 						);
+						if (!Array.isArray(found)) return found;
 						// Absence does not prove a lost POST failed. A duplicate
 						// match is not evidence of which provider ID was ours.
 						if (found.length !== 1 || !found[0]) return false;
-						ownedIds.add(found[0]);
+						return { discoveredWebhookId: found[0] };
 					}
 					const notification = resourceNotification(
 						api,
@@ -190,7 +198,18 @@ export function resetCleanupProvider(
 					}
 					return true;
 				}
-				const groups = api.notifications.webhooks.encoding
+				const registrationApi = ownedIds.size
+					? api
+					: makeApi({
+							...options,
+							fetch: (url, init) =>
+								fetch(url, {
+									...init,
+									signal: AbortSignal.timeout(10_000),
+									redirect: "error",
+								}),
+						});
+				const groups = registrationApi.notifications.webhooks.encoding
 					.encodings as unknown as Record<string, Hooks>;
 				const hooks = groups[hook.kind];
 				if (!hooks) return false;
@@ -205,64 +224,62 @@ export function resetCleanupProvider(
 						if (!is404(error)) throw error;
 					}
 				};
-				if (hook.scope === "j" && ownedIds.size) {
+				if (ownedIds.size) {
 					for (const id of ownedIds) await remove(id);
 					return true;
 				}
-				const matches = new Set<string>();
-				let listed = 0;
-				for (let offset = 0; offset < 10_000; offset += 100) {
-					const page = await (async () => {
-						try {
-							return accountLevel
-								? await hooks.list({ offset, limit: 100 })
-								: await hooks.listByEncodingId(hook.encodingId, {
-										offset,
-										limit: 100,
-									});
-						} catch (error) {
-							if (
-								!accountLevel &&
-								is404(error) &&
-								(await encodingAbsent(hook.encodingId))
-							)
-								return { items: [] };
-							throw error;
-						}
-					})();
-					listed += page.items?.length ?? 0;
-					for (const item of page.items ?? []) {
+				let empty = false;
+				const load = async (offset: number) => {
+					let page: HookPage;
+					try {
+						page = accountLevel
+							? await hooks.list({ offset, limit: 100 })
+							: await hooks.listByEncodingId(hook.encodingId, {
+									offset,
+									limit: 100,
+								});
+					} catch (error) {
 						if (
-							item.id &&
-							item.url === hook.url &&
-							typeof hook.url === "string" &&
-							hook.url.length > 0
-						) {
-							matches.add(item.id);
-						}
-					}
-					if ((page.items?.length ?? 0) < 100) {
-						// Complete pagination before DELETE, which otherwise shifts offsets.
-						if (hook.scope === "j" && matches.size > 1) return false;
-						for (const id of matches) ownedIds.add(id);
-						for (const id of ownedIds) await remove(id);
-						if (ownedIds.size > 0) return true;
-						if (
-							listed !== 0 ||
-							hook.claimedUntil ||
-							accountLevel ||
-							(hook.scope === "j" && intent.createAttempted === true)
+							!accountLevel &&
+							is404(error) &&
+							(await encodingAbsent(hook.encodingId))
 						)
-							return false;
-						if (await encodingAbsent(hook.encodingId)) return true;
-						const status = String(
-							(await api.encoding.encodings.status(hook.encodingId)).status ??
-								"UNKNOWN",
-						);
-						return ["FINISHED", "ERROR", "CANCELED"].includes(status);
+							page = { items: [], offset: 0, totalCount: 0 };
+						else throw error;
 					}
-				}
-				return false;
+					empty =
+						offset === 0 &&
+						page.totalCount === 0 &&
+						page.items?.length === 0 &&
+						page.offset === 0;
+					return page;
+				};
+				const found = await scanWebhookPages(
+					"resource",
+					load,
+					hook.encodingId,
+					hook.kind,
+					hook.url,
+					() => true,
+					hook.configuration,
+				).catch(() => null);
+				if (!found) return false;
+				if (!Array.isArray(found)) return found;
+				if (found.length === 1 && found[0])
+					return { discoveredWebhookId: found[0] };
+				if (
+					!empty ||
+					hook.claimedUntil ||
+					accountLevel ||
+					(hook.scope === "j" && intent.createAttempted === true)
+				)
+					return false;
+				if (await encodingAbsent(hook.encodingId)) return true;
+				const status = String(
+					(await api.encoding.encodings.status(hook.encodingId)).status ??
+						"UNKNOWN",
+				);
+				return ["FINISHED", "ERROR", "CANCELED"].includes(status);
 			},
 		};
 	};

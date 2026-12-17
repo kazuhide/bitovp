@@ -9,6 +9,7 @@ import {
 	notificationResource,
 	readEncodingStage,
 	storedEncodingStages,
+	webhookRouteIdentity,
 } from "./encoding-observation";
 
 const stage = fc.record({
@@ -209,20 +210,41 @@ it("rejects contradictory ownership evidence for all ordinary callback types", (
 	);
 });
 
-it("never reduces polling for an incomplete key rotation, a stale observation or a future sample", () => {
+it("never reduces polling for a partial ingress or signing key rotation, stale receipt or future sample", () => {
 	const key = fc.constantFrom("a", "b", null);
+	const route = fc.record({
+		key,
+		base: fc.constantFrom("a.test", "b.test", null),
+	});
+	const identity = (
+		r: { key: string | null; base: string | null },
+		i: number,
+	) =>
+		webhookRouteIdentity(
+			r.key,
+			r.base &&
+				"https://" +
+					r.base +
+					"/api/webhooks/bitmovin/j/" +
+					String(i).repeat(22),
+		);
 	fc.assert(
 		fc.property(
 			fc.integer({ min: -1000, max: 65_000 }),
-			key,
-			fc.array(key, { minLength: 0, maxLength: 4 }),
-			(age, k, keys) => {
-				expect(canWaitForVodWebhooks(age, k, keys)).toBe(
+			route,
+			fc.array(route, { minLength: 0, maxLength: 4 }),
+			(age, current, hooks) => {
+				expect(
+					canWaitForVodWebhooks(age, identity(current, 9), hooks.map(identity)),
+				).toBe(
 					age >= 0 &&
 						age <= 60_000 &&
-						k !== null &&
-						keys.filter((x) => x === k).length === 3 &&
-						keys.length === 3,
+						current.key !== null &&
+						current.base !== null &&
+						hooks.filter(
+							(x) => x.key === current.key && x.base === current.base,
+						).length === 3 &&
+						hooks.length === 3,
 				);
 			},
 		),

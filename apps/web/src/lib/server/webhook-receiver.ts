@@ -243,8 +243,11 @@ async function isHistoricalReplay(
 			signatureValid: true,
 			externalEventId: oldKey,
 			receiverTokenHash: binding.scope === "j" ? binding.tokenHash : null,
-			encodingJobId: binding.scope === "j" ? binding.encodingJobId : null,
-			liveChannelRunId: binding.scope === "j" ? binding.liveChannelRunId : null,
+			// The token hash is stable across ON DELETE SET NULL. Historical
+			// job and run IDs in the inbox intentionally survive deletion.
+			...(binding.scope === "acct"
+				? { encodingJobId: null, liveChannelRunId: null }
+				: {}),
 		},
 		select: { raw: true },
 	});

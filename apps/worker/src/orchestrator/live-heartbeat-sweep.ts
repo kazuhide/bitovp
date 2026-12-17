@@ -607,7 +607,7 @@ export function buildLiveHeartbeatSweep(
 			const outcome = await processChannel(row, { run, statusOnly: false });
 			// Keep the signed receipt pending across skipped claims and transient
 			// provider failures. A retry rechecks the run and encoder above.
-			if (outcome.pollFailed || outcome.claimSkipped)
+			if (outcome.pollFailed || outcome.claimSkipped || outcome.discarded)
 				throw new Error("Live input change is awaiting input confirmation");
 		},
 

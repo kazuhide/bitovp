@@ -1911,6 +1911,7 @@ export {
 	validPercent,
 	verifiedWebhookDelivery,
 	webhookKindForEvent,
+	webhookRouteIdentity,
 } from "./webhooks/encoding-observation";
 export {
 	parseHeartbeatEnvelope,

@@ -6,7 +6,9 @@ import { resetCleanupProvider } from "./provider";
 
 async function fixture() {
 	const hooks = {
-		listByEncodingId: vi.fn().mockResolvedValue({ items: [] }),
+		listByEncodingId: vi
+			.fn()
+			.mockResolvedValue({ items: [], offset: 0, totalCount: 0 }),
 		deleteByEncodingIdAndWebhookId: vi.fn(),
 	};
 	const keys = {
@@ -153,9 +155,11 @@ it("retains an in-flight create despite an empty list", async () => {
 		}),
 	).resolves.toBe(false);
 });
-it("deletes only the exact owned URL and not neighboring hooks", async () => {
+it("discovers only the exact URL and requires a recorded ID before deletion", async () => {
 	const f = await fixture();
 	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
 		items: [
 			{ id: "ours", url: "https://receiver/ours" },
 			{ id: "theirs", url: "https://receiver/theirs" },
@@ -163,7 +167,11 @@ it("deletes only the exact owned URL and not neighboring hooks", async () => {
 	});
 	await expect(
 		f.provider.removeWebhook({ ...f.hook, url: "https://receiver/ours" }),
-	).resolves.toBe(true);
+	).resolves.toEqual({ discoveredWebhookId: "ours" });
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({ ...f.hook, providerWebhookId: "ours" }),
+	).toBe(true);
 	expect(f.hooks.deleteByEncodingIdAndWebhookId.mock.calls).toEqual([
 		["encoding", "ours"],
 	]);
@@ -249,6 +257,8 @@ it("keeps a possible lost legacy POST unresolved after a negative lookup, even i
 	expect(await f.provider.removeWebhook(hook)).toBe(false);
 	expect(f.encodings.status).not.toHaveBeenCalled();
 	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
 		items: [
 			{ id: "one", url: hook.url },
 			{ id: "two", url: hook.url },
@@ -257,9 +267,21 @@ it("keeps a possible lost legacy POST unresolved after a negative lookup, even i
 	expect(await f.provider.removeWebhook(hook)).toBe(false);
 	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
 	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
 		items: [{ id: "one", url: hook.url }],
 	});
-	expect(await f.provider.removeWebhook(hook)).toBe(true);
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "one",
+	});
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookId: "one",
+			providerWebhookIds: ["one"],
+		}),
+	).toBe(true);
 	expect(f.hooks.deleteByEncodingIdAndWebhookId.mock.calls).toEqual([
 		["encoding", "one"],
 	]);
@@ -303,7 +325,9 @@ it("checks all notification identity fields before removing ambiguous live input
 				...(count > 0 ? [ours] : []),
 				...(count > 1 ? [{ ...ours, id: "duplicate" }] : []),
 			];
-			return Response.json({ data: { result: { items } } });
+			return Response.json({
+				data: { result: { items, totalCount: items.length, offset: 0 } },
+			});
 		}
 		expect(new URL(url).pathname).toBe("/v1/notifications/ours");
 		return Response.json({ data: { result: { id: "ours" } } });
@@ -331,9 +355,57 @@ it("checks all notification identity fields before removing ambiguous live input
 			transport.mock.calls.every(([, init]) => init.method === "GET"),
 		).toBe(true);
 		count = 1;
-		expect(await provider.removeWebhook(hook)).toBe(true);
+		expect(await provider.removeWebhook(hook)).toEqual({
+			discoveredWebhookId: "ours",
+		});
+		expect(
+			transport.mock.calls.every(([, init]) => init.method === "GET"),
+		).toBe(true);
+		expect(
+			await provider.removeWebhook({ ...hook, providerWebhookId: "ours" }),
+		).toBe(true);
 		expect(transport).toHaveBeenCalledTimes(5);
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+it("requires complete, consistent legacy pagination and fully identified results", async () => {
+	const f = await fixture();
+	const url = "https://receiver/ours";
+	const item = { id: "one", url };
+	const hook = { ...f.hook, url, configuration: { createAttempted: true } };
+	for (const page of [
+		{ offset: 1, totalCount: 1, items: [item] },
+		{ offset: 0, totalCount: 2, items: [item] },
+		{ offset: 0, totalCount: 0, items: [item] },
+		{ offset: 0, totalCount: 2, items: [item, { id: "other" }] },
+		{ offset: 0, totalCount: 2, items: [item, { url }] },
+		{ offset: 0, totalCount: 2, items: [item, { id: "other", url: "  " }] },
+		{ offset: 0, items: [item] },
+		{ totalCount: 1, items: [item] },
+	]) {
+		f.hooks.listByEncodingId.mockResolvedValueOnce(page);
+		expect(await f.provider.removeWebhook(hook)).toBe(false);
+	}
+	const items = Array.from({ length: 100 }, (_, i) =>
+		i ? { id: `other-${i}`, url: `other-${i}` } : item,
+	);
+	f.hooks.listByEncodingId
+		.mockResolvedValueOnce({ offset: 0, totalCount: 102, items })
+		.mockResolvedValueOnce({
+			offset: 100,
+			totalCount: 101,
+			items: [{ id: "last", url: "other" }],
+		});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	f.hooks.listByEncodingId.mockResolvedValueOnce({
+		offset: 0,
+		totalCount: 100,
+		items,
+	});
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "one",
+	});
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
 });

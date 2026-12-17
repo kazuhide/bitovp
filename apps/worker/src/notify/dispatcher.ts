@@ -1,4 +1,8 @@
-import { canWaitForVodWebhooks, storedEncodingStages } from "@bitovp/core";
+import {
+	canWaitForVodWebhooks,
+	storedEncodingStages,
+	webhookRouteIdentity,
+} from "@bitovp/core";
 import type { AppPrismaClient, WebhookEvent } from "@bitovp/db";
 import {
 	findProcessableWebhookEvents,
@@ -95,6 +99,7 @@ export async function hasVodTerminalRegistrations(
 		},
 		select: {
 			kind: true,
+			url: true,
 			keyId: true,
 			lastDeliveryAt: true,
 			configuration: true,
@@ -112,7 +117,7 @@ export async function hasVodTerminalRegistrations(
 			expected !== hook.encodingJob?.bitmovinAccount?.resourceScopeVersion
 		)
 			continue;
-		current.set(hook.kind, hook.keyId);
+		current.set(hook.kind, webhookRouteIdentity(hook.keyId, hook.url));
 		if (hook.kind === "encodingStatusChanged" && hook.lastDeliveryAt) {
 			const latest = storedEncodingStages(hook.configuration)[0];
 			if (latest) sampleAt = Date.parse(latest.observedAt);
@@ -143,8 +148,7 @@ export async function readInboundEncodingWake(
 	row: InboundWebhookEvent,
 ): Promise<ProviderWake | null> {
 	if (!row.signatureValid || row.source !== "bitmovin") return null;
-	if (row.receiverTokenHash && (row.liveChannelRunId || row.encodingJobId))
-		return observeRegisteredDelivery(prisma, row);
+	if (row.receiverTokenHash) return observeRegisteredDelivery(prisma, row);
 	const body = object(row.raw);
 	const flat = body.encodingId;
 	const nested = object(body.encoding).id;

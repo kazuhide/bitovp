@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { SignatureType, WebhookHttpMethod } from "@bitmovin/api-sdk";
 import {
+	isWebhookRegistrationKind,
 	type ManagedWebhookKind,
 	type WebhookRegistrationKind,
 	webhookKindForEvent,
 } from "@bitovp/core";
+import type { Prisma } from "@bitovp/db";
 import type { BitmovinApi } from "../bitmovin/sdk-ctor";
 
 type ExtendedKind = Exclude<ManagedWebhookKind, WebhookRegistrationKind>;
@@ -90,13 +93,99 @@ export function resourceNotification(
 	}
 }
 
+/** Older rotations wrote the replacement URL before POST but retained the
+ * previous, already deleted ID on failure. Never treat it as positive evidence
+ * for the replacement. New intents pin their account version before POST. */
+export function legacyRotation(row: {
+	status: string;
+	scope: string;
+	kind: string;
+	url: string | null;
+	providerWebhookId: string | null;
+	providerWebhookIds?: string[];
+	configuration: unknown;
+}): boolean {
+	const intent = registrationIntent(row.configuration);
+	return (
+		row.scope === "j" &&
+		isWebhookRegistrationKind(row.kind) &&
+		row.status === "FAILED" &&
+		!!row.url &&
+		!!row.providerWebhookId &&
+		!row.providerWebhookIds?.includes(row.providerWebhookId) &&
+		intent.createAttempted === true &&
+		intent.resourceScopeVersion === undefined
+	);
+}
+
 type NotificationFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+// Never checkpoint another subscription's URL or ID. A match is only a
+// candidate page until the entire list and that page have been verified.
+type NotificationCursor = {
+	binding: string;
+	total: number;
+	offset: number;
+	boundary: string;
+	candidate: number | null;
+	candidateHash: string | null;
+};
+export type RecoveryProgress = { resume: NotificationCursor | null };
+export type NotificationLookup = string[] | RecoveryProgress;
+
+export function recoveryConfiguration(
+	configuration: unknown,
+	cursor: NotificationCursor | null,
+	resourceScopeVersion?: string,
+): Prisma.JsonObject {
+	const next: Prisma.JsonObject = {
+		...(configuration &&
+		typeof configuration === "object" &&
+		!Array.isArray(configuration)
+			? (configuration as Prisma.JsonObject)
+			: {}),
+	};
+	delete next.notificationCursor;
+	if (cursor) next.notificationCursor = cursor;
+	if (resourceScopeVersion) next.resourceScopeVersion = resourceScopeVersion;
+	return next;
+}
+const digest = (value: unknown) =>
+	createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+function resumeCursor(configuration: unknown, binding: string) {
+	const state = (
+		configuration as { notificationCursor?: NotificationCursor } | null
+	)?.notificationCursor;
+	if (
+		!state ||
+		state.binding !== binding ||
+		!Number.isSafeInteger(state.total) ||
+		!Number.isSafeInteger(state.offset) ||
+		state.offset <= 0 ||
+		state.offset > state.total ||
+		(state.offset !== state.total && state.offset % 100 !== 0) ||
+		typeof state.boundary !== "string" ||
+		!(
+			(state.candidate === null && state.candidateHash === null) ||
+			(state.candidate !== null &&
+				Number.isSafeInteger(state.candidate) &&
+				state.candidate >= 0 &&
+				state.candidate % 100 === 0 &&
+				state.candidate < state.offset &&
+				typeof state.candidateHash === "string")
+		)
+	)
+		return;
+	return state;
+}
+
 /**
- * Recovery after an ambiguous POST. In 1.292.0 notifications.list drops
- * the URL, which is required to distinguish two registrations on the same
- * resource. Inspect only this GET's wire envelope before SDK projection.
- * No URLs or request data are returned, logged or stored here.
+ * Recovery after an ambiguous POST. The SDK projects URLs out of the
+ * account list and exposes only offset and limit, so validate the GET's
+ * wire envelope. Bound each sweep, not the number of pages in the account.
+ * Resume by checking the last complete page, and recheck a candidate
+ * from any earlier page before releasing its exact ID for adoption.
  */
 export async function findResourceNotifications(
 	client: (read: NotificationFetch) => BitmovinApi,
@@ -104,63 +193,172 @@ export async function findResourceNotifications(
 	kind: ExtendedKind,
 	receiver: string,
 	spendPage: () => boolean = () => true,
-): Promise<string[]> {
-	const matches = new Set<string>();
-	const signal = AbortSignal.timeout(40_000);
-	let observed = false;
+	configuration?: unknown,
+): Promise<NotificationLookup> {
+	const capture: { items?: unknown[] } = {};
 	const api = client(async (url, init) => {
-		const response = await fetch(url, { ...init, signal, redirect: "error" });
+		const response = await fetch(url, {
+			...init,
+			signal: AbortSignal.timeout(10_000),
+			redirect: "error",
+		});
 		if (response.ok) {
 			const json = (await response.clone().json()) as {
 				data?: { result?: { items?: unknown[] } };
 			};
-			const rows = json.data?.result?.items;
-			if (!Array.isArray(rows))
-				throw new Error("Notification list unavailable");
-			for (const row of rows) {
-				if (!row || typeof row !== "object")
-					throw new Error("Notification entry unavailable");
-				const entry = row as Record<string, unknown>;
-				if (
-					entry.type !== "WEBHOOK" ||
-					entry.resourceId !== resourceId ||
-					typeof entry.eventType !== "string" ||
-					webhookKindForEvent(entry.eventType) !== kind
-				)
-					continue;
-				if (
-					typeof entry.url !== "string" ||
-					!entry.url ||
-					typeof entry.id !== "string" ||
-					!entry.id
-				)
-					throw new Error("Notification ownership unknown");
-				if (entry.url === receiver) matches.add(entry.id);
-			}
-			observed = true;
+			capture.items = json.data?.result?.items;
 		}
 		return response;
 	});
-	for (let offset = 0; offset < 10_000; offset += 100) {
-		if (offset > 0 && !spendPage())
-			throw new Error("Notification recovery budget exhausted");
-		observed = false;
-		const page = await api.notifications.list({ offset, limit: 100 });
+	const wireItems = () => capture.items;
+	return scanWebhookPages(
+		"account",
+		async (offset) => {
+			delete capture.items;
+			const page = await api.notifications.list({ offset, limit: 100 });
+			const items = wireItems();
+			if (!items || items.length !== page.items?.length)
+				throw new Error("Notification list unavailable");
+			return { items, offset: page.offset, totalCount: page.totalCount };
+		},
+		resourceId,
+		kind,
+		receiver,
+		spendPage,
+		configuration,
+	);
+}
+
+/** Per-encoding endpoints already constrain kind and resource. The generic
+ * account endpoint must prove both from the raw notification fields.
+ * Both endpoints must prove completeness, uniqueness and exact receiver. */
+export async function scanWebhookPages(
+	source: "account" | "resource",
+	load: (
+		offset: number,
+	) => Promise<{ items?: unknown[]; offset?: number; totalCount?: number }>,
+	resourceId: string,
+	kind: string,
+	receiver: string | null,
+	spendPage: () => boolean,
+	configuration?: unknown,
+): Promise<NotificationLookup> {
+	const binding = digest([source, resourceId, kind, receiver]);
+	const initial = resumeCursor(configuration, binding);
+	let state = initial;
+	const deadline = performance.now() + 40_000;
+	let pages = 0;
+	const readPage = async (offset: number) => {
 		if (
-			!observed ||
-			!page.items ||
-			(page.offset !== undefined && page.offset !== offset)
+			pages &&
+			(pages >= 100 || performance.now() >= deadline || !spendPage())
+		)
+			return null;
+		pages++;
+		const page = await load(offset);
+		const rows = page.items;
+		const total = page.totalCount;
+		if (state && state.total !== total) return "changed" as const;
+		if (
+			!Array.isArray(rows) ||
+			page.offset !== offset ||
+			typeof total !== "number" ||
+			!Number.isSafeInteger(total) ||
+			total < offset ||
+			rows.length !== Math.min(100, total - offset)
 		)
 			throw new Error("Notification list incomplete");
-		if (page.totalCount === offset + page.items.length) return [...matches];
-		if (page.items.length < 100) {
+		const matches: string[] = [];
+		const ids = new Set<string>();
+		const identity = rows.map((row) => {
+			const entry = row as Record<string, unknown> | null;
 			if (
-				page.totalCount !== undefined &&
-				offset + page.items.length < page.totalCount
+				typeof entry?.id !== "string" ||
+				!entry.id.trim() ||
+				ids.has(entry.id)
 			)
-				throw new Error("Notification list incomplete");
-			return [...matches];
-		}
+				throw new Error("Notification identity unavailable");
+			ids.add(entry.id);
+			if (
+				source === "resource" ||
+				(entry.type === "WEBHOOK" &&
+					entry.resourceId === resourceId &&
+					typeof entry.eventType === "string" &&
+					webhookKindForEvent(entry.eventType) === kind)
+			) {
+				if (typeof entry.url !== "string" || !entry.url.trim())
+					throw new Error("Notification ownership unknown");
+				if (entry.url === receiver) {
+					matches.push(entry.id);
+				}
+			}
+			return [
+				entry.id,
+				entry.type,
+				entry.resourceId,
+				entry.eventType,
+				entry.url,
+			];
+		});
+		return {
+			total,
+			boundary: digest(identity),
+			match: matches[0],
+			ambiguous: matches.length > 1,
+			ids,
+			length: rows.length,
+		};
+	};
+
+	let last: Awaited<ReturnType<typeof readPage>> = null;
+	const seen = new Set<string>();
+	if (state) {
+		last = await readPage(Math.floor((state.offset - 1) / 100) * 100);
+		if (!last || last === "changed" || last.boundary !== state.boundary)
+			return { resume: null };
+		for (const id of last.ids) seen.add(id);
 	}
-	throw new Error("Notification list exceeds recovery limit");
+	while (!state || state.offset < state.total) {
+		const offset = state?.offset ?? 0;
+		try {
+			last = await readPage(offset);
+		} catch (error) {
+			// A transient read failure must not discard progress through an
+			// otherwise stable large account. Retry this same page next sweep.
+			if (state && state !== initial) return { resume: state };
+			throw error;
+		}
+		if (!last) return { resume: state ?? null };
+		if (last === "changed") return initial ? { resume: null } : [];
+		for (const id of last.ids) {
+			if (seen.has(id)) return { resume: null };
+			seen.add(id);
+		}
+		if (last.ambiguous || (last.match && state?.candidate != null))
+			return initial ? { resume: null } : [];
+		state = {
+			binding,
+			total: last.total,
+			offset: offset + last.length,
+			boundary: last.boundary,
+			candidate: last.match ? offset : (state?.candidate ?? null),
+			candidateHash: last.match
+				? last.boundary
+				: (state?.candidateHash ?? null),
+		};
+	}
+	if (state.candidate === null) return initial ? { resume: null } : [];
+	if (state.candidate !== Math.floor((state.offset - 1) / 100) * 100) {
+		last = await readPage(state.candidate);
+		if (!last) return { resume: state };
+	}
+	if (
+		last === "changed" ||
+		!last?.match ||
+		last.ambiguous ||
+		last.total !== state.total ||
+		last.boundary !== state.candidateHash
+	)
+		return { resume: null };
+	return [last.match];
 }

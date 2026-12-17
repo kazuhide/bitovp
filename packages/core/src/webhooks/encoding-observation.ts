@@ -3,6 +3,7 @@ import {
 	isManifestWebhookKind,
 	isWebhookRegistrationKind,
 	type ManagedWebhookKind,
+	tokenFromReceiverUrl,
 } from "./registration";
 
 export type EncodingStage = {
@@ -109,9 +110,19 @@ export function notificationResource(
 	return { kind, id, webhookId: typeof hook === "string" ? hook : undefined };
 }
 
-/** The caller supplies the signing key fingerprints for finished, error
- * and transferError in that order. Missing or stale observations fail closed.
- */
+/** A failed DELETE can leave an old ingress active with the same key.
+ * Match the complete receiver prefix, excluding each kind's private token. */
+export function webhookRouteIdentity(
+	keyId: string | null,
+	url: string | null,
+): string | null {
+	const token = url && tokenFromReceiverUrl(url);
+	if (!keyId || !url || !token) return null;
+	return JSON.stringify([keyId, url.slice(0, -token.length)]);
+}
+
+/** Supply the key and endpoint identities of finished, error and transferError.
+ * Missing or stale observations fail closed. */
 export function canWaitForVodWebhooks(
 	ageMs: number,
 	progressKey: string | null,

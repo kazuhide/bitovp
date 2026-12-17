@@ -10,6 +10,7 @@ import type { RegistrarProviderApi } from "./registrar";
 import {
 	findResourceNotifications,
 	resourceNotification,
+	scanWebhookPages,
 } from "./resource-notifications";
 
 /**
@@ -271,7 +272,7 @@ export function createRegistrarProvider(deps: {
 					if (!isNotFound(error)) throw error;
 				}
 			},
-			async findOwned(resourceId, kind, receiver, spendPage) {
+			async findOwned(resourceId, kind, receiver, spendPage, configuration) {
 				if (!isWebhookRegistrationKind(kind))
 					return audited(
 						"GET",
@@ -284,45 +285,31 @@ export function createRegistrarProvider(deps: {
 								kind,
 								receiver,
 								spendPage,
+								configuration,
 							),
-						(ids) => ({ matched: ids.length }),
+						(ids) =>
+							Array.isArray(ids) ? { matched: ids.length } : { partial: true },
 					);
-				const ids = new Set<string>();
-				for (let offset = 0; offset < 10_000; offset += 100) {
-					if (offset > 0 && !spendPage())
-						throw new Error("Notification recovery budget exhausted");
-					const page = await audited(
-						"GET",
-						encodingNotificationPath(resourceId, kind),
-						{ offset, limit: 100 },
-						() =>
-							perEncodingApi(api, kind).listByEncodingId(resourceId, {
-								offset,
-								limit: 100,
-							}),
-						(result) => ({ count: result.items?.length ?? 0 }),
-					);
-					if (
-						!page.items ||
-						(page.offset !== undefined && page.offset !== offset)
-					)
-						throw new Error("Notification list unavailable");
-					for (const item of page.items) {
-						if (!item.id || !item.url)
-							throw new Error("Notification ownership unknown");
-						if (item.url === receiver) ids.add(item.id);
-					}
-					if (page.totalCount === offset + page.items.length) return [...ids];
-					if (page.items.length < 100) {
-						if (
-							page.totalCount !== undefined &&
-							offset + page.items.length < page.totalCount
-						)
-							throw new Error("Notification list incomplete");
-						return [...ids];
-					}
-				}
-				throw new Error("Notification list exceeds recovery limit");
+				return scanWebhookPages(
+					"resource",
+					(offset) =>
+						audited(
+							"GET",
+							encodingNotificationPath(resourceId, kind),
+							{ offset, limit: 100 },
+							() =>
+								perEncodingApi(api, kind).listByEncodingId(resourceId, {
+									offset,
+									limit: 100,
+								}),
+							(result) => ({ count: result.items?.length ?? 0 }),
+						),
+					resourceId,
+					kind,
+					receiver,
+					spendPage,
+					configuration,
+				);
 			},
 			async create(encodingId, kind, payload) {
 				const adapter = isWebhookRegistrationKind(kind)

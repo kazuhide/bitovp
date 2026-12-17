@@ -164,6 +164,17 @@ describe("readInboundEncodingWake", () => {
 		});
 	});
 
+	it("never routes an orphaned receiver through the account fallback", async () => {
+		const deps = makeDeps();
+		expect(
+			await readInboundEncodingWake(
+				deps.prisma,
+				row({ encodingJobId: null, receiverTokenHash: "orphan" }),
+			),
+		).toBeNull();
+		expect(deps.findJob).not.toHaveBeenCalled();
+		expect(deps.findRun).not.toHaveBeenCalled();
+	});
 	it("ignores callbacks for an encoding replaced on the bound job", async () => {
 		const deps = makeDeps();
 		deps.findJob.mockResolvedValueOnce(null);
@@ -213,7 +224,9 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 	const deps = makeDeps();
 	const confirmed = () =>
 		hasVodTerminalRegistrations(deps.prisma, "job-1", ENC, "account-1");
+	const url = "https://example.test/api/webhooks/bitmovin/j/" + "a".repeat(22);
 	const stage = (age: number) => ({
+		url,
 		keyId: "active-key",
 		configuration: {
 			stages: [
@@ -228,6 +241,7 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 	});
 	const signed = ["finished", "error", "transferError"].map((kind) => ({
 		kind,
+		url: url.slice(0, -22) + "b".repeat(22),
 		keyId: "active-key",
 	}));
 	const fresh = {
@@ -253,6 +267,7 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 		},
 		select: expect.objectContaining({
 			kind: true,
+			url: true,
 			keyId: true,
 			configuration: true,
 			lastDeliveryAt: true,
@@ -265,7 +280,13 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 		[...signed, { ...fresh, ...stage(61_000) }],
 		[...signed, { ...fresh, ...stage(-90_000) }],
 		[...signed.slice(1), fresh],
-		[...signed.slice(1), { kind: "finished", keyId: "previous-key" }, fresh],
+		[...signed.slice(1), { ...signed[0], keyId: "previous-key" }, fresh],
+		[
+			...signed.slice(1),
+			{ ...signed[0], url: url.replace("example.test", "retired.test") },
+			fresh,
+		],
+		[...signed, { ...fresh, url: null }],
 		[
 			...signed,
 			{

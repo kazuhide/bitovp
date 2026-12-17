@@ -20,12 +20,23 @@ function setup() {
 		stepLog: [],
 		bitmovinAccount: { resourceScopeVersion: "version" },
 	});
+	const run = {
+		liveChannelId: "channel",
+		bitmovinEncodingId: "current",
+		liveChannel: {
+			bitmovinAccountId: "account",
+			bitmovinAccount: { resourceScopeVersion: "version" },
+		},
+		stepLog: [] as unknown[],
+	};
+	const findRun = vi.fn().mockResolvedValue(run);
 	const prisma = {
 		$transaction: vi.fn((fn) =>
 			fn({
 				$queryRaw: query,
 				webhookRegistration: { update },
 				encodingJob: { findFirst },
+				liveChannelRun: { findFirst: findRun },
 			}),
 		),
 	} as unknown as AppPrismaClient;
@@ -49,7 +60,7 @@ function setup() {
 			},
 			...over,
 		} as WebhookEvent);
-	return { reg, query, update, findFirst, act };
+	return { reg, query, update, findFirst, act, run };
 }
 
 it("ignores unverified, inconsistent and orphan receipts before projecting a state", async () => {
@@ -95,6 +106,42 @@ it("retries a valid first delivery during registration, then accepts only the pr
 		where: { id: "reg" },
 		data: { configuration: { deliveredKind: "finished" } },
 	});
+});
+it("replaces an unconfirmed legacy sibling timestamp when processing a delayed manifest receipt", async () => {
+	const { reg, act, update } = setup();
+	const newer = new Date(receivedAt.getTime() + 8000);
+	reg.lastDeliveryAt = newer;
+	const owner = { encodingJobId: null, liveChannelRunId: "run" };
+	const manifest = { eventType: "LIVE_MANIFEST_READY" };
+	await act(manifest, owner);
+	expect(update).toHaveBeenCalledWith({
+		where: { id: "reg" },
+		data: {
+			configuration: { deliveredKind: "liveManifestReady" },
+			lastDeliveryAt: receivedAt,
+		},
+	});
+	reg.configuration = { deliveredKind: "liveManifestReady" };
+	update.mockClear();
+	await act(manifest, owner);
+	expect(update).not.toHaveBeenCalled();
+});
+it("ignores a Live subscription claimed under credentials newer than its run", async () => {
+	const { reg, act, run, update } = setup();
+	reg.configuration = { resourceScopeVersion: "version" };
+	run.stepLog.push({
+		kind: "CREATE_ENCODING",
+		status: "DONE",
+		resourceId: "current",
+		resourceAccount: { id: "account", version: "prior" },
+	});
+	expect(
+		await act(
+			{ eventType: "LIVE_INPUT_STREAM_CHANGED" },
+			{ encodingJobId: null, liveChannelRunId: "run" },
+		),
+	).toBeNull();
+	expect(update).not.toHaveBeenCalled();
 });
 it("retains the registration intent, ignores exact projections and sends only a minimal change hint", async () => {
 	const { act, reg, query, update } = setup();

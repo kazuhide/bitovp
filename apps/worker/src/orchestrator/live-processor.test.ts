@@ -13792,6 +13792,22 @@ describe("Live Heartbeat Push monitoring", () => {
 		await t.sweep.observeInputChange(t.run.id, "push-encoding");
 		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledTimes(2);
 	});
+	it("retries input confirmation when a different worker acquires the poll epoch during the status read", async () => {
+		const t = pushHarness();
+		vi.mocked(t.sdk.getEncodingStatus).mockImplementationOnce(async () => {
+			t.run.heartbeatPollEpoch = (t.run.heartbeatPollEpoch ?? 0) + 1;
+			return { status: "RUNNING" };
+		});
+		await expect(
+			t.sweep.observeInputChange(t.run.id, "push-encoding"),
+		).rejects.toThrow("awaiting input confirmation");
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		await t.sweep.observeInputChange(t.run.id, "push-encoding");
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+	});
+
 	it("checks a bound terminal notification sooner than its scheduled deadline", async () => {
 		const t = pushHarness();
 		await t.sweep();

@@ -138,9 +138,27 @@ export async function observeRegisteredDelivery(
 							: {}),
 					},
 				},
-				select: { liveChannelId: true },
+				select: {
+					liveChannelId: true,
+					bitmovinEncodingId: true,
+					stepLog: true,
+					liveChannel: {
+						select: {
+							bitmovinAccountId: true,
+							bitmovinAccount: { select: { resourceScopeVersion: true } },
+						},
+					},
+				},
 			});
-			if (!run) return null;
+			if (
+				!run ||
+				!vodWebhookResources({
+					stepLog: run.stepLog,
+					bitmovinEncodingId: run.bitmovinEncodingId,
+					...run.liveChannel,
+				}).encodingIds.includes(id)
+			)
+				return null;
 			channelId = run.liveChannelId;
 		}
 
@@ -152,7 +170,12 @@ export async function observeRegisteredDelivery(
 				!previous.some((x) => compareStage(x, stage) === 0),
 		);
 		const mark = isWebhookRegistrationKind(kind) && cfg.deliveredKind !== kind;
-		const stamp = !reg.lastDeliveryAt || reg.lastDeliveryAt < receivedAt;
+		// A legacy shared token stamped every sibling. Only use the previous
+		// timestamp for ordering after the first exact-kind receipt is confirmed.
+		const stamp =
+			!reg.lastDeliveryAt ||
+			reg.lastDeliveryAt < receivedAt ||
+			(mark && reg.lastDeliveryAt > receivedAt);
 		if (mark || changed || stamp)
 			await tx.webhookRegistration.update({
 				where: { id: reg.id },

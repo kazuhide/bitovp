@@ -42,7 +42,13 @@ import {
 	type PerEncodingHeartbeatProvider,
 	reconcilePerEncodingHeartbeats,
 } from "./per-encoding-heartbeat";
-import { registrationIntent } from "./resource-notifications";
+import {
+	legacyRotation,
+	type NotificationLookup,
+	type RecoveryProgress,
+	recoveryConfiguration,
+	registrationIntent,
+} from "./resource-notifications";
 import { vodWebhookResources } from "./vod-resources";
 
 /**
@@ -83,7 +89,8 @@ export type RegistrarProviderApi = PerEncodingHeartbeatProvider & {
 		kind: ManagedWebhookKind,
 		receiver: string,
 		spendPage: () => boolean,
-	): Promise<string[]>;
+		configuration?: unknown,
+	): Promise<NotificationLookup>;
 	create(
 		encodingId: string,
 		kind: ManagedWebhookKind,
@@ -220,6 +227,33 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			return true;
 		};
 
+		async function pauseLookup(
+			row: { id: string; configuration: Prisma.JsonValue; attempts: number },
+			claimUntil: Date,
+			progress: RecoveryProgress,
+			scopeVersion: string,
+		) {
+			// Leave the following sweep free for another due registration.
+			await completeRegistration(row.id, claimUntil, {
+				configuration: recoveryConfiguration(
+					row.configuration,
+					progress.resume,
+					scopeVersion,
+				),
+				status: "FAILED",
+				claimedUntil: null,
+				note: "provider: registration unresolved",
+				...(progress.resume
+					? { nextAttemptAt: new Date(now().getTime() + 20_000) }
+					: {
+							attempts: row.attempts + 1,
+							nextAttemptAt: nextRegistrationAttemptAt(row.attempts + 1, now()),
+						}),
+			});
+			if (progress.resume) stats.budgetExhausted = true;
+			else stats.failed++;
+		}
+
 		// Leave room for one bounded SDK call. A slow list or credential
 		// lookup must not release a fresh POST after another worker takes over.
 		const canSend = (until: Date) => now().getTime() + 15_000 < until.getTime();
@@ -288,6 +322,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					select: {
 						status: true,
 						bitmovinEncodingId: true,
+						stepLog: true,
 						liveChannel: { select: ownerSelect },
 					},
 				},
@@ -307,6 +342,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			)
 				continue;
 			const intent = registrationIntent(row.configuration);
+			const staleId = legacyRotation(row);
 			const neverInstalled =
 				row.scope === "j" &&
 				!row.providerWebhookId &&
@@ -341,7 +377,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				continue; // claimed by another worker
 			}
 			if (!neverInstalled && reason !== "accountScopeChanged") {
-				if (!row.providerWebhookId && !canBeginLookup()) continue;
+				if ((!row.providerWebhookId || staleId) && !canBeginLookup()) continue;
 				if (!spend()) continue;
 			}
 			const claimUntil = new Date(now().getTime() + CLAIM_MS);
@@ -355,12 +391,15 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						{ OR: [{ claimedUntil: null }, { claimedUntil: { lte: at } }] },
 					],
 				},
-				data: { claimedUntil: claimUntil },
+				data: {
+					claimedUntil: claimUntil,
+					...(staleId ? { providerWebhookId: null } : {}),
+				},
 			});
 			if (claimed.count === 0) {
 				continue;
 			}
-			let providerWebhookId = row.providerWebhookId;
+			let providerWebhookId = staleId ? null : row.providerWebhookId;
 			let staleScope = reason === "accountScopeChanged";
 			try {
 				if (!neverInstalled) {
@@ -373,20 +412,34 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					} else {
 						if (!isManagedWebhookKind(row.kind))
 							throw new Error("Unknown webhook kind");
-						if (
-							intent.resourceScopeVersion &&
-							intent.resourceScopeVersion !== api.resourceScopeVersion
-						) {
+						const expectedScope =
+							intent.resourceScopeVersion ??
+							row.liveChannelRun?.liveChannel.bitmovinAccount
+								?.resourceScopeVersion ??
+							row.encodingJob?.bitmovinAccount?.resourceScopeVersion;
+						if (expectedScope && expectedScope !== api.resourceScopeVersion) {
 							staleScope = true;
 							throw new Error("Webhook credential scope changed");
 						}
 						if (!providerWebhookId) {
 							if (!row.url) throw new Error("Missing registration URL");
-							providerWebhookId = uniqueWebhookId(
-								await api.findOwned(row.encodingId, row.kind, row.url, () =>
-									spendPage(claimUntil),
-								),
+							const found = await api.findOwned(
+								row.encodingId,
+								row.kind,
+								row.url,
+								() => spendPage(claimUntil),
+								row.configuration,
 							);
+							if (!Array.isArray(found)) {
+								await pauseLookup(
+									row,
+									claimUntil,
+									found,
+									api.resourceScopeVersion,
+								);
+								continue;
+							}
+							providerWebhookId = uniqueWebhookId(found);
 							// Persist positive evidence *before* DELETE. If the DELETE
 							// response or the following DB commit is lost we can still
 							// retry by this ID and bind delayed signed receipts.
@@ -397,7 +450,14 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 										claimedUntil: claimUntil,
 										providerWebhookId: null,
 									},
-									data: { providerWebhookId },
+									data: {
+										providerWebhookId,
+										configuration: recoveryConfiguration(
+											row.configuration,
+											null,
+											api.resourceScopeVersion,
+										),
+									},
 								},
 							);
 							if (!recorded.count) continue;
@@ -519,7 +579,12 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					const intent = registrationIntent(owner.configuration);
 					const uncertain =
 						owner.status !== "DELETED" && intent.createAttempted === true;
-					if (owner.status !== "DELETED" && owner.providerWebhookId) continue;
+					if (
+						owner.status !== "DELETED" &&
+						owner.providerWebhookId &&
+						!legacyRotation(owner)
+					)
+						continue;
 					if (uncertain && !canBeginLookup()) continue;
 					if (
 						uncertain &&
@@ -599,9 +664,23 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						if (uncertain) {
 							// A negative or non-unique listing does not disprove a lost
 							// POST. It may still commit after this GET returns.
-							providerWebhookId = uniqueWebhookId(
-								await api.findOwned(candidate.encodingId, kind, url, more),
+							const found = await api.findOwned(
+								candidate.encodingId,
+								kind,
+								url,
+								more,
+								owner.configuration,
 							);
+							if (!Array.isArray(found)) {
+								await pauseLookup(
+									owner,
+									claimUntil,
+									found,
+									api.resourceScopeVersion,
+								);
+								continue;
+							}
+							providerWebhookId = uniqueWebhookId(found);
 						} else {
 							const signature = {
 								type: "HMAC" as const,
@@ -622,6 +701,15 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						}
 						await completeRegistration(owner.id, claimUntil, {
 							status: "ACTIVE",
+							...(uncertain
+								? {
+										configuration: recoveryConfiguration(
+											owner.configuration,
+											null,
+											api.resourceScopeVersion,
+										),
+									}
+								: {}),
 							providerWebhookId,
 							url,
 							tokenHash,
@@ -755,6 +843,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						select: {
 							id: true,
 							bitmovinEncodingId: true,
+							stepLog: true,
 							liveChannel: { select: ownerSelect },
 						},
 					});
@@ -778,7 +867,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			if (
 				run.bitmovinEncodingId &&
 				run.liveChannel.bitmovinAccountId &&
-				run.liveChannel.bitmovinAccount?.resourceScopeVersion
+				run.liveChannel.bitmovinAccount?.resourceScopeVersion &&
+				liveOwnsRegistration(run, run.bitmovinEncodingId)
 			) {
 				out.push({
 					resourceScopeVersion:
@@ -911,6 +1001,17 @@ type ResourceOwner = {
 	bitmovinAccount: { resourceScopeVersion: string } | null;
 };
 
+function liveOwnsRegistration(
+	run: { stepLog: unknown; liveChannel: ResourceOwner },
+	id: string,
+) {
+	return vodWebhookResources({
+		stepLog: run.stepLog,
+		bitmovinEncodingId: id,
+		...run.liveChannel,
+	}).encodingIds.includes(id);
+}
+
 function retireReason(
 	row: {
 		encodingJobId: string | null;
@@ -927,6 +1028,7 @@ function retireReason(
 			| null;
 		liveChannelRun: {
 			liveChannel: ResourceOwner;
+			stepLog: unknown;
 			status: LiveChannelStatus;
 			bitmovinEncodingId: string | null;
 		} | null;
@@ -938,6 +1040,11 @@ function retireReason(
 ): RetireReason | null {
 	const account = row.encodingJob ?? row.liveChannelRun?.liveChannel;
 	const scope = registrationIntent(row.configuration).resourceScopeVersion;
+	if (
+		row.liveChannelRun &&
+		!liveOwnsRegistration(row.liveChannelRun, row.encodingId)
+	)
+		return "accountScopeChanged";
 	if (
 		account &&
 		(account.bitmovinAccountId !== row.bitmovinAccountId ||

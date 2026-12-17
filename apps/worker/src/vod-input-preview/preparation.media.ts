@@ -208,11 +208,13 @@ test("cloud filler stays black and silent and full preparation preserves indepen
 				"-i",
 				"color=c=red:s=320x180:r=30:d=2",
 				"-vf",
-				"settb=1/1000,setpts='if(eq(N,31),1040,PTS)'",
+				// At 30 kHz both 1/30 s and 1040 ms are exact. A millisecond
+				// clock rounds the last frame differently across FFmpeg builds.
+				"settb=1/30000,setpts='if(eq(N,31),31200,PTS)'",
 				"-fps_mode",
 				"vfr",
 				"-enc_time_base",
-				"1/1000",
+				"1/30000",
 				"-video_track_timescale",
 				"30000",
 				"-threads",

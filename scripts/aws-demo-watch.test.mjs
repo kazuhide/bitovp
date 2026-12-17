@@ -167,3 +167,64 @@ test("Lambda conflict receipt requires explicit approval, exact revision pair an
 		"deleted",
 	]);
 });
+
+test("S3 title-cases Prefix on readback, including a repeated attach and partial detach", () => {
+	let config = structuredClone(other);
+	let writes = 0;
+	let policy = [];
+	const call = (_, cmd, input) => {
+		if (cmd === "get-caller-identity") return { Account: "000000000000" };
+		if (cmd === "get-bucket-location")
+			return { LocationConstraint: "ap-northeast-1" };
+		if (cmd === "get-policy")
+			return { Policy: JSON.stringify({ Statement: policy }) };
+		if (cmd === "add-permission") {
+			assert.equal(policy.length, 0);
+			policy.push({
+				Sid: input.StatementId,
+				Effect: "Allow",
+				Principal: { Service: input.Principal },
+				Action: input.Action,
+				Condition: {
+					StringEquals: { "AWS:SourceAccount": input.SourceAccount },
+					ArnLike: { "AWS:SourceArn": input.SourceArn },
+				},
+			});
+			return;
+		}
+		if (cmd === "remove-permission") {
+			assert.equal(config.LambdaFunctionConfigurations?.length ?? 0, 0);
+			policy = [];
+			return;
+		}
+		if (cmd === "get-bucket-notification-configuration")
+			return structuredClone(config);
+		assert.equal(cmd, "put-bucket-notification-configuration");
+		writes++;
+		config = structuredClone(input.NotificationConfiguration);
+		for (const item of config.LambdaFunctionConfigurations) {
+			item.Filter.Key.FilterRules[0].Name = "Prefix";
+		}
+		if (!config.LambdaFunctionConfigurations.length)
+			delete config.LambdaFunctionConfigurations;
+	};
+	const edit = (prefix, detach = false) =>
+		configureBucket(call, { arn, tenant, bucket, prefix, detach });
+	edit("incoming/");
+	edit("incoming/");
+	assert.equal(writes, 1);
+	const copy = structuredClone(config);
+	copy.LambdaFunctionConfigurations[0].Filter.Key.FilterRules[0].Value =
+		"Incoming/";
+	assert.throws(
+		() => mergeNotifications(copy, arn, tenant, "incoming/", false),
+		/identifier in use/,
+	);
+	edit("second/");
+	edit("second/", true);
+	assert.equal(policy.length, 1);
+	edit(undefined, true);
+	assert.deepEqual(config, other);
+	assert.equal(policy.length, 0);
+	assert.equal(writes, 4);
+});

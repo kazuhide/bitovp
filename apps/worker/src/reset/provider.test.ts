@@ -1,6 +1,7 @@
 import { heartbeatCustomData, type SecretCipher } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
 import type { BitmovinApi } from "../bitmovin/sdk-ctor";
+import { encodingHeartbeatName } from "../webhooks/per-encoding-heartbeat";
 import { RESET_ENCODING_ABSENT } from "./cleanup";
 import { resetCleanupProvider } from "./provider";
 
@@ -197,7 +198,7 @@ it("settles only a proven unsent per-encoding heartbeat locally after the parent
 });
 const heartbeatDestination = {
 	id: "new",
-	name: `Bitmovin OVP ${heartbeatConfig.registrationId}`,
+	name: encodingHeartbeatName(heartbeatConfig),
 	interval: heartbeatConfig.intervalS,
 	url: "https://receiver/heartbeat",
 };

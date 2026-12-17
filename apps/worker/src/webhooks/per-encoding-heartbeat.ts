@@ -16,6 +16,12 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 
+/** Stable provider identity for both existing and new subscriptions. */
+export function encodingHeartbeatName(
+	config: Pick<HeartbeatRegistrationConfig, "registrationId">,
+): string {
+	return `Bitmovin OVP ${config.registrationId}`;
+}
 export type EncodingHeartbeatPayload = {
 	name: string;
 	url: string;
@@ -368,7 +374,7 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 				if (!persisted.count) continue;
 				id = (
 					await api.createEncodingHeartbeat(stale.encodingId, {
-						name: `Bitmovin OVP ${config.registrationId}`,
+						name: encodingHeartbeatName(config),
 						url,
 						interval: config.intervalS,
 						signature: {
@@ -452,7 +458,7 @@ export async function ownedEncodingHeartbeatIds(
 		if (
 			hook.url !== url ||
 			hook.interval !== config.intervalS ||
-			hook.name !== `Bitmovin OVP ${config.registrationId}`
+			hook.name !== encodingHeartbeatName(config)
 		)
 			continue;
 		const data = object(object(await customData(hook.id))?.bitOvp);

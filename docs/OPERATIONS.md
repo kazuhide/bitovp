@@ -600,7 +600,9 @@ the worker can attribute a delivery.
 
 In **Settings → Webhooks**, the delivery panel samples the latest 500 signed
 events in the preceding 24 hours. The receiver and processor use recorded
-timestamps. Negative or missing intervals have no percentile sample. The
+timestamps. Provisional heartbeat receipts with no bound run or no distinct
+processing timestamp are unconfirmed. Negative or missing intervals have no
+percentile sample. The
 display estimate includes refresh and rendering time for new events in
 the foreground history list. Clock skew can affect cross-host estimates.
 
@@ -612,7 +614,10 @@ show FIRED less muted entries alongside receipts for the same notification,
 resource and owner. A difference is a diagnostic signal. The state history
 contains no HTTP delivery receipt. Check Live heartbeat samples separately on
 the run. A successful VOD wait without a matching receipt at completion is
-flagged only with sufficient coverage. All job outcomes still use provider reads.
+flagged only when the current subscription covered the completion time.
+Clearing webhook history while retaining registrations records a per-organization
+cutoff. Comparisons spanning that cutoff are withheld. All job outcomes still
+use provider reads.
 
 The signed inbox is durable. Per-organization attempt counts in Redis are
 best effort, reset on the UTC hour and expire after two hours. Processing

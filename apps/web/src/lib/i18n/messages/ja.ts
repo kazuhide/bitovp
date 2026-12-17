@@ -6528,13 +6528,13 @@ export const ja = {
 		delivery: {
 			title: "直近24時間の通知",
 			scope:
-				"Live ハートビートを含む最新500件の署名済み通知を集計します。処理済みは通知の処理が終わった件数です。ジョブの進捗は別途確認してください。",
+				"Live ハートビートを含む最新500件の署名済み通知を集計します。処理済みは通知処理の完了を確認できた件数です。受信時刻と処理時刻が同じハートビートは未確認に含めます。",
 			updated: "更新 {when}",
 			sample: "最新500件のみ",
 			refresh: "通知状況を更新",
 			unavailable: "通知状況を取得できません",
 			verified: "署名確認済み",
-			pending: "処理待ち",
+			pending: "処理未確認",
 			processed: "処理済み",
 			latency: "遅延（ms）",
 			latencyHint:

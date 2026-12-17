@@ -2,12 +2,12 @@ import {
 	type NotificationStateEntry,
 	NotificationStates,
 } from "@bitmovin/api-sdk";
-import type { AppPrismaClient } from "@bitovp/db";
+import { type AppPrismaClient, DB_NULL } from "@bitovp/db";
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import { createRegistrarProvider, registrarFetch } from "./provider";
-import { summarizeHistory } from "./provider-history";
+import { recordHistory, summarizeHistory } from "./provider-history";
 
 const notificationId = "hook-1";
 const resourceId = "enc-1";
@@ -201,6 +201,119 @@ describe("resource-scoped notification history", () => {
 							totalCount: rows.length,
 						}),
 					).toEqual(expected);
+				},
+			),
+		);
+	});
+});
+
+const claim = {
+	id: "registration",
+	encodingId: resourceId,
+	providerWebhookId: notificationId,
+	bitmovinAccountId: "account",
+	encodingJobId: "job",
+	liveChannelRunId: null,
+	claimedUntil: last,
+	kind: "finished",
+	scope: "j" as const,
+};
+
+describe("history capture under the exact registration lease", () => {
+	it("retries a lost SQL NULL CAS against the concurrent receiver update", async () => {
+		const received = { deliveredKind: "finished" };
+		const findMany = vi
+			.fn()
+			.mockResolvedValueOnce([{ configuration: null }])
+			.mockResolvedValueOnce([{ configuration: received }]);
+		const updateMany = vi
+			.fn()
+			.mockResolvedValueOnce({ count: 0 })
+			.mockResolvedValueOnce({ count: 1 });
+		const db = {
+			webhookRegistration: { findMany, updateMany },
+		} as unknown as AppPrismaClient;
+		const snapshot = {
+			...summarizeHistory(resourceId, notificationId, {
+				items: [state("a")],
+				totalCount: 1,
+			}),
+			capturedAt: last.toISOString(),
+		};
+		await recordHistory(db, claim, snapshot);
+		expect(updateMany).toHaveBeenNthCalledWith(1, {
+			where: { ...claim, configuration: { equals: DB_NULL } },
+			data: { configuration: { providerHistory: snapshot } },
+		});
+		expect(updateMany).toHaveBeenNthCalledWith(2, {
+			where: { ...claim, configuration: { equals: received } },
+			data: { configuration: { ...received, providerHistory: snapshot } },
+		});
+	});
+
+	it("only advances a complete snapshot on compatible evidence and keeps conflicts sticky", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.array(fc.record({ muted: fc.boolean(), resolved: fc.boolean() }), {
+					minLength: 2,
+					maxLength: 30,
+				}),
+				async (states) => {
+					const items = states.map((s, i) => ({
+						...state(String(i), new Date(+first + i)),
+						muted: s.muted,
+						state: s.resolved ? "RESOLVED" : "FIRED",
+					}));
+					const cut = Math.floor(items.length / 2);
+					let configuration: Record<string, unknown> = {};
+					const db = {
+						webhookRegistration: {
+							findMany: async () => [{ configuration }],
+							updateMany: async ({
+								data,
+							}: {
+								data: { configuration: Record<string, unknown> };
+							}) => {
+								configuration = data.configuration;
+								return { count: 1 };
+							},
+						},
+					} as unknown as AppPrismaClient;
+					const prefix = {
+						...summarizeHistory(resourceId, notificationId, {
+							items: items.slice(0, cut),
+							totalCount: cut,
+						}),
+						capturedAt: first.toISOString(),
+					};
+					const full = {
+						...summarizeHistory(resourceId, notificationId, {
+							items,
+							totalCount: items.length,
+						}),
+						capturedAt: last.toISOString(),
+					};
+					const partial = {
+						...summarizeHistory(resourceId, notificationId, {
+							items: items.slice(0, cut),
+							totalCount: items.length,
+						}),
+						capturedAt: last.toISOString(),
+					};
+					await recordHistory(db, claim, prefix);
+					await recordHistory(db, claim, full);
+					expect(configuration.providerHistory).toEqual(full);
+					await recordHistory(db, claim, partial);
+					expect(configuration.providerHistory).toEqual(full);
+					await recordHistory(db, claim, {
+						...prefix,
+						capturedAt: last.toISOString(),
+					});
+					await recordHistory(db, claim, full);
+					expect(configuration.providerHistory).toEqual({
+						...full,
+						conflicted: true,
+					});
 				},
 			),
 		);

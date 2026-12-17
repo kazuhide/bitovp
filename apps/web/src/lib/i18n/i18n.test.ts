@@ -264,7 +264,8 @@ describe("catalogue parity", () => {
 		// Stage, receipt, registration and encoder replacement labels (runtime measured).
 		// The general Analysis stage has its own Japanese label.
 		// Webhook delivery intervals, counters and matching labels.
-		pinWithDriftAid(short.size, 4568, "short");
+		// Distinct processing-unconfirmed label for provisional heartbeats.
+		pinWithDriftAid(short.size, 4569, "short");
 	});
 
 	/**

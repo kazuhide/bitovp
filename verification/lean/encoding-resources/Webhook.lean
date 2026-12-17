@@ -368,12 +368,36 @@ theorem noPollInferenceWithoutRead (b : Bool) (r : Option Nat) :
 theorem receiptByFinish (f r : Nat) (h : r ≤ f) :
     apiFirst true f r = some false := by simp [apiFirst, Nat.not_lt.mpr h]
 
+/-- The row creation time can predate the current subscription. A history
+purge leaves the registration intact, but invalidates prior comparisons. -/
+def coversCompletion (created purged : Nat) (registered finish : Option Nat)
+    (through : Nat) : Bool :=
+  match registered, finish with
+  | some start, some t => decide (purged < created ∧ created ≤ t ∧ start ≤ t ∧ t ≤ through)
+  | _, _ => false
+
+theorem afterResetUnknown (c p t : Nat) (r f : Option Nat) (h : c ≤ p) :
+    coversCompletion c p r f t = false := by
+  cases r <;> cases f <;> simp [coversCompletion, Nat.not_lt.mpr h]
+
+theorem replacementUnknown (c p r f t : Nat) (h : f < r) :
+    coversCompletion c p r f t = false := by
+  simp [coversCompletion, Nat.not_le.mpr h]
+
+def subscriptionCases : List Json :=
+  let ns := [0,1,2,3]
+  let opts := none :: ns.map some
+  ns.flatMap fun c => ns.flatMap fun p => opts.flatMap fun r => opts.flatMap fun f =>
+    ns.map fun t => Json.arr #[toJson c, toJson p, toJson r, toJson f, toJson t,
+      toJson (coversCompletion c p r f t)]
+
 def deliveryCases : List Json :=
   let ns : List (Option Nat) := [none, some 0, some 1, some 2, some 15, some 17]
   [false,true].flatMap fun b => ns.flatMap fun f => ns.flatMap fun m => ns.map fun r =>
     Json.arr #[toJson b, toJson f, toJson m, toJson r, toJson (gap b f m r), toJson (apiFirst b f r)]
 
 def vectors : Json := Json.mkObj [
+  ("subscriptionCases", toJson subscriptionCases),
   ("deliveryCases", toJson deliveryCases),
   ("coverage", toJson coverage),
   ("versions", toJson versions),

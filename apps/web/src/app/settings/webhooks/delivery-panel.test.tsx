@@ -117,7 +117,7 @@ it("renders distinct sample windows and the two measured intervals without inven
 		name: "Delivery in the last 24 hours",
 	});
 	for (const [k, v] of [
-		["Awaiting processing", "1"],
+		["Processing unconfirmed", "1"],
 		["Duplicates", "3"],
 		["Signature rejected", "2"],
 		["Rate limited", "4"],

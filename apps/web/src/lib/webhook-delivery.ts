@@ -1,3 +1,5 @@
+export const WEBHOOK_HISTORY_RESET_KEY = "webhooks.historyResetAt";
+
 export type LatencySummary = {
 	n: number;
 	p50: number;
@@ -54,6 +56,24 @@ export type DeliveryOverview = {
 		pollOnly: boolean | null;
 	}[];
 };
+
+// Rows survive re-registration. Only the current subscription can cover a wait.
+export function coversCompletion(
+	created: number,
+	purged: number,
+	registered: number | null,
+	finish: number | null,
+	through: number,
+): boolean {
+	return (
+		registered !== null &&
+		finish !== null &&
+		created > purged &&
+		finish >= created &&
+		finish >= registered &&
+		finish <= through
+	);
+}
 
 // Completion is always decided by a provider read. This flag identifies
 // successful waits with no matching receipt at that time, never causality.

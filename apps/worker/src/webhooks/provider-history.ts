@@ -1,4 +1,4 @@
-import type { AppPrismaClient } from "@bitovp/db";
+import { type AppPrismaClient, DB_NULL } from "@bitovp/db";
 
 /** A bounded snapshot of notification state history, not HTTP delivery results.
  * Only a complete page can supply a denominator (fired minus muted).
@@ -92,6 +92,80 @@ export function summarizeHistory(
 	};
 }
 
+type Snapshot = HistorySummary & { capturedAt: string; conflicted?: true };
+type Observation = Snapshot & { fired: number; muted: number };
+
+function observed(value: unknown): value is Observation {
+	if (!value || typeof value !== "object") return false;
+	const row = value as Partial<Snapshot>;
+	return (
+		(row.status === "complete" || row.status === "partial") &&
+		typeof row.fired === "number" &&
+		typeof row.muted === "number" &&
+		(typeof row.total === "number" ||
+			(row.status === "partial" && row.total === null))
+	);
+}
+
+// A complete retry can add states. It cannot lose muted, unmuted or resolved
+// states, or remove a known timestamp from the eligible FIRED interval.
+function contains(all: Observation, part: Observation): boolean {
+	const extra = all.fired - all.muted - (part.fired - part.muted);
+	if (
+		all.total === null ||
+		all.total < (part.total ?? 0) ||
+		all.muted < part.muted ||
+		extra < 0 ||
+		(part.status === "complete" &&
+			part.total !== null &&
+			all.total - all.fired < part.total - part.fired)
+	)
+		return false;
+	if (
+		!all.firstFiredAt ||
+		!all.lastFiredAt ||
+		!part.firstFiredAt ||
+		!part.lastFiredAt
+	)
+		return true;
+	if (
+		all.firstFiredAt > part.firstFiredAt ||
+		all.lastFiredAt < part.lastFiredAt
+	)
+		return false;
+	const expanded =
+		Number(all.firstFiredAt < part.firstFiredAt) +
+		Number(all.lastFiredAt > part.lastFiredAt);
+	return expanded <= extra;
+}
+
+// A lost DELETE may leave no history on retry. Retain our evidence and
+// permanently withhold comparisons on conflict until the hook ID changes.
+function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
+	if (!observed(previous)) return next;
+	if (previous.conflicted || !observed(next)) return previous;
+	if (next.status === "partial") {
+		if (previous.status === "partial") return previous;
+		return (next.total === null || next.total === previous.total) &&
+			contains(previous, next)
+			? previous
+			: { ...previous, conflicted: true };
+	}
+	if (!contains(next, previous)) return { ...previous, conflicted: true };
+	if (
+		previous.status === "complete" &&
+		previous.firstFiredAt &&
+		!next.firstFiredAt &&
+		previous.fired - previous.muted === next.fired - next.muted
+	)
+		return {
+			...next,
+			firstFiredAt: previous.firstFiredAt,
+			lastFiredAt: previous.lastFiredAt,
+		};
+	return next;
+}
+
 /** Receipts can update the observation while a GET is in flight. Compare
  * the full JSON so a concurrent writer in the same millisecond also wins.
  * Never replace prior evidence with an unavailable lookup after a lost DELETE.
@@ -109,7 +183,7 @@ export async function recordHistory(
 		claimedUntil: Date;
 		providerWebhookId: string;
 	},
-	history: HistorySummary & { capturedAt: string },
+	history: Snapshot,
 ) {
 	for (let attempt = 0; attempt < 3; attempt++) {
 		const [row] = await prisma.webhookRegistration.findMany({
@@ -119,12 +193,16 @@ export async function recordHistory(
 		});
 		if (!row) throw new Error("Notification history claim lost");
 		const config = row.configuration;
-		// Unversioned legacy registrations may have no configuration.
-		if (!config || typeof config !== "object" || Array.isArray(config)) return;
-		if (config.providerHistory && history.status === "unavailable") return;
+		if (
+			config !== null &&
+			(typeof config !== "object" || Array.isArray(config))
+		)
+			return;
+		const providerHistory = reconcileHistory(config?.providerHistory, history);
+		if (providerHistory === config?.providerHistory) return;
 		const result = await prisma.webhookRegistration.updateMany({
-			where: { ...where, configuration: { equals: config } },
-			data: { configuration: { ...config, providerHistory: history } },
+			where: { ...where, configuration: { equals: config ?? DB_NULL } },
+			data: { configuration: { ...config, providerHistory } },
 		});
 		if (result.count) return;
 	}

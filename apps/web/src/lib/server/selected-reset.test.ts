@@ -58,6 +58,7 @@ function fixture() {
 		].map((model) => [
 			model,
 			{
+				upsert: vi.fn(async () => null),
 				count: vi.fn(async (_args?: unknown) => 0),
 				findMany: vi.fn(async (_args?: unknown): Promise<unknown[]> => []),
 				findUnique: vi.fn(async () => null),

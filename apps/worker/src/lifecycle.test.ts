@@ -107,6 +107,61 @@ describe("createSweepLoop", () => {
 });
 
 describe("failed worker callbacks", () => {
+	it("drains failure recovery on live consumer connections and never hides an earlier recovery error", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.array(
+					fc.record({ duringPause: fc.boolean(), fails: fc.boolean() }),
+					{ minLength: 1, maxLength: 8 },
+				),
+				async (deliveries) => {
+					const handlers = createWorkDrain();
+					const outcomes: number[] = [];
+					const register = (id: number) => {
+						handlers.track(
+							Promise.resolve().then(async () => {
+								await Promise.resolve();
+								outcomes.push(id);
+								if (deliveries[id]?.fails) throw new Error("private failure");
+							}),
+						);
+					};
+					for (const [i, job] of deliveries.entries())
+						if (!job.duringPause) register(i);
+					await new Promise<void>((resolve) => setImmediate(resolve));
+					const atClose: number[] = [];
+					const exit = vi.fn(),
+						log = vi.fn();
+					const shutdown = createShutdown({
+						stopFeeders: () => [],
+						drains: [],
+						closables: deliveries.map((job, i) => ({
+							pause: async () => {
+								if (job.duringPause) register(i);
+							},
+							close: async () => {
+								atClose.push(outcomes.length);
+							},
+						})),
+						drainCallbacks: handlers.drain,
+						disconnect: async () => {},
+						exit,
+						log,
+					});
+					await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT")]);
+					expect(atClose).toEqual(deliveries.map(() => deliveries.length));
+					expect(exit).toHaveBeenCalledExactlyOnceWith(
+						deliveries.some((job) => job.fails) ? 1 : 0,
+					);
+					expect(JSON.stringify(log.mock.calls)).not.toContain(
+						"private failure",
+					);
+				},
+			),
+			{ numRuns: 70 },
+		);
+	});
+
 	it("finishes an in-flight failure projection before closing its notification or database connection", async () => {
 		const handlers = createWorkDrain();
 		const started = deferred<void>();

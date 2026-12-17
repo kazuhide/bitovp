@@ -6,9 +6,11 @@ import {
 } from "@bitovp/core";
 import { type AppPrismaClient, tenantOrganizationId } from "@bitovp/db";
 import {
+	coversCompletion,
 	type DeliveryOverview,
 	latencySummary,
 	pollWithoutReceipt,
+	WEBHOOK_HISTORY_RESET_KEY,
 } from "@/lib/webhook-delivery";
 import { readReceiverCounters } from "./webhook-counters";
 
@@ -34,6 +36,8 @@ type Hook = {
 	tokenHash: string | null;
 	providerWebhookId: string | null;
 	createdAt: Date;
+	registeredAt: Date | null;
+	deletedAt: Date | null;
 	configuration: unknown;
 };
 type Wait = { jobId: string; resource: string; at: string };
@@ -58,12 +62,13 @@ const count = (v: unknown): v is number =>
 function history(
 	value: unknown,
 ): Pick<Comparison, "fired" | "muted" | "history" | "capturedAt"> {
-	const { status, capturedAt, fired, muted, total } = object(
+	const { status, capturedAt, fired, muted, total, conflicted } = object(
 		object(value).providerHistory,
 	);
 	const at = iso(capturedAt);
 	if (
 		at &&
+		conflicted === undefined &&
 		(status === "complete" || status === "partial") &&
 		count(fired) &&
 		count(muted) &&
@@ -80,6 +85,7 @@ export function projectDeliveries(
 	rows: Receipt[],
 	hooks: Hook[],
 	waits: Wait[],
+	purgedAt = 0,
 ): Omit<DeliveryOverview, "counters"> {
 	const truncated = rows.length > SAMPLE_SIZE;
 	const sample = rows.slice(0, SAMPLE_SIZE);
@@ -93,9 +99,16 @@ export function projectDeliveries(
 	for (const r of sample) {
 		const triggeredAt = iso(r.fields.triggeredAt);
 		if (triggeredAt) delay.push(+r.receivedAt - Date.parse(triggeredAt));
-		if (r.processedAt) {
+		// The receiver marks quarantined/legacy heartbeats with receivedAt to
+		// keep them out of the queue. Equal timestamps do not prove processing.
+		const processedAt =
+			r.eventType === "LIVE_ENCODING_HEARTBEAT" &&
+			(!r.liveChannelRunId || !r.processedAt || +r.processedAt <= +r.receivedAt)
+				? null
+				: r.processedAt;
+		if (processedAt) {
 			processed++;
-			processTime.push(+r.processedAt - +r.receivedAt);
+			processTime.push(+processedAt - +r.receivedAt);
 		}
 		const eventType =
 			r.eventType &&
@@ -109,7 +122,7 @@ export function projectDeliveries(
 				eventType,
 				triggeredAt,
 				receivedAt: r.receivedAt.toISOString(),
-				processedAt: r.processedAt?.toISOString() ?? null,
+				processedAt: processedAt?.toISOString() ?? null,
 			});
 		if (!r.receiverTokenHash) continue;
 		const list = groups.get(r.receiverTokenHash) ?? [];
@@ -125,6 +138,7 @@ export function projectDeliveries(
 			h.tokenHash &&
 				h.providerWebhookId &&
 				+h.createdAt >= since &&
+				+h.createdAt > purgedAt &&
 				!!h.encodingJobId !== !!h.liveChannelRunId,
 		);
 		let first: number | null = null;
@@ -157,9 +171,17 @@ export function projectDeliveries(
 					)
 				: [];
 		const finish = candidates.length === 1 ? iso(candidates[0]?.at) : null;
+		const finished = finish ? Date.parse(finish) : null;
 		const pollOnly = pollWithoutReceipt(
-			complete,
-			finish && Date.parse(finish) >= +h.createdAt ? Date.parse(finish) : null,
+			complete &&
+				coversCompletion(
+					+h.createdAt,
+					purgedAt,
+					h.registeredAt?.getTime() ?? null,
+					finished,
+					Math.min(at, h.deletedAt?.getTime() ?? at),
+				),
+			finished,
 			first,
 		);
 		registrations.push({
@@ -218,6 +240,8 @@ export async function readDeliveryOverview(
 						encodingJobId: true,
 						liveChannelRunId: true,
 						createdAt: true,
+						registeredAt: true,
+						deletedAt: true,
 					},
 				});
 				const jobIds = Array.from(
@@ -232,7 +256,7 @@ export async function readDeliveryOverview(
  s->>'finishedAt' AS at,s#>>'{refs,encodingId}' AS encoding,s#>>'{refs,manifestId}' AS manifest
  FROM "EncodingJob" j CROSS JOIN LATERAL jsonb_array_elements(
  CASE WHEN jsonb_typeof(j."stepLog")='array' THEN j."stepLog" ELSE '[]'::jsonb END) s
- WHERE j.id=ANY(${jobIds}::uuid[]) AND s->>'status'='DONE' AND s#>>'{response,status}' IS DISTINCT FROM 'ERROR'
+ WHERE j.id=ANY(${jobIds}::uuid[]) AND s->>'status'='DONE' AND (s->>'kind' LIKE 'CREATE_%' OR s#>>'{response,status}'='FINISHED')
  AND s->>'kind' IN ('CREATE_ENCODING','CREATE_MANIFEST_HLS','CREATE_MANIFEST_DASH','CREATE_MANIFEST_SMOOTH',
  'AWAIT_ENCODING','AWAIT_MANIFEST_HLS','AWAIT_MANIFEST_DASH','AWAIT_MANIFEST_SMOOTH')
  )
@@ -242,7 +266,17 @@ export async function readDeliveryOverview(
  WHERE a.kind LIKE 'AWAIT%' AND a.at IS NOT NULL
  `
 					: [];
-				return projectDeliveries(at, rows, hooks, waits);
+				const boundary = await tx.appSetting.findUnique({
+					where: { key: WEBHOOK_HISTORY_RESET_KEY },
+					select: { value: true },
+				});
+				return projectDeliveries(
+					at,
+					rows,
+					hooks,
+					waits,
+					boundary ? Date.parse(iso(boundary.value) ?? "") : 0,
+				);
 			},
 			{ isolationLevel: "RepeatableRead" },
 		),

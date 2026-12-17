@@ -272,6 +272,7 @@ const LIVE_CHANNEL_CONCURRENCY = liveChannelConcurrency(
 	process.env.LIVE_CHANNEL_CONCURRENCY,
 );
 
+let stopping = false;
 const {
 	basePrisma,
 	prisma,
@@ -279,9 +280,8 @@ const {
 	forEachOrganization,
 	isOrganizationActive,
 	consumeTenantJob,
-} = createWorkerTenantContext(env.DATABASE_URL);
+} = createWorkerTenantContext(env.DATABASE_URL, () => stopping);
 
-let stopping = false;
 const sweepConnection = createSweepConnection(env.REDIS_URL);
 const coordinate = createSweepCoordinator(sweepConnection, () => stopping);
 function runTenantTick(run: () => unknown): void {
@@ -1519,6 +1519,7 @@ const feederSpoolDir = env.FEEDER_SPOOL_DIR ?? join(tmpdir(), "bitovp-feeder");
 
 const feederProcessor = tenantService(() =>
 	createFeederProcessor({
+		stopping: () => stopping,
 		prisma,
 		emitEvent,
 		resolveCredential: processorDeps.resolveCredential,
@@ -2123,11 +2124,10 @@ function startQueueWorker(
 			key,
 			(job) => handleFailedQueueJob(processorDeps, key, job, failureMessage),
 			{ reserveFeederStopSlot: false, enforceActive: false },
-		)(job).catch(() =>
-			console.error(
-				"[tenant] failed-job ownership unavailable; recovery remains scoped",
-			),
-		);
+		)(job).catch(() => {
+			console.error(`[worker:${key}] failed-job recovery unavailable`);
+			throw new Error("Failed job recovery unavailable");
+		});
 		failedJobWrites.track(handled);
 	});
 	worker.on("error", (err) => {

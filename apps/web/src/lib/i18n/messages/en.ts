@@ -6580,13 +6580,13 @@ export const en = {
 		delivery: {
 			title: "Delivery in the last 24 hours",
 			scope:
-				"Up to 500 recent signed events including Live heartbeats. Processed means the receiver finished handling the event. Individual jobs have their own status.",
+				"Up to 500 recent signed events including Live heartbeats. Processed counts confirmed completions. Heartbeats with identical receipt and processing times are unconfirmed.",
 			updated: "As of {when}",
 			sample: "Latest 500",
 			refresh: "Refresh delivery data",
 			unavailable: "Delivery data unavailable",
 			verified: "Signed receipts",
-			pending: "Awaiting processing",
+			pending: "Processing unconfirmed",
 			processed: "Processed",
 			latency: "Latency (ms)",
 			latencyHint:

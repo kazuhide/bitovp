@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes both channel measurements and the scene meter in native File QC.
-const EXPECTED_PLAIN_WORKER_SKIPS = 415;
+const EXPECTED_PLAIN_WORKER_SKIPS = 416;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -222,7 +222,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 	assert.equal(total([FILE_QC_ROUND_TRIP]), 6);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
 	assert.equal(total([REDIS.leases]), 30);
-	assert.equal(total([REDIS.queues]), 7);
+	assert.equal(total([REDIS.queues]), 8);
 	assert.equal(total([REDIS.web]), 14);
 });
 
@@ -1142,7 +1142,7 @@ test("a Redis run passes only when every lease and queue test ran and passed", a
 	assert.deepEqual(passed.notes, [
 		"Redis server 8.10.3",
 		"@bitovp/worker: 30 resource lease tests passed, 0 skipped",
-		"@bitovp/worker: 7 queue tests passed against Redis and PostgreSQL, 0 skipped",
+		"@bitovp/worker: 8 queue tests passed against Redis and PostgreSQL, 0 skipped",
 		"@bitovp/web: 14 Web integration tests passed against Redis and PostgreSQL, 0 skipped",
 	]);
 	const child = {
@@ -1411,7 +1411,7 @@ test("a Redis run names the part that did not run, and stops the servers it star
 		"Step: running the queue tests that need Redis",
 		"Reason: Redis tests must all run and pass",
 		"  - skipped tests: 1, required 0",
-		"  - tests passed: 6, required 7",
+		"  - tests passed: 7, required 8",
 		"  - src/tenant/redis.integration.test.ts: 0 of 1 tests passed, 1 required",
 		'  - "skipped": apps/worker/src/tenant/redis.integration.test.ts > test 1',
 	]);

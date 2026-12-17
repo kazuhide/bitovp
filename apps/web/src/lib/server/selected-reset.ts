@@ -20,6 +20,7 @@ import {
 	type ResetTable,
 	requiredResetCategories,
 } from "@/lib/reset-selection";
+import { WEBHOOK_HISTORY_RESET_KEY } from "@/lib/webhook-delivery";
 import { assertStandaloneVodWorkIdleForReset } from "./delete-jobs";
 import {
 	assertNoJobEvidenceReferences,
@@ -427,6 +428,20 @@ export async function deleteSelectedData(
 							count += deleted.count;
 						}
 						deletedCounts.push({ category: entry.category, count });
+					}
+					// Keep the tenant coverage boundary in the same transaction as the purge.
+					// Registration rows and completed jobs can survive a history-only reset.
+					if (
+						selected.has("webhookHistory") &&
+						!selected.has("webhookRegistrations")
+					) {
+						const key = WEBHOOK_HISTORY_RESET_KEY;
+						const value = new Date().toISOString();
+						await tx.appSetting.upsert({
+							where: { key },
+							create: { key, value },
+							update: { value },
+						});
 					}
 					return {
 						counts,

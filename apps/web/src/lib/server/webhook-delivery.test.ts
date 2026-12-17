@@ -27,6 +27,8 @@ const hook = {
 	providerWebhookId: "owned",
 	tokenHash: "receiver",
 	createdAt: new Date(at - 2000),
+	registeredAt: new Date(at - 1800),
+	deletedAt: null,
 	encodingJobId: "job",
 	liveChannelRunId: null,
 	configuration: {
@@ -65,6 +67,33 @@ it("never counts a different resource, token, owner, event or provider hook on t
 		history: "complete",
 	});
 	expect(project(false)).toMatchObject({ verified: 0, pollOnly: true });
+});
+it("PBT discards cross-reset comparisons even after more receipts arrive", () => {
+	fc.assert(
+		fc.property(fc.nat(2000), (delta) => {
+			const r = projectDeliveries(
+				at,
+				[receipt],
+				[hook],
+				[wait],
+				+hook.createdAt + delta,
+			).registrations[0];
+			return r?.verified === null && r.pollOnly === null;
+		}),
+	);
+	expect(
+		projectDeliveries(at, [receipt], [hook], [wait], +hook.createdAt - 1)
+			.registrations[0]?.verified,
+	).toBe(1);
+});
+it("does not attribute an earlier completion to a replacement subscription", () => {
+	for (const registeredAt of [null, new Date(at - 10), new Date(at + 1)]) {
+		const rotated = { ...hook, registeredAt, tokenHash: "replacement" };
+		expect(
+			projectDeliveries(at, [receipt], [rotated], [wait]).registrations[0]
+				?.pollOnly,
+		).toBeNull();
+	}
 });
 it("withholds counts for ambiguous identities, cut windows and incompatible waiting steps", () => {
 	const inspect = (rows: Parameters<typeof projectDeliveries>[1]) =>
@@ -114,6 +143,47 @@ it("withholds counts for ambiguous identities, cut windows and incompatible wait
 			[],
 		).registrations[0],
 	).toMatchObject({ verified: null });
+});
+it("withholds contradictory provider counts on a lost deletion response", () => {
+	const providerHistory = {
+		...hook.configuration.providerHistory,
+		conflicted: true,
+	};
+	const row = { ...hook, configuration: { providerHistory } };
+	expect(
+		projectDeliveries(at, [receipt], [row], [wait]).registrations[0],
+	).toMatchObject({
+		history: "unavailable",
+		fired: null,
+		muted: null,
+		verified: 1,
+	});
+});
+it("does not time a signed heartbeat until promotion and verified processing", () => {
+	const early = {
+		...receipt,
+		eventType: "LIVE_ENCODING_HEARTBEAT",
+		encodingJobId: null,
+		processedAt: receipt.receivedAt,
+	};
+	const progress = [
+		early,
+		{ ...early, liveChannelRunId: "run" },
+		{ ...early, liveChannelRunId: "run", processedAt: null },
+		{ ...early, liveChannelRunId: "run", processedAt: receipt.processedAt },
+	];
+	const report = projectDeliveries(at, progress, [], []);
+	expect(report).toMatchObject({
+		verified: 4,
+		processed: 1,
+		processing: { n: 1, p50: 20 },
+	});
+	expect(report.recent.map((r) => r.processedAt)).toEqual([
+		null,
+		null,
+		null,
+		receipt.processedAt.toISOString(),
+	]);
 });
 it("keeps partial samples out of success counts and invalid clocks out of percentiles", () => {
 	const v = projectDeliveries(

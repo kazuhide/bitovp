@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { AesGcmCipher } from "@bitovp/core";
 import { createPrismaClient, createTenantPrismaClient } from "@bitovp/db";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import { createRegistrarProvider } from "./provider";
 import { createWebhookRegistrar } from "./registrar";
@@ -24,6 +24,9 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				other = randomUUID();
 			const db = createTenantPrismaClient(app, org),
 				foreign = createTenantPrismaClient(app, other);
+			// readIngressSnapshot uses the separate, process-wide identity client.
+			// Pin that client to the same isolated runtime role as the tenant views.
+			vi.stubGlobal("prisma", app);
 			try {
 				await admin.organization.createMany({
 					data: [org, other].map((id) => ({
@@ -44,7 +47,8 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					},
 				});
 				const encodingId = randomUUID(),
-					providerWebhookId = randomUUID();
+					providerWebhookId = randomUUID(),
+					legacyId = randomUUID();
 				const run = await db.liveChannelRun.create({
 					data: {
 						liveChannelId: channel.id,
@@ -77,20 +81,29 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 					revealBitmovinAccount: async () => ({
 						apiKey: "fixture",
 						tenantOrgId: null,
+						resourceScopeSince: new Date(0),
 						resourceScopeVersion: account.resourceScopeVersion,
 					}),
 					makeApi: (options) =>
 						new BitmovinApi({
 							...options,
 							fetch: async (url: string, init: RequestInit) => {
-								calls.push(`${init.method} ${new URL(url).pathname}`);
+								const path = new URL(url).pathname;
+								const id = path.includes(legacyId)
+									? legacyId
+									: providerWebhookId;
+								calls.push(`${init.method} ${path}`);
 								if (init.method === "GET") {
-									await db.webhookRegistration.update({
-										where,
-										data: {
-											configuration: { ...configuration, deliveredKind: kind },
-										},
-									});
+									if (id === providerWebhookId)
+										await db.webhookRegistration.update({
+											where,
+											data: {
+												configuration: {
+													...configuration,
+													deliveredKind: kind,
+												},
+											},
+										});
 									return Response.json({
 										status: "SUCCESS",
 										data: {
@@ -101,7 +114,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 													{
 														id: randomUUID(),
 														state: "FIRED",
-														notificationId: providerWebhookId,
+														notificationId: id,
 														resourceId: encodingId,
 														muted: "false",
 														triggeredAt: "2026-12-17T08:00:55.000Z",
@@ -113,7 +126,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 								}
 								return Response.json({
 									status: "SUCCESS",
-									data: { result: { id: providerWebhookId } },
+									data: { result: { id } },
 								});
 							},
 						}),
@@ -151,6 +164,40 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						},
 					},
 				});
+
+				// Legacy rows created before registration intents have SQL NULL
+				// configuration. The real JSON CAS must match this value too.
+				const legacy = await db.webhookRegistration.create({
+					data: {
+						liveChannelRunId: run.id,
+						kind: "encodingStatusChanged",
+						encodingId,
+						providerWebhookId: legacyId,
+						bitmovinAccountId: account.id,
+						status: "ACTIVE",
+					},
+				});
+				expect(legacy.configuration).toBeNull();
+				expect(await registrar.tick()).toMatchObject({ retired: 1, failed: 0 });
+				expect(calls.slice(2)).toEqual([
+					`GET /v1/notifications/${legacyId}/states/${encodingId}`,
+					`DELETE /v1/notifications/webhooks/encoding/encodings/encoding-status-changed/${legacyId}`,
+				]);
+				expect(
+					await db.webhookRegistration.findUniqueOrThrow({
+						where: { id: legacy.id },
+					}),
+				).toMatchObject({
+					status: "DELETED",
+					configuration: {
+						providerHistory: {
+							status: "complete",
+							total: 1,
+							fired: 1,
+							muted: 0,
+						},
+					},
+				});
 			} finally {
 				try {
 					await db.auditLog.deleteMany();
@@ -163,6 +210,7 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						where: { id: { in: [org, other] } },
 					});
 				} finally {
+					vi.unstubAllGlobals();
 					await Promise.all([admin.$disconnect(), app.$disconnect()]);
 				}
 			}

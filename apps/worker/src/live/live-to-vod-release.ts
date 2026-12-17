@@ -108,12 +108,10 @@ export async function releaseDeadLiveToVodIfFinal(
 	now: Date,
 	getQueueState: () => Promise<string>,
 ): Promise<number> {
-	let state: string;
-	try {
-		state = await getQueueState();
-	} catch {
-		return 0;
-	}
+	// A read failure must leave the attempt untouched AND reach the worker
+	// drain. It cannot be reported as a successfully reconciled retry.
+	const state = await getQueueState();
+	if (state === "unknown") throw new Error("Unknown live-to-VOD job state");
 	if (state !== "failed") {
 		return 0;
 	}

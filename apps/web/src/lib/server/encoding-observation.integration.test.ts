@@ -17,6 +17,7 @@ import { readInboundEncodingWake } from "../../../../worker/src/notify/dispatche
 import type { ServerContext } from "./context";
 import { readEncodingObservations } from "./encoding-observation";
 import { snapshotResetCleanup } from "./reset-cleanup-snapshot";
+import { deleteSelectedData } from "./selected-reset";
 import { readDeliveryOverview } from "./webhook-delivery";
 import { receiveSignedWebhook } from "./webhook-receiver";
 
@@ -465,6 +466,7 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				where: { id: reg.id },
 				data: {
 					createdAt: new Date(+at - 5000),
+					registeredAt: new Date(+at - 4000),
 					updatedAt: at,
 					configuration: {
 						providerHistory: {
@@ -532,6 +534,26 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				processing: null,
 				recent: [],
 			});
+			// A selective purge retains the job and its provider snapshot. A subsequent
+			// receipt cannot restore an incomplete receipt history.
+			const past = new Date(Date.now() - 10000);
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: { createdAt: past, registeredAt: past, updatedAt: past },
+			});
+			await deleteSelectedData(db, ["webhookHistory"], cipher);
+			expect(await db.webhookEvent.count()).toBe(0);
+			const retained = await readDeliveryOverview(db, Date.now() + 1000);
+			expect(retained.registrations.find((h) => h.id === reg.id)).toMatchObject(
+				{ verified: null, pollOnly: null, fired: 2 },
+			);
+			const key = "webhooks.historyResetAt";
+			expect(await db.appSetting.findUnique({ where: { key } })).not.toBeNull();
+			expect(
+				await createTenantPrismaClient(runtime, other).appSetting.findUnique({
+					where: { key },
+				}),
+			).toBeNull();
 		});
 	},
 );

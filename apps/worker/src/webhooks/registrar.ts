@@ -463,19 +463,17 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					} else {
 						if (!isManagedWebhookKind(row.kind))
 							throw new Error("Unknown webhook kind");
-						const expectedScope =
-							intent.resourceScopeVersion ??
+						const currentScope =
 							row.liveChannelRun?.liveChannel.bitmovinAccount
 								?.resourceScopeVersion ??
 							row.encodingJob?.bitmovinAccount?.resourceScopeVersion;
-						// A job-only reset leaves the subscription but clears both FKs.
-						// Without either journal or intent, only the credential read with
-						// the API key can establish continuity back to registration time.
 						if (
-							expectedScope
-								? expectedScope !== api.resourceScopeVersion
-								: !api.resourceScopeSince ||
-									!(api.resourceScopeSince < row.createdAt)
+							(currentScope && currentScope !== api.resourceScopeVersion) ||
+							!matchesRegistrationScope(
+								row,
+								row.encodingJob?.stepLog ?? row.liveChannelRun?.stepLog,
+								api,
+							)
 						) {
 							staleScope = true;
 							throw new Error("Webhook credential scope changed");
@@ -758,7 +756,11 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					let mayHaveCommitted = uncertain;
 					try {
 						const api = await providerFor(candidate.bitmovinAccountId);
-						if (api.resourceScopeVersion !== candidate.resourceScopeVersion)
+						if (
+							api.resourceScopeVersion !== candidate.resourceScopeVersion ||
+							(uncertain &&
+								!matchesRegistrationScope(owner, candidate.stepLog, api))
+						)
 							throw new Error("Webhook credential scope changed");
 						const more = () => spendPage(claimUntil);
 						if (!canSend(claimUntil))
@@ -821,7 +823,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							attempts: 0,
 							nextAttemptAt: null,
 							claimedUntil: null,
-							registeredAt: at,
+							registeredAt: now(),
 							deletedAt: null,
 						});
 						stats.registered += 1;
@@ -890,6 +892,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 	}
 
 	type Candidate = {
+		stepLog: unknown;
 		resourceScopeVersion: string;
 		kinds: readonly ManagedWebhookKind[];
 		encodingId: string;
@@ -956,6 +959,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			if (!job.bitmovinAccountId || !job.bitmovinAccount?.resourceScopeVersion)
 				continue;
 			const owner = {
+				stepLog: job.stepLog,
 				bitmovinAccountId: job.bitmovinAccountId,
 				resourceScopeVersion: job.bitmovinAccount.resourceScopeVersion,
 				encodingJobId: job.id,
@@ -975,6 +979,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				liveOwnsRegistration(run, run.bitmovinEncodingId)
 			) {
 				out.push({
+					stepLog: run.stepLog,
 					resourceScopeVersion:
 						run.liveChannel.bitmovinAccount.resourceScopeVersion,
 					kinds: LIVE_WEBHOOK_KINDS,
@@ -1098,6 +1103,33 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			await reconcile(target);
 		},
 	};
+}
+
+// A linked account describes today's tenant. Only a registration or resource
+// stamp, or continuity since before the row existed, proves the original scope.
+function matchesRegistrationScope(
+	row: {
+		bitmovinAccountId: string;
+		encodingId: string;
+		configuration: unknown;
+		createdAt: Date;
+	},
+	stepLog: unknown,
+	api: RegistrarProviderApi,
+): boolean {
+	const intent = registrationIntent(row.configuration).resourceScopeVersion;
+	if (intent && intent !== api.resourceScopeVersion) return false;
+	const origin = webhookResourceAccount(stepLog, row.encodingId);
+	if (origin)
+		return (
+			origin !== "conflict" &&
+			origin.id === row.bitmovinAccountId &&
+			origin.version === api.resourceScopeVersion
+		);
+	return (
+		Boolean(intent) ||
+		(!!api.resourceScopeSince && api.resourceScopeSince < row.createdAt)
+	);
 }
 
 type ResourceOwner = {

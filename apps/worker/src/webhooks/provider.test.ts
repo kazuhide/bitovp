@@ -471,6 +471,25 @@ describe("per-resource subscription wires with the real SDK", () => {
 				: []),
 		]);
 	});
+	it.each([
+		"GET",
+		"DELETE",
+	])("reconciles a lost manifest %s on the next pass instead of repeating it", async (lostMethod) => {
+		const calls: string[] = [];
+		const transport = registrarFetch(async (_url, init) => {
+			const method = init?.method ?? "GET";
+			calls.push(method);
+			if (method === lostMethod) throw new Error("response lost");
+			return Response.json({ data: { result: manifestHook } });
+		});
+		const f = setup(async (url, init) => transport(String(url), init));
+		const api = await f.provider;
+		await expect(
+			api.remove("resource", "manifestFinished", "notification", () => true),
+		).rejects.toThrow("Manifest notification");
+		expect(calls).toEqual(lostMethod === "GET" ? ["GET"] : ["GET", "DELETE"]);
+		expect(f.entries).toHaveLength(calls.length);
+	});
 	it("does not trust DELETE 404 until GET confirms absence, including on retry", async () => {
 		let gone = false;
 		const f = setup(async (_url, init) => {

@@ -393,7 +393,7 @@ export function createRegistrarProvider(deps: {
 	};
 }
 
-/** A lost POST response must be reconciled, never replayed on transport failure. */
+/** Let the next sweep reconcile lost creates and recheck ownership on individual notifications. */
 export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 	const retrying = createRetryingFetch({
 		fetchImpl: (url, init) => fetchImpl(url, init as RequestInit),
@@ -406,7 +406,13 @@ export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 			redirect: "error" as const,
 			signal: request?.signal ?? AbortSignal.timeout(10_000),
 		};
-		return request?.method?.toUpperCase() === "POST"
+		// Each call against an individual notification consumes a separate
+		// slot. Retrying a lost DELETE here would skip the next ownership GET.
+		const method = request?.method?.toUpperCase() ?? "GET";
+		const individual =
+			(method === "GET" || method === "DELETE") &&
+			/\/notifications\/[^/]+\/?$/.test(new URL(url).pathname);
+		return method === "POST" || individual
 			? fetchImpl(url, guarded)
 			: retrying(url, guarded);
 	};

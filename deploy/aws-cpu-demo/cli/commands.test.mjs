@@ -907,3 +907,72 @@ ${script}`,
 		}
 	}
 });
+
+test("setup recovery pins the verified stack, instance, URL, bucket and revision without creating resources", async () => {
+	const revision = spawnSync("git", ["rev-parse", "HEAD"], {
+		encoding: "utf8",
+	}).stdout.trim();
+	for (const change of [
+		"none",
+		"stack",
+		"instance",
+		"late",
+		"status",
+		"bucket",
+		"origin",
+		"revision",
+		"unbound",
+	]) {
+		let reads = 0;
+		const setOutput = (name, value) =>
+			(stack.Stacks[0].Outputs.find((o) => o.OutputKey === name).OutputValue =
+				value);
+		const { invoke, env, stack, calls, printed } = fixture({
+			"get-caller-identity": () => ({ Account: account }),
+			"describe-stacks": () => {
+				reads++;
+				if (change === "late" && reads === 2)
+					setOutput("AppInstanceId", "i-abc");
+				return stack;
+			},
+		});
+		Object.assign(env, {
+			HOSTED_ZONE_ID: "Z123",
+			ARTIFACT_BUCKET: "private-artifacts",
+			EXPECTED_AWS_ACCOUNT_ID: account,
+			EVAL_BASE_DOMAIN: "eval.example.org",
+		});
+		stack.Stacks[0].StackStatus = "CREATE_COMPLETE";
+		if (change === "instance") setOutput("AppInstanceId", "i-abc");
+		if (change === "stack")
+			stack.Stacks[0].StackId = stackId.replace(/1$/, "2");
+		if (change === "status") stack.Stacks[0].StackStatus = "UPDATE_IN_PROGRESS";
+		if (change === "bucket") setOutput("ArtifactBucket", "different");
+		if (change === "origin")
+			setOutput("AppUrl", "https://different.example.org");
+		if (change === "unbound") delete env.EXPECTED_AWS_ACCOUNT_ID;
+		const attempt = invoke(
+			"setup",
+			"--resume",
+			stackId,
+			app,
+			change === "revision" ? "HEAD" : revision,
+		);
+		if (change === "none") {
+			await attempt;
+			assert.ok(printed.some((x) => x.includes("/setup")));
+		} else
+			await assert.rejects(
+				attempt,
+				/Deployment target|commit|EXPECTED_AWS_ACCOUNT_ID/,
+			);
+		const count = (cmd) => calls.filter((c) => c.command === cmd).length;
+		assert.equal(count("send-command"), change === "none" ? 1 : 0);
+		assert.equal(
+			count("put-object"),
+			["none", "late"].includes(change) ? 1 : 0,
+		);
+		assert.equal(count("delete-object"), count("put-object"));
+		assert.equal(count("create-stack"), 0);
+	}
+});

@@ -12,6 +12,7 @@ const scripts = `/opt/bitovp/${templates}/host-scripts/`;
 const stop = `${scripts}bitovp-aws-safe-stop.sh`;
 const help = `Usage: scripts/aws-demo.sh <command> [tenant] [options]
   setup dev01 [--apply]                           Check prerequisites, optionally create a fresh deployment
+  setup dev01 --resume STACK_ARN APP_INSTANCE COMMIT  Retry an interrupted initial application deployment
   setup-code dev01                                Read the registration code after opening /setup
   stack-shared                                     HOSTED_ZONE_ID, EVAL_BASE_DOMAIN
   stack-deploy dev01                               ARTIFACT_BUCKET, ALERT_EMAIL

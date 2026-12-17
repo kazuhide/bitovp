@@ -64,9 +64,12 @@ export async function setup({
 	run,
 	head = () => commitFor("HEAD"),
 }) {
+	const resume = options[0] === "--resume" && options.length === 4;
 	check(
-		!options.length || (options.length === 1 && options[0] === "--apply"),
-		`scripts/aws-demo.sh setup ${tenant} [--apply]`,
+		!options.length ||
+			(options.length === 1 && options[0] === "--apply") ||
+			resume,
+		`scripts/aws-demo.sh setup ${tenant} [--apply | --resume STACK_ARN APP_INSTANCE COMMIT]`,
 	);
 	const apply = options.length === 1;
 	// Keep this guided path consistent with the displayed topology and price
@@ -86,7 +89,7 @@ export async function setup({
 	}
 	const account = aws("sts", "get-caller-identity").Account;
 	check(/^\d{12}$/.test(account), "AWS アカウントを確認できません。");
-	if (apply || env.EXPECTED_AWS_ACCOUNT_ID !== undefined)
+	if (apply || resume || env.EXPECTED_AWS_ACCOUNT_ID !== undefined)
 		check(
 			required("EXPECTED_AWS_ACCOUNT_ID") === account,
 			"AWS アカウントが異なります。AWS_PROFILE を確認してください。",
@@ -107,6 +110,37 @@ export async function setup({
 		"EVAL_BASE_DOMAIN には小文字のドメイン名を指定してください。",
 	);
 	const artifactBucket = bucketName(required("ARTIFACT_BUCKET"));
+	// Both paths bind SSM and the release to the same reviewed identity.
+	// Recovery must never create or update CloudFormation resources.
+	async function install(context, stackId, app, revision) {
+		await run(["deploy", tenant, "--branch", revision], {
+			...context,
+			BITOVP_SETUP_STACK_ID: stackId,
+			BITOVP_SETUP_INSTANCE: app,
+		});
+		const url = `https://${tenant}.${evalBaseDomain}`;
+		print(`初期管理者の登録  ${url}/setup`);
+		print(
+			`登録画面を開いてから scripts/aws-demo.sh setup-code ${tenant} を実行してください。`,
+		);
+		print(`利用者の起動画面  ${url}/_launcher`);
+	}
+	if (resume) {
+		const [, stackId, app, revision] = options;
+		check(
+			stackId.startsWith(
+				`arn:aws:cloudformation:${region}:${account}:stack/${name}/`,
+			) &&
+				/^[a-f0-9-]{36}$/.test(stackId.split("/").at(-1)) &&
+				/^i-[a-f0-9]+$/.test(app),
+			"Deployment target mismatch.",
+		);
+		check(
+			/^[a-f0-9]{40}$/.test(revision) && commitFor(revision) === revision,
+			"Specify the original 40-character commit ID.",
+		);
+		return install(env, stackId, app, revision);
+	}
 	if (env.ALLOWED_UI_CIDRS)
 		check(
 			env.ALLOWED_UI_CIDRS.split(",").every((value) => {
@@ -210,15 +244,11 @@ export async function setup({
 		`2/3 評価用のネットワーク、EC2、CloudFront を作成します。CloudFormation  ${name} (${region})`,
 	);
 	const created = await run(["stack-deploy", tenant], context);
-	context.BITOVP_SETUP_STACK_ID = created.id;
-	context.BITOVP_SETUP_INSTANCE = created.output.AppInstanceId;
+	print(
+		`初回配備の復旧用  ${created.id}  ${created.output.AppInstanceId}  ${revision}`,
+	);
 	print(
 		"3/3 Git の HEAD からアプリをビルドして起動します。初回は時間がかかります。",
 	);
-	await run(["deploy", tenant, "--branch", revision], context);
-	print(`初期管理者の登録  ${report.target.url}/setup`);
-	print(
-		`登録画面を開いてから scripts/aws-demo.sh setup-code ${tenant} を実行してください。`,
-	);
-	print(`利用者の起動画面  ${report.target.url}/_launcher`);
+	return install(context, created.id, created.output.AppInstanceId, revision);
 }

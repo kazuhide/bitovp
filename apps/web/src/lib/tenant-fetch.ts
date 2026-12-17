@@ -1,5 +1,6 @@
 "use client";
 
+export const SESSION_LOGOUT_KEY = "bitovp.session-logout";
 const EXPECTED_ORG = "x-bitovp-expected-org";
 export const ORGANIZATION_CHANGE_KEY = "bitovp.organization-change";
 let installed = false;

@@ -3,6 +3,7 @@
    import dragged PostCSS into every test that mounted the importing module. */
 @import "bitmovin-player-ui/dist/css/bitmovinplayer-ui.css";
 @import "tailwindcss";
+@import "./live/metric-split.css";
 
 :root {
 	color-scheme: dark;

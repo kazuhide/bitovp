@@ -1,0 +1,104 @@
+.metric-split-stage {
+	min-width: 0;
+}
+.metric-split-columns {
+	display: grid;
+	align-items: stretch;
+}
+.metric-split-columns[data-resizing] {
+	cursor: col-resize;
+	user-select: none;
+	-webkit-user-select: none;
+}
+.metric-split-stacked {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	max-width: 42rem;
+	gap: 1rem;
+	--metric-left: 80px;
+	--metric-right: 24px;
+}
+.metric-split-action {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 6px 9px;
+	border-radius: 5px;
+	color: var(--color-zinc-300);
+}
+.metric-split-action:hover {
+	background: var(--color-zinc-800);
+	color: var(--color-zinc-50);
+}
+.metric-split-grip {
+	position: relative;
+	z-index: 2;
+	cursor: col-resize;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	outline: none;
+}
+.metric-split-grip::before {
+	content: "";
+	position: absolute;
+	inset: 0 auto 0 50%;
+	width: 1px;
+	transform: translateX(-50%);
+	background: var(--color-zinc-700);
+}
+.metric-split-grip > * {
+	pointer-events: none;
+}
+.metric-split-knob,
+.metric-split-tip {
+	position: absolute;
+	left: 50%;
+	transform: translate(-50%, -50%);
+	background: var(--color-zinc-800);
+	border: 1px solid var(--color-zinc-600);
+	border-radius: 7px;
+}
+.metric-split-knob {
+	top: 152px;
+	width: 16px;
+	height: 52px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.metric-split-tip {
+	top: 103px;
+	visibility: hidden;
+	white-space: nowrap;
+	padding: 5px 10px;
+	font-size: 12px;
+	color: var(--color-zinc-100);
+	font-variant-numeric: tabular-nums;
+	box-shadow: 0 2px 10px #0003;
+}
+.metric-split-grip:is(:hover, :focus-visible)::before,
+[data-resizing] .metric-split-grip::before {
+	background: var(--color-emerald-400);
+	width: 2px;
+}
+.metric-split-grip:is(:hover, :focus-visible) .metric-split-knob,
+[data-resizing] .metric-split-knob {
+	background: var(--color-emerald-400);
+	color: var(--color-zinc-950);
+	border-color: transparent;
+}
+.metric-split-grip:focus-visible .metric-split-knob {
+	outline: 2px solid var(--color-emerald-400);
+	outline-offset: 2px;
+}
+.metric-split-grip:hover .metric-split-tip {
+	visibility: visible;
+	transition: visibility 0s 0.25s;
+}
+.metric-split-grip:focus-visible .metric-split-tip,
+[data-resizing] .metric-split-tip {
+	visibility: visible;
+	transition: none;
+	border-color: var(--color-emerald-400);
+}

@@ -244,6 +244,12 @@ export const ROUTE_RULES: readonly RouteRule[] = [
 			"the per-run heartbeat log: raw provider samples are diagnostic detail above the VIEWER read floor of the channel page",
 	},
 	{
+		prefix: "/api/live-channels/[id]/runs/[runId]/metrics",
+		methods: ["GET", "HEAD"],
+		minRole: "OPERATOR",
+		reason: "Run-specific heartbeat and playback diagnostic series",
+	},
+	{
 		prefix: "/api/live-channels/[id]/runs/[runId]/diagnostics",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

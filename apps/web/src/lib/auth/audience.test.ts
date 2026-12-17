@@ -133,6 +133,12 @@ const PRIMARY_SURFACES: readonly SurfaceContract[] = [
 		method: "GET",
 	},
 	{
+		page: "/live/[id]/runs/[runId]/metrics",
+		floor: "OPERATOR",
+		api: "/api/live-channels/channel-1/runs/run-1/metrics",
+		method: "GET",
+	},
+	{
 		page: "/live/[id]/runs/[runId]/moq",
 		floor: "OPERATOR",
 		api: "/api/live-channels/channel-1/runs/run-1/moq-playback",

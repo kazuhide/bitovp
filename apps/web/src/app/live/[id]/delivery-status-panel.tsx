@@ -33,6 +33,7 @@ import { HeartbeatHistory } from "./heartbeat-history";
 import { HeartbeatPanel } from "./heartbeat-panel";
 import { inputQualityWarnings } from "./input-quality";
 import { deliveryDiagnosis, selectLiveTelemetry } from "./live-telemetry";
+import type { MetricAccess } from "./metric-window";
 import { OriginPanel } from "./origin-panel";
 import { SectionCard } from "./section-card";
 import type { LiveJumpEvent } from "./section-focus";
@@ -147,6 +148,7 @@ function LaneCard({
 }
 
 export function DeliveryStatusPanel({
+	metricAccess,
 	channelId,
 	run,
 	mode,
@@ -194,6 +196,7 @@ export function DeliveryStatusPanel({
 	providerStatus: string | null;
 	providerObservedAt: string | null;
 	monitoringAllowed?: boolean;
+	metricAccess?: MetricAccess;
 	/** Public telemetry may omit events; absence then cannot establish no warnings. */
 	warningEvidenceAvailable?: boolean;
 	nowMs: number;
@@ -516,6 +519,8 @@ export function DeliveryStatusPanel({
 			</SectionCard>
 			{run ? (
 				<StreamHealth
+					metricAccess={monitoringAllowed ? metricAccess : undefined}
+					serverNow={nowMs}
 					channelId={channelId}
 					runId={run.id}
 					mode={mode}

@@ -5,6 +5,7 @@ import { LogOut } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useSession } from "@/lib/auth/use-session";
 import { useT } from "@/lib/i18n/context";
+import { SESSION_LOGOUT_KEY } from "@/lib/tenant-fetch";
 import { Button } from "./ui/button";
 
 /** Sign-out affordance + the AUTH_MODE=none exposure badge, in the sidebar footer. */
@@ -15,6 +16,11 @@ export function SessionMenu() {
 		mutationFn: () =>
 			apiFetch<{ ok: true }>("/api/auth/logout", { method: "POST" }),
 		onSuccess: () => {
+			try {
+				window.localStorage.setItem(SESSION_LOGOUT_KEY, String(Date.now()));
+			} catch {
+				/* Restricted storage still permits sign-out and session revalidation. */
+			}
 			window.location.assign("/login");
 		},
 	});

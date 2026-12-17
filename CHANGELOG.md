@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Open detailed charts alongside the Live delivery timeline, drag the divider to resize them and compare measurements at the same time. A separate window stays on the selected broadcast. Viewer metrics are available with a configured production Analytics gateway.
+
 - Compare Bitmovin notification history with signed receipts in Webhook settings. Inspect delivery and processing percentiles, receiver outcomes and the time until new rows appear in the current tab.
 - During shutdown the worker keeps queues available until active consumers and their callbacks finish. Logs identify waits by queue and phase.
 

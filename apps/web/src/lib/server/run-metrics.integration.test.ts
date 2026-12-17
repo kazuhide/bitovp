@@ -1,0 +1,329 @@
+import { randomUUID } from "node:crypto";
+import {
+	type AppPrismaClient,
+	createPrismaClient,
+	createTenantPrismaClient,
+	type Prisma,
+} from "@bitovp/db";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	hasRunInput,
+	readMetricSamples,
+	type SampleWindow,
+} from "./run-metric-samples";
+
+const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
+const runtimeUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
+const start = Date.parse("2025-01-01T00:00:00Z");
+const instant = (seconds: number) => new Date(start + seconds * 1000);
+const iso = (seconds: number) => instant(seconds).toISOString();
+
+describe.runIf(Boolean(adminUrl && runtimeUrl))(
+	"run metrics on tenant PostgreSQL",
+	() => {
+		const organizationId = randomUUID();
+		const other = randomUUID();
+		const channelId = randomUUID();
+		const runId = randomUUID();
+		const encodingId = randomUUID();
+		const input: SampleWindow = {
+			organizationId,
+			channelId,
+			runId,
+			encodingId,
+			keys: ["bit", "seg", "key", "fps", "hls", "corrupt"],
+			fromMs: start,
+			toMs: start + 60_000,
+			nowMs: start + 3_600_000,
+		};
+		let admin: AppPrismaClient;
+		let runtime: AppPrismaClient;
+		let prisma: AppPrismaClient;
+		const poll = (at: number, raw: Prisma.InputJsonObject, delay = 2) => ({
+			liveChannelRunId: runId,
+			liveChannelId: channelId,
+			at: instant(at),
+			createdAt: instant(at + delay),
+			raw,
+			deltas: {},
+		});
+		const push = (at: number, value: Prisma.InputJsonObject, delay = 1) => ({
+			liveChannelRunId: runId,
+			receivedAt: instant(at + delay),
+			signatureValid: true,
+			receiverTokenHash: "0".repeat(64),
+			eventType: "LIVE_ENCODING_HEARTBEAT",
+			raw: {
+				eventType: "LIVE_ENCODING_HEARTBEAT",
+				webhookId: randomUUID(),
+				encoding: { id: encodingId },
+				value: { timestamp: iso(at), ...value },
+			},
+		});
+		function streams(...items: Prisma.InputJsonObject[]) {
+			return {
+				ingest: { streams: items.map((s) => ({ mediaType: "VIDEO", ...s })) },
+			};
+		}
+		const counter = (n: number) => ({ ingest: { corruptPacketsVideo: n } });
+		const at = (n: number) => start + n * 1_000;
+
+		beforeAll(async () => {
+			if (
+				![adminUrl, runtimeUrl].every(
+					(url) => url && new URL(url).hostname === "127.0.0.1",
+				)
+			)
+				throw new Error("Requires dedicated loopback test URLs");
+			admin = createPrismaClient(adminUrl);
+			runtime = createPrismaClient(runtimeUrl);
+			for (const id of [organizationId, other])
+				await admin.organization.create({
+					data: { id, name: "Run metrics", slug: id },
+				});
+			prisma = createTenantPrismaClient(runtime, organizationId);
+			await prisma.liveChannel.create({
+				data: { id: channelId, name: "Metrics", plan: {} },
+			});
+			await prisma.liveChannelRun.create({
+				data: {
+					id: runId,
+					liveChannelId: channelId,
+					bitmovinEncodingId: encodingId,
+					seq: 1,
+					outputPrefix: "runs/1",
+					createdAt: instant(0),
+					status: "RUNNING",
+				},
+			});
+			await prisma.liveHeartbeat.createMany({
+				data: [
+					poll(0, {
+						timestamp: iso(0),
+						...streams({
+							streamId: "3",
+							rate: 24,
+							keyFrameIntervalAvg: 1000,
+							incomingBitrate: 125000,
+						}),
+						output: {
+							segments: { totalProcessingStatsMs: { mean: 18 } },
+							manifests: {
+								hls: [
+									{
+										manifestUpdates: [{ manifestUpdateWallClockTime: iso(0) }],
+									},
+								],
+							},
+						},
+					}),
+					poll(5, {
+						timestamp: iso(6),
+						...streams({
+							id: 3,
+							rate: 30,
+							keyFrameIntervalAvg: 750,
+							incomingBitrate: 375000,
+						}),
+					}),
+					poll(7, {
+						timestamp: "2025-02-30T00:00:00Z",
+						...streams({ streamId: "9" }),
+					}),
+					poll(8, { timestamp: null, ...streams({ streamId: "9" }) }),
+					poll(9, { timestamp: iso(-1), ...streams({ streamId: "9" }) }),
+					poll(10, { timestamp: iso(20), ...streams({ streamId: "9" }) }),
+					poll(
+						11,
+						streams(
+							{ id: "4", rate: 0 },
+							{ id: "3", rate: 60 },
+							{ mediaType: "AUDIO", rate: 88 },
+						),
+					),
+					poll(12, streams({ id: "3" }, { id: "3" })),
+					poll(13, streams({ id: "sensitive" }, { rate: 27 })),
+					poll(14, streams({ rate: 59.94 })),
+					poll(15, streams({ id: "3", rate: "garbage", incomingBitrate: -1 })),
+					poll(20, counter(100)),
+					poll(30, counter(120)),
+					poll(40, counter(129)),
+					poll(50, counter(131)),
+					poll(60, counter(131)),
+				],
+			});
+			const wrong = push(3, streams({ streamId: "9" }));
+			await prisma.webhookEvent.createMany({
+				data: [
+					push(0, {
+						...streams({
+							streamId: "3",
+							incomingBitrate: 0,
+							keyFrameIntervalMax: 900,
+						}),
+						output: { segments: { totalProcessingStatsMs: { max: 88 } } },
+					}),
+					push(0, streams({ streamId: "3" }), 3),
+					{ ...wrong, signatureValid: false },
+					{ ...wrong, receiverTokenHash: null },
+					{ ...wrong, source: "other" },
+					{ ...wrong, raw: { ...wrong.raw, webhookId: "not-a-hook" } },
+					{ ...wrong, raw: { ...wrong.raw, encoding: { id: randomUUID() } } },
+					{ ...wrong, raw: { ...wrong.raw, eventType: "other" } },
+					push(4, {
+						timestamp: iso(4),
+						output: {
+							manifests: {
+								hls: [
+									{
+										manifestUpdates: [
+											iso(1),
+											iso(2),
+											iso(6),
+											iso(-1),
+											"invalid",
+										].map((manifestUpdateWallClockTime) => ({
+											manifestUpdateWallClockTime,
+										})),
+									},
+								],
+							},
+						},
+					}),
+					push(20, counter(10)),
+					push(25, counter(13)),
+					push(31, counter(0)),
+					push(35, {}),
+					push(42, counter(5)),
+					push(50, counter(12)),
+					push(51, counter(0)),
+				],
+			});
+		});
+		afterAll(async () => {
+			try {
+				if (!admin) return;
+				const where = { organizationId };
+				await admin.webhookEvent.deleteMany({ where });
+				await admin.liveHeartbeat.deleteMany({ where });
+				await admin.liveChannelRun.deleteMany({ where });
+				await admin.liveChannel.deleteMany({ where });
+				await admin.organization.deleteMany({
+					where: { id: { in: [organizationId, other] } },
+				});
+			} finally {
+				await Promise.allSettled([
+					admin?.$disconnect(),
+					runtime?.$disconnect(),
+				]);
+			}
+		});
+
+		it("uses verified receiver, valid clocks and panel-specific tie breakers without mixing groups", async () => {
+			const result = await readMetricSamples(prisma, {
+				...input,
+				streamId: "3",
+			});
+			expect(result.streamIds).toEqual(["3", "4", "single"]);
+			const values = (key: string) =>
+				result.points
+					.filter((p) => p.key === key)
+					.map((p) => [(p.at - start) / 1000, p.source, p.value]);
+			expect(values("bit")).toEqual([
+				[0, "push", 0],
+				[6, "poll", 3],
+				[11, "poll", null],
+				[15, "poll", null],
+			]);
+			expect(values("fps")).toEqual([
+				[0, "poll", 24],
+				[6, "poll", 30],
+				[11, "poll", 60],
+				[15, "poll", null],
+			]);
+			expect(values("key")[0]).toEqual([0, "push", null]);
+			expect(values("seg")[0]).toEqual([0, "push", null]);
+			expect(values("hls").slice(0, 2)).toEqual([
+				[0, "poll", 0],
+				[4, "push", 2],
+			]);
+			expect(JSON.stringify(result)).not.toContain("sensitive");
+		});
+		it("requires selection across distinct videos, preserves a single anonymous stream and validates history", async () => {
+			const all = await readMetricSamples(prisma, { ...input, keys: ["fps"] });
+			expect(all.points).toEqual([]);
+			const narrow = {
+				...input,
+				fromMs: at(14),
+				toMs: at(14),
+				keys: ["fps"] as SampleWindow["keys"],
+			};
+			expect((await readMetricSamples(prisma, narrow)).points).toMatchObject([
+				{ at: at(14), value: 59.94 },
+			]);
+			expect(await hasRunInput(prisma, { ...narrow, streamId: "3" })).toBe(
+				true,
+			);
+			expect(await hasRunInput(prisma, { ...narrow, streamId: "9" })).toBe(
+				false,
+			);
+		});
+		it("handles previous Poll, push overlap before and after the requested window, resets, missing counters and zero", async () => {
+			const rows = async (lo: number, hi: number) =>
+				(
+					await readMetricSamples(prisma, {
+						...input,
+						keys: ["corrupt"],
+						fromMs: at(lo),
+						toMs: at(hi),
+					})
+				).points;
+			expect(await rows(29, 30)).toMatchObject([
+				{ value: null, reason: "overlap" },
+			]);
+			expect(await rows(31, 40)).toMatchObject([
+				{ value: null, reason: "reset" },
+				{ value: null, reason: "missing" },
+				{ value: 9, intervalMs: 10000 },
+			]);
+			expect(await rows(42, 60)).toMatchObject([
+				{ value: null, reason: "missing" },
+				{ value: 7, source: "push", intervalMs: 8000 },
+				{ value: null, reason: "reset" },
+				{ value: 0, source: "poll", intervalMs: 10000 },
+			]);
+		});
+		it("requires all tenant, run and channel identities and a current encoding binding", async () => {
+			for (const change of [
+				{ organizationId: other },
+				{ runId: randomUUID() },
+				{ channelId: randomUUID() },
+				{ encodingId: randomUUID() },
+			])
+				expect(
+					await readMetricSamples(prisma, { ...input, ...change }),
+				).toEqual({ streamIds: [], points: [] });
+			expect(
+				await readMetricSamples(
+					createTenantPrismaClient(runtime, other),
+					input,
+				),
+			).toEqual({ streamIds: [], points: [] });
+		});
+		it("uses the first Push after the upper boundary for overlap but never returns out-of-window points", async () => {
+			await prisma.liveHeartbeat.create({ data: poll(80, counter(136)) });
+			await prisma.webhookEvent.createMany({
+				data: [push(70, counter(0)), push(83, counter(1))],
+			});
+			const query = {
+				...input,
+				keys: ["corrupt"] as SampleWindow["keys"],
+				fromMs: at(79),
+				toMs: at(80),
+			};
+			expect((await readMetricSamples(prisma, query)).points).toMatchObject([
+				{ at: at(80), value: null, reason: "overlap" },
+			]);
+		});
+	},
+);

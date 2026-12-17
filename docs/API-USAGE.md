@@ -173,6 +173,22 @@ tests):
   strict descending keyset, including same-time ties. Invalid input400, foreign
   run404, read failure5xx (not empty success). No provider call or mutation.
 
+### Live run metrics
+
+`GET /api/live-channels/<id>/runs/<runId>/metrics` requires OPERATOR access or higher and permission to view that broadcast. Use the run UUID from the channel’s history. The display number does not identify the run.
+
+| Query parameter | Value |
+| --- | --- |
+| `from`, `to` | ISO 8601 timestamps in UTC ending in `Z`. The interval must be positive and at most 60 minutes. |
+| `metrics` | Comma-separated selection of one to eight distinct keys. Input bitrate in Mbps (`bit`), frame rate (`fps`), keyframe interval in ms (`key`), corrupt packet increase (`corrupt`), mean segment processing time in ms (`seg`), time since HLS update in seconds (`hls`), rebuffering ratio (`rebuf`), peak concurrent viewers (`views`). |
+| `streamId` | Optional video stream ID from `streamIds`. Use the returned ID when multiple video inputs are present. |
+
+Supply each parameter once. The server rejects unknown parameters and resolves the organization and encoding from the authenticated request and its run. Clients can echo the `x-bitovp-metrics-scope` response header on subsequent requests to detect a change of identity or access. This value grants no permission.
+
+The private response includes the effective time bounds, run status, stream IDs and a `series` array. Check each series’ `state` and `truncated` flag. A point with a null `value` is missing. A numeric zero is an observation. Playback uses [the configured audience gateway](../deploy/observability/README.md#enable-playback-in-live-run-details) and covers only complete UTC minutes, from `at` inclusive to `until` exclusive. Multiply the mean rebuffering ratio by 100 once for display as a percentage.
+
+An invalid query or stream ID returns 400. Insufficient access or a scope mismatch returns 403. A run outside the channel returns 404. If one source fails, the response can still include usable series alongside an `error` state. If all requested series fail, the route returns 503.
+
 ## Encoding API coverage
 
 The JSON response contains `postParameterCoverage`, with the POST definition

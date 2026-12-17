@@ -121,6 +121,12 @@ export const PAGE_ACCESS_RULES: readonly PageAccessRule[] = [
 			"the Live wizard exists to POST /api/live-channels; a VIEWER is kept on the readable channel list instead of being refused only after completing the form",
 	},
 	{
+		prefix: "/live/[id]/runs/[runId]/metrics",
+		audience: "customer",
+		minRole: "OPERATOR",
+		reason: "Run measurements share the operator-only diagnostics API floor.",
+	},
+	{
 		prefix: "/live/[id]/runs/[runId]/moq",
 		audience: "customer",
 		minRole: "OPERATOR",

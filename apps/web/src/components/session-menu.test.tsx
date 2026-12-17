@@ -2,6 +2,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SESSION_QUERY_KEY } from "@/lib/auth/use-session";
+import { SESSION_LOGOUT_KEY } from "@/lib/tenant-fetch";
 import { renderWithQuery as wrap } from "@/test/render";
 
 const apiFetch = vi.fn();
@@ -45,6 +46,7 @@ describe("SessionMenu", () => {
 		});
 		await waitFor(() => {
 			expect(assign).toHaveBeenCalledWith("/login");
+			expect(localStorage.getItem(SESSION_LOGOUT_KEY)).toMatch(/^\d+$/);
 		});
 	});
 

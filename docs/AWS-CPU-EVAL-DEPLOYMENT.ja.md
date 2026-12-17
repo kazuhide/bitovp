@@ -91,6 +91,8 @@ sudo sh -c 'cd /opt/bitovp && docker compose -f docker-compose.yml -f deploy/aws
 
 ### 運用と再配備
 
+旧スタックの「出力」に `HostBootstrapVersion` がない場合、現在の CLI は `stack-deploy` による更新を止めます。EC2 の初期化スクリプトの変更で[インスタンスの再起動](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html#cfn-ec2-instance-userdata)が発生するためです。既存スタックの更新や秘密情報のローテーションには、初回に配備したコミットの CLI とテンプレートを使用してください。新しい初期化処理を適用する場合は、別の環境を作って必要なデータを移行し、動作を確認した後に旧環境を安全停止します。
+
 | 操作 | コマンド |
 | --- | --- |
 | 起動してヘルス確認 | `scripts/aws-demo.sh up dev01` |

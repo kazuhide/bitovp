@@ -80,6 +80,9 @@ function scenario({ overrides, current, existingShared, full = false } = {}) {
 				assert.equal(context.HOSTED_ZONE_ID, dns.HostedZoneId);
 				assert.equal(context.AVAILABILITY_ZONE, zone);
 				steps.push(args);
+				if (args[0] === "stack-deploy")
+					return { id: "tenant-id", output: { AppInstanceId: "i-app" } };
+				return "shared-id";
 			},
 		});
 	return { start, steps, lines, calls };
@@ -178,4 +181,27 @@ test("a concurrent stack creation cannot turn into an update", () => {
 		conflict,
 	);
 	assert.deepEqual(operations, [["cloudformation", "create-stack"]]);
+});
+
+test("inherited settings cannot silently change the guided deployment or fail after a partial write", async () => {
+	for (const overrides of [
+		{ ROTATE_SECRETS_VERSION: "" },
+		{ INSTANCE_TYPE: "t4g.2xlarge" },
+		{ EGRESS_MODE: "nat-gateway" },
+		{ IDLE_SHUTDOWN_MINUTES: "0" },
+		{ WATCH_FOLDER_LAMBDA_ENABLED: "false" },
+		{ NIGHTLY_STOP_CRON_JST: "broken" },
+	]) {
+		for (const options of [[], ["--apply"]]) {
+			const { start, steps } = scenario({ overrides });
+			await assert.rejects(
+				start(options),
+				new RegExp(Object.keys(overrides)[0]),
+			);
+			assert.deepEqual(steps, []);
+		}
+	}
+	const { start, lines } = scenario();
+	await start([]);
+	assert.match(lines.join("\n"), /nat-instance/);
 });

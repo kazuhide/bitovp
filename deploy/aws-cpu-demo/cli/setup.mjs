@@ -11,7 +11,10 @@ function check(ok, message) {
 
 // Never turn a concurrent creation into an update, even if both administrators
 // observed an absent stack during their read-only checks.
-export function createStack(aws, { name, target, file, role, params, tenant }) {
+export function createStack(
+	aws,
+	{ name, target, template, role, params, tenant },
+) {
 	const result = aws(
 		"cloudformation",
 		"create-stack",
@@ -19,7 +22,7 @@ export function createStack(aws, { name, target, file, role, params, tenant }) {
 			"--stack-name",
 			name,
 			"--template-body",
-			`file://deploy/aws-cpu-demo/${file}`,
+			template,
 			"--capabilities",
 			"CAPABILITY_IAM",
 			...(role ? ["--role-arn", role] : []),
@@ -66,6 +69,21 @@ export async function setup({
 		`scripts/aws-demo.sh setup ${tenant} [--apply]`,
 	);
 	const apply = options.length === 1;
+	// Keep this guided path consistent with the displayed topology and price
+	// model. Advanced overrides remain available through stack-deploy.
+	for (const [key, value] of Object.entries({
+		INSTANCE_TYPE: "t4g.xlarge",
+		EGRESS_MODE: "nat-instance",
+		ROTATE_SECRETS_VERSION: "1",
+		IDLE_SHUTDOWN_MINUTES: "60",
+		NIGHTLY_STOP_CRON_JST: "cron(0 22 * * ? *)",
+		WATCH_FOLDER_LAMBDA_ENABLED: "true",
+	})) {
+		check(
+			env[key] === undefined || env[key] === value,
+			`${key} を解除してください。標準構成を変更する場合は stack-deploy を使用してください。`,
+		);
+	}
 	const account = aws("sts", "get-caller-identity").Account;
 	check(/^\d{12}$/.test(account), "AWS アカウントを確認できません。");
 	if (apply || env.EXPECTED_AWS_ACCOUNT_ID !== undefined)
@@ -160,6 +178,9 @@ export async function setup({
 	check(/^[a-f0-9]{40}$/.test(revision), "Git の HEAD を確認できません。");
 	print(`アプリの配備元  ${revision}`);
 	print(
+		"EC2  t4g.xlarge / nat-instance  自動停止  60 分 / 毎日 22 時（日本時間）  Watch Folder  有効",
+	);
+	print(
 		waf
 			? "WAF で利用元の IP を制限します。"
 			: "WAF の IP 制限はありません。ログイン画面はインターネットに公開されます。",
@@ -177,6 +198,7 @@ export async function setup({
 		ALLOWED_UI_CIDRS:
 			(shared ? shared.params.AllowedUiCidrs : env.ALLOWED_UI_CIDRS) ?? "",
 		BITOVP_SETUP_SHARED_ID: shared?.id,
+		BITOVP_SETUP_REVISION: revision,
 	};
 	if (!shared) {
 		print(
@@ -187,7 +209,9 @@ export async function setup({
 	print(
 		`2/3 評価用のネットワーク、EC2、CloudFront を作成します。CloudFormation  ${name} (${region})`,
 	);
-	context.BITOVP_SETUP_STACK_ID = await run(["stack-deploy", tenant], context);
+	const created = await run(["stack-deploy", tenant], context);
+	context.BITOVP_SETUP_STACK_ID = created.id;
+	context.BITOVP_SETUP_INSTANCE = created.output.AppInstanceId;
 	print(
 		"3/3 Git の HEAD からアプリをビルドして起動します。初回は時間がかかります。",
 	);

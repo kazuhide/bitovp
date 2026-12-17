@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { withArtifact } from "./artifacts.mjs";
+import { stackTemplate, withArtifact } from "./artifacts.mjs";
 import { createStack, setup } from "./cli/setup.mjs";
 import { watchRetirement } from "./cli/watch-retirement.mjs";
 
@@ -194,7 +194,7 @@ export async function run(
 			return createStack(aws, {
 				name: stackName,
 				target,
-				file,
+				template: stackTemplate(env.BITOVP_SETUP_REVISION, file),
 				role,
 				params,
 				tenant,
@@ -274,6 +274,18 @@ export async function run(
 	)
 		throw new Error(help);
 	const current = stack(name, region, command === "stack-deploy");
+	if (env.EXPECTED_AWS_ACCOUNT_ID !== undefined) {
+		const expected = env.EXPECTED_AWS_ACCOUNT_ID;
+		check(
+			/^\d{12}$/.test(expected) &&
+				aws("sts", "get-caller-identity").Account === expected &&
+				(!current ||
+					current.id?.startsWith(
+						`arn:aws:cloudformation:${region}:${expected}:stack/${name}/`,
+					)),
+			"Unexpected AWS account. Check AWS_PROFILE and EXPECTED_AWS_ACCOUNT_ID.",
+		);
+	}
 	if (current)
 		check(current.output.TenantCode === tenant, "Stack tenant mismatch");
 	const { output = {}, params = {} } = current ?? {};
@@ -502,6 +514,10 @@ export async function run(
 		// Never silently replace the app disk, mutate a running host, or detach an existing watch.
 		if (current) {
 			check(
+				output.HostBootstrapVersion === "ssm-only-v1",
+				"Host bootstrap changed. Use the CLI from the original deployment for stack updates until you migrate to a new tenant.",
+			);
+			check(
 				!output.WatchForwarderLambdaArn || bucket === output.ArtifactBucket,
 				"Keep the original ARTIFACT_BUCKET for Watch retirement records",
 			);
@@ -521,20 +537,28 @@ export async function run(
 			}
 		}
 		let created;
-		await pack(tenant, null, async (payload) => {
-			await upload(bucket, payload);
-			created = deploy(name, region, "tenant-stack-ap-northeast-1.yaml", {
-				...values,
-				LambdaKey: payload.key,
-			});
-		});
+		await pack(
+			tenant,
+			null,
+			async (payload) => {
+				await upload(bucket, payload);
+				created = deploy(name, region, "tenant-stack-ap-northeast-1.yaml", {
+					...values,
+					LambdaKey: payload.key,
+				});
+			},
+			createOnly ? env.BITOVP_SETUP_REVISION : undefined,
+		);
 		const final = stack();
 		if (createOnly) {
 			check(
-				final.id === created && final.output.TenantCode === tenant,
+				final.status === "CREATE_COMPLETE" &&
+					final.id === created &&
+					final.output.TenantCode === tenant &&
+					/^i-[a-f0-9]+$/.test(final.output.AppInstanceId ?? ""),
 				"Tenant changed during setup.",
 			);
-			return final.id;
+			return final;
 		}
 		// A previous deployment may have committed the CloudFormation update but
 		// lost its Run Command. Explicit retries must also refresh the live gateway.
@@ -718,13 +742,19 @@ ${scripts}wait-healthy.sh`);
 		return;
 	}
 	if (command === "deploy") {
-		if (createOnly)
+		function verifyTarget(snapshot) {
 			check(
-				current?.id === env.BITOVP_SETUP_STACK_ID &&
-					output.AppUrl === `https://${tenant}.${env.EVAL_BASE_DOMAIN}` &&
-					output.ArtifactBucket === env.ARTIFACT_BUCKET,
+				snapshot?.id === env.BITOVP_SETUP_STACK_ID &&
+					snapshot?.status === "CREATE_COMPLETE" &&
+					snapshot.output.TenantCode === tenant &&
+					snapshot.output.AppInstanceId === env.BITOVP_SETUP_INSTANCE &&
+					snapshot.output.AppUrl ===
+						`https://${tenant}.${env.EVAL_BASE_DOMAIN}` &&
+					snapshot.output.ArtifactBucket === env.ARTIFACT_BUCKET,
 				"Deployment target changed during setup.",
 			);
+		}
+		if (createOnly) verifyTarget(current);
 		check(
 			state(app) === "running",
 			"Start the application instance before deployment.",
@@ -735,6 +765,7 @@ ${scripts}wait-healthy.sh`);
 			await online();
 			await upload(bucket, payload);
 			try {
+				if (createOnly) verifyTarget(stack());
 				await send(releaseCommand(bucket, payload), 10800);
 			} finally {
 				aws("s3api", "delete-object", [
@@ -744,7 +775,10 @@ ${scripts}wait-healthy.sh`);
 					payload.key,
 				]);
 			}
-			if (createOnly) await publicHealth(output.AppUrl);
+			if (createOnly) {
+				await publicHealth(output.AppUrl);
+				verifyTarget(stack());
+			}
 			print(output.AppUrl);
 		});
 	}
@@ -786,7 +820,13 @@ ${scripts}wait-healthy.sh`);
 	if (command === "setup-code") {
 		check(/^i-[a-f0-9]+$/.test(app ?? ""), "Missing stack instance");
 		// Run in an administrator session. Do not return setup codes in Run Command history.
-		const showCode = `cd /opt/bitovp && docker compose -f docker-compose.yml -f ${templates}/docker-compose.aws.yml logs --no-color web | grep -F "[auth] setup-code:" | tail -1`;
+		const showCode = `cd /opt/bitovp || exit 1
+line=$(docker compose -f docker-compose.yml -f ${templates}/docker-compose.aws.yml logs --no-color --no-log-prefix --since 59m web | grep -F "[auth] setup-code:" | tail -1)
+if [ -z "$line" ]; then
+  echo "利用できるコードが見つかりません。/setup を開いてください。発行済みなら発行から60分後に /setup を再読み込みしてください。" >&2
+  exit 1
+fi
+printf "%s\\n" "$line"`;
 		aws(
 			"ssm",
 			"start-session",

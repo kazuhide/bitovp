@@ -384,11 +384,13 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt WatchLogs.Arn
               - Effect: Allow
-                Action: [ssm:GetParameter, ssm:GetParametersByPath]
+                Action: ssm:GetParametersByPath
                 Resource:
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/meta'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/meta/*'
-                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/token'
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/token/*'
               - Effect: Allow
                 Action: kms:Decrypt
@@ -810,6 +812,8 @@ Resources:
         - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: ABSOLUTE_VALUE }
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
 Outputs:
+  HostBootstrapVersion:
+    Value: ssm-only-v1
   AppInstanceId:
     Value: !Ref AppEc2
   NatInstanceId:

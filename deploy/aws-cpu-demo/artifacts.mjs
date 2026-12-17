@@ -88,8 +88,31 @@ function archiveLocal(destination) {
 }
 
 // Build the ZIP without the workstation's node_modules. Lambda provides AWS SDK v3.
-export function lambdaBundle(destination) {
-	run("zip", "-q", "-X", destination, ...functions);
+export function lambdaBundle(destination, revision) {
+	if (revision) {
+		run(
+			"git",
+			"archive",
+			"--format=zip",
+			"--output",
+			destination,
+			revision,
+			"--",
+			...functions,
+		);
+	} else run("zip", "-q", "-X", destination, ...functions);
+}
+
+export function stackTemplate(revision, file) {
+	if (
+		!/^[a-f0-9]{40}$/.test(revision) ||
+		![
+			"shared-cert-us-east-1.yaml",
+			"tenant-stack-ap-northeast-1.yaml",
+		].includes(file)
+	)
+		throw new Error("Unexpected setup template or revision");
+	return run("git", "show", `${revision}:${root}/${file}`);
 }
 
 export function commitFor(ref) {
@@ -147,14 +170,14 @@ export function releaseBundle(destination, args) {
 	return images ? [images[0][1], images[1][1]] : [revision];
 }
 
-export async function withArtifact(tenant, releaseArgs, use) {
+export async function withArtifact(tenant, releaseArgs, use, lambdaRevision) {
 	const dir = mkdtempSync(join(tmpdir(), "bitovp-pack-"));
 	try {
 		const ext = releaseArgs ? ".tgz" : ".zip";
 		const file = join(dir, `payload${ext}`);
 		const installArgs = releaseArgs
 			? releaseBundle(file, releaseArgs)
-			: lambdaBundle(file);
+			: lambdaBundle(file, lambdaRevision);
 		const sha = createHash("sha256").update(readFileSync(file)).digest("hex");
 		const key = `bitovp/${tenant}/${releaseArgs ? "releases/" : ""}${sha}${ext}`;
 		return await use({ file, key, sha, installArgs });

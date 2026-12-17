@@ -62,6 +62,7 @@ function fixture(overrides = {}) {
 	const states = { [app]: "running", [nat]: "running" };
 	const stack = mockStack("bitovp-dev01", {
 		TenantCode: tenant,
+		HostBootstrapVersion: "ssm-only-v1",
 		AppInstanceId: app,
 		NatInstanceId: nat,
 		AppUrl: "https://dev01.eval.example.org",
@@ -237,6 +238,21 @@ test("CLI accepts only abstract tenant IDs and chooses a supported zone by ID, i
 		{ encoding: "utf8" },
 	);
 	assert.equal(check.status, 2);
+});
+test("never send changed user data to an existing tenant created before SSH masking", async () => {
+	const { calls, stack, env, invoke } = fixture();
+	stack.Stacks[0].Outputs = stack.Stacks[0].Outputs.filter(
+		(x) => x.OutputKey !== "HostBootstrapVersion",
+	);
+	env.ROTATE_SECRETS_VERSION = "3";
+	await assert.rejects(invoke("stack-deploy"), /bootstrap/i);
+	assert.ok(
+		!calls.some((c) =>
+			["put-object", "deploy", "send-command", "stop-instances"].includes(
+				c.command,
+			),
+		),
+	);
 });
 test("stack deployment uses shared outputs and a private, same-region artifact bucket", async () => {
 	const { invoke, calls } = fixture();
@@ -683,7 +699,8 @@ test("a restrictive local umask does not prevent non-root containers from readin
 	}
 });
 
-async function startSetup(changeShared = (s) => s) {
+async function startSetup(changeShared = (s) => s, changeTenant = () => {}) {
+	let tenantReads = 0;
 	const zoneId = "Z123",
 		base = "eval.example.org",
 		sharedName = "bitovp-eval-shared";
@@ -696,6 +713,8 @@ async function startSetup(changeShared = (s) => s) {
 				throw Object.assign(new Error("does not exist"), {
 					awsCode: "ValidationError",
 				});
+			if (args[1] === "bitovp-dev01")
+				changeTenant(found.Stacks[0], ++tenantReads);
 			return found;
 		},
 		"get-hosted-zone": () => ({
@@ -719,10 +738,16 @@ async function startSetup(changeShared = (s) => s) {
 						.replace("ap-northeast-1", "us-east-1")
 						.replace("bitovp-dev01", name)
 				: stackId;
-			assert.ok(
-				args.includes(
-					`file://deploy/aws-cpu-demo/${shared ? "shared-cert-us-east-1" : "tenant-stack-ap-northeast-1"}.yaml`,
-				),
+			const template = shared
+				? "shared-cert-us-east-1"
+				: "tenant-stack-ap-northeast-1";
+			assert.equal(
+				args[args.indexOf("--template-body") + 1],
+				spawnSync(
+					"git",
+					["show", `HEAD:deploy/aws-cpu-demo/${template}.yaml`],
+					{ encoding: "utf8" },
+				).stdout,
 			);
 			const p = Object.fromEntries(
 				JSON.parse(args.at(-1)).map((x) => [x.ParameterKey, x.ParameterValue]),
@@ -795,7 +820,90 @@ test("setup-code uses a separate interactive administrator session, never a logg
 	]);
 	assert.match(
 		JSON.parse(session.args.at(-1)).command[0],
-		/logs --no-color web .*setup-code:.*tail -1/,
+		/logs --no-color --no-log-prefix --since 59m web .*setup-code:.*tail -1/,
 	);
 	assert.deepEqual(printed, []);
+});
+
+test("a replacement instance in the same stack is never given a setup command", async () => {
+	for (const trigger of [2, 3]) {
+		await assert.rejects(
+			startSetup(undefined, (stack, read) => {
+				if (read === trigger)
+					stack.Outputs.find(
+						(o) => o.OutputKey === "AppInstanceId",
+					).OutputValue = "i-abc";
+			}),
+			/Deployment target changed/,
+		);
+	}
+});
+
+test("the handoff never reads or burns codes after an account or stack ARN mismatch", async () => {
+	for (const args of [["setup-code"], ["launcher-code", "--burn"]]) {
+		for (const mismatch of ["caller", "stack"]) {
+			const other = "111111111111";
+			const { invoke, env, stack, calls } = fixture({
+				"get-caller-identity": () => ({
+					Account: mismatch === "caller" ? other : account,
+				}),
+				"start-session": () => ({}),
+			});
+			env.EXPECTED_AWS_ACCOUNT_ID = account;
+			if (mismatch === "stack")
+				stack.Stacks[0].StackId = stackId.replace(account, other);
+			await assert.rejects(invoke(...args), /AWS account/);
+			assert.ok(
+				!calls.some((c) =>
+					["start-session", "get-parameter", "delete-parameter"].includes(
+						c.command,
+					),
+				),
+			);
+		}
+	}
+});
+test("setup does not follow an update in progress", async () => {
+	await assert.rejects(
+		startSetup(undefined, (stack, read) => {
+			if (read === 2) stack.StackStatus = "UPDATE_IN_PROGRESS";
+		}),
+		/Deployment target changed/,
+	);
+});
+test("setup-code rejects missing or stale logs and shows only a recent setup line", async () => {
+	const { invoke, calls } = fixture({ "start-session": () => ({}) });
+	await invoke("setup-code");
+	const cmd = JSON.parse(calls.at(-1).args.at(-1)).command[0];
+	assert.match(cmd, /^sudo sh -c '.*'$/s);
+	const script = cmd
+		.slice("sudo sh -c '".length, -1)
+		.replace("cd /opt/bitovp", "cd .");
+	const sample =
+		"[auth] setup-code: example-code (valid 60 minutes; enter it at /setup)";
+	for (const age of ["none", "old", "fresh"]) {
+		const probe = spawnSync(
+			"sh",
+			[
+				"-c",
+				`docker(){
+ echo unrelated
+ if [ "$age" = old ];then
+   case " $* " in *" --since 59m "*) return;;esac
+ fi
+ if [ "$age" != none ];then echo "$sample";fi
+}
+${script}`,
+			],
+			{ encoding: "utf8", env: { age, sample, PATH: process.env.PATH } },
+		);
+		if (age === "fresh") {
+			assert.equal(probe.status, 0);
+			assert.equal(probe.stdout.trim(), sample);
+		} else {
+			assert.equal(probe.status, 1);
+			assert.match(probe.stderr, /60/);
+			assert.doesNotMatch(probe.stdout, /example-code/);
+		}
+	}
 });

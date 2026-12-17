@@ -23,6 +23,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 		closeOperationListHandoff(pathname, organizationId);
 	}, [pathname, organizationId]);
 	const [contextSlot, setContextSlot] = useState<HTMLDivElement | null>(null);
+	if (/^\/live\/[^/]+\/runs\/[^/]+\/metrics\/?$/.test(pathname))
+		return (
+			<main id="page-content" className="min-w-0 p-4 sm:p-6">
+				<PageAccessGate pathname={pathname}>{children}</PageAccessGate>
+			</main>
+		);
 	if (
 		pathname === "/login" ||
 		pathname === "/setup" ||

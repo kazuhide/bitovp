@@ -1,9 +1,22 @@
-import { act, renderHook, screen, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	renderHook,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
 import type { HeartbeatReception } from "../live-shared";
 
+vi.mock("@/lib/auth/use-session", () => ({
+	useSession: () => ({
+		isSuccess: true,
+		data: { mode: "password", configured: true, authenticated: true },
+	}),
+}));
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", async (orig) => ({
 	...(await orig<Record<string, unknown>>()),
@@ -94,6 +107,213 @@ function health(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe("StreamHealth", () => {
+	it("does not jump to the left edge from the only visible point during a reload", async () => {
+		const end = T0 + 3600000;
+		const base = health();
+		apiFetch.mockResolvedValue({
+			...base,
+			points: [{ ...base.latest, atMs: end }],
+			run: { ...base.run, status: "STOPPED" },
+			timeline: timeline({ window: { startMs: T0, endMs: end }, events: [] }),
+		});
+		const waiting = Promise.withResolvers<Response>();
+		const fetcher = vi.fn(() => waiting.promise);
+		vi.stubGlobal("fetch", fetcher);
+		try {
+			wrap(
+				<StreamHealth
+					channelId="ch-1"
+					runId="run-1"
+					mode="finished"
+					metricAccess={{
+						scope: "scope",
+						organizationId: "org",
+						actor: null,
+						user: null,
+						role: "ADMIN",
+						available: false,
+						intervalSeconds: 60,
+					}}
+				/>,
+			);
+			const slider = await screen.findByRole("slider");
+			fireEvent.click(screen.getByRole("button", { name: /Detailed charts/i }));
+			fireEvent.keyDown(slider, { key: "ArrowLeft" });
+			expect(slider).toHaveAttribute("aria-valuenow", String(end));
+			expect(
+				screen.getByRole("button", { name: "Previous observation" }),
+			).toBeDisabled();
+			expect(fetcher).toHaveBeenCalledTimes(1);
+			await act(async () =>
+				waiting.resolve(
+					Response.json(
+						{
+							channelId: "ch-1",
+							runId: "run-1",
+							streamIds: [],
+							series: [
+								{
+									key: "bit",
+									state: "ok",
+									points: [
+										{ at: new Date(end - 5000).toISOString(), value: 2 },
+									],
+								},
+							],
+						},
+						{ headers: { "x-bitovp-metrics-scope": "scope" } },
+					),
+				),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: "Previous observation" }),
+				).toBeEnabled(),
+			);
+			fireEvent.keyDown(slider, { key: "ArrowLeft" });
+			expect(slider).toHaveAttribute("aria-valuenow", String(end - 5000));
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it.each([
+		31000, 20000,
+	])("uses a measured legacy bound of %d ms for both the axis and transferred selection", async (until) => {
+		const base = health();
+		apiFetch.mockResolvedValue({
+			...base,
+			run: { ...base.run, status: "STOPPED" },
+			timeline: timeline({
+				window: { startMs: T0 - 120000 },
+				events: [
+					...base.timeline.events.slice(0, -1),
+					{ kind: "CONTENT_INSERTED", atMs: T0 + until, source: "action" },
+					{ kind: "STOP_REQUESTED", atMs: T0 + 50000, source: "audit" },
+				],
+			}),
+		});
+		const windowEnd = new Date(T0 + until).toISOString();
+		const shorter = until < 30000;
+		const fetcher = vi.fn(async (url: string) =>
+			Response.json(
+				{
+					status: "STOPPED",
+					channelId: "ch-1",
+					runId: "run-1",
+					endedAt: null,
+					windowEnd,
+					series: [],
+					streamIds: [],
+					to: new URL(url, "http://localhost").searchParams.get("to"),
+				},
+				{ headers: { "x-bitovp-metrics-scope": "scope" } },
+			),
+		);
+		vi.stubGlobal("fetch", fetcher);
+		try {
+			wrap(
+				<StreamHealth
+					channelId="ch-1"
+					runId="run-1"
+					mode="finished"
+					metricAccess={{
+						scope: "scope",
+						organizationId: "org",
+						actor: null,
+						user: null,
+						role: "ADMIN",
+						available: false,
+						intervalSeconds: 60,
+					}}
+				/>,
+			);
+			const slider = await screen.findByRole("slider");
+			expect(slider).toHaveAttribute("aria-valuemax", String(T0 + 30000));
+			expect(fetcher).not.toHaveBeenCalled();
+			if (shorter) fireEvent.keyDown(slider, { key: "End" });
+			fireEvent.click(screen.getByRole("button", { name: /Detailed charts/i }));
+			await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+			expect(
+				new URL(
+					fetcher.mock.calls[1]?.[0] ?? "",
+					"http://localhost",
+				).searchParams.get("to"),
+			).toBe(windowEnd);
+			expect(slider).toHaveAttribute("aria-valuemax", String(T0 + until));
+			if (shorter) {
+				vi.stubGlobal("open", () => null);
+				fireEvent.click(screen.getByRole("button", { name: "Open in window" }));
+				const link = screen.getByRole("link", { name: "Open in a new tab" });
+				const q = new URL(link.getAttribute("href") ?? "", "http://localhost")
+					.searchParams;
+				expect(q.get("end")).toBe(String(T0 + until));
+				expect(q.get("at")).toBe(slider.getAttribute("aria-valuenow"));
+			}
+			expect(screen.getByText("Stop requested").closest("button")).toBeNull();
+			const time = document.querySelector(`li time[datetime="${windowEnd}"]`);
+			expect(time?.closest("button")).toBeInTheDocument();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it.each([
+		"STOPPED",
+		"ERROR",
+		"RUNNING",
+	])("tracks the corrected clock only for a live %s run without endedAt", async (status) => {
+		const base = health();
+		// Legacy mirrors have observations but no explicit stop timestamp.
+		apiFetch.mockResolvedValue({
+			...base,
+			run: { ...base.run, status },
+			timeline: timeline({
+				window: { startMs: T0 - 120000 },
+				events: base.timeline.events.slice(0, -1),
+			}),
+		});
+		const live = status === "RUNNING";
+		const offset = -45000;
+		vi.useFakeTimers();
+		try {
+			const now = Date.now();
+			const view = wrap(
+				<StreamHealth
+					channelId="ch-1"
+					runId="run-1"
+					mode={live ? "live" : "finished"}
+					clockOffsetMs={offset}
+					metricAccess={{
+						scope: "scope",
+						organizationId: "org",
+						actor: null,
+						user: null,
+						role: "ADMIN",
+						available: false,
+						intervalSeconds: 60,
+					}}
+				/>,
+			);
+			for (let i = 0; i < 2; i++)
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(10);
+				});
+			const slider = screen.getByRole("slider");
+			expect(slider).toHaveAttribute(
+				"aria-valuemax",
+				String(live ? now + offset : T0 + 30000),
+			);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2000);
+			});
+			expect(slider).toHaveAttribute(
+				"aria-valuemax",
+				String(live ? now + offset + 2000 : T0 + 30000),
+			);
+			view.unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it("overlays same-run Push events at provider time while retaining Poll lines and provenance", async () => {
 		apiFetch.mockResolvedValue(health());
 		const reception: HeartbeatReception = {

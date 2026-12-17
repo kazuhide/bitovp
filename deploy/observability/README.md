@@ -70,6 +70,28 @@ Drag across a chart to zoom in and use the dashboard time picker or zoom-out but
 
 Playback uses completed one-minute buckets. Set `BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS` in the monitoring environment to control how often the gateway repeats a playback query (default 60, range 10–3600 seconds). For example, `120` lets the heartbeat panels refresh every 30 seconds while playback queries for the same live view reuse results for two minutes. Recreate the analytics service after changing the setting. The gateway queries on demand when Grafana requests data. Empty and incomplete buckets remain gaps. Compare the times in **Recent heartbeat receipts** and **Playback breakdowns → Latest playback minute** before interpreting an apparent drop. Playback queries support a window of up to three hours. Broadcast history and heartbeat log links open the full recorded run. Zoom in for playback analytics on longer runs. The quick link in the channel header keeps the last 30 minutes for an ended broadcast.
 
+### Enable playback in Live run details
+
+Live run details can use the same private Analytics gateway as Grafana. Heartbeat charts work independently. Point the web service at **one gateway dedicated to the selected bitovp organization and its production audience**. The gateway must serve the alias `bitovp` with `BITMOVIN_ANALYTICS_AUDIENCE_LABEL=Production`. A preview or unrecognized label leaves playback unlinked. The label is an operator declaration. Use a separate license for operator previews and never mix gateways for different audiences behind one address.
+
+Keep the read credential, license key and Bitmovin organization ID on the gateway. In the **web** environment set `GRAFANA_BITOVP_ORG_ID` to the corresponding bitovp organization UUID. Set `BITOVP_ANALYTICS_GATEWAY_URL` to the gateway origin reachable from web, without a path, credentials, query or fragment. Match `BITMOVIN_ANALYTICS_QUERY_INTERVAL_SECONDS` to the gateway setting. For example, a native web service can use `http://127.0.0.1:18080` if the monitoring Compose override binds the analytics service to `127.0.0.1:18080:8080` on that host. For remote access use a private HTTPS endpoint.
+
+For separate Compose projects on one host, create a dedicated network with `docker network create --internal bitovp-run-metrics`. Include this override in the monitoring project, and a second copy with the service name changed from `analytics` to `web` in the bitovp project. Give each customer a separate network. Keep the default networks so both services retain their existing connections.
+
+```yaml
+services:
+  analytics:
+    networks: [default, run_metrics]
+networks:
+  run_metrics:
+    external: true
+    name: bitovp-run-metrics
+```
+
+Set `BITOVP_ANALYTICS_GATEWAY_URL=http://analytics:8080` in the web environment for this network. Recreate both services with their respective overrides. The gateway has no end-user authentication. Keep it inaccessible from public networks.
+
+Expand the detailed graphs on a broadcast with audience traffic. The web service checks the audience before querying completed minutes for that run’s encoding ID. Compare rebuffering and peak viewers with the same broadcast and UTC range in Grafana. To disable this integration, clear the web gateway URL and recreate web.
+
 ## Existing Grafana and rollback
 
 Install the [pinned Bitmovin plugin](plugin/README.md) in a compatible self-managed Grafana (bundled version 13.3.0). Run the gateway privately from `analytics/Dockerfile` when adding playback. Import `dashboards/bitovp-live.json`, or use the dashboard provider YAML. Provision `bitovp-heartbeat` and `bitovp-analytics` from `provisioning/datasources/bitovp.yaml` using the organization's database credentials and internal gateway address. Adjust both provisioning files' organization ID when using an existing Grafana organization. Keep dashboard UID `bitovp-live` and the datasource UIDs to preserve links. A separate Grafana organization and restricted data sources are needed for each distinct customer access boundary.

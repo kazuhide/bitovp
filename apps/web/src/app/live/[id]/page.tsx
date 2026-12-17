@@ -9,6 +9,7 @@ import type { AisaSelectedRun } from "./aisa-run-selection";
 import { ChannelDetail } from "./channel-detail";
 import { grafanaDashboardBase } from "./grafana-dashboard";
 import { parseHeartbeatCorrelation } from "./heartbeat-correlation";
+import { metricPageAccess } from "./metric-page-access";
 
 export const generateMetadata = localizedTitle("pageTitles.liveChannel");
 
@@ -81,6 +82,7 @@ export default async function LiveChannelDetailPage({
 		<ChannelDetail
 			id={id}
 			grafanaDashboard={grafanaDashboard}
+			metricAccess={metricPageAccess(ctx.tenant)}
 			player={player}
 			initialAisaRun={initialAisaRun}
 			initialHeartbeatCorrelation={initialHeartbeatCorrelation}

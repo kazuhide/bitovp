@@ -186,7 +186,8 @@ describe("catalogue parity", () => {
 		// HEVCv2 profile help, mode and Per-Title conflict messages.
 		// Webhook and Poll guidance measured with stage progress and registration coverage.
 		// Webhook latency, matching and activity window guidance.
-		pinWithDriftAid(long.length, 1979, "long");
+		// Run measurements, time selection, keyboard navigation and source guidance.
+		pinWithDriftAid(long.length, 1986, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -265,7 +266,8 @@ describe("catalogue parity", () => {
 		// The general Analysis stage has its own Japanese label.
 		// Webhook delivery intervals, counters and matching labels.
 		// Distinct processing-unconfirmed label for provisional heartbeats.
-		pinWithDriftAid(short.size, 4569, "short");
+		// Includes the measured compact chart, split controls and observation labels.
+		pinWithDriftAid(short.size, 4622, "short");
 	});
 
 	/**

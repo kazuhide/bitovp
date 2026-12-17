@@ -66,6 +66,7 @@ export const GROUPS = [
 			"src/lib/server/vod-input-previews.integration.test.ts": 11,
 			"src/lib/server/vod-input-favorites.integration.test.ts": 6,
 			"src/lib/server/latest-runs.integration.test.ts": 3,
+			"src/lib/server/run-metrics.integration.test.ts": 5,
 			"src/lib/server/qc-cancel.integration.test.ts": 3,
 			"src/lib/server/reset-live-probe.integration.test.ts": 45,
 			"src/lib/server/reset-live-transition-locking.integration.test.ts": 6,

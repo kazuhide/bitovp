@@ -314,6 +314,12 @@ shows only input and encoder observations. Use the origin preview or PWX to
 inspect playback. Target buffer duration and origin edge delay measure
 different stages of delivery and cannot establish end-to-end latency.
 
+Operators with access to a broadcast can expand **Detailed charts** below its timeline. Use **Select metrics** to choose the measurements and, when prompted, select the video stream. Pick a time on either chart to inspect that instant across both panes. **Latest** resumes live tracking. Missing observations appear as gaps.
+
+Drag the divider to make room for either chart. With keyboard focus on the divider, use the arrow keys to resize and Enter to restore the initial widths. **Equal widths** splits the space evenly. Narrow screens stack the charts. **Open in window** keeps the selected broadcast in view while you use the original page for other tasks.
+
+[Playback metrics](../../deploy/observability/README.md#enable-playback-in-live-run-details) require a linked production audience. Rebuffering shows the average ratio and concurrent viewers the peak count for each completed minute.
+
 Installations with the [optional Grafana dashboard](../../deploy/observability/README.md)
 show **Open in Grafana** on the channel once it has a run. The link selects that
 channel and run. For a completed run it also selects its final 30 minutes (or its duration if shorter).

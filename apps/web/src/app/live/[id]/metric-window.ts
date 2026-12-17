@@ -26,6 +26,7 @@ export type Cursor = Bounds & {
 	previewing: boolean;
 	onHover: (ms: number | null) => void;
 	onPick: (ms: number) => void;
+	stepDisabled?: boolean;
 	onStep: (step: -1 | 1) => void;
 	onReset: () => void;
 };

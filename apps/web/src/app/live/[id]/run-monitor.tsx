@@ -82,15 +82,23 @@ export function RunMonitor({
 	const [selection, setSelection] = useState<MetricView>(
 		() => initial ?? { minutes: 30, keys: defaultMetrics(allowed) },
 	);
+	const cutoff = stopped ? limit : undefined;
 	const view = useMemo(() => {
 		const valid = selection.keys.filter((k) => allowed.includes(k));
+		const pin = selection.pin;
+		// Keep the request and popup URL in step with the visible selection
+		// when a provisional bound is superseded by the run's true cutoff.
 		return {
 			...selection,
 			pin:
-				selection.pin && selection.pin.at >= start ? selection.pin : undefined,
+				pin && pin.at >= start
+					? cutoff !== undefined && cutoff < pin.end
+						? { at: Math.min(pin.at, cutoff), end: cutoff }
+						: pin
+					: undefined,
 			keys: valid.length ? valid : defaultMetrics(allowed),
 		};
-	}, [selection, allowed, start]);
+	}, [selection, allowed, start, cutoff]);
 	const full = { fromMs: start, toMs: Math.max(start + 1, limit) };
 	const bounds = open ? timeWindow(start, limit, view) : full;
 	const feed = useMetricFeed(
@@ -127,7 +135,13 @@ export function RunMonitor({
 		setHover(null);
 		setSelection(pinTime(view, ms, start, limit, !open));
 	}
+	// A focus-only placeholder has no navigation targets. Wait for the
+	// new observations instead of jumping to a range endpoint.
+	const stepDisabled =
+		(feed.waiting || feed.failed) &&
+		!times.some((ms) => ms >= bounds.fromMs && ms <= bounds.toMs);
 	const cursor: Cursor = {
+		stepDisabled,
 		...bounds,
 		atMs:
 			hover === null
@@ -141,7 +155,9 @@ export function RunMonitor({
 			setHover(null);
 			setSelection({ ...view, pin: undefined });
 		},
-		onStep: (step) => pick(adjacentTime(times, at, step, bounds)),
+		onStep: (step) => {
+			if (!stepDisabled) pick(adjacentTime(times, at, step, bounds));
+		},
 	};
 	const range = (
 		<RangeControl
@@ -294,6 +310,10 @@ export function RunMonitor({
 			timeline={
 				<RunTimelineChart
 					{...chart}
+					window={{
+						...chart.window,
+						endMs: stopped ? limit : chart.window.endMs,
+					}}
 					cursor={cursor}
 					expanded={open}
 					controls={controls}

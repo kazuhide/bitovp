@@ -189,14 +189,18 @@ export function RunTimelineChart({
 	// A one-point segment has no visible stroke. Mark only those samples.
 	const isolated = useMemo(
 		() =>
-			observed.filter((p, i, all) => {
-				const before = all[i - 1],
-					after = all[i + 1];
-				return (
-					(!before || p.atMs - before.atMs > RUN_HEALTH_SPAN_GAP_MS) &&
-					(!after || after.atMs - p.atMs > RUN_HEALTH_SPAN_GAP_MS)
-				);
-			}),
+			// Poll and Push may share an instant. Match the tooltip's last
+			// reading when deciding which standalone markers to paint.
+			observed
+				.filter((p, i, all) => p.atMs !== all[i + 1]?.atMs)
+				.filter((p, i, all) => {
+					const before = all[i - 1],
+						after = all[i + 1];
+					return (
+						(!before || p.atMs - before.atMs > RUN_HEALTH_SPAN_GAP_MS) &&
+						(!after || after.atMs - p.atMs > RUN_HEALTH_SPAN_GAP_MS)
+					);
+				}),
 		[observed],
 	);
 	const rows = useMemo(() => {
@@ -461,7 +465,7 @@ export function RunTimelineChart({
 									className="inline-block h-2 w-2 rounded-full"
 									style={{ background: EVENT_COLOR[e.kind] }}
 								/>
-								{cursor && e.atMs >= chartStartMs ? (
+								{cursor && e.atMs >= chartStartMs && e.atMs <= endMs ? (
 									<button
 										type="button"
 										className="py-1 text-zinc-400 tabular-nums hover:text-emerald-400 hover:underline"

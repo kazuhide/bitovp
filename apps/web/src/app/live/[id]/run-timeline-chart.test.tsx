@@ -255,6 +255,17 @@ describe("selecting times on the broadcast timeline", () => {
 		expect(paths(container).some((path) => path.includes("L"))).toBe(false);
 		expect(container.querySelectorAll(".isolated-observation")).toHaveLength(6);
 	});
+	it("marks coincident Poll and Push samples once per isolated instant", () => {
+		const { container } = renderLocalized(
+			<RunTimelineChart
+				{...base}
+				expanded
+				cursor={cursor(30000)}
+				points={[point(1000), point(1000), point(121000), point(121000)]}
+			/>,
+		);
+		expect(container.querySelectorAll(".isolated-observation")).toHaveLength(6);
+	});
 	it("recognizes a gap even if its next sample falls beyond the visible right boundary", () => {
 		renderLocalized(
 			<RunTimelineChart

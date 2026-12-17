@@ -45,7 +45,7 @@ export function TimeControls({
 				<button
 					type="button"
 					className="rounded p-1.5 hover:bg-zinc-800 disabled:opacity-40"
-					disabled={cursor.atMs <= cursor.fromMs}
+					disabled={cursor.stepDisabled || cursor.atMs <= cursor.fromMs}
 					aria-label={t("live.metrics.before")}
 					onClick={() => cursor.onStep(-1)}
 				>
@@ -57,7 +57,7 @@ export function TimeControls({
 				<button
 					type="button"
 					className="rounded p-1.5 hover:bg-zinc-800 disabled:opacity-40"
-					disabled={cursor.atMs >= cursor.toMs}
+					disabled={cursor.stepDisabled || cursor.atMs >= cursor.toMs}
 					aria-label={t("live.metrics.after")}
 					onClick={() => cursor.onStep(1)}
 				>

@@ -99,8 +99,23 @@ type Snapshot = {
 	family: string;
 	request: string;
 	data?: RunMetrics;
+	layout?: RunMetrics["series"];
 	failed?: boolean;
 };
+
+function blankRows(
+	rows: RunMetrics["series"] | undefined,
+	state: "empty" | "error",
+) {
+	return rows?.map((row) => ({
+		...row,
+		loading: state === "empty",
+		state,
+		points: [],
+		lastObservedAt: null,
+		truncated: false,
+	}));
+}
 
 // In-flight requests, pending timers and samples belong to one visible panel.
 // A pinned investigation has a stable UTC end. Live time and cursor movement
@@ -198,6 +213,10 @@ function useSeries(
 					family,
 					failed: true,
 					data: prev?.request === request ? prev.data : undefined,
+					layout:
+						prev?.family === family
+							? blankRows(prev.data?.series ?? prev.layout, "error")
+							: undefined,
 				}));
 			}
 			if (!owner.signal.aborted && !complete)
@@ -241,14 +260,8 @@ function useSeries(
 	const pending = enabled && !!keys && !current;
 	const display = useMemo(() => {
 		if (pending && snapshot?.family === family)
-			return snapshot.data?.series.map((row) => ({
-				...row,
-				state: "empty" as const,
-				points: [],
-				lastObservedAt: null,
-				truncated: false,
-			}));
-		return current?.data?.series;
+			return blankRows(snapshot.data?.series ?? snapshot.layout, "empty");
+		return current?.data?.series ?? current?.layout;
 	}, [pending, snapshot, family, current]);
 	return {
 		display,

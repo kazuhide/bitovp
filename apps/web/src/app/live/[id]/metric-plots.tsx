@@ -25,8 +25,9 @@ const tone = {
 	rebuf: "text-violet-400",
 	views: "text-violet-400",
 };
+type DisplayRow = MetricSeries & { loading?: boolean };
 type Props = Omit<Cursor, "previewing"> & {
-	series: MetricSeries[];
+	series: DisplayRow[];
 	previewing?: boolean;
 	playbackToMs?: number;
 };
@@ -87,7 +88,7 @@ function MetricRow({
 	onPick,
 	onStep,
 	onReset,
-}: Omit<Props, "series"> & { row: MetricSeries; hint: string }) {
+}: Omit<Props, "series"> & { row: DisplayRow; hint: string }) {
 	const { locale, t } = useT();
 	const [focused, setFocused] = useState(false);
 	const { model, paths } = useMemo(
@@ -99,10 +100,14 @@ function MetricRow({
 	const reading = readMetric(model, atMs, following);
 	const { sample, bucket, issue } = reading;
 	const value = sample?.value;
-	const note = sampleNote(row, reading, atMs, t);
+	const note = row.loading ? "" : sampleNote(row, reading, atMs, t);
 	const unit = metricUnit(key, t);
 	const measured = value != null ? formatMetricValue(key, value, locale) : null;
-	const warning = issue ? t(issue) : "";
+	const warning = row.loading
+		? t("live.metrics.loading")
+		: issue
+			? t(issue)
+			: "";
 	const caption = [
 		label,
 		note,

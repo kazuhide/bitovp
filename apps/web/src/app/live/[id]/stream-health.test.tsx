@@ -107,7 +107,9 @@ function health(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe("StreamHealth", () => {
-	it("uses the measured legacy bound once expanded and never extends the axis to later audit events", async () => {
+	it.each([
+		31000, 20000,
+	])("uses a measured legacy bound of %d ms for both the axis and transferred selection", async (until) => {
 		const base = health();
 		apiFetch.mockResolvedValue({
 			...base,
@@ -116,11 +118,13 @@ describe("StreamHealth", () => {
 				window: { startMs: T0 - 120000 },
 				events: [
 					...base.timeline.events.slice(0, -1),
+					{ kind: "CONTENT_INSERTED", atMs: T0 + until, source: "action" },
 					{ kind: "STOP_REQUESTED", atMs: T0 + 50000, source: "audit" },
 				],
 			}),
 		});
-		const windowEnd = new Date(T0 + 31000).toISOString();
+		const windowEnd = new Date(T0 + until).toISOString();
+		const shorter = until < 30000;
 		const fetcher = vi.fn(async (url: string) =>
 			Response.json(
 				{
@@ -157,6 +161,7 @@ describe("StreamHealth", () => {
 			const slider = await screen.findByRole("slider");
 			expect(slider).toHaveAttribute("aria-valuemax", String(T0 + 30000));
 			expect(fetcher).not.toHaveBeenCalled();
+			if (shorter) fireEvent.keyDown(slider, { key: "End" });
 			fireEvent.click(screen.getByRole("button", { name: /Detailed charts/i }));
 			await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
 			expect(
@@ -165,7 +170,19 @@ describe("StreamHealth", () => {
 					"http://localhost",
 				).searchParams.get("to"),
 			).toBe(windowEnd);
-			expect(slider).toHaveAttribute("aria-valuemax", String(T0 + 31000));
+			expect(slider).toHaveAttribute("aria-valuemax", String(T0 + until));
+			if (shorter) {
+				vi.stubGlobal("open", () => null);
+				fireEvent.click(screen.getByRole("button", { name: "Open in window" }));
+				const link = screen.getByRole("link", { name: "Open in a new tab" });
+				const q = new URL(link.getAttribute("href") ?? "", "http://localhost")
+					.searchParams;
+				expect(q.get("end")).toBe(String(T0 + until));
+				expect(q.get("at")).toBe(slider.getAttribute("aria-valuenow"));
+			}
+			expect(screen.getByText("Stop requested").closest("button")).toBeNull();
+			const time = document.querySelector(`li time[datetime="${windowEnd}"]`);
+			expect(time?.closest("button")).toBeInTheDocument();
 		} finally {
 			vi.unstubAllGlobals();
 		}

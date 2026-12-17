@@ -430,6 +430,17 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			expect((await readMetricSamples(prisma, query)).points).toMatchObject([
 				{ at: at(80), value: null, reason: "overlap" },
 			]);
+			// A legacy Poll may have returned a provider observation earlier
+			// than the actual timeline point. Both must be selectable.
+			await prisma.liveHeartbeat.create({
+				data: poll(90, {
+					timestamp: iso(86),
+					...streams({ id: "3", rate: 24 }),
+				}),
+			});
+			expect(
+				await latestMetricObservation(prisma, { ...input, nowMs: at(92) }),
+			).toEqual(instant(90));
 		});
 	},
 );

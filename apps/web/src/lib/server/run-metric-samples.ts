@@ -95,7 +95,11 @@ export async function latestMetricObservation(
 ) {
 	const [row] = await prisma.$queryRaw<{ atMs: number | null }[]>(dbSql`
 		WITH ${observations(input, false)}
-		SELECT ceil(extract(epoch FROM max(observed)) * 1000)::double precision AS "atMs" FROM samples`);
+		-- The health timeline uses the recorded Poll start. Include its
+		-- last point even when the provider returned an older observation.
+		SELECT ceil(extract(epoch FROM max(greatest(observed,
+			CASE WHEN src = 'poll' AND started BETWEEN created AND received THEN started END
+		))) * 1000)::double precision AS "atMs" FROM samples`);
 	return row?.atMs == null ? null : new Date(row.atMs);
 }
 

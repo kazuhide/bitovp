@@ -125,11 +125,48 @@ describe("detached measurements", () => {
 			"aria-valuetext",
 			expect.stringContaining("4.30"),
 		);
+		const previous = screen.getByRole("button", {
+			name: "Previous observation",
+		});
+		expect(previous).toBeDisabled();
+		expect(slider).toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining("Loading charts"),
+		);
+		expect(screen.queryByText(/No observations/)).toBeNull();
+		fireEvent.keyDown(slider, { key: "ArrowLeft" });
+		expect(slider).toHaveAttribute("aria-valuenow", "240000");
+		expect(slider).toHaveFocus();
 		waiting.resolve(body());
 		await tick();
+		expect(previous).toBeEnabled();
 		expect(slider).toHaveFocus();
 		fireEvent.keyDown(slider, { key: "ArrowLeft" });
 		expect(slider).toHaveAttribute("aria-valuenow", "170000");
+	});
+	it("keeps focus and clears the previous data if the window switch fails", async () => {
+		renderLocalized(
+			<MetricWindow
+				{...windowProps}
+				initial={{ minutes: 30, keys: ["bit"] }}
+			/>,
+		);
+		await tick();
+		const slider = screen.getByRole("slider");
+		slider.focus();
+		fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+		fireEvent.keyDown(slider, { key: "ArrowLeft" });
+		await tick();
+		expect(screen.getByRole("alert")).toBeInTheDocument();
+		expect(slider).toHaveFocus();
+		expect(slider).not.toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining("4.30"),
+		);
+		fireEvent.keyDown(slider, { key: "Escape" });
+		await tick();
+		expect(slider).toHaveFocus();
+		expect(slider).toHaveAttribute("aria-valuenow", "180000");
 	});
 	it("checks for completion without sliding or repeatedly querying the pinned interval", async () => {
 		renderLocalized(

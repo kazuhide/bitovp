@@ -33,6 +33,8 @@ function fixture() {
 		name: string;
 	}[] = [];
 	const api = {
+		resourceScopeVersion: "one",
+		resourceScopeSince: new Date(0),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: "BETA",
 			resolved: "2.285.0",
@@ -80,6 +82,42 @@ function fixture() {
 }
 
 describe("per-encoding heartbeat reconciliation", () => {
+	it.each([
+		"CREATE_ENCODING",
+		"RESOLVE_AISA_LIVE_ENCODING",
+	])("never registers or deletes heartbeats with credentials different from %s", async (kind) => {
+		const f = fixture();
+		const run = f.db.runs[0];
+		if (!run) throw Error("no run");
+		run.stepLog = [
+			{
+				kind,
+				status: "DONE",
+				resourceId: "enc-1",
+				resourceAccount: { id: "account-1", version: "one" },
+			},
+		];
+		f.api.resourceScopeVersion = "other";
+		await f.tick();
+		expect(f.api.getHeartbeatEncodingVersion).not.toHaveBeenCalled();
+		expect(f.api.createEncodingHeartbeat).not.toHaveBeenCalled();
+		f.api.resourceScopeVersion = "one";
+		await f.tick(new Date(+at + 120000));
+		expect(f.api.createEncodingHeartbeat).toHaveBeenCalledOnce();
+		f.api.resourceScopeVersion = "other";
+		run.status = "STOPPED";
+		await f.tick(new Date(+at + 240000));
+		expect(f.api.removeEncodingHeartbeat).not.toHaveBeenCalled();
+	});
+	it("does not delete an orphan heartbeat under a newer credential", async () => {
+		const f = fixture();
+		await f.tick();
+		expect(f.api.createEncodingHeartbeat).toHaveBeenCalledOnce();
+		f.db.runs.length = 0;
+		f.api.resourceScopeSince = new Date("2100-01-01T00:00:00Z");
+		await f.tick(new Date(+at + 120000));
+		expect(f.api.removeEncodingHeartbeat).not.toHaveBeenCalled();
+	});
 	it("retires the former Encoder 3.x heartbeat after a same-run rebuild without reactivating it", async () => {
 		const f = fixture();
 		f.api.getHeartbeatEncodingVersion.mockResolvedValue({

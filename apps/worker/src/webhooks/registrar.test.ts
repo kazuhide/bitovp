@@ -87,6 +87,7 @@ function fakeProvider() {
 		createHeartbeat: typeof createHeartbeat;
 	} = {
 		resourceScopeVersion: "one",
+		resourceScopeSince: new Date(0),
 		findOwned: vi.fn(async () => []),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: null,
@@ -196,6 +197,34 @@ function job(
 }
 
 describe("webhook registrar — register on start", () => {
+	it.each([
+		-1,
+		0,
+		1,
+		null,
+	])("only retires an unstamped orphan under a continuous provider scope (since=%s)", async (delta) => {
+		const h = harness();
+		job(h.db, "job", "enc-old", "RUNNING");
+		await h.registrar.tick();
+		for (const row of h.db.registrations) {
+			Object.assign(row, {
+				createdAt: T0,
+				encodingJobId: null,
+				configuration: { createAttempted: true },
+			});
+		}
+		h.provider.api.resourceScopeSince =
+			delta === null ? undefined : new Date(T0.getTime() + delta);
+		await h.registrar.tick();
+		expect(h.provider.removed).toHaveLength(delta === -1 ? 4 : 0);
+		expect(
+			h.db.registrations.every(
+				(r) =>
+					r.note ===
+					(delta === -1 ? "orphan" : "provider: account scope changed"),
+			),
+		).toBe(true);
+	});
 	it("retains a confirmed legacy recovery ID after losing the DELETE response", async () => {
 		const h = harness();
 		const id = "ac711b73-820f-4144-94a4-e3be437630da";

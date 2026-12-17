@@ -84,6 +84,7 @@ export const TERMINAL_RUN_STATUSES = [
 export type RegistrarProviderApi = PerEncodingHeartbeatProvider & {
 	/** Version bound to the exact credentials read by providerFor(). */
 	resourceScopeVersion: string;
+	resourceScopeSince?: Date;
 	/** Return only exact matches for a CREATE whose response may have been lost. */
 	findOwned(
 		resourceId: string,
@@ -456,7 +457,15 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							row.liveChannelRun?.liveChannel.bitmovinAccount
 								?.resourceScopeVersion ??
 							row.encodingJob?.bitmovinAccount?.resourceScopeVersion;
-						if (expectedScope && expectedScope !== api.resourceScopeVersion) {
+						// A job-only reset leaves the subscription but clears both FKs.
+						// Without either journal or intent, only the credential read with
+						// the API key can establish continuity back to registration time.
+						if (
+							expectedScope
+								? expectedScope !== api.resourceScopeVersion
+								: !api.resourceScopeSince ||
+									!(api.resourceScopeSince < row.createdAt)
+						) {
 							staleScope = true;
 							throw new Error("Webhook credential scope changed");
 						}

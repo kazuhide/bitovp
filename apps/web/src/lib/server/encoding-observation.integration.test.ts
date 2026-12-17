@@ -227,6 +227,21 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				(await readEncodingObservations(db, [{ ...job, stepLog }])).get(job.id)
 					?.manifests,
 			).toEqual([{ manifestId: id, status: "ERROR", observedAt: now }]);
+			// Simulate two separate resets. The first removed the job but kept
+			// an unstamped registration older than the current credential scope.
+			const parent = await vod();
+			const orphanId = parent.bitmovinEncodingId as string;
+			const { reg } = await subscribe("finished", orphanId, {
+				encodingJobId: parent.id,
+			});
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: {
+					createdAt: new Date(0),
+					configuration: { createAttempted: true },
+				},
+			});
+			await db.encodingJob.delete({ where: { id: parent.id } });
 			// A later reset must retain the exact creation account even when the
 			// subscription predates credential stamps and the job will be deleted.
 			const taskId = await db.$transaction((tx) =>
@@ -235,6 +250,10 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			if (!taskId) throw new Error("Expected reset evidence");
 			try {
 				const task = await readResetCleanupTask(db, cipher, taskId);
+				expect(
+					task?.payload.webhooks.find((x) => x.encodingId === orphanId)
+						?.resourceAccount,
+				).toBe("conflict");
 				expect(
 					task?.payload.webhooks.find((x) => x.encodingId === id)
 						?.resourceAccount,

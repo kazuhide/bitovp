@@ -1,6 +1,8 @@
 import {
+	HEARTBEAT_WEBHOOK_KIND,
 	isManagedWebhookKind,
 	isWebhookRegistrationKind,
+	parseHeartbeatRegistrationConfig,
 	type SecretCipher,
 } from "@bitovp/core";
 import {
@@ -9,8 +11,13 @@ import {
 } from "@bitovp/db";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import {
+	type EncodingHeartbeatHook,
+	ownedEncodingHeartbeatIds,
+} from "../webhooks/per-encoding-heartbeat";
+import {
 	findResourceNotifications,
 	legacyRotation,
+	recoveryConfiguration,
 	registrationIntent,
 	resourceNotification,
 	scanWebhookPages,
@@ -22,7 +29,7 @@ import {
 } from "./cleanup";
 
 type HookPage = {
-	items?: { id?: string; url?: string }[];
+	items?: Partial<EncodingHeartbeatHook>[];
 	offset?: number;
 	totalCount?: number;
 };
@@ -143,14 +150,6 @@ export function resetCleanupProvider(
 			},
 			async removeWebhook(hook) {
 				if (hook.accountId !== account.id) return false;
-				const stamp = hook.resourceAccount;
-				if (
-					stamp &&
-					(stamp === "conflict" ||
-						stamp.id !== account.id ||
-						stamp.version !== account.resourceScopeVersion)
-				)
-					return false;
 				const intent = registrationIntent(hook.configuration);
 				const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
 				if (hook.providerWebhookId && !legacyRotation(hook))
@@ -171,6 +170,16 @@ export function resetCleanupProvider(
 					)
 						return false;
 				}
+				// Proven unsent intents need no provider call. Everything else must
+				// match the account recorded by the original job or run.
+				const stamp = hook.resourceAccount;
+				if (
+					stamp &&
+					(stamp === "conflict" ||
+						stamp.id !== account.id ||
+						stamp.version !== account.resourceScopeVersion)
+				)
+					return false;
 				if (
 					isManagedWebhookKind(hook.kind) &&
 					!isWebhookRegistrationKind(hook.kind)
@@ -208,6 +217,8 @@ export function resetCleanupProvider(
 				}
 				// A heartbeat replacement can survive a successful deletion of
 				// the old ID. Check the saved receiver before acknowledging either.
+				if (hook.scope === "hb" && hook.kind !== HEARTBEAT_WEBHOOK_KIND)
+					return false;
 				const reconcileHeartbeat = hook.scope === "hb" && !!hook.url;
 				const registrationApi =
 					ownedIds.size && !reconcileHeartbeat
@@ -240,6 +251,10 @@ export function resetCleanupProvider(
 					for (const id of ownedIds) await remove(id);
 					return true;
 				}
+				// scanWebhookPages checks all pages for uniqueness and re-reads
+				// a candidate from a previous sweep. Keep its current list metadata
+				// only until the dedicated customData request proves ownership.
+				const heartbeatEvidence: { candidate?: EncodingHeartbeatHook } = {};
 				let empty = false;
 				const load = async (offset: number) => {
 					let page: HookPage;
@@ -258,6 +273,11 @@ export function resetCleanupProvider(
 						)
 							page = { items: [], offset: 0, totalCount: 0 };
 						else throw error;
+					}
+					if (reconcileHeartbeat && !accountLevel) {
+						const matching = page.items?.find((item) => item?.url === hook.url);
+						if (matching?.id)
+							heartbeatEvidence.candidate = { ...matching, id: matching.id };
 					}
 					empty =
 						offset === 0 &&
@@ -278,8 +298,33 @@ export function resetCleanupProvider(
 				if (!found) return false;
 				if (!Array.isArray(found)) return found;
 				if (found.length > 1) return false;
-				if (found.length === 1 && found[0] && !ownedIds.has(found[0]))
+				if (found.length === 1 && found[0] && !ownedIds.has(found[0])) {
+					if (reconcileHeartbeat && !accountLevel) {
+						const config = parseHeartbeatRegistrationConfig(
+							recoveryConfiguration(hook.configuration, null),
+						);
+						const candidate = heartbeatEvidence.candidate;
+						if (config?.mode !== "PER_ENCODING" || candidate?.id !== found[0])
+							return false;
+						const heartbeat =
+							registrationApi.notifications.webhooks.encoding.encodings
+								.liveEncodingHeartbeat;
+						const ids = await ownedEncodingHeartbeatIds(
+							[candidate],
+							hook.url,
+							config,
+							async (id) =>
+								(
+									await heartbeat.customdata.getCustomDataByEncodingIdAndWebhookId(
+										hook.encodingId,
+										id,
+									)
+								).customData,
+						).catch(() => []);
+						if (ids[0] !== found[0]) return false;
+					}
 					return { discoveredWebhookId: found[0] };
+				}
 				if (reconcileHeartbeat && ownedIds.size) {
 					for (const id of ownedIds) await remove(id);
 					return true;

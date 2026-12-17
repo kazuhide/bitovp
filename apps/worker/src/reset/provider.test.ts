@@ -1,4 +1,4 @@
-import type { SecretCipher } from "@bitovp/core";
+import { heartbeatCustomData, type SecretCipher } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
 import type { BitmovinApi } from "../bitmovin/sdk-ctor";
 import { RESET_ENCODING_ABSENT } from "./cleanup";
@@ -10,6 +10,9 @@ async function fixture() {
 			.fn()
 			.mockResolvedValue({ items: [], offset: 0, totalCount: 0 }),
 		deleteByEncodingIdAndWebhookId: vi.fn(),
+		customdata: { getCustomDataByEncodingIdAndWebhookId: vi.fn() },
+		list: vi.fn(),
+		deleteByWebhookId: vi.fn(),
 	};
 	const keys = {
 		list: vi.fn().mockResolvedValue({ items: [] }),
@@ -152,29 +155,119 @@ it("bounds the native mutation at transport entry and never follows or retries a
 		vi.unstubAllGlobals();
 	}
 });
+const heartbeatConfig = {
+	v: 1,
+	mode: "PER_ENCODING",
+	requestedEncoderVersion: "BETA",
+	resolvedEncoderVersion: "3.0.0",
+	intervalS: 20,
+	registrationId: "a65fc906-7704-4fdd-b6bf-e1a69c50790a",
+	channelId: "85741999-6bfd-4783-9bf6-7ac5f0c62f1d",
+	runId: "5123a1bc-7f67-4325-9624-2d1a4b334bcb",
+	createAttempted: true,
+} as const;
+const heartbeatDestination = {
+	id: "new",
+	name: `Bitmovin OVP ${heartbeatConfig.registrationId}`,
+	interval: heartbeatConfig.intervalS,
+	url: "https://receiver/heartbeat",
+};
+it.each([
+	"registrationId",
+	"channelId",
+	"runId",
+	"name",
+	"interval",
+	"malformed",
+	"scope",
+	"missing",
+])("keeps a same-URL heartbeat unresolved when the %s identity check fails", async (field) => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		url: heartbeatDestination.url,
+		providerWebhookId: "old",
+		configuration: field === "malformed" ? {} : heartbeatConfig,
+		...(field === "scope"
+			? { resourceAccount: { id: "account", version: "stale" } }
+			: {}),
+	};
+	const get = f.hooks.customdata.getCustomDataByEncodingIdAndWebhookId;
+	const data = heartbeatCustomData(heartbeatConfig);
+	get.mockResolvedValue({
+		customData: { bitOvp: { ...data.bitOvp, [field]: "other" } },
+	});
+	if (field === "missing")
+		get.mockRejectedValueOnce({ httpStatusCode: 404, errorCode: 1001 });
+	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [
+			{
+				...heartbeatDestination,
+				...(field === "name" || field === "interval"
+					? { [field]: "other" }
+					: {}),
+				customData: data,
+			},
+		],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	if (field === "scope")
+		expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+	if (["registrationId", "channelId", "runId", "missing"].includes(field))
+		expect(get).toHaveBeenCalledExactlyOnceWith("encoding", "new");
+	else expect(get).not.toHaveBeenCalled();
+});
+it("keeps account heartbeat discovery separate from per-encoding metadata", async () => {
+	const f = await fixture();
+	f.hooks.list.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [{ id: "other", url: heartbeatDestination.url }],
+	});
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		encodingId: "account:account",
+		url: heartbeatDestination.url,
+	};
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "other",
+	});
+	expect(
+		f.hooks.customdata.getCustomDataByEncodingIdAndWebhookId,
+	).not.toHaveBeenCalled();
+	expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+});
 it("checks for a replacement heartbeat at the saved URL before accepting an old ID's 404", async () => {
 	const f = await fixture();
 	const hook = {
 		...f.hook,
 		scope: "hb",
 		kind: "liveEncodingHeartbeat",
-		url: "https://receiver/heartbeat",
+		url: heartbeatDestination.url,
+		configuration: heartbeatConfig,
 		providerWebhookId: "old",
 	};
+	const get = f.hooks.customdata.getCustomDataByEncodingIdAndWebhookId;
+	get.mockResolvedValue({ customData: heartbeatCustomData(heartbeatConfig) });
 	const list = f.hooks.listByEncodingId;
 	const remove = f.hooks.deleteByEncodingIdAndWebhookId;
 	list.mockResolvedValue({
 		offset: 0,
 		totalCount: 2,
-		items: [
-			{ id: "new", url: hook.url },
-			{ id: "foreign", url: "https://elsewhere" },
-		],
+		items: [heartbeatDestination, { id: "foreign", url: "https://elsewhere" }],
 	});
 	remove.mockRejectedValueOnce({ httpStatusCode: 404, errorCode: 1001 });
 	expect(await f.provider.removeWebhook(hook)).toEqual({
 		discoveredWebhookId: "new",
 	});
+	expect(get).toHaveBeenCalledExactlyOnceWith("encoding", "new");
 	expect(remove).not.toHaveBeenCalled();
 	expect(
 		await f.provider.removeWebhook({
@@ -190,7 +283,7 @@ it("checks for a replacement heartbeat at the saved URL before accepting an old 
 	list.mockResolvedValue({
 		offset: 0,
 		totalCount: 2,
-		items: [{ id: "new", url: hook.url }],
+		items: [heartbeatDestination],
 	});
 	expect(await f.provider.removeWebhook(hook)).toBe(false);
 	expect(remove).not.toHaveBeenCalled();
@@ -406,6 +499,14 @@ it("never deletes with different credential scope and skips a proven unsent regi
 			providerWebhookId: null,
 			url: "https://receiver/ours",
 			configuration: { createAttempted: false },
+			resourceAccount: { id: "account", version: "prior" },
+		}),
+	).toBe(true);
+	expect(
+		await f.provider.removeWebhook({
+			...f.hook,
+			status: "SKIPPED",
+			resourceAccount: { id: "account", version: "prior" },
 		}),
 	).toBe(true);
 	expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();

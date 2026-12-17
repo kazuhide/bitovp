@@ -111,6 +111,7 @@ export function createRegistrarProvider(deps: {
 		apiKey: string;
 		tenantOrgId: string | null;
 		resourceScopeVersion: string;
+		resourceScopeSince?: Date;
 	}>;
 	/** Test seam: the SDK constructor. */
 	makeApi?: (args: ConstructorParameters<typeof BitmovinApi>[0]) => BitmovinApi;
@@ -171,6 +172,7 @@ export function createRegistrarProvider(deps: {
 		};
 		return {
 			resourceScopeVersion: account.resourceScopeVersion,
+			resourceScopeSince: account.resourceScopeSince,
 			async getHeartbeatEncodingVersion(encodingId) {
 				return audited(
 					"GET",

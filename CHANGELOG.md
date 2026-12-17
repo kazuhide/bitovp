@@ -39,6 +39,14 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Keep signed Live Heartbeat samples on the monitoring timeline when PostgreSQL runs in a time zone other than UTC.
+
+- Request both connection and disconnection events explicitly for new Live input subscriptions.
+
+- Reconcile Webhook histories when Bitmovin returns a next-page link on the final page. Preserve partial results if the bounded confirmation is inconclusive.
+
+- Bound the storage inspection retention sweep’s database lock wait so the Worker can stop while native deployment holds its admission lock. A later sweep retries expired rows.
+
 - Show analysis separately from input file analysis. Keep a reported stage completion visible when a later progress sample says it is running at 100%. Verify the manifest and event before removing each manifest notification.
 
 - Enable signed Live heartbeats for stable Encoder 3.x releases. Separate deliveries from the same subscription and preserve newer progress when notifications arrive out of order.

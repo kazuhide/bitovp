@@ -580,7 +580,9 @@ async function recordPushHeartbeat(
 			WHERE id = ${registration.id}::uuid AND status = 'ACTIVE'
 				AND "providerWebhookId" = ${packet.providerWebhookId}
 				AND "tokenHash" = ${packet.tokenHash}
-				AND "registeredAt" = ${registration.registeredAt}
+				-- Compare the UTC timestamp column to the same instant in every
+				-- database session. Prisma binds a Date as timestamptz.
+				AND "registeredAt" = (${registration.registeredAt}::timestamptz AT TIME ZONE 'UTC')
 			FOR SHARE`;
 		if (hook.length !== 1) return null;
 

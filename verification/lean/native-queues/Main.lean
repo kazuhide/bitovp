@@ -121,6 +121,81 @@ theorem idleRequiresBoundedCooldown (s : Sweep) (ok : idleSweep s = true) :
       0 < ms ∧ ms ≤ cap := by
   cases hc : sweepCap s.key <;> cases ht : s.ttl.getInt?.toOption <;> simp_all [idleSweep]
 
+/-- Reconstruct the complete key. A numeric parse alone would allow aliases
+    such as a leading zero or a different tenant namespace. -/
+def counterKey (org : String) (bucket : Nat) : String :=
+  "bitovp:webhook-outcomes:v1:" ++ org ++ ":" ++ toString bucket
+
+def recentCounterKey (key : String) (hour : Nat) : Bool :=
+  let parts := key.splitOn ":"
+  let org := parts[3]?.getD ""
+  let bucket := (parts[4]?.bind String.toNat?).getD 0
+  validOrganization org && decide (key = counterKey org bucket ∧
+    0 < bucket ∧ bucket ≤ hour ∧ hour ≤ bucket + 2 ∧ hour ≤ 99999999)
+
+theorem counterRequiresRecentTenant (key : String) (hour : Nat)
+    (ok : recentCounterKey key hour = true) :
+    ∃ org bucket, validOrganization org = true ∧ key = counterKey org bucket ∧
+      0 < bucket ∧ bucket ≤ hour ∧ hour ≤ bucket + 2 ∧ hour ≤ 99999999 := by
+  simp only [recentCounterKey, Bool.and_eq_true, decide_eq_true_eq] at ok
+  exact ⟨_, _, ok⟩
+
+/-- HMGET on the known fields returns null for an absent field. A present
+    value must be a canonical positive Redis signed 64-bit counter. -/
+def validCounterField : Lean.Json → Bool
+  | .null => true
+  | .str raw =>
+    let n := raw.toNat?.getD 0
+    decide (raw = toString n ∧ 0 < n ∧ n ≤ 9223372036854775807)
+  | _ => false
+
+theorem fieldRequiresCanonicalCount (v : Lean.Json) (ok : validCounterField v = true) :
+    v = .null ∨ ∃ n : Nat, v = .str (toString n) ∧ 0 < n ∧ n ≤ 9223372036854775807 := by
+  cases v <;> simp [validCounterField] at ok ⊢
+  exact ⟨_, ok⟩
+
+structure CounterRow where
+  kind : String
+  ttl : Nat
+  hour : Nat
+  size : Nat
+  values : List Lean.Json
+  deriving Lean.FromJson
+
+def passiveCounter (key : String) (row : CounterRow) : Bool :=
+  recentCounterKey key row.hour && row.values.all validCounterField &&
+    decide (row.kind = "hash" ∧ 0 < row.ttl ∧ row.ttl ≤ 7200000 ∧
+      row.values.length = 7 ∧ 0 < row.size ∧ row.size ≤ 7 ∧
+      row.size = (row.values.filter (fun v => !v.isNull)).length)
+
+theorem passiveRequiresCompleteHash (key : String) (row : CounterRow)
+    (ok : passiveCounter key row = true) :
+    recentCounterKey key row.hour = true ∧
+    (∀ v ∈ row.values, v = .null ∨ ∃ n : Nat,
+      v = .str (toString n) ∧ 0 < n ∧ n ≤ 9223372036854775807) ∧
+    row.kind = "hash" ∧ 0 < row.ttl ∧ row.ttl ≤ 7200000 ∧
+    row.values.length = 7 ∧ 0 < row.size ∧ row.size ≤ 7 ∧
+    row.size = (row.values.filter (fun v => !v.isNull)).length := by
+  simp only [passiveCounter, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ok
+  exact ⟨ok.1.1, fun v hv => fieldRequiresCanonicalCount v (ok.1.2 v hv), ok.2⟩
+
+/-- A positive difference between HLEN and recognized fields might be
+    unrelated work. Never classify the whole hash as passive in this case. -/
+theorem unknownFieldBlocks (key : String) (row : CounterRow)
+    (more : (row.values.filter (fun v => !v.isNull)).length < row.size) :
+    passiveCounter key row = false := by
+  simp [passiveCounter, Nat.ne_of_gt more]
+
+structure CounterEvidence where
+  key : String
+  row : CounterRow
+  deriving Lean.FromJson
+
+def checkCounter (input : Lean.Json) : Bool :=
+  match Lean.fromJson? (α := CounterEvidence) input with
+  | .ok e => passiveCounter e.key e.row
+  | .error _ => false
+
 def runCases [Lean.FromJson α] [Lean.ToJson β] (f : α → β) : IO Unit := do
   let input ← (← IO.getStdin).readToEnd
   match Lean.Json.parse input >>= (Lean.fromJson? (α := Array α)) with
@@ -131,4 +206,5 @@ def main (args : List String) : IO Unit :=
   match args with
   | [] => runCases check
   | ["sweeps"] => runCases idleSweep
-  | _ => throw (IO.userError "Expected no arguments or sweeps")
+  | ["counters"] => runCases checkCounter
+  | _ => throw (IO.userError "Expected no arguments, sweeps or counters")

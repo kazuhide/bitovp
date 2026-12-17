@@ -4,6 +4,8 @@ on:
     paths:
       - deploy/main/**
       - packages/core/src/queues.ts
+      - packages/core/src/webhooks/delivery-counters.ts
+      - docker-compose.yml
       - verification/lean/native-queues/**
       - .github/workflows/native-queue-proofs.yml
   push:
@@ -11,6 +13,8 @@ on:
     paths:
       - deploy/main/**
       - packages/core/src/queues.ts
+      - packages/core/src/webhooks/delivery-counters.ts
+      - docker-compose.yml
       - verification/lean/native-queues/**
       - .github/workflows/native-queue-proofs.yml
   workflow_dispatch:
@@ -37,3 +41,5 @@ jobs:
           use-mathlib-cache: 'false'
       - name: Compare queue selection and readiness with Lean
         run: python3 -B verification/lean/native-queues/test_agreement.py
+      - name: Check passive webhook counters against the pinned Redis image
+        run: node --test deploy/main/webhook-counter.test.mjs

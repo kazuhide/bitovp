@@ -1,0 +1,12 @@
+--- queue-drain-sweeps.mjs
++++ queue-drain-counters.mjs
+@@ -148,4 +148,9 @@
+         return;
+       }
++      if (key.startsWith('bitovp:webhook-outcomes:v1:')) {
++        typeIs(kind, 'hash');
++        need(await isWebhookCounter(redis, key), 'QUEUE_KEY_TYPE');
++        return;
++      }
+       if (key.startsWith('bitovp:sweep:v1:')) {
+         typeIs(kind, 'string');

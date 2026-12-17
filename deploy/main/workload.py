@@ -28,6 +28,7 @@ CURRENT_QUEUES = LEGACY_QUEUES | {"verifiedWebhook": "verified-webhook-inbox"}
 LEGACY_SCANNER = "d283acd83c5ed6ece477b1600fa58512b47d6bfa5d4568bc5987379ad50758c0"
 INBOX_SCANNER = "7b79e22bb62b3c5189427ace694ca3beb6f5ab6081d042206c65610ba0641b46"
 SWEEP_SCANNER = "e5d7cdc744c1d83f90a930af9d0d8f80269a137798af1c68e4fd2caae22e893f"
+COUNTER_SCANNER = "0d0931caa9492424086fd6183b77e41092e1adeeffb3fc45635af7eb0d59c863"
 FILE_QC = "20261212000000_file_qc"
 PUBLICATION = "20261212132000_file_qc_publication"
 WORK_TABLES = frozenset({
@@ -366,12 +367,18 @@ def queue_scanner(directory, guard, names):
     legacy = pinned(directory / "queue-drain.mjs", LEGACY_SCANNER)
     inbox = directory / "queue-drain-inbox.mjs"
     sweeps = directory / "queue-drain-sweeps.mjs"
+    counters = directory / "queue-drain-counters.mjs"
     if not os.path.lexists(inbox):
-        require(names == LEGACY_QUEUES and not os.path.lexists(sweeps), "QUEUE_INBOX_SCANNER_REQUIRED")
+        require(names == LEGACY_QUEUES and not os.path.lexists(sweeps)
+                and not os.path.lexists(counters), "QUEUE_INBOX_SCANNER_REQUIRED")
         return legacy, frozenset(LEGACY_QUEUES.values())
     module = pinned(inbox, INBOX_SCANNER)
     if os.path.lexists(sweeps):
         module = pinned(sweeps, SWEEP_SCANNER)
+        if os.path.lexists(counters):
+            module = pinned(counters, COUNTER_SCANNER)
+    else:
+        require(not os.path.lexists(counters), "QUEUE_SWEEP_SCANNER_REQUIRED")
     return module, frozenset(CURRENT_QUEUES.values())
 
 

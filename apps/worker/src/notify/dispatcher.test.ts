@@ -45,10 +45,12 @@ function makeDeps() {
 	const findRun = vi.fn().mockResolvedValue(null);
 	const registrations = vi.fn().mockResolvedValue([]);
 	const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+	const activity = vi.fn().mockResolvedValue([]);
 	const enqueue = vi.fn().mockResolvedValue(undefined);
 	const deliver = vi.fn().mockResolvedValue(undefined);
 	const now = () => new Date("2026-08-13T00:00:01.000Z");
 	const prisma = {
+		$queryRaw: activity,
 		webhookEvent: { findFirst, findMany, updateMany },
 		encodingJob: { findFirst: findJob },
 		liveChannelRun: { findFirst: findRun },
@@ -64,6 +66,7 @@ function makeDeps() {
 		findRun,
 		registrations,
 		updateMany,
+		activity,
 		enqueue,
 		deliver,
 		now,
@@ -134,6 +137,30 @@ describe("pending inbound webhook delivery", () => {
 		expect(deps.deliver.mock.invocationCallOrder[0]).toBeLessThan(
 			deps.updateMany.mock.invocationCallOrder[0] ?? 0,
 		);
+		expect(deps.activity).toHaveBeenCalledTimes(1);
+		expect(deps.activity).toHaveBeenCalledAfter(deps.updateMany);
+	});
+
+	it("sends no redundant activity for a concurrent acknowledgement or a heartbeat", async () => {
+		const deps = makeDeps();
+		deps.updateMany.mockResolvedValueOnce({ count: 0 });
+		const consume = createInboundConsumer(deps);
+		await consume("event-1");
+		deps.findFirst.mockResolvedValueOnce(
+			row({ eventType: "LIVE_ENCODING_HEARTBEAT" }),
+		);
+		await consume("event-2");
+		expect(deps.updateMany).toHaveBeenCalledTimes(2);
+		expect(deps.activity).not.toHaveBeenCalled();
+	});
+
+	it("does not retry a committed acknowledgement on activity failure", async () => {
+		const deps = makeDeps();
+		deps.activity.mockRejectedValueOnce(new Error("unavailable"));
+		await createInboundConsumer(deps)("event-1");
+		expect(deps.activity).toHaveBeenCalledTimes(1);
+		expect(deps.deliver).toHaveBeenCalledTimes(1);
+		expect(deps.updateMany).toHaveBeenCalledTimes(1);
 	});
 
 	it("does not acknowledge failed processing or handle an unverified row", async () => {
@@ -144,6 +171,7 @@ describe("pending inbound webhook delivery", () => {
 		await expect(consume("event-1")).rejects.toThrow("consumer unavailable");
 		await consume("event-1");
 		expect(deps.deliver).toHaveBeenCalledTimes(1);
+		expect(deps.activity).not.toHaveBeenCalled();
 		expect(deps.updateMany).not.toHaveBeenCalled();
 		expect(deps.findFirst).toHaveBeenLastCalledWith({
 			where: { ...VERIFIED_PENDING, id: "event-1" },

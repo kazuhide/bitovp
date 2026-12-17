@@ -4,7 +4,7 @@ import {
 	type QueryClient,
 } from "@tanstack/react-query";
 
-type ActivityArea = "live" | "vod" | "qc" | "library";
+type ActivityArea = "live" | "vod" | "qc" | "library" | "webhooks";
 type LiveChangeKind =
 	| "channel"
 	| "heartbeat"
@@ -76,7 +76,8 @@ function parseChange(data: string): ActivityChange | undefined {
 			area !== "live" &&
 			area !== "vod" &&
 			area !== "qc" &&
-			area !== "library"
+			area !== "library" &&
+			area !== "webhooks"
 		)
 			return;
 		if (channelId !== undefined && typeof channelId !== "string") return;

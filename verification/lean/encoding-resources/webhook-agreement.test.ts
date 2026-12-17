@@ -9,6 +9,7 @@ import {
  pollWithoutReceipt,
 } from "../../../apps/web/src/lib/webhook-delivery.ts";
 import { classifyProviderStatusWord } from "../../../packages/core/src/live/provider-lifecycle.ts";
+import { shouldRefreshWebhooks } from "../../../packages/core/src/webhooks/delivery-refresh.ts";
 import {
 	canWaitForVodWebhooks,
 	compareStage,
@@ -28,6 +29,7 @@ type StageFixture = {
 };
 
 type Cases = {
+	refreshCases: [boolean, string | null, number, boolean][];
 	probeCases: [number, number, number, string][];
 	removalCases: [boolean, boolean, number | null, number | null, boolean][];
 	subscriptionCases: [number, number, number | null, number | null, number, boolean][];
@@ -197,6 +199,13 @@ test("a retained or replaced subscription cannot establish API order across a re
     for (const [created, purged, registered, finish, through, valid] of checks.subscriptionCases) {
         assert.equal(coversCompletion(created, purged, registered, finish, through), valid);
     }
+});
+
+test("verified inbox writes refresh the event view exactly as in Lean", () => {
+	assert.equal(checks.refreshCases.length, 80);
+	for (const [signed, event, rows, expected] of checks.refreshCases) {
+		assert.equal(shouldRefreshWebhooks(signed, event, rows), expected);
+	}
 });
 
 test("only a matching empty probe confirms first-page totals", () => {

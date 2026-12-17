@@ -23,6 +23,7 @@ import {
 	resolveWebhookOrganization,
 	tenantOrganizationId,
 } from "@bitovp/db";
+import { notifyWebhookActivity } from "@bitovp/db/notifications";
 import { NextResponse } from "next/server";
 import { contextForOrganization, type ServerContext } from "./context";
 import { jsonError, routeError } from "./http";
@@ -526,5 +527,6 @@ async function receive(
 			);
 		}
 	}
+	await notifyWebhookActivity(ctx.prisma, true, eventType ?? null, 1);
 	return NextResponse.json({ accepted: true, verified: true, scope });
 }

@@ -34,6 +34,7 @@ vi.mock("@bitovp/core", async (original) => {
 
 const MASTER = "env-master-secret";
 const create = vi.fn();
+const activity = vi.fn().mockResolvedValue([]);
 const appSettingRows = new Map<string, unknown>();
 const appSetting = {
 	async findUnique(args: { where: { key: string } }) {
@@ -87,6 +88,7 @@ const webhookRegistration = {
 const ctx = () =>
 	({
 		prisma: {
+			$queryRaw: activity,
 			webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
 			appSetting,
 			webhookRegistration,
@@ -285,6 +287,22 @@ describe("signed receiver matrix", () => {
 		});
 		const data = create.mock.calls[0]?.[0]?.data as Record<string, unknown>;
 		expect(data.processedAt).toBeUndefined();
+		expect(activity).toHaveBeenCalledTimes(1);
+		expect(activity).toHaveBeenCalledAfter(create);
+		expect(activity.mock.calls[0]).toHaveLength(1);
+	});
+
+	it("keeps a verified receipt when sending its display hint fails", async () => {
+		const token = acctToken();
+		activity.mockRejectedValueOnce(new Error("unavailable"));
+		const res = await receive(
+			request(payload, { signature: sign(payload, token) }),
+			"acct",
+			token,
+		);
+		expect(await res.json()).toMatchObject({ verified: true, accepted: true });
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(activity).toHaveBeenCalledTimes(1);
 	});
 
 	it("unknown token ⇒ 404 with NO persistence, even when correctly signed under its own derived key", async () => {
@@ -376,6 +394,7 @@ describe("signed receiver matrix", () => {
 			duplicate: true,
 			scope: "acct",
 		});
+		expect(activity).not.toHaveBeenCalled();
 	});
 
 	it("hb scope persists as LIVE_ENCODING_HEARTBEAT and already processed (no dispatcher wake per heartbeat)", async () => {
@@ -387,6 +406,7 @@ describe("signed receiver matrix", () => {
 			token,
 		);
 		expect(res.status).toBe(200);
+		expect(activity).not.toHaveBeenCalled();
 		expect(create).toHaveBeenCalledWith({
 			data: expect.objectContaining({
 				eventType: "LIVE_ENCODING_HEARTBEAT",

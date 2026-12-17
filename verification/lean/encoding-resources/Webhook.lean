@@ -450,7 +450,40 @@ def probeCases : List Json :=
     [0, 1, 2, 100].map fun rows =>
       Json.arr #[toJson first, toJson total, toJson rows, toJson (probeDecision first total rows)]
 
+/-- Match String.trim in the receiver and consumer, including non-ASCII padding. -/
+private def trimSpace (c : Char) : Bool :=
+  let n := c.toNat
+  decide (9 ≤ n ∧ n ≤ 13 ∨ 0x2000 ≤ n ∧ n ≤ 0x200A) ||
+    [32, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF].contains n
+
+def eventName (s : String) : String :=
+  ((s.dropWhile trimSpace).dropEndWhile trimSpace).copy
+
+def refresh (signed : Bool) (event : Option String) (rows : Int) : Bool :=
+  signed && rows == 1 && event.any fun e =>
+    eventName e != "" && eventName e != "LIVE_ENCODING_HEARTBEAT"
+
+theorem refreshExactly (signed : Bool) (event : Option String) (rows : Int) :
+    refresh signed event rows = true ↔ signed = true ∧ rows = 1 ∧
+      ∃ e, event = some e ∧ eventName e ≠ "" ∧ eventName e ≠ "LIVE_ENCODING_HEARTBEAT" := by
+  cases event <;> simp [refresh, and_assoc]
+
+/-- A lost race to acknowledge an event or a bulk write must not trigger a refresh. -/
+theorem noRefreshOnOtherWrites (signed : Bool) (event : Option String) (rows : Int)
+    (other : rows ≠ 1) : refresh signed event rows = false := by
+  simp [refresh, other]
+
+def refreshCases : List Json :=
+  let beat := "LIVE_ENCODING_HEARTBEAT"
+  let pad := String.ofList ([0x3000, 0xFEFF, 0xA0, 0x2028].map Char.ofNat)
+  let events : List (Option String) := [none, "", " \t\n", pad, beat, pad ++ beat ++ " ",
+    "ENCODING_STATUS_CHANGED", "LIVE_INPUT_STREAM_CHANGED", " ENCODING_ERROR ", beat ++ "_OTHER"]
+  [false, true].flatMap fun signed => events.flatMap fun event =>
+    ([-1, 0, 1, 2] : List Int).map fun rows =>
+      Json.arr #[toJson signed, toJson event, toJson rows, toJson (refresh signed event rows)]
+
 def vectors : Json := Json.mkObj [
+  ("refreshCases", toJson refreshCases),
   ("probeCases", toJson probeCases),
   ("removalCases", toJson removalCases),
   ("subscriptionCases", toJson subscriptionCases),

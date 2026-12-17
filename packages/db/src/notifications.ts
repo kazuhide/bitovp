@@ -1,6 +1,8 @@
+import { shouldRefreshWebhooks } from "@bitovp/core";
 import { Client } from "pg";
+import type { AppPrismaClient } from "./client";
 
-export type ActivityArea = "live" | "vod" | "qc" | "library";
+export type ActivityArea = "live" | "vod" | "qc" | "library" | "webhooks";
 export type LiveActivityKind =
 	| "channel"
 	| "heartbeat"
@@ -40,7 +42,11 @@ export function parseActivityNotification(
 	const { organizationId, area, kind, channelId, runId } = message;
 	if (
 		!isUuid(organizationId) ||
-		(area !== "live" && area !== "vod" && area !== "qc" && area !== "library")
+		(area !== "live" &&
+			area !== "vod" &&
+			area !== "qc" &&
+			area !== "library" &&
+			area !== "webhooks")
 	)
 		return null;
 	if (area !== "live") return { organizationId, area };
@@ -62,6 +68,29 @@ export function parseActivityNotification(
 		...(channelId === undefined ? {} : { channelId }),
 		...(runId === undefined ? {} : { runId }),
 	};
+}
+
+/** Send only after the inbox write commits. The current tenant supplies the
+ * audience, never the provider payload. Lost hints are covered by snapshots. */
+export async function notifyWebhookActivity(
+	prisma: AppPrismaClient,
+	signatureValid: boolean,
+	eventType: string | null,
+	affectedRows: number,
+): Promise<void> {
+	if (!shouldRefreshWebhooks(signatureValid, eventType, affectedRows)) return;
+	try {
+		await prisma.$queryRaw`
+			SELECT pg_notify('bitovp_activity', jsonb_build_object(
+				'organizationId', current_setting('bitovp.organization_id', true),
+				'area', 'webhooks'
+			)::text)::text
+			WHERE nullif(current_setting('bitovp.organization_id', true), '') IS NOT NULL
+		`;
+	} catch {
+		// Never retry a committed receipt or delivery because its UI hint failed.
+		console.warn("[webhooks] activity hint unavailable");
+	}
 }
 
 export function parseInboundWebhookNotification(payload: string) {

@@ -8,6 +8,9 @@ on:
       - apps/web/src/lib/server/encoding-resources/**
       - apps/web/src/lib/server/webhook-receiver*.ts
       - apps/web/src/lib/server/webhook-delivery*.ts
+      - packages/db/src/notifications.ts
+      - apps/web/src/lib/activity-query.ts
+      - apps/web/src/app/settings/webhooks/**
       - apps/web/src/lib/webhook-delivery.ts
       - apps/worker/src/notify/registered-observation.ts
       - apps/worker/src/notify/dispatcher*.ts
@@ -61,6 +64,9 @@ on:
       - apps/web/src/lib/server/encoding-resources/**
       - apps/web/src/lib/server/webhook-receiver*.ts
       - apps/web/src/lib/server/webhook-delivery*.ts
+      - packages/db/src/notifications.ts
+      - apps/web/src/lib/activity-query.ts
+      - apps/web/src/app/settings/webhooks/**
       - apps/web/src/lib/webhook-delivery.ts
       - apps/worker/src/notify/registered-observation.ts
       - apps/worker/src/notify/dispatcher*.ts

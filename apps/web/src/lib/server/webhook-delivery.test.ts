@@ -1,0 +1,176 @@
+import fc from "fast-check";
+import { expect, it } from "vitest";
+import { latencySummary, pollWithoutReceipt } from "@/lib/webhook-delivery";
+import { projectDeliveries } from "./webhook-delivery";
+
+const at = Date.UTC(2026, 11, 17, 8, 0, 0);
+const resourceId = "a0000000-0000-4000-8000-000000000001";
+const fields = {
+	resourceId,
+	webhookId: "owned",
+	triggeredAt: new Date(at - 930).toISOString(),
+};
+const receipt = {
+	id: "receipt",
+	receivedAt: new Date(at - 30),
+	processedAt: new Date(at - 10),
+	encodingJobId: "job",
+	liveChannelRunId: null,
+	eventType: "ENCODING_FINISHED",
+	receiverTokenHash: "receiver",
+	fields,
+};
+const hook = {
+	id: "example",
+	kind: "finished",
+	encodingId: resourceId,
+	providerWebhookId: "owned",
+	tokenHash: "receiver",
+	createdAt: new Date(at - 2000),
+	encodingJobId: "job",
+	liveChannelRunId: null,
+	configuration: {
+		providerHistory: {
+			status: "complete",
+			capturedAt: new Date(at).toISOString(),
+			fired: 1,
+			muted: 0,
+			total: 1,
+		},
+	},
+};
+const wait = {
+	jobId: "job",
+	resource: resourceId,
+	at: new Date(at - 20).toISOString(),
+};
+it("never counts a different resource, token, owner, event or provider hook on this subscription", () => {
+	const foreign = [
+		{ ...receipt, receiverTokenHash: "other" },
+		{ ...receipt, encodingJobId: "other" },
+		{ ...receipt, fields: { ...fields, webhookId: "someone else" } },
+		{ ...receipt, fields: { ...fields, resourceId: "other" } },
+		{ ...receipt, eventType: "ENCODING_ERROR" },
+	];
+	const project = (include: boolean) =>
+		projectDeliveries(
+			at,
+			include ? [...foreign, receipt] : foreign,
+			[hook],
+			[wait],
+		).registrations[0];
+	expect(project(true)).toMatchObject({
+		verified: 1,
+		pollOnly: false,
+		history: "complete",
+	});
+	expect(project(false)).toMatchObject({ verified: 0, pollOnly: true });
+});
+it("withholds counts for ambiguous identities, cut windows and incompatible waiting steps", () => {
+	const inspect = (rows: Parameters<typeof projectDeliveries>[1]) =>
+		projectDeliveries(at, rows, [hook], [wait]).registrations[0];
+	expect(inspect([{ ...receipt, fields: { resourceId } }])).toMatchObject({
+		verified: null,
+		pollOnly: null,
+	});
+	expect(inspect(Array.from({ length: 501 }, () => receipt))).toMatchObject({
+		verified: null,
+		pollOnly: null,
+	});
+	expect(
+		inspect([
+			...Array.from({ length: 500 }, () => receipt),
+			{ ...receipt, receivedAt: hook.createdAt },
+		]),
+	).toMatchObject({ verified: null, pollOnly: null });
+	expect(
+		projectDeliveries(
+			at,
+			[],
+			[
+				{
+					...hook,
+					configuration: {
+						providerHistory: {
+							...hook.configuration.providerHistory,
+							muted: 2,
+						},
+					},
+				},
+			],
+			[wait, wait],
+		).registrations[0],
+	).toMatchObject({
+		history: "unavailable",
+		fired: null,
+		muted: null,
+		pollOnly: null,
+	});
+	expect(
+		projectDeliveries(
+			at,
+			[],
+			[{ ...hook, createdAt: new Date(at - 86400001) }],
+			[],
+		).registrations[0],
+	).toMatchObject({ verified: null });
+});
+it("keeps partial samples out of success counts and invalid clocks out of percentiles", () => {
+	const v = projectDeliveries(
+		at,
+		[
+			receipt,
+			{
+				...receipt,
+				fields: { triggeredAt: new Date(at + 1).toISOString() },
+				eventType: "privileged_data",
+				processedAt: new Date(at - 31),
+			},
+			{ ...receipt, fields: {}, processedAt: null },
+		],
+		[hook],
+		[],
+	);
+	expect(v).toMatchObject({
+		verified: 3,
+		processed: 2,
+		delivery: { n: 1, p50: 900, p99: 900 },
+		processing: { n: 1, p95: 20 },
+	});
+	expect(v.recent[1]?.eventType).toBe("OTHER");
+	expect(JSON.stringify(v)).not.toMatch(/receiver|privileged_data|owned/);
+	expect(latencySummary([-1, Infinity, NaN])).toBeNull();
+});
+it("PBT nearest-rank percentiles are permutation-invariant and exclude inverted clocks", () => {
+	fc.assert(
+		fc.property(
+			fc.array(fc.integer({ min: -1000, max: 20000 }), { maxLength: 120 }),
+			(input) => {
+				const sorted = input.filter((n) => n >= 0).sort((a, b) => a - b);
+				const stats = latencySummary([...input].reverse());
+				if (!sorted.length) return stats === null;
+				return (
+					stats?.n === sorted.length &&
+					[50, 95, 99].every(
+						(n, i) =>
+							sorted[Math.floor((n * sorted.length - 1) / 100)] ===
+							[stats.p50, stats.p95, stats.p99][i],
+					)
+				);
+			},
+		),
+		{ numRuns: 500 },
+	);
+});
+it("PBT a prior receipt never counts as an API-first observation", () => {
+	fc.assert(
+		fc.property(
+			fc.nat(),
+			fc.nat(),
+			(ms, delta) =>
+				pollWithoutReceipt(true, ms + delta, ms) === false &&
+				pollWithoutReceipt(false, ms, null) === null &&
+				pollWithoutReceipt(true, ms, ms + delta) === delta > 0,
+		),
+	);
+});

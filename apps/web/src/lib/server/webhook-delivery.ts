@@ -1,0 +1,252 @@
+import "server-only";
+import {
+	isManagedWebhookKind,
+	notificationResource,
+	webhookKindForEvent,
+} from "@bitovp/core";
+import { type AppPrismaClient, tenantOrganizationId } from "@bitovp/db";
+import {
+	type DeliveryOverview,
+	latencySummary,
+	pollWithoutReceipt,
+} from "@/lib/webhook-delivery";
+import { readReceiverCounters } from "./webhook-counters";
+
+const DAY = 86_400_000;
+const SAMPLE_SIZE = 500;
+const providerId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+type Receipt = {
+	id: string;
+	receivedAt: Date;
+	processedAt: Date | null;
+	eventType: string | null;
+	encodingJobId: string | null;
+	liveChannelRunId: string | null;
+	receiverTokenHash: string | null;
+	fields: Record<string, unknown>;
+};
+type Hook = {
+	id: string;
+	kind: string;
+	encodingId: string;
+	encodingJobId: string | null;
+	liveChannelRunId: string | null;
+	tokenHash: string | null;
+	providerWebhookId: string | null;
+	createdAt: Date;
+	configuration: unknown;
+};
+type Wait = { jobId: string; resource: string; at: string };
+type Comparison = DeliveryOverview["registrations"][number];
+const object = (x: unknown): Record<string, unknown> =>
+	x && typeof x === "object" && !Array.isArray(x)
+		? (x as Record<string, unknown>)
+		: {};
+const iso = (value: unknown) => {
+	if (
+		typeof value !== "string" ||
+		!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(
+			value,
+		)
+	)
+		return null;
+	const ms = Date.parse(value);
+	return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+};
+const count = (v: unknown): v is number =>
+	typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+function history(
+	value: unknown,
+): Pick<Comparison, "fired" | "muted" | "history" | "capturedAt"> {
+	const { status, capturedAt, fired, muted, total } = object(
+		object(value).providerHistory,
+	);
+	const at = iso(capturedAt);
+	if (
+		at &&
+		(status === "complete" || status === "partial") &&
+		count(fired) &&
+		count(muted) &&
+		muted <= fired &&
+		count(total) &&
+		total >= fired
+	)
+		return { history: status, fired, muted, capturedAt: at };
+	return { history: "unavailable", fired: null, muted: null, capturedAt: at };
+}
+
+export function projectDeliveries(
+	at: number,
+	rows: Receipt[],
+	hooks: Hook[],
+	waits: Wait[],
+): Omit<DeliveryOverview, "counters"> {
+	const truncated = rows.length > SAMPLE_SIZE;
+	const sample = rows.slice(0, SAMPLE_SIZE);
+	const boundary = rows[SAMPLE_SIZE];
+	const since = boundary ? boundary.receivedAt.getTime() + 1 : at - DAY;
+	const delay: number[] = [],
+		processTime: number[] = [];
+	let processed = 0;
+	const groups = new Map<string, Receipt[]>();
+	const recent: DeliveryOverview["recent"] = [];
+	for (const r of sample) {
+		const triggeredAt = iso(r.fields.triggeredAt);
+		if (triggeredAt) delay.push(+r.receivedAt - Date.parse(triggeredAt));
+		if (r.processedAt) {
+			processed++;
+			processTime.push(+r.processedAt - +r.receivedAt);
+		}
+		const eventType =
+			r.eventType &&
+			(webhookKindForEvent(r.eventType) ||
+				r.eventType === "LIVE_ENCODING_HEARTBEAT")
+				? r.eventType
+				: "OTHER";
+		if (recent.length < 50)
+			recent.push({
+				id: r.id,
+				eventType,
+				triggeredAt,
+				receivedAt: r.receivedAt.toISOString(),
+				processedAt: r.processedAt?.toISOString() ?? null,
+			});
+		if (!r.receiverTokenHash) continue;
+		const list = groups.get(r.receiverTokenHash) ?? [];
+		list.push(r);
+		groups.set(r.receiverTokenHash, list);
+	}
+	const registrations: Comparison[] = [];
+	for (const h of hooks) {
+		if (!isManagedWebhookKind(h.kind) || !providerId.test(h.encodingId))
+			continue;
+		const receipts = h.tokenHash ? (groups.get(h.tokenHash) ?? []) : [];
+		let complete = Boolean(
+			h.tokenHash &&
+				h.providerWebhookId &&
+				+h.createdAt >= since &&
+				!!h.encodingJobId !== !!h.liveChannelRunId,
+		);
+		let first: number | null = null;
+		let verified = 0;
+		for (const e of receipts) {
+			if (
+				e.encodingJobId !== h.encodingJobId ||
+				e.liveChannelRunId !== h.liveChannelRunId ||
+				webhookKindForEvent(e.eventType ?? "") !== h.kind
+			)
+				continue;
+			const resource = notificationResource(e.fields, e.eventType);
+			if (!resource?.webhookId) {
+				complete = false;
+				continue;
+			}
+			if (
+				resource.id !== h.encodingId ||
+				resource.webhookId !== h.providerWebhookId
+			)
+				continue;
+			verified++;
+			first = first === null ? +e.receivedAt : Math.min(first, +e.receivedAt);
+		}
+		const candidates =
+			h.encodingJobId &&
+			(h.kind === "finished" || h.kind === "manifestFinished")
+				? waits.filter(
+						(w) => w.jobId === h.encodingJobId && w.resource === h.encodingId,
+					)
+				: [];
+		const finish = candidates.length === 1 ? iso(candidates[0]?.at) : null;
+		const pollOnly = pollWithoutReceipt(
+			complete,
+			finish && Date.parse(finish) >= +h.createdAt ? Date.parse(finish) : null,
+			first,
+		);
+		registrations.push({
+			id: h.id,
+			kind: h.kind,
+			encodingId: h.encodingId,
+			verified: complete ? verified : null,
+			pollOnly,
+			...history(h.configuration),
+		});
+	}
+	return {
+		asOf: new Date(at).toISOString(),
+		truncated,
+		verified: sample.length,
+		processed,
+		delivery: latencySummary(delay),
+		processing: latencySummary(processTime),
+		recent,
+		registrations,
+	};
+}
+
+/** Do not load payloads or step logs into the response builder. The bounded
+ * views share one tenant snapshot, including a tie-safe truncation boundary. */
+export async function readDeliveryOverview(
+	prisma: AppPrismaClient,
+	at = Date.now(),
+): Promise<DeliveryOverview> {
+	const from = new Date(at - DAY),
+		until = new Date(at);
+	const [overview, counters] = await Promise.all([
+		prisma.$transaction(
+			async (tx) => {
+				const rows = await tx.$queryRaw<Receipt[]>`
+ SELECT id,"eventType","receivedAt","processedAt","encodingJobId","liveChannelRunId","receiverTokenHash",
+ jsonb_strip_nulls(jsonb_build_object(
+ 'triggeredAt',raw->'triggeredAt','state',raw->'state',
+ 'encodingId',raw->'encodingId','encoding',jsonb_build_object('id',raw#>'{encoding,id}'),
+ 'manifestId',raw->'manifestId','manifest',jsonb_build_object('id',raw#>'{manifest,id}'),
+ 'triggeredForResourceId',raw->'triggeredForResourceId','resourceId',raw->'resourceId',
+ 'notificationId',raw->'notificationId','webhookId',raw->'webhookId')) AS fields
+ FROM "WebhookEvent" WHERE source='bitmovin' AND "signatureValid" AND "receivedAt" BETWEEN ${from} AND ${until}
+ ORDER BY "receivedAt" DESC,id DESC LIMIT ${SAMPLE_SIZE + 1}`;
+				const hooks = await tx.webhookRegistration.findMany({
+					where: { scope: "j", updatedAt: { gte: from, lte: until } },
+					orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+					take: 50,
+					select: {
+						id: true,
+						kind: true,
+						encodingId: true,
+						providerWebhookId: true,
+						tokenHash: true,
+						configuration: true,
+						encodingJobId: true,
+						liveChannelRunId: true,
+						createdAt: true,
+					},
+				});
+				const jobIds = Array.from(
+					new Set(
+						hooks.flatMap((h) => (h.encodingJobId ? [h.encodingJobId] : [])),
+					),
+				);
+				const waits = jobIds.length
+					? await tx.$queryRaw<Wait[]>`
+ WITH steps AS MATERIALIZED (
+ SELECT j.id AS "jobId",s->>'kind' AS kind,s->>'step' AS label,s->>'resourceId' AS resource,
+ s->>'finishedAt' AS at,s#>>'{refs,encodingId}' AS encoding,s#>>'{refs,manifestId}' AS manifest
+ FROM "EncodingJob" j CROSS JOIN LATERAL jsonb_array_elements(
+ CASE WHEN jsonb_typeof(j."stepLog")='array' THEN j."stepLog" ELSE '[]'::jsonb END) s
+ WHERE j.id=ANY(${jobIds}::uuid[]) AND s->>'status'='DONE' AND s#>>'{response,status}' IS DISTINCT FROM 'ERROR'
+ AND s->>'kind' IN ('CREATE_ENCODING','CREATE_MANIFEST_HLS','CREATE_MANIFEST_DASH','CREATE_MANIFEST_SMOOTH',
+ 'AWAIT_ENCODING','AWAIT_MANIFEST_HLS','AWAIT_MANIFEST_DASH','AWAIT_MANIFEST_SMOOTH')
+ )
+ SELECT c."jobId", c.resource, a.at FROM steps c JOIN steps a ON c."jobId"=a."jobId"
+ AND c.kind=replace(a.kind,'AWAIT_','CREATE_')
+ AND c.label=CASE WHEN a.kind='AWAIT_ENCODING' THEN a.encoding ELSE a.manifest END
+ WHERE a.kind LIKE 'AWAIT%' AND a.at IS NOT NULL
+ `
+					: [];
+				return projectDeliveries(at, rows, hooks, waits);
+			},
+			{ isolationLevel: "RepeatableRead" },
+		),
+		readReceiverCounters(tenantOrganizationId(prisma), at),
+	]);
+	return { ...overview, counters };
+}

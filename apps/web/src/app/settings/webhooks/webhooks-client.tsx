@@ -13,6 +13,9 @@ import { useMutationAccess } from "@/lib/auth/use-role-access";
 import { formatDateTime } from "@/lib/format";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
+import { DeliveryPanel, useDeliveryOverview } from "./delivery-panel";
+import { useDisplayLatency } from "./display-latency";
+import { DeliveryTime } from "./display-time";
 import { RegistrationPanel } from "./registration-panel";
 
 type WebhookEventListItem = {
@@ -131,6 +134,16 @@ export function WebhooksClient({
 		enabled: payloadForId !== null,
 	});
 
+	const overview = useDeliveryOverview();
+	const delays = useDisplayLatency(
+		events.isError ? undefined : events.data?.pages[0]?.items,
+	);
+	const triggerTimes = new Map(
+		(overview.isError || overview.isPaused
+			? undefined
+			: overview.data
+		)?.recent.map((item) => [item.id, item.triggeredAt]),
+	);
 	const eventItems = events.data?.pages.flatMap((p) => p.items) ?? [];
 	const auditItems = audit.data?.pages.flatMap((p) => p.items) ?? [];
 
@@ -146,6 +159,11 @@ export function WebhooksClient({
 				</HelpOverlay>
 			</div>
 
+			<DeliveryPanel
+				overview={overview}
+				delays={delays}
+				refreshHistory={() => void events.refetch()}
+			/>
 			{/* WP-G G-1: the public ingress as the WORKER resolved it, and the
 			    signed receiver derived from it. Read from the persisted row, so
 			    this card and the registration below cannot disagree. */}
@@ -239,9 +257,14 @@ export function WebhooksClient({
 			</section>
 
 			<RegistrationPanel />
-			<h2 className="mt-8 font-medium text-sm text-zinc-200">
-				{t("settings.recentDeliveries")}
-			</h2>
+			<div className="mt-8 flex items-center gap-2">
+				<h2 className="font-medium text-sm text-zinc-200">
+					{t("settings.recentDeliveries")}
+				</h2>
+				<HelpOverlay labelFor={t("settings.recentDeliveries")}>
+					{t("webhookReg.delivery.historyHint")}
+				</HelpOverlay>
+			</div>
 			{events.isError ? (
 				<p role="alert" className="mt-2 text-red-400 text-sm">
 					{t("settings.failedToLoadDeliveries")}
@@ -251,6 +274,9 @@ export function WebhooksClient({
 					<table className="w-full text-sm">
 						<thead>
 							<tr className="border-zinc-800 border-b text-left text-xs text-zinc-500">
+								<th className="px-3 py-2 font-medium">
+									{t("webhookReg.delivery.triggered")}
+								</th>
 								<th className="px-3 py-2 font-medium">
 									{t("settingsForms.received")}
 								</th>
@@ -263,6 +289,9 @@ export function WebhooksClient({
 								<th className="px-3 py-2 font-medium">
 									{t("settingsForms.processed")}
 								</th>
+								<th className="px-3 py-2 font-medium">
+									{t("webhookReg.delivery.display")}
+								</th>
 								<th className="w-24 px-3 py-2 font-medium">
 									{t("settingsForms.payload")}
 								</th>
@@ -272,7 +301,10 @@ export function WebhooksClient({
 							{eventItems.map((event) => (
 								<tr key={event.id}>
 									<td className="px-3 py-1.5 text-xs text-zinc-400">
-										{formatDateTime(event.receivedAt)}
+										<DeliveryTime at={triggerTimes.get(event.id)} />
+									</td>
+									<td className="px-3 py-1.5 text-xs text-zinc-400">
+										<DeliveryTime at={event.receivedAt} />
 									</td>
 									<td className="px-3 py-1.5 text-xs text-zinc-300">
 										{event.eventType ?? "—"}
@@ -285,9 +317,14 @@ export function WebhooksClient({
 										</Badge>
 									</td>
 									<td className="px-3 py-1.5 text-xs text-zinc-400">
-										{event.processedAt
-											? formatDateTime(event.processedAt)
-											: t("settingsForms.processingPending")}
+										{event.processedAt ? (
+											<DeliveryTime at={event.processedAt} />
+										) : (
+											t("settingsForms.processingPending")
+										)}
+									</td>
+									<td className="px-3 py-1.5 text-xs text-zinc-400 tabular-nums">
+										{delays.get(event.id) ?? "—"}
 									</td>
 									<td className="px-3 py-1.5">
 										<Button
@@ -303,7 +340,7 @@ export function WebhooksClient({
 							{!events.isLoading && eventItems.length === 0 ? (
 								<tr>
 									<td
-										colSpan={5}
+										colSpan={7}
 										className="px-3 py-8 text-center text-sm text-zinc-500"
 									>
 										{t("settings.noDeliveriesYetWebhookEventsAppear")}

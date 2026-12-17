@@ -44,6 +44,11 @@ import {
 	reconcilePerEncodingHeartbeats,
 } from "./per-encoding-heartbeat";
 import {
+	type HistorySummary,
+	recordHistory,
+	unavailableHistory,
+} from "./provider-history";
+import {
 	legacyRotation,
 	type NotificationLookup,
 	type RecoveryProgress,
@@ -98,6 +103,10 @@ export type RegistrarProviderApi = PerEncodingHeartbeatProvider & {
 		kind: ManagedWebhookKind,
 		payload: { url: string; signature: { type: "HMAC"; key: string } },
 	): Promise<{ id: string }>;
+	readNotificationHistory(
+		resourceId: string,
+		notificationId: string,
+	): Promise<HistorySummary>;
 	/** Manifests use a separate ownership lookup before deletion. */
 	remove(
 		encodingId: string,
@@ -198,6 +207,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			budgetExhausted: false,
 		};
 		let budget = maxCalls;
+		let historyMs = 5_000;
 		// A full account list may exceed the normal 40-call budget. Keep
 		// pagination off the preflight path, and bound the extra pages per sweep.
 		const extraPages = 99;
@@ -512,6 +522,48 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							if (!recorded.count) continue;
 							if (!more()) throw new Error("Deletion budget exhausted");
 						}
+						// A job-scoped history becomes unavailable once its hook is removed.
+						// Keep the DELETE slot and, for manifests, both follow-up slots
+						// (DELETE plus a possible 404 confirmation) ahead of these reads.
+						const manifest = isManifestWebhookKind(row.kind);
+						if (
+							reason === "terminal" &&
+							historyMs > 0 &&
+							budget > (manifest ? 2 : 0) &&
+							now().getTime() + 20_000 < claimUntil.getTime() &&
+							(row.liveChannelRun
+								? row.liveChannelRun.bitmovinEncodingId === row.encodingId &&
+									!row.encodingJob
+								: row.encodingJob &&
+									vodWebhookResources(row.encodingJob)[
+										manifest ? "manifestIds" : "encodingIds"
+									].includes(row.encodingId)) &&
+							spend()
+						) {
+							const started = performance.now();
+							const summary = await api
+								.readNotificationHistory(row.encodingId, providerWebhookId)
+								.catch(() => unavailableHistory);
+							if (!canSend(claimUntil))
+								throw new Error("Deletion claim expired");
+							await recordHistory(
+								deps.prisma,
+								{
+									id: row.id,
+									kind: row.kind,
+									bitmovinAccountId: row.bitmovinAccountId,
+									encodingId: row.encodingId,
+									encodingJobId: row.encodingJobId,
+									liveChannelRunId: row.liveChannelRunId,
+									scope: "j",
+									claimedUntil: claimUntil,
+									providerWebhookId,
+								},
+								{ ...summary, capturedAt: now().toISOString() },
+							);
+							historyMs -= performance.now() - started;
+						}
+						if (!canSend(claimUntil)) throw new Error("Deletion claim expired");
 						await api.remove(row.encodingId, row.kind, providerWebhookId, more);
 					}
 				}

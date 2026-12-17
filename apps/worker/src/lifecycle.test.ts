@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { createShutdown, createSweepLoop, createWorkDrain } from "./lifecycle";
 
@@ -396,5 +397,165 @@ describe("createShutdown", () => {
 		});
 		await shutdown("SIGTERM");
 		expect(events).toEqual(["close", "disconnect", "exit:0"]);
+	});
+});
+
+describe("ordered shutdown", () => {
+	it("keeps producers available through handler and failed listener writes under repeated signals", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.array(fc.constantFrom("SIGTERM", "SIGINT"), {
+					minLength: 1,
+					maxLength: 8,
+				}),
+				fc.shuffledSubarray([0, 1, 2, 3], { minLength: 4, maxLength: 4 }),
+				async (signals, order) => {
+					const workers = Array.from({ length: 4 }, () => deferred());
+					const callbacks = deferred();
+					const writing = deferred();
+					const events: string[] = [];
+					const shutdown = createShutdown({
+						stopFeeders: () => {
+							events.push("stop");
+							return [];
+						},
+						drains: [],
+						closables: workers.map((worker, i) => ({
+							close: async () => {
+								await worker.promise;
+								events.push(`worker-${i}`);
+							},
+						})),
+						drainCallbacks: async () => {
+							writing.resolve();
+							await callbacks.promise;
+							events.push("writes");
+						},
+						producers: [
+							{
+								close: async () => {
+									events.push("producer");
+								},
+							},
+						],
+						disconnect: async () => {
+							events.push("db");
+						},
+						exit: (code) => {
+							events.push(`exit-${code}`);
+						},
+						log: () => {},
+					});
+					const pending = signals.map(shutdown);
+					for (const pos of order) {
+						workers[pos]?.resolve();
+						await Promise.resolve();
+					}
+					await Promise.race([writing.promise, Promise.all(pending)]);
+					callbacks.resolve();
+					await Promise.all(pending);
+					expect(events).toEqual([
+						"stop",
+						...order.map((i) => `worker-${i}`),
+						"writes",
+						"producer",
+						"db",
+						"exit-0",
+					]);
+				},
+			),
+			{ numRuns: 70 },
+		);
+	});
+	it("reports which close or disconnect is pending without interrupting active processing", async () => {
+		vi.useFakeTimers();
+		try {
+			const held = deferred(),
+				db = deferred(),
+				logs: string[] = [];
+			const exit = vi.fn();
+			const shutdown = createShutdown({
+				stopFeeders: () => [],
+				drains: [],
+				closables: [
+					{ name: "verified-webhook-inbox", close: () => held.promise },
+				],
+				disconnect: () => db.promise,
+				exit,
+				log: (line) => logs.push(line),
+			});
+			const done = shutdown("SIGTERM");
+			await vi.advanceTimersByTimeAsync(180_001);
+			expect(exit).not.toHaveBeenCalled();
+			expect(
+				logs.some(
+					(s) =>
+						s.includes("pending") &&
+						s.includes("consumer verified-webhook-inbox"),
+				),
+			).toBe(true);
+			held.resolve();
+			await vi.advanceTimersByTimeAsync(12_000);
+			expect(exit).not.toHaveBeenCalled();
+			expect(
+				logs.some((s) => s.includes("pending") && s.includes("disconnect")),
+			).toBe(true);
+			db.resolve();
+			await done;
+			expect(
+				logs.some(
+					(s) =>
+						s.includes("consumer verified-webhook-inbox") &&
+						s.includes("180001ms"),
+				),
+			).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("runs sibling closes and returns a failed status without logging exception data", async () => {
+		const logs: string[] = [];
+		const close = vi.fn(async () => {}),
+			disconnect = vi.fn(async () => {}),
+			exit = vi.fn();
+		const shutdown = createShutdown({
+			stopFeeders: () => [],
+			drains: [],
+			closables: [
+				{
+					name: "live-channel-lifecycle",
+					close: () => {
+						throw new Error("NEVER_LOG");
+					},
+				},
+				{ close },
+			],
+			producers: [
+				{
+					name: "notify-dispatch",
+					close: async () => {
+						throw new Error("NEVER_LOG");
+					},
+				},
+			],
+			disconnect,
+			exit,
+			log: (line) => logs.push(line),
+		});
+		await shutdown("SIGINT");
+		expect(close).toHaveBeenCalledOnce();
+		expect(disconnect).toHaveBeenCalledOnce();
+		expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+		expect(logs.join(" ")).not.toContain("NEVER_LOG");
+		for (const name of [
+			"consumer live-channel-lifecycle",
+			"producer notify-dispatch",
+		]) {
+			expect(logs.some((s) => s.includes(name) && s.includes("failed"))).toBe(
+				true,
+			);
+		}
 	});
 });

@@ -64,6 +64,7 @@ async function deliver(
 	scope: "hb" | "j",
 	token: string,
 	eventType = "LIVE_ENCODING_HEARTBEAT",
+	record?: (org: string | undefined, kind: string) => void,
 ) {
 	const body = JSON.stringify({ eventType, resourceId: "resource" });
 	const req = new Request("http://test", {
@@ -76,7 +77,11 @@ async function deliver(
 			),
 		},
 	});
-	const { status } = await receiveSignedWebhook(req, { scope, token });
+	const { status } = await receiveSignedWebhook(
+		req,
+		{ scope, token },
+		{ record },
+	);
 	if (status === 404 || status === 429) expect(req.bodyUsed).toBe(false);
 	return status;
 }
@@ -156,4 +161,31 @@ it("does not let a cached confirmation authorize a revoked registration", async 
 	resolveWebhookOrganization.mockResolvedValueOnce(org);
 	expect(await deliver("hb", token)).toBe(404);
 	expect(create).toHaveBeenCalledTimes(1);
+});
+
+it("counts outcomes once and never assigns a preflight refusal to a guessed owner", async () => {
+	const observe = vi.fn();
+	const send = () => deliver("j", terminalToken, "ENCODING_FINISHED", observe);
+	expect(await send()).toBe(200);
+	create.mockRejectedValueOnce({ code: "P2002" });
+	expect(await send()).toBe(200);
+	const bad = await receiveSignedWebhook(
+		new Request("http://test", { method: "POST", body: "{}" }),
+		{ scope: "j", token: terminalToken },
+		{ record: observe },
+	);
+	expect(bad.status).toBe(401);
+	expect(
+		await deliver("j", newWebhookToken(), "ENCODING_FINISHED", observe),
+	).toBe(404);
+	expect(observe.mock.calls).toEqual([
+		[org, "accepted"],
+		[org, "duplicates"],
+		[org, "signatureRejected"],
+		[undefined, "invalid"],
+	]);
+	for (let i = 4; i < 120; i++) expect(await send()).toBe(200);
+	expect(await send()).toBe(429);
+	expect(observe).toHaveBeenLastCalledWith(undefined, "limited");
+	expect(JSON.stringify(observe.mock.calls)).not.toContain(terminalToken);
 });

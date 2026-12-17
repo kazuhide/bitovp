@@ -512,9 +512,12 @@ an isolated test account before connecting production input.
 ## Webhooks and coverage
 
 Webhook registration is automatic per encoding and is removed when work ends.
-VOD uses finished/error/transfer-error hooks; Live also uses live-manifest-ready
-and eligible heartbeat hooks. Check registration state and receipt freshness in
-settings. A withheld error body protects receiver secrets; it does not mean
+Live and VOD register completion, error and transfer error notifications.
+VOD also registers encoding progress and individual manifest outcomes. Live
+registers input changes, manifest readiness and eligible heartbeat samples.
+In **Settings → Webhooks**, compare the provider snapshot with signed receipts
+and check the receiver counts when a notification appears late.
+The comparison excludes heartbeat samples. Check those on the Live run. A withheld error body protects receiver secrets; it does not mean
 registration succeeded. Manual provider hooks lack the application's signature
 and are not a substitute for managed registrations.
 

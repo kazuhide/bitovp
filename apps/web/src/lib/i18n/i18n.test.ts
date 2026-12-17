@@ -185,7 +185,8 @@ describe("catalogue parity", () => {
 		// DVR confirmation and validation guidance for retired options, subtitles and watch rules.
 		// HEVCv2 profile help, mode and Per-Title conflict messages.
 		// Webhook and Poll guidance measured with stage progress and registration coverage.
-		pinWithDriftAid(long.length, 1974, "long");
+		// Webhook latency, matching and activity window guidance.
+		pinWithDriftAid(long.length, 1979, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -262,7 +263,8 @@ describe("catalogue parity", () => {
 		// HEVCv2 mode, BCF version and two correction actions. Off is shared.
 		// Stage, receipt, registration and encoder replacement labels (runtime measured).
 		// The general Analysis stage has its own Japanese label.
-		pinWithDriftAid(short.size, 4534, "short");
+		// Webhook delivery intervals, counters and matching labels.
+		pinWithDriftAid(short.size, 4568, "short");
 	});
 
 	/**

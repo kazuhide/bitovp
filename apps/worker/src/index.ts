@@ -11,6 +11,7 @@ import {
 	FEEDER_CONCURRENCY,
 	hashEditingEvidence,
 	INGRESS_RESOLVE_INTERVAL_MS,
+	incrementWebhookCounter,
 	type LiveChannelJob,
 	LOCAL_SEMANTIC_INVENTORY_TTL_MS,
 	type LocalSemanticTarget,
@@ -2142,7 +2143,17 @@ const workers = primaryWorkerQueues(
 	const consume = consumeTenantJob(key, handlers[key]);
 	return startQueueWorker(
 		key,
-		key === "verifiedWebhook" ? withPendingReceiptRetry(consume) : consume,
+		key === "verifiedWebhook"
+			? withPendingReceiptRetry(consume, (org) => {
+					failedJobWrites.track(
+						incrementWebhookCounter(
+							sweepConnection,
+							org,
+							"processingFailures",
+						).catch(() => {}),
+					);
+				})
+			: consume,
 	);
 });
 const stopInboundNotifications = listenForDatabaseNotifications({
@@ -2289,7 +2300,6 @@ const health =
 			}).listen(3101, "127.0.0.1")
 		: undefined;
 
-let qcShutdownUnconfirmed = false;
 const shutdown = createShutdown({
 	// Signal every running feeder supervisor FIRST: their ffmpeg children
 	// would outlive this process otherwise. The active start jobs then
@@ -2448,41 +2458,48 @@ const shutdown = createShutdown({
 	closables: [
 		...workers,
 		{
+			name: QUEUE_NAMES.vmafRunner,
 			close: async () => {
 				try {
 					await standardVmaf?.close();
 				} catch (error) {
-					qcShutdownUnconfirmed = true;
 					console.error(
 						"[worker:vmafRunner] standard shutdown could not verify release:",
 						redactSecrets(
 							error instanceof Error ? error.message : String(error),
 						),
 					);
+					throw error;
 				}
 			},
 		},
+	],
+	// In particular, an active Live heartbeat can still enqueue a silence
+	// check. Failed jobs can also enqueue a notification after the last job.
+	drainCallbacks: failedJobWrites.drain,
+	producers: [
 		liveChannelQueue,
 		feederQueue,
 		verifiedWebhookQueue,
 		vodInputPreviewQueue,
-	],
+		storageInspectQueue,
+		slateNormalizeQueue,
+		vmafQueue,
+		orchestratorProducerQueue,
+		notifyQueue,
+	].map((queue) => ({
+		name: queue.name,
+		// Only broker bookkeeping remains. Application work was drained above.
+		close: () => waitForVmafBrokerClose(queue.close()),
+	})),
 	disconnect: async () => {
-		// Worker.close has ended new deliveries. BullMQ does not await its failed listeners.
-		await failedJobWrites.drain();
-		try {
-			await Promise.allSettled([
-				waitForVmafBrokerClose(vmafQueue.close()),
-				waitForVmafBrokerClose(orchestratorProducerQueue.close()),
-			]);
-			await notifyQueue.close();
-		} finally {
-			sweepConnection.disconnect();
-			vmafOwnerRedis.disconnect();
-			await basePrisma.$disconnect();
-		}
+		sweepConnection.disconnect();
+		vmafOwnerRedis.disconnect();
+		wakeSubscriber.disconnect();
+		wakePublisher.disconnect();
+		await basePrisma.$disconnect();
 	},
-	exit: (code) => process.exit(qcShutdownUnconfirmed ? 1 : code),
+	exit: (code) => process.exit(code),
 });
 
 process.on("SIGINT", () => void shutdown("SIGINT"));

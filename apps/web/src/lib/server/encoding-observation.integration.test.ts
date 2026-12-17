@@ -17,6 +17,7 @@ import { readInboundEncodingWake } from "../../../../worker/src/notify/dispatche
 import type { ServerContext } from "./context";
 import { readEncodingObservations } from "./encoding-observation";
 import { snapshotResetCleanup } from "./reset-cleanup-snapshot";
+import { readDeliveryOverview } from "./webhook-delivery";
 import { receiveSignedWebhook } from "./webhook-receiver";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
@@ -451,6 +452,85 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				inputChangedAt: now,
 				manifestReadyAt: now,
 				lastPollAt: now,
+			});
+		});
+		it("compares the signed inbox with the right job and snapshot, without exposing the token or another organization", async () => {
+			const job = await vod(),
+				id = job.bitmovinEncodingId as string;
+			const { send, reg, token } = await subscribe("finished", id, {
+				encodingJobId: job.id,
+			});
+			const at = new Date(now);
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: {
+					createdAt: new Date(+at - 5000),
+					updatedAt: at,
+					configuration: {
+						providerHistory: {
+							status: "complete",
+							fired: 2,
+							muted: 1,
+							total: 2,
+							capturedAt: now,
+						},
+					},
+				},
+			});
+			await db.encodingJob.update({
+				where: { id: job.id },
+				data: {
+					stepLog: [
+						{
+							step: "one",
+							kind: "CREATE_ENCODING",
+							resourceId: id,
+							status: "DONE",
+						},
+						{
+							kind: "AWAIT_ENCODING",
+							refs: { encodingId: "one" },
+							status: "DONE",
+							response: { status: "FINISHED" },
+							finishedAt: new Date(+at - 100).toISOString(),
+						},
+					],
+				},
+			});
+			await send("ENCODING_FINISHED", {
+				triggeredAt: new Date(+at - 900).toISOString(),
+				hidden: "private-metadata",
+			});
+			// Updating lastDeliveryAt advances Prisma's automatic updatedAt to the wall clock.
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: { updatedAt: at },
+			});
+			const data = await readDeliveryOverview(db, +at + 100);
+			expect(data.registrations.find((r) => r.id === reg.id)).toMatchObject({
+				fired: 2,
+				muted: 1,
+				verified: 1,
+				pollOnly: true,
+			});
+			const text = JSON.stringify(data);
+			for (const v of [
+				reg.providerWebhookId,
+				token,
+				reg.tokenHash,
+				"private-metadata",
+			])
+				expect(text).not.toContain(v);
+			const isolated = await readDeliveryOverview(
+				createTenantPrismaClient(runtime, other),
+				+at + 100,
+			);
+			expect(isolated).toMatchObject({
+				registrations: [],
+				verified: 0,
+				delivery: null,
+				processing: null,
+				recent: [],
 			});
 		});
 	},

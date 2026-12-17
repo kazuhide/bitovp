@@ -10,7 +10,7 @@
  */
 
 /** Anything with a close (BullMQ `Worker` and `Queue` both satisfy it). */
-export type Closable = { close(): Promise<unknown> };
+export type Closable = { name?: string; close(): Promise<unknown> };
 
 export type SweepLoop = {
 	/** Start one tick and track it. Never throws, never rejects. */
@@ -115,8 +115,11 @@ export type ShutdownDeps = {
 	 * mid-handoff needs the queue it is adding to.
 	 */
 	drains: Array<(() => Promise<void>) | ShutdownDrain>;
-	/** Workers and queues; closed together, failures tolerated. */
+	/** Consumers can still use producers until their active jobs finish. */
 	closables: Closable[];
+	/** BullMQ does not await asynchronous event listeners. */
+	drainCallbacks?(): Promise<void>;
+	producers?: Closable[];
 	disconnect(): Promise<void>;
 	exit(code: number): void;
 	log?(message: string): void;
@@ -136,7 +139,9 @@ export function createShutdown(
 ): (signal: string) => Promise<void> {
 	const log = deps.log ?? ((message: string) => console.log(message));
 	const timeoutMs = deps.drainTimeoutMs ?? 5_000;
-	return async function shutdown(signal: string): Promise<void> {
+	let closing: Promise<void> | undefined;
+	async function shutdown(signal: string): Promise<void> {
+		const started = performance.now();
 		log(`[worker] ${signal} received, closing workers…`);
 		const stoppedFeeders = deps.stopFeeders();
 		if (stoppedFeeders.length > 0) {
@@ -176,10 +181,44 @@ export function createShutdown(
 				}),
 			);
 		}
-		await Promise.allSettled(
-			deps.closables.map((closable) => closable.close()),
+		// A shutdown deadline on Worker.close() can abandon a running encoder.
+		// Report stalls while continuing to wait. Never print a job, URL, or
+		// exception message here. Only fixed queue and phase names are needed.
+		let failed = false;
+		const elapsed = (since: number) => Math.round(performance.now() - since);
+		async function observe(name: string, run: () => Promise<unknown>) {
+			const since = performance.now();
+			const pending = setInterval(() => {
+				log(`[worker] shutdown pending ${name} after ${elapsed(since)}ms`);
+			}, 10_000);
+			let result = "completed";
+			try {
+				await run();
+			} catch {
+				failed = true;
+				result = "failed";
+			} finally {
+				clearInterval(pending);
+				log(`[worker] shutdown ${result} ${name} in ${elapsed(since)}ms`);
+			}
+		}
+		const close = (phase: string, targets: Closable[]) =>
+			Promise.all(
+				targets.map((target, i) =>
+					observe(`${phase} ${target.name ?? i}`, () => target.close()),
+				),
+			);
+		await close("consumer", deps.closables);
+		if (deps.drainCallbacks)
+			await observe("worker callbacks", deps.drainCallbacks);
+		await close("producer", deps.producers ?? []);
+		await observe("disconnect", () => deps.disconnect());
+		log(
+			`[worker] shutdown ${failed ? "failed" : "completed"} in ${elapsed(started)}ms`,
 		);
-		await deps.disconnect();
-		deps.exit(0);
-	};
+		deps.exit(failed ? 1 : 0);
+	}
+	// A second SIGINT/SIGTERM must join the first drain. A second sweep
+	// snapshot can be empty while the first is still handing work off.
+	return (signal) => (closing ??= shutdown(signal));
 }

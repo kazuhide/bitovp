@@ -1,3 +1,4 @@
+import {deliveryDifference,pollWithoutReceipt} from "../../../apps/web/src/lib/webhook-delivery.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
@@ -21,6 +22,7 @@ type StageFixture = {
 };
 
 type Cases = {
+ deliveryCases:[boolean,number|null,number|null,number|null,number|null,boolean|null][];
 	coverage: { age: number; key: string; keys: string[]; accepted: boolean }[];
 	versions: (string | null)[];
 	modes: string[][];
@@ -172,4 +174,12 @@ test("only provider readbacks supply status words to the lifecycle classifier", 
 		),
 		confirmed,
 	);
+});
+
+test("unknown coverage, signed count differences and API-first evidence agree with Lean",()=>{
+assert.equal(checks.deliveryCases.length,432);
+for(const [complete,fired,muted,verified,gap,apiFirst] of checks.deliveryCases){
+ assert.equal(deliveryDifference({history:complete?"complete":"partial",capturedAt:"2026-12-17T01:00:00Z",fired,muted,verified}),gap);
+ assert.equal(pollWithoutReceipt(complete,fired,verified),apiFirst);
+}
 });

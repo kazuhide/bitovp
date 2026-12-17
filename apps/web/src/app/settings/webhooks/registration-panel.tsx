@@ -92,7 +92,7 @@ const KIND_NAMES: Record<
 };
 const KIND_KEYS = new Map<string, MessageKey>(Object.entries(KIND_NAMES));
 
-function kindLabel(kind: string, t: Translator) {
+export function kindLabel(kind: string, t: Translator) {
 	const key = KIND_KEYS.get(kind);
 	return key ? t(key) : kind;
 }

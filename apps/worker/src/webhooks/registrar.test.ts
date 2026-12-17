@@ -16,6 +16,7 @@ import {
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
+import { unavailableHistory } from "./provider-history";
 import {
 	createWebhookRegistrar,
 	REGISTRABLE_JOB_STATUSES,
@@ -89,6 +90,7 @@ function fakeProvider() {
 		resourceScopeVersion: "one",
 		resourceScopeSince: new Date(0),
 		findOwned: vi.fn(async () => []),
+		readNotificationHistory: vi.fn(async () => unavailableHistory),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: null,
 			resolved: null,
@@ -606,6 +608,287 @@ describe("webhook registrar — no public ingress", () => {
 		h.setIngress("https://b.trycloudflare.com");
 		expect((await h.registrar.tick()).registered).toBe(4);
 		expect(h.db.registrations.every((r) => r.status === "ACTIVE")).toBe(true);
+	});
+});
+
+describe("terminal provider history", () => {
+	const history = {
+		status: "complete" as const,
+		total: 17,
+		fired: 17,
+		muted: 0,
+		firstFiredAt: T0.toISOString(),
+		lastFiredAt: T0.toISOString(),
+	};
+
+	it("records exact VOD, manifest and Live history before DELETE and keeps concurrently received observations", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		const manifestId = "00000000-0000-4000-8000-000000000042";
+		const j = h.db.jobs[0] as Row;
+		j.stepLog = [
+			{
+				kind: "CREATE_MANIFEST_DASH",
+				status: "DONE",
+				resourceId: manifestId,
+				resourceAccount: { id: ACCOUNT, version: "one" },
+			},
+		];
+		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+		h.db.runs.push({
+			id: "run",
+			liveChannelId: "channel",
+			bitmovinEncodingId: "live",
+			status: "RUNNING",
+		});
+		await h.registrar.tick();
+		const read = vi
+			.spyOn(h.provider.api, "readNotificationHistory")
+			.mockImplementation(async (_resourceId, id) => {
+				const row = h.db.registrations.find(
+					(r) => r.providerWebhookId === id,
+				) as Row;
+				row.configuration = {
+					...(row.configuration as Row),
+					deliveredKind: row.kind,
+				};
+				return history;
+			});
+		const remove = vi.spyOn(h.provider.api, "remove");
+		j.status = "FINISHED";
+		(h.db.runs[0] as Row).status = "STOPPED";
+		const stats = await h.registrar.tick();
+		expect(stats).toMatchObject({ retired: 11, failed: 0 });
+		expect(read).toHaveBeenCalledTimes(11);
+		for (const [i, row] of h.db.registrations.entries()) {
+			expect(read.mock.calls[i]).toEqual([
+				row.encodingId,
+				row.providerWebhookId,
+			]);
+			expect(read.mock.invocationCallOrder[i]).toBeLessThan(
+				remove.mock.invocationCallOrder[i] as number,
+			);
+			expect(row.configuration).toMatchObject({
+				resourceScopeVersion: "one",
+				createAttempted: true,
+				deliveredKind: row.kind,
+				providerHistory: { ...history, capturedAt: T0.toISOString() },
+			});
+		}
+	});
+	it("merges an observation written during the history CAS within a single timestamp", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations.find(
+			(r) => r.kind === "encodingStatusChanged",
+		) as Row;
+		const delegate = h.db.prisma.webhookRegistration as unknown as {
+			updateMany: (args: {
+				where: Row;
+				data: Row;
+			}) => Promise<{ count: number }>;
+		};
+		const update = delegate.updateMany;
+		let attempts = 0;
+		delegate.updateMany = async (args) => {
+			if (args.where.id === row.id && args.where.configuration) {
+				if (++attempts === 1)
+					row.configuration = {
+						...(row.configuration as Row),
+						stages: [{ type: "Analysis", status: "FINISHED", progress: 100 }],
+					};
+			}
+			return update(args);
+		};
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockResolvedValue(
+			history,
+		);
+		await h.registrar.tick();
+		expect(attempts).toBe(2);
+		expect(row.configuration).toMatchObject({
+			providerHistory: history,
+			stages: [{ type: "Analysis", status: "FINISHED", progress: 100 }],
+		});
+	});
+	it.each([
+		3, 4,
+	])("reserves both possible manifest calls before an optional history GET (budget %s)", async (budget) => {
+		const h = harness();
+		job(h.db, "job", null, "RUNNING");
+		const j = h.db.jobs[0] as Row;
+		j.stepLog = [
+			{
+				kind: "CREATE_MANIFEST_HLS",
+				status: "DONE",
+				resourceId: "00000000-0000-4000-8000-000000000042",
+				resourceAccount: { id: ACCOUNT, version: "one" },
+			},
+		];
+		await h.registrar.tick();
+		j.status = "FINISHED";
+		const registrar = createWebhookRegistrar({
+			prisma: h.db.prisma,
+			cipher: new AesGcmCipher(randomBytes(32)),
+			envSecret: MASTER,
+			providerFor: h.providerFor,
+			now: () => T0,
+			maxProviderCallsPerTick: budget,
+		});
+		const allowed: (boolean | undefined)[] = [];
+		vi.spyOn(h.provider.api, "remove").mockImplementation(
+			async (_id, _kind, _hook, more) => {
+				allowed.push(more?.(), more?.());
+			},
+		);
+		expect(await registrar.tick()).toMatchObject({
+			retired: 1,
+			budgetExhausted: true,
+		});
+		expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(
+			budget === 3 ? 0 : 1,
+		);
+		expect(allowed).toEqual([true, true]);
+	});
+	it("records unavailable on a provider timeout without blocking cleanup or leaking exception text", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "ERROR";
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockRejectedValue(
+			new Error("SENSITIVE_CANARY"),
+		);
+		expect(await h.registrar.tick()).toMatchObject({ retired: 4, failed: 0 });
+		for (const row of h.db.registrations)
+			expect(row.configuration).toMatchObject({
+				providerHistory: {
+					...unavailableHistory,
+					capturedAt: T0.toISOString(),
+				},
+			});
+		expect(
+			JSON.stringify([h.db.registrations, h.log.mock.calls]),
+		).not.toContain("SENSITIVE_CANARY");
+	});
+	it("preserves evidence over lost DELETE responses and never carries it onto a replacement registration", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		const j = h.db.jobs[0] as Row;
+		j.status = "FINISHED";
+		const row = h.db.registrations[0] as Row;
+		const initialId = row.providerWebhookId as string;
+		h.provider.failRemove.add(initialId);
+		const read = vi
+			.spyOn(h.provider.api, "readNotificationHistory")
+			.mockResolvedValue(history);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "ACTIVE",
+			configuration: { providerHistory: history },
+		});
+		h.advance(61_000);
+		h.provider.failRemove.clear();
+		read.mockRejectedValue(new Error("provider resource gone"));
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "DELETED",
+			configuration: { providerHistory: history },
+		});
+		j.status = "RUNNING";
+		await h.registrar.tick();
+		expect(row.providerWebhookId).not.toBe(initialId);
+		expect(row.configuration).not.toHaveProperty("providerHistory");
+	});
+	it("leaves the reserved DELETE available and takes no unbudgeted history GET", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "CANCELED";
+		const registrar = createWebhookRegistrar({
+			prisma: h.db.prisma,
+			cipher: new AesGcmCipher(randomBytes(32)),
+			envSecret: MASTER,
+			providerFor: h.providerFor,
+			now: () => T0,
+			maxProviderCallsPerTick: 1,
+		});
+		expect(await registrar.tick()).toMatchObject({
+			retired: 1,
+			budgetExhausted: true,
+		});
+		expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalled();
+	});
+	it("won't DELETE under a lease that expired while reading notification history", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockImplementationOnce(
+			async () => {
+				h.advance(62_000);
+				return history;
+			},
+		);
+		await h.registrar.tick();
+		expect(h.provider.removed.map((r) => r.webhookId)).not.toContain(
+			h.db.registrations[0]?.providerWebhookId,
+		);
+	});
+	it("excludes stale resource IDs and orphans, even with an otherwise valid account", async () => {
+		const h = harness();
+		h.db.channels.push({ id: "ch", bitmovinAccountId: ACCOUNT });
+		h.db.runs.push({
+			id: "run",
+			liveChannelId: "ch",
+			bitmovinEncodingId: "enc",
+			status: "RUNNING",
+		});
+		job(h.db, "job", "other", "RUNNING");
+		job(h.db, "orphan", "unlinked", "RUNNING");
+		await h.registrar.tick();
+		Object.assign(h.db.runs[0] as Row, {
+			status: "STOPPED",
+			bitmovinEncodingId: "replacement",
+		});
+		Object.assign(h.db.jobs[0] as Row, {
+			status: "FINISHED",
+			bitmovinEncodingId: "new",
+		});
+		h.db.jobs.pop();
+		for (const row of h.db.registrations)
+			if (row.encodingJobId === "orphan") row.encodingJobId = null;
+		await h.registrar.tick();
+		expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalled();
+	});
+	it("skips removal if the exact claim disappears while history is in flight", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations[0] as Row;
+		vi.spyOn(h.provider.api, "readNotificationHistory").mockImplementationOnce(
+			async () => {
+				row.claimedUntil = new Date(T0.getTime() + 120_000);
+				return history;
+			},
+		);
+		await h.registrar.tick();
+		expect(h.provider.removed.map((x) => x.webhookId)).not.toContain(
+			row.providerWebhookId,
+		);
+		expect(row.configuration).not.toHaveProperty("providerHistory");
+	});
+	it("does not request history when owner or account scope no longer matches", async () => {
+		const h = harness();
+		job(h.db, "job-1", "enc-1", "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.provider.api.resourceScopeVersion = "other";
+		await h.registrar.tick();
+		expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalled();
+		expect(h.provider.removed).toHaveLength(0);
 	});
 });
 

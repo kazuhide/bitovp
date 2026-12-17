@@ -20,6 +20,29 @@ afterEach(async () => {
 	await rm(directory, { recursive: true, force: true });
 });
 
+function frames(
+	pts: number[],
+	startPts = 0,
+	timeBase = "1/1000",
+	origin = "0.000000",
+) {
+	return {
+		stdout: JSON.stringify({
+			streams: [
+				{
+					index: 0,
+					codec_type: "video",
+					time_base: timeBase,
+					start_pts: startPts,
+				},
+			],
+			format: { start_time: origin },
+			frames: pts.map((pts) => ({ stream_index: 0, pts })),
+		}),
+		stderr: "",
+	};
+}
+
 function fixture(gapMs = 500) {
 	const credentialId = randomUUID();
 	const sources = ["v", "a"].map((key) => ({
@@ -108,24 +131,28 @@ function fixture(gapMs = 500) {
 		channels: 2,
 		duration: "12.0",
 	};
-	const execute = vi.fn<typeof runMediaProcess>(async () => ({
-		stdout: JSON.stringify({
-			streams: [
-				{
-					index: 0,
-					codec_type: "video",
-					width: 640,
-					height: 360,
-					avg_frame_rate: "24/1",
-					pix_fmt: "yuv420p",
-					color_space: "bt709",
-					duration: "12.0",
+	const execute = vi.fn<typeof runMediaProcess>(async (_binary, args) =>
+		args.includes("-show_frames")
+			? frames([0])
+			: {
+					stdout: JSON.stringify({
+						streams: [
+							{
+								index: 0,
+								codec_type: "video",
+								width: 640,
+								height: 360,
+								avg_frame_rate: "24/1",
+								pix_fmt: "yuv420p",
+								color_space: "bt709",
+								duration: "12.0",
+							},
+							audio,
+						],
+					}),
+					stderr: "",
 				},
-				audio,
-			],
-		}),
-		stderr: "",
-	}));
+	);
 	const input = {
 		sources,
 		facts,
@@ -141,7 +168,7 @@ function fixture(gapMs = 500) {
 	return { input, programme, output, audio, outputIdentity };
 }
 
-it("checks every used source by HEAD only and publishes nothing without gaps", async () => {
+it("checks all source versions, probes selected frames and publishes nothing without gaps", async () => {
 	const { input, programme, output } = fixture(0);
 	expect(await prepareVodInputCloudTimeline(input)).toEqual({});
 	expect(programme.headObject).toHaveBeenCalledTimes(2);
@@ -150,11 +177,19 @@ it("checks every used source by HEAD only and publishes nothing without gaps", a
 		input.request.output.credentialId,
 	);
 	expect(output.putObject).not.toHaveBeenCalled();
-	expect(input.execute).not.toHaveBeenCalled();
+	expect(input.execute).toHaveBeenCalledExactlyOnceWith(
+		"ffprobe",
+		expect.arrayContaining([
+			"-select_streams",
+			"-show_frames",
+			"-read_intervals",
+		]),
+		expect.objectContaining({ signal: input.signal }),
+	);
 	expect(await readdir(directory)).toEqual([]);
 });
 
-it("publishes one pinned black and silent input for both V1 and A1 gaps without reading programme bytes", async () => {
+it("publishes one pinned black and silent input for both V1 and A1 gaps after V1 frame checks", async () => {
 	const { input, programme, output, outputIdentity } = fixture();
 	const { filler } = await prepareVodInputCloudTimeline(input);
 	const key = [
@@ -195,11 +230,12 @@ it("publishes one pinned black and silent input for both V1 and A1 gaps without 
 			range: { start: 0, end: outputIdentity.size - 1 },
 		}),
 	);
-	expect(input.execute).toHaveBeenCalledExactlyOnceWith(
+	expect(input.execute.mock.calls.map(([binary]) => binary)).toEqual([
 		"ffprobe",
-		expect.any(Array),
-		expect.any(Object),
-	);
+		"ffprobe",
+	]);
+	expect(input.execute.mock.calls[0]?.[1]).toContain("-show_frames");
+	expect(input.execute.mock.calls[1]?.[1]).toContain("-show_streams");
 });
 
 it.each([
@@ -286,6 +322,7 @@ it("bounds the video-only loop and rejects a clock with a missing frame before u
 		outMs: 24501,
 	};
 	input.execute.mockImplementation(async (binary, args) => {
+		if (args.includes("-show_frames")) return frames([0]);
 		if (binary === "ffprobe")
 			return {
 				stdout: JSON.stringify({
@@ -310,7 +347,7 @@ it("bounds the video-only loop and rejects a clock with a missing frame before u
 		code: "OUTPUT_INVALID",
 	});
 	expect(output.putObject).not.toHaveBeenCalled();
-	const [remux, loop] = input.execute.mock.calls;
+	const [, remux, loop] = input.execute.mock.calls;
 	expect(remux?.[1]).not.toContain("1:a:0");
 	expect(loop?.[1]).toContain(
 		"anullsrc=channel_layout=stereo:sample_rate=48000",
@@ -326,4 +363,109 @@ it("bounds the video-only loop and rejects a clock with a missing frame before u
 	expect(args[args.indexOf("-t") + 1]).toBe("25");
 	expect(await readdir(directory)).not.toContain("black.mp4");
 	expect(await readdir(directory)).not.toContain("filler.mp4");
+});
+
+it.each([
+	[1000, 1040],
+	[1000, 1034],
+	[1015, 1034],
+])("fails before creating gap media when decoded PTS %i and %i miss [1016,1034)", async (left, right) => {
+	const { input, output } = fixture();
+	const video = input.request.document.videoClips[0];
+	if (!video) throw new Error("Expected a clip");
+	for (const fact of input.facts) fact.video.frameRate = { num: 30, den: 1 };
+	Object.assign(video, { inMs: 1016, outMs: 1034, startMs: 0 });
+	input.execute.mockResolvedValueOnce(frames([left, right]));
+	await expect(prepareVodInputCloudTimeline(input)).rejects.toMatchObject({
+		code: "TIMELINE_CLOUD_UNSUPPORTED",
+	});
+	expect(input.execute).toHaveBeenCalledOnce();
+	expect(input.browserFor).not.toHaveBeenCalledWith(
+		input.request.output.credentialId,
+	);
+	expect(output.putObject).not.toHaveBeenCalled();
+	expect(await readdir(directory)).toEqual([]);
+});
+
+it.each([
+	[
+		"bad stream index",
+		{
+			streams: [
+				{ index: 1, codec_type: "video", time_base: "1/1000", start_pts: 0 },
+			],
+		},
+	],
+	[
+		"missing start",
+		{ streams: [{ index: 0, codec_type: "video", time_base: "1/1000" }] },
+	],
+	["delayed video", { format: { start_time: "-0.500000" } }],
+	[
+		"missing frame PTS",
+		{ frames: [{ stream_index: 0, best_effort_timestamp: 0 }] },
+	],
+	[
+		"unsafe frame PTS",
+		{ frames: [{ stream_index: 0, pts: Number.MAX_SAFE_INTEGER + 1 }] },
+	],
+	["wrong frame track", { frames: [{ stream_index: 1, pts: 0 }] }],
+	["no frames", { frames: [] }],
+] as const)("rejects incomplete frame evidence (%s)", async (_case, patch) => {
+	const { input } = fixture(0);
+	input.execute.mockResolvedValueOnce({
+		stdout: JSON.stringify({ ...JSON.parse(frames([0]).stdout), ...patch }),
+		stderr: "",
+	});
+	await expect(prepareVodInputCloudTimeline(input)).rejects.toMatchObject({
+		code: "TIMELINE_CLOUD_UNSUPPORTED",
+	});
+});
+
+it("makes a single bounded seek list for selected V1 cuts, skipping A1-only and unused video", async () => {
+	const { input } = fixture(0);
+	const clip = input.request.document.videoClips[0];
+	if (!clip) throw new Error("Expected a clip");
+	input.request.document.videoClips = [4000, 0, 500, 4000].map(
+		(inMs, index) => ({
+			...clip,
+			id: randomUUID(),
+			inMs,
+			outMs: inMs + 500,
+			startMs: index * 500,
+		}),
+	);
+	input.execute.mockResolvedValueOnce(frames([0, 500, 4000]));
+	await expect(prepareVodInputCloudTimeline(input)).resolves.toEqual({});
+	expect(input.execute).toHaveBeenCalledOnce();
+	const [, args, options] = input.execute.mock.calls[0] ?? [];
+	expect(args).toContain("0us%1500000us,4000000us%5000000us");
+	expect(args).toContain("-show_frames");
+	expect(args).toContain("http,tcp");
+	expect(options).toMatchObject({
+		maxOutputBytes: 2 * 1024 ** 2,
+		timeoutMs: 30_000,
+	});
+	input.execute.mockResolvedValueOnce(frames([0, 500, 4500]));
+	await expect(prepareVodInputCloudTimeline(input)).rejects.toMatchObject({
+		code: "TIMELINE_CLOUD_UNSUPPORTED",
+	});
+});
+
+it("retries a nonzero origin using absolute seeks, then compares fractional ticks without rounding", async () => {
+	const { input } = fixture(0);
+	const clip = input.request.document.videoClips[0];
+	if (!clip) throw new Error("Expected a clip");
+	Object.assign(clip, { inMs: 1000, outMs: 3000 });
+	const probe = (pts: number[]) =>
+		frames(pts, 10_000_000, "1/2000000", "5.000000");
+	input.execute
+		.mockResolvedValueOnce(probe([]))
+		.mockResolvedValueOnce(probe([12_000_000]));
+	await expect(prepareVodInputCloudTimeline(input)).resolves.toEqual({});
+	expect(input.execute.mock.calls[1]?.[1]).toContain("6000000us%7000000us");
+	input.execute.mockResolvedValue(probe([11_999_999, 16_000_000]));
+	await expect(prepareVodInputCloudTimeline(input)).rejects.toMatchObject({
+		code: "TIMELINE_CLOUD_UNSUPPORTED",
+	});
 });

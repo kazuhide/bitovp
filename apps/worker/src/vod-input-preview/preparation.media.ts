@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { ObjectStorageBrowser } from "@bitovp/storage";
+import { getCloudTimelineRequirements } from "@bitovp/core/vod-input-timeline";
+import { createS3Browser, type ObjectStorageBrowser } from "@bitovp/storage";
 import { runMediaProcess } from "../library-editing/process";
 import { probeVodInputSources, renderVodInputPreview } from "./media";
 import {
@@ -139,7 +141,7 @@ test("cloud filler stays black and silent and full preparation preserves indepen
 			assert.ok(filler);
 			assert.deepEqual(
 				[...new Set(reads.slice(readStart))],
-				[filler.source.objectKey],
+				["a.mp4", "b.mp4", filler.source.objectKey],
 			);
 			const seconds = gap === 1000 ? 12 : 20;
 			assert.equal(filler.facts.video?.durationMs, seconds * 1000);
@@ -192,6 +194,90 @@ test("cloud filler stays black and silent and full preparation preserves indepen
 				sha256: filler.sha256,
 			});
 		}
+		await checkStoredSeed(directory, signal);
+		const vfrPath = join(directory, "vfr.mp4");
+		paths.set("vfr.mp4", vfrPath);
+		await runMediaProcess(
+			"ffmpeg",
+			[
+				"-v",
+				"error",
+				"-nostdin",
+				"-f",
+				"lavfi",
+				"-i",
+				"color=c=red:s=320x180:r=30:d=2",
+				"-vf",
+				"settb=1/1000,setpts='if(eq(N,31),1040,PTS)'",
+				"-fps_mode",
+				"vfr",
+				"-enc_time_base",
+				"1/1000",
+				"-video_track_timescale",
+				"30000",
+				"-threads",
+				"1",
+				"-g",
+				"15",
+				"-bf",
+				"0",
+				"-c:v",
+				"libx264",
+				"-movflags",
+				"+faststart",
+				vfrPath,
+			],
+			{ signal, timeoutMs: 30_000 },
+		);
+		const vfr = {
+			key: "vfr",
+			credentialId: randomUUID(),
+			bucket: "synthetic",
+			objectKey: "vfr.mp4",
+		};
+		const vfrFacts = await probeVodInputSources({
+			browserFor,
+			sources: [vfr],
+			signal,
+		});
+		assert.deepEqual(vfrFacts[0]?.video?.frameRate, { num: 30, den: 1 });
+		for (const outMs of [1034, 1041]) {
+			const document = {
+				schemaVersion: 2 as const,
+				id: randomUUID(),
+				audioEnabled: true,
+				durationMs: outMs - 1016,
+				videoClips: [clip("vfr", 0, 1016, outMs)],
+				audioClips: [clip("a", 0, 0, outMs - 1016)],
+			};
+			const selectedFacts = [...facts, ...vfrFacts];
+			assert.ok(getCloudTimelineRequirements(document, selectedFacts));
+			const readStart = reads.length;
+			const result = prepareVodInputCloudTimeline({
+				browserFor,
+				sources: [...sources, vfr],
+				facts: selectedFacts,
+				signal,
+				directory,
+				organizationId: randomUUID(),
+				taskId: randomUUID(),
+				attemptId: randomUUID(),
+				request: {
+					kind: "TIMELINE_PREPARE",
+					mode: "CLOUD_CONCATENATION",
+					probeId: randomUUID(),
+					output: { credentialId: randomUUID(), bucket: "output", prefix: "" },
+					document,
+				},
+			});
+			if (outMs === 1034)
+				await assert.rejects(result, { code: "TIMELINE_CLOUD_UNSUPPORTED" });
+			else assert.deepEqual(await result, {});
+			assert.deepEqual([...new Set(reads.slice(readStart))], ["vfr.mp4"]);
+		}
+		console.log(
+			"verified 30 fps VFR source rejects [1016,1034) and admits [1016,1041) with the frame at 1040 ms",
+		);
 		const work = join(directory, "work");
 		await mkdir(work);
 		const prepared = await prepareVodInputTimeline({
@@ -400,3 +486,109 @@ test("cloud filler stays black and silent and full preparation preserves indepen
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+// Exercise the production S3 range checks against a loopback-only source.
+async function checkStoredSeed(directory: string, signal: AbortSignal) {
+	const bytes = await readFile(
+		new URL("./fixtures/black-silence.mp4", import.meta.url),
+	);
+	const etag = '"pinned"',
+		versionId = "active";
+	let mismatch = false;
+	const server = createServer((request, response) => {
+		const identity = {
+			ETag: mismatch ? '"changed"' : etag,
+			"x-amz-version-id": versionId,
+		};
+		if (request.method === "HEAD") {
+			response
+				.writeHead(200, { ...identity, "Content-Length": bytes.length })
+				.end();
+			return;
+		}
+		const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+		const query = new URL(request.url ?? "/", "http://localhost").searchParams;
+		if (
+			!range ||
+			request.headers["if-match"] !== etag ||
+			query.get("versionId") !== versionId
+		) {
+			response.writeHead(412).end();
+			return;
+		}
+		const start = Number(range[1]),
+			end = Number(range[2]);
+		response
+			.writeHead(206, {
+				...identity,
+				"Content-Length": end - start + 1,
+				"Content-Range": `bytes ${start}-${end}/${bytes.length}`,
+			})
+			.end(bytes.subarray(start, end + 1));
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", resolve);
+	});
+	try {
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		const browserFor = async () =>
+			createS3Browser({
+				credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
+				region: "us-east-1",
+				endpoint: `http://127.0.0.1:${address.port}`,
+				readTimeoutMs: 5000,
+			});
+		const sources = [
+			{
+				key: "av",
+				credentialId: randomUUID(),
+				bucket: "synthetic",
+				objectKey: "seed.mp4",
+			},
+		];
+		const facts = await probeVodInputSources({ browserFor, sources, signal });
+		const clip = (startMs: number, inMs: number, durationMs: number) => ({
+			id: randomUUID(),
+			sourceKey: "av",
+			startMs,
+			inMs,
+			outMs: inMs + durationMs,
+		});
+		const prepare = () =>
+			prepareVodInputCloudTimeline({
+				directory,
+				signal,
+				browserFor,
+				sources,
+				facts,
+				organizationId: randomUUID(),
+				taskId: randomUUID(),
+				attemptId: randomUUID(),
+				request: {
+					kind: "TIMELINE_PREPARE",
+					mode: "CLOUD_CONCATENATION",
+					probeId: randomUUID(),
+					output: { credentialId: randomUUID(), bucket: "unused", prefix: "" },
+					document: {
+						schemaVersion: 2,
+						id: randomUUID(),
+						audioEnabled: true,
+						durationMs: 1000,
+						videoClips: [clip(0, 2000, 500), clip(500, 8000, 500)],
+						audioClips: [clip(0, 0, 1000)],
+					},
+				},
+			});
+		assert.deepEqual(await prepare(), {});
+		mismatch = true;
+		await assert.rejects(prepare(), { code: "SOURCE_CHANGED" });
+		console.log(
+			"verified two selected H.264 trims through pinned S3 ranges and rejected a mismatched ETag",
+		);
+	} finally {
+		server.closeAllConnections();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+}

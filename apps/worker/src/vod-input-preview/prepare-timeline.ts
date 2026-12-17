@@ -18,6 +18,7 @@ import {
 } from "@bitovp/storage";
 import { MediaOperationError } from "../library-editing/process";
 import { renderCloudFiller } from "./cloud-filler";
+import { verifyCloudVideoFrames } from "./cloud-frame-coverage";
 import { probeVodInputSources } from "./media";
 import type { VodInputMediaDependencies } from "./media-profile";
 import { abortableVodOperation, assertVodSourceIdentity } from "./range-bridge";
@@ -31,6 +32,7 @@ type PreparationInput = VodInputMediaDependencies & {
 	taskId: string;
 	attemptId: string;
 	directory: string;
+	onUpload?: () => void;
 };
 
 const fail = (code: string): never => {
@@ -107,6 +109,7 @@ export async function prepareVodInputCloudTimeline(
 		input.facts,
 	);
 	if (!requirements) return fail("TIMELINE_CLOUD_UNSUPPORTED");
+	await verifyCloudVideoFrames({ ...input, document: input.request.document });
 	if (!requirements.fillerDurationMs) {
 		await verifySourceVersions(input);
 		return {};
@@ -168,6 +171,7 @@ async function publishPreparedInput(
 			return fail("OUTPUT_INVALID");
 		await verifySourceVersions(input);
 		input.signal.throwIfAborted();
+		input.onUpload?.();
 		await abortableVodOperation(
 			browser.putObject({
 				bucket: source.bucket,

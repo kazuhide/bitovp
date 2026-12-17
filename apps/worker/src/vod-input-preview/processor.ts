@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { vodInputPreviewJobSchema } from "@bitovp/core";
 import {
 	getCloudTimelineRequirements,
+	getVodInputTimelineTrack,
 	MAX_VOD_INPUT_IMAGE_PIXELS,
 	VOD_INPUT_IMAGE_OUTPUT_PROVIDERS,
 	vodInputPreviewRequestSchema,
@@ -357,10 +358,19 @@ export function createVodInputPreviewProcessor(deps: {
 				sources = probeRequest.sources;
 				await mkdir(directory, { recursive: true, mode: 0o700 });
 				await renew(cloud ? "PREPARING" : "RENDERING");
+				const selectedVideo = cloud
+					? new Set(
+							getVodInputTimelineTrack(request.document, "video").map(
+								(clip) => clip.sourceKey,
+							),
+						)
+					: undefined;
 				const pixels = Math.max(
 					0,
-					...facts.map((facts) =>
-						facts.video ? facts.video.width * facts.video.height : 0,
+					...facts.map(({ key, video }) =>
+						video && (!selectedVideo || selectedVideo.has(key))
+							? video.width * video.height
+							: 0,
 					),
 				);
 				if (request.kind === "TIMELINE_PREPARE") {
@@ -382,22 +392,22 @@ export function createVodInputPreviewProcessor(deps: {
 						);
 						if (!requirements)
 							throw new MediaOperationError("TIMELINE_CLOUD_UNSUPPORTED");
-						const prepare = (permitSignal: AbortSignal) => {
-							remoteObjectMayRemain = requirements.fillerDurationMs > 0;
-							return (
-								deps.prepareCloudTimeline ?? prepareVodInputCloudTimeline
-							)({
-								...input,
-								signal: permitSignal,
-							});
-						};
-						const cloudConcatenation = requirements.fillerDurationMs
-							? await reserve(
-									requirements.width * requirements.height,
-									signal,
-									prepare,
-								)
-							: await prepare(signal);
+						const fillerPixels = requirements.fillerDurationMs
+							? requirements.width * requirements.height
+							: 0;
+						const cloudConcatenation = await reserve(
+							Math.max(pixels, fillerPixels),
+							signal,
+							(permitSignal) =>
+								(deps.prepareCloudTimeline ?? prepareVodInputCloudTimeline)({
+									...input,
+									signal: permitSignal,
+									onUpload: () => {
+										remoteObjectMayRemain = true;
+									},
+								}),
+						);
+						if (cloudConcatenation.filler) remoteObjectMayRemain = true;
 						result = { cloudConcatenation };
 						if (cloudConcatenation.filler)
 							sources = [...sources, cloudConcatenation.filler.source];

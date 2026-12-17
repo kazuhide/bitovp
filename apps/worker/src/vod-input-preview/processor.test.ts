@@ -445,16 +445,53 @@ describe("cloud timeline preparation", () => {
 		} else expect(f.task.error).toMatchObject({ code: "TASK_EXPIRED" });
 	});
 
-	it("retains a no-filler receipt without reserving a renderer or requiring output access", async () => {
+	it("reserves selected V1 decode pixels without requiring output access for a gapless edit", async () => {
 		const f = cloudFixture(0);
 		f.browserFor.mockResolvedValue({ headObject: async () => facts.identity });
+		f.prepareCloudTimeline.mockImplementation((input) =>
+			prepareVodInputCloudTimeline({
+				...input,
+				execute: async () => ({
+					stdout: JSON.stringify({
+						streams: [
+							{
+								index: 0,
+								codec_type: "video",
+								time_base: "1/1000",
+								start_pts: 0,
+							},
+						],
+						format: { start_time: "0.000000" },
+						frames: [{ stream_index: 0, pts: 0 }],
+					}),
+					stderr: "",
+				}),
+			}),
+		);
 		expect(await f.process({ taskId: id })).toEqual({ status: "SUCCEEDED" });
 		expect(f.task.result).toEqual({ cloudConcatenation: {} });
-		expect(f.reservations).toEqual([]);
+		expect(f.reservations).toEqual([320 * 180]);
 		expect(f.browserFor).toHaveBeenCalledExactlyOnceWith(source.credentialId);
 		expect(f.render).not.toHaveBeenCalled();
 		expect(f.prepareTimeline).not.toHaveBeenCalled();
 		expect(await readdir(join(directory, org, id))).toEqual([]);
+	});
+
+	it("reserves the selected source dimensions and retains no cleanup when evidence fails before upload", async () => {
+		const f = cloudFixture();
+		f.media.video.width = 1920;
+		f.media.video.height = 1080;
+		f.prepareCloudTimeline.mockImplementation((input) =>
+			prepareVodInputCloudTimeline({
+				...input,
+				execute: async () => ({ stdout: "{}", stderr: "" }),
+			}),
+		);
+		expect(await f.process({ taskId: id })).toEqual({ status: "FAILED" });
+		expect(f.reservations).toEqual([1920 * 1080]);
+		expect(f.task.result).toBeNull();
+		expect(f.task.error).toMatchObject({ code: "TIMELINE_CLOUD_UNSUPPORTED" });
+		expect(f.browserFor).not.toHaveBeenCalled();
 	});
 
 	it.each([

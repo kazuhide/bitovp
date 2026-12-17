@@ -276,11 +276,10 @@ export async function verifyInputTimelinePreparation(input: {
 			return fail();
 		// A probe identifies the tenant credential and object. The provider is
 		// resolved from that credential, never from the submitted input kind.
-		const used = new Set(input.plan.ingest.map((row) => row.inputKey));
+		// The compiler provisions every declaration, including unused inputs.
 		const providers = new Map<string, string>();
 		for (const declaration of input.plan.inputs) {
-			if (!used.has(declaration.key)) continue;
-			if (!("credentialId" in declaration)) return fail();
+			if (!("credentialId" in declaration)) continue;
 			const { credentialId, kind } = declaration;
 			input.signal.throwIfAborted();
 			const provider =

@@ -604,6 +604,11 @@ describe("cloud AV timeline admission", () => {
 			"source alias": ({ ingest }) => {
 				ingest.inputPath = "other.mp4";
 			},
+			"unused but provisioned provider kind": ({ plan, ingest }) => {
+				const input = plan.inputs.find((row) => row.key === ingest.inputKey);
+				if (input?.kind !== "S3") throw new Error("fixture");
+				plan.inputs.push({ ...input, key: "other", kind: "GENERIC_S3" });
+			},
 			"source provider kind": ({ plan }) => {
 				const input = plan.inputs.find((row) => row.key === "main");
 				if (input?.kind !== "S3") throw new Error("fixture");

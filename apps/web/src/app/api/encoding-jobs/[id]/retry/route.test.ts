@@ -465,6 +465,58 @@ describe("POST /api/encoding-jobs/[id]/retry", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		"unstarted",
+		"attempted",
+		"completed",
+	] as const)("defers cloud input rechecks only for a retained START (%s)", async (phase) => {
+		const plan = independentConcatenationPlan();
+		plan.bitmovin.encoderVersion = "3.0.0";
+		plan.inputTimelinePreparation = {
+			taskId: ID,
+			requestHash: "a".repeat(64),
+			mode: "CLOUD_CONCATENATION",
+		};
+		const stepLog = initStepLog(compilePlan(plan));
+		const start = stepLog.find((row) => row.kind === "START_ENCODING");
+		const create = stepLog.find((row) => row.kind === "CREATE_ENCODING");
+		if (!start || !create) throw new Error("missing lifecycle");
+		create.status = "DONE";
+		create.resourceId = "remote-encoding";
+		start.status = phase === "completed" ? "DONE" : "FAILED";
+		if (phase !== "unstarted") start.startedAt = "2026-12-17T00:00:00Z";
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			plan,
+			stepLog,
+			bitmovinEncodingId: create.resourceId,
+		});
+		const response = await POST(req(), params);
+		if (phase === "unstarted") {
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({
+				details: { code: "INPUT_PREPARATION_INVALID" },
+			});
+			expect(queueAdd).not.toHaveBeenCalled();
+		} else {
+			expect(response.status).toBe(200);
+			expect(queueAdd).toHaveBeenCalledOnce();
+			expect(updateMany).toHaveBeenCalledWith(
+				expect.objectContaining({
+					data: expect.objectContaining({
+						stepLog: expect.arrayContaining([
+							expect.objectContaining({
+								kind: "START_ENCODING",
+								startedAt: start.startedAt,
+								status: phase === "completed" ? "DONE" : "PENDING",
+							}),
+						]),
+					}),
+				}),
+			);
+		}
+	});
 	it("does not reset steps or enqueue a prepared-input retry without current owned evidence", async () => {
 		const plan = nativeQcPlan();
 		plan.inputTimelinePreparation = { taskId: ID, requestHash: "a".repeat(64) };

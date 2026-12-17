@@ -1309,9 +1309,13 @@ describe("VOD lifecycle through the SDK transport", () => {
 });
 
 describe("orchestrator processor", () => {
-	it("refreshes the queued observation and clears it after a failed read or RUNNING", async () => {
+	it("clears a failed queue read, records RUNNING progress and retires the observation on completion", async () => {
 		const getEncodingStatus = vi
-			.fn(async () => ({ status: "FINISHED" }))
+			.fn(
+				async (): Promise<{ status: string; progress?: number }> => ({
+					status: "FINISHED",
+				}),
+			)
 			.mockResolvedValueOnce({ status: "QUEUED" })
 			.mockResolvedValueOnce({ status: "QUEUED" })
 			.mockRejectedValueOnce(
@@ -1321,7 +1325,7 @@ describe("orchestrator processor", () => {
 				expect(currentObservation()).toBeUndefined();
 				return { status: "QUEUED" };
 			})
-			.mockResolvedValueOnce({ status: "RUNNING" });
+			.mockResolvedValueOnce({ status: "RUNNING", progress: 47 });
 		const h = setup({}, { getEncodingStatus });
 		const currentObservation = () =>
 			(h.row.stepLog as StepLogEntry[]).find(
@@ -1339,13 +1343,19 @@ describe("orchestrator processor", () => {
 			),
 		);
 		const observations = waits.map((step) => step.response);
-		expect(observations.filter(Boolean)).toEqual(
-			["00", "10", "30"].map((seconds) => ({
+		expect(observations.filter(Boolean)).toEqual([
+			...["00", "10", "30"].map((seconds) => ({
 				encodingId: "bm-encoding",
 				status: "QUEUED",
 				observedAt: `2026-06-11T00:00:${seconds}.000Z`,
 			})),
-		);
+			{
+				encodingId: "bm-encoding",
+				status: "RUNNING",
+				progress: 47,
+				observedAt: "2026-06-11T00:00:40.000Z",
+			},
+		]);
 		expect(observations.at(-1)).toBeUndefined();
 		expect(getEncodingStatus).toHaveBeenCalledTimes(6);
 	});
@@ -1408,6 +1418,7 @@ describe("orchestrator processor", () => {
 		["SMOOTH", "cancel-during-start"],
 		["SMOOTH", "cancel-at-error-write"],
 		["SMOOTH", "cancel-opening-journal"],
+		["SMOOTH", "cancel-during-webhooks"],
 		["SMOOTH", "status-503"],
 		["SMOOTH", "owner-503"],
 		["SMOOTH", "owner-forbidden"],
@@ -1561,6 +1572,11 @@ describe("orchestrator processor", () => {
 				return persist(args);
 			});
 		}
+		if (scenario === "cancel-during-webhooks") {
+			h.deps.registerWebhooks = vi.fn(async () => {
+				h.row.cancelRequested = true;
+			});
+		}
 		if (scenario === "cancel-opening-journal") {
 			const persist = h.updateMany.getMockImplementation();
 			if (!persist) throw new Error("Missing fixture persistence");
@@ -1659,6 +1675,7 @@ describe("orchestrator processor", () => {
 									{
 										permission:
 											scenario === "upstream-safe" ||
+											scenario === "cancel-during-webhooks" ||
 											scenario === "cancel-opening-journal" ||
 											lostStart
 												? "PRIVATE"
@@ -1757,6 +1774,19 @@ describe("orchestrator processor", () => {
 				if (displaced) return;
 			}
 			const outcome = await h.processor({ encodingJobId: JOB_ID });
+			if (scenario === "cancel-during-webhooks") {
+				expect(h.deps.registerWebhooks).toHaveBeenCalledExactlyOnceWith({
+					encodingJobId: JOB_ID,
+				});
+				expect(outcome.status).toBe("CANCELED");
+				expect(
+					(h.row.stepLog as StepLogEntry[]).find((s) => s.kind === startKind)
+						?.startedAt,
+				).toBeUndefined();
+				expect(reads).not.toContain(`POST ${path}/start`);
+				expect(stopped).toBe(false);
+				return;
+			}
 			if (scenario === "cancel-opening-journal") {
 				expect(outcome.status).toBe("MANIFEST_STOP_PENDING");
 				expect(h.row).toMatchObject({

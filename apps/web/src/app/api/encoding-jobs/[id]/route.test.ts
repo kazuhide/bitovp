@@ -9,6 +9,10 @@ import {
 import { buildPlan, tryImportPresetIntoWizard } from "@bitovp/core/wizard";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const readEncodingObservations = vi.hoisted(() => vi.fn(async () => new Map()));
+vi.mock("@/lib/server/encoding-observation", () => ({
+	readEncodingObservations,
+}));
 const findUnique = vi.fn();
 const jobUpdate = vi.fn();
 const mergeSnapshot = vi.fn();
@@ -460,6 +464,31 @@ function timesRow(over: Record<string, unknown> = {}) {
 	};
 }
 
+it("passes the authorized job step log to resolve multiple encodings on detail only", async () => {
+	const stepLog = [
+		{
+			step: "enc-1",
+			kind: "CREATE_ENCODING",
+			resourceId: "enc-1",
+			status: "DONE",
+		},
+	];
+	findUnique.mockResolvedValueOnce(
+		timesRow({ bitmovinEncodingId: null, stepLog }),
+	);
+	const evidence = {
+		registered: true,
+		stages: [{ encodingId: "enc-1", type: "Encoding", progress: 20 }],
+	};
+	readEncodingObservations.mockResolvedValueOnce(new Map([[JOB_ID, evidence]]));
+	const response = await GET(new Request("http://test"), ctx(JOB_ID));
+	expect(readEncodingObservations).toHaveBeenCalledExactlyOnceWith(
+		expect.anything(),
+		[{ id: JOB_ID, bitmovinEncodingId: null, stepLog }],
+	);
+	expect((await response.json()).encodingObservation).toEqual(evidence);
+});
+
 describe("GET /api/encoding-jobs/[id] File QC publication", () => {
 	const organizationId = "00000000-0000-4000-8000-000000000001";
 	const reportId = "00000000-0000-4000-8000-000000000002";
@@ -500,6 +529,8 @@ describe("GET /api/encoding-jobs/[id] File QC publication", () => {
 		const response = await GET(new Request(url), ctx(JOB_ID));
 		expect(response.status).toBe(200);
 		const body = await response.json();
+		expect(readEncodingObservations).not.toHaveBeenCalled();
+		expect(body).not.toHaveProperty("encodingObservation");
 		expect(body.fileQcPublication).toEqual({
 			phase: "AWAITING_FILE_QC",
 			reportId,

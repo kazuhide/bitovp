@@ -166,6 +166,121 @@ function deletes() {
 }
 
 describe("RegistrationPanel — per-encoding registrations (WP-G G-2)", () => {
+	it("distinguishes a retired encoder from a failed attempt to remove its registration", async () => {
+		const api = "/api/webhook-registrations";
+		const fixture = route(api) as { rows: Record<string, unknown>[] };
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+			url === api
+				? {
+						rows: [
+							{
+								...fixture.rows[0],
+								status: "DELETED",
+								note: "encoderReplaced",
+							},
+							{
+								...fixture.rows[1],
+								status: "FAILED",
+								note: "delete failed (encoderReplaced)",
+							},
+							{
+								...fixture.rows[0],
+								id: "scope",
+								status: "FAILED",
+								note: "provider: account scope changed",
+							},
+							{
+								...fixture.rows[1],
+								id: "unknown",
+								status: "FAILED",
+								note: "provider: registration unresolved",
+							},
+						],
+					}
+				: route(url, init),
+		);
+		renderWithQuery(<RegistrationPanel />, "ja");
+		expect(
+			await screen.findByText("エンコーダーの変更に伴い旧登録を削除"),
+		).toBeVisible();
+		expect(
+			screen.getByText("旧エンコーダーの登録を削除できませんでした"),
+		).toBeVisible();
+		expect(
+			screen.getByText("アカウントの接続先が変わったため操作を保留"),
+		).toBeVisible();
+		expect(
+			screen.getByText("登録結果を確認中。自動照合を継続します"),
+		).toBeVisible();
+		expect(screen.queryByText(/encoderReplaced/)).toBeNull();
+	});
+
+	it("distinguishes a registration with poll evidence from actual receipts for each kind", async () => {
+		const api = "/api/webhook-registrations";
+		const fixture = route(api) as { rows: Record<string, unknown>[] };
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+			url === api
+				? {
+						rows: [
+							{
+								...fixture.rows[0],
+								kind: "encodingStatusChanged",
+								lastDeliveryAt: null,
+								lastPollAt: T,
+							},
+							{
+								...fixture.rows[1],
+								kind: "liveInputStreamChanged",
+								lastDeliveryAt: T,
+							},
+							{
+								...fixture.rows[0],
+								id: "reg-manifest",
+								encodingId: "manifest-1",
+								kind: "manifestFinished",
+								lastDeliveryAt: T,
+							},
+						],
+					}
+				: route(url, init),
+		);
+		renderWithQuery(<RegistrationPanel />, "ja");
+		expect(
+			await screen.findByRole("cell", { name: /エンコード状態変更/ }),
+		).toBeVisible();
+		const rows = screen.getAllByRole("row").slice(1);
+		expect(rows[0]).toHaveTextContent("登録済み");
+		expect(rows[0]).toHaveTextContent("通知履歴なし");
+		expect(rows[0]).toHaveTextContent("最終照会（Poll）");
+		expect(rows[0]).not.toHaveTextContent("受信済み");
+		expect(rows[1]).toHaveTextContent("ライブ入力変更");
+		expect(rows[1]).toHaveTextContent("受信済み");
+		expect(rows[1]).not.toHaveTextContent("Poll");
+		expect(rows[2]).toHaveTextContent("マニフェスト作成完了");
+		expect(rows[2]).toHaveTextContent("manifest-1");
+	});
+	it("narrows the latest registrations by subject, resource ID and supported notification kind without a new API call", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<RegistrationPanel />);
+		await screen.findByRole("link", { name: "Promo 30s" });
+		const search = screen.getByRole("searchbox", {
+			name: "Search by name or ID",
+		});
+		await user.type(search, "PROMO");
+		expect(screen.getAllByRole("row")).toHaveLength(2);
+		const select = screen.getByRole("combobox", { name: "Kind" });
+		await user.selectOptions(select, "error");
+		expect(screen.getByText("No matching registrations.")).toBeVisible();
+		await user.clear(search);
+		await user.type(search, "enc-2");
+		expect(screen.getByRole("link", { name: "News · run #3" })).toBeVisible();
+		expect(
+			apiFetch.mock.calls.filter(
+				([url]) => url === "/api/webhook-registrations",
+			),
+		).toHaveLength(1);
+	});
+
 	it("lists each registration with its subject link, status, ingress match and last delivery", async () => {
 		renderWithQuery(<RegistrationPanel />);
 		const job = await screen.findByRole("link", { name: "Promo 30s" });

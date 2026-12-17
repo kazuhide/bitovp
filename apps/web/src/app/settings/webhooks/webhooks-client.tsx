@@ -141,16 +141,10 @@ export function WebhooksClient({
 					{t("settingsForms.webhooks")}
 				</h1>
 				<HelpOverlay labelFor={t("settingsForms.webhooks")}>
-					{t("settings.bitmovinNotificationReceiverAutoRegistrationOn")}
+					{t("settings.bitmovinNotificationReceiverAutoRegistrationOn")}{" "}
+					{t("settings.webhookEventsAreReceivedAndVerified")}
 				</HelpOverlay>
 			</div>
-
-			<p
-				role="note"
-				className="mt-4 rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-amber-200/90 text-xs"
-			>
-				{t("settings.webhookEventsAreReceivedAndVerified")}
-			</p>
 
 			{/* WP-G G-1: the public ingress as the WORKER resolved it, and the
 			    signed receiver derived from it. Read from the persisted row, so
@@ -230,18 +224,21 @@ export function WebhooksClient({
 				</div>
 				{/* WP-G G-2: per-encoding tokens — the PATTERN, nothing to copy. */}
 				<div className="mt-4 min-w-0">
-					<h3 className="font-medium text-xs text-zinc-300">
-						{t("ingress.receiver")}
-					</h3>
+					<div className="flex items-center gap-2">
+						<h3 className="font-medium text-xs text-zinc-300">
+							{t("ingress.receiver")}
+						</h3>
+						<HelpOverlay labelFor={t("ingress.receiver")}>
+							{t("ingress.receiverHint")}
+						</HelpOverlay>
+					</div>
 					<p className="mt-1 break-all font-mono text-xs text-zinc-400">
 						{receiverEndpoint ?? "—"}
-					</p>
-					<p className="mt-1 text-xs text-zinc-500">
-						{t("ingress.receiverHint")}
 					</p>
 				</div>
 			</section>
 
+			<RegistrationPanel />
 			<h2 className="mt-8 font-medium text-sm text-zinc-200">
 				{t("settings.recentDeliveries")}
 			</h2>
@@ -457,10 +454,6 @@ export function WebhooksClient({
 							: JSON.stringify(payload.data?.raw, null, 2)}
 				</pre>
 			</Dialog>
-
-			{/*  PR4: registration management — receiving was configured
-			    here while registering still meant the Bitmovin dashboard. */}
-			<RegistrationPanel />
 		</section>
 	);
 }

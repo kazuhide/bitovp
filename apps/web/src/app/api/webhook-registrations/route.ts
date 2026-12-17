@@ -1,6 +1,12 @@
-import { webhookUrlMatchesBase } from "@bitovp/core";
+import {
+	HEARTBEAT_WEBHOOK_KIND,
+	verifiedWebhookDelivery,
+	webhookUrlMatchesBase,
+} from "@bitovp/core";
 import { NextResponse } from "next/server";
+import { isActiveJobStatus } from "@/lib/job-status";
 import { getServerContext } from "@/lib/server/context";
+import { readEncodingObservations } from "@/lib/server/encoding-observation";
 import { routeError } from "@/lib/server/http";
 import { currentIngressBaseUrl } from "@/lib/server/ingress";
 
@@ -9,8 +15,8 @@ import { currentIngressBaseUrl } from "@/lib/server/ingress";
  * registrar keeps for every live job / run, projected for Settings →
  * Webhooks: which encoding, which kind, whether the registered URL still
  * sits under the CURRENT public ingress, and when Bitmovin last delivered
- * to it. Read-only and bounded (the working set is small: four rows per
- * live encoding, tombstones pruned after seven days); the one action —
+ * to it. Read-only and bounded across encodings, manifests and heartbeat
+ * registrations (tombstones pruned after seven days). The one action —
  * "re-register now" — is its sibling `./reconcile`.
  *
  * No secrets can appear here: the row stores the URL (what Bitmovin holds)
@@ -23,6 +29,7 @@ const RETIRE_NOTES = [
 	"orphan",
 	"ingressChanged",
 	"keyRotated",
+	"encoderReplaced",
 	"idle",
 	"intervalChanged",
 	"perEncodingOnly",
@@ -43,6 +50,8 @@ const SAFE_NOTES = new Set([
 	"pending",
 	"ingressUnavailable",
 	"provider: registration failed",
+	"provider: account scope changed",
+	"provider: registration unresolved",
 	...RETIRE_NOTES,
 	...RETIRE_NOTES.map((reason) => `delete failed (${reason})`),
 ]);
@@ -82,19 +91,71 @@ export async function GET() {
 				registeredAt: true,
 				deletedAt: true,
 				lastDeliveryAt: true,
+				configuration: true,
 				updatedAt: true,
 				encodingJobId: true,
 				liveChannelRunId: true,
-				encodingJob: { select: { name: true, status: true } },
+				encodingJob: {
+					select: {
+						name: true,
+						status: true,
+						bitmovinEncodingId: true,
+						fileQcPublicationPhase: true,
+					},
+				},
 				liveChannelRun: {
 					select: {
 						seq: true,
+						bitmovinEncodingId: true,
 						status: true,
 						liveChannel: { select: { id: true, name: true } },
 					},
 				},
 			},
 		});
+		// A Poll describes the encoding or live run, never a registration. Show
+		// it once on the matching progress or heartbeat row, apart from deliveries.
+		const targets = new Map<
+			string,
+			{ id: string; bitmovinEncodingId: string; live?: boolean }
+		>();
+		for (const row of rows) {
+			if (row.status === "DELETED") continue;
+			if (
+				row.scope === "j" &&
+				!row.liveChannelRunId &&
+				row.kind === "encodingStatusChanged" &&
+				row.encodingJobId &&
+				row.encodingJob &&
+				!row.encodingJob.fileQcPublicationPhase &&
+				isActiveJobStatus(row.encodingJob.status) &&
+				row.encodingId === row.encodingJob.bitmovinEncodingId
+			) {
+				targets.set(row.id, {
+					id: row.encodingJobId,
+					bitmovinEncodingId: row.encodingId,
+				});
+			} else if (
+				row.scope === "hb" &&
+				!row.encodingJobId &&
+				row.kind === HEARTBEAT_WEBHOOK_KIND &&
+				row.liveChannelRunId &&
+				row.liveChannelRun &&
+				["PROVISIONING", "RUNNING", "STOPPING"].includes(
+					row.liveChannelRun.status,
+				) &&
+				row.encodingId === row.liveChannelRun.bitmovinEncodingId
+			) {
+				targets.set(row.id, {
+					id: row.liveChannelRunId,
+					bitmovinEncodingId: row.encodingId,
+					live: true,
+				});
+			}
+		}
+		const observations = targets.size
+			? await readEncodingObservations(ctx.prisma, [...targets.values()])
+			: undefined;
 		return NextResponse.json({
 			currentBase,
 			rows: rows.map((row) => ({
@@ -115,7 +176,15 @@ export async function GET() {
 				nextAttemptAt: row.nextAttemptAt,
 				registeredAt: row.registeredAt,
 				deletedAt: row.deletedAt,
-				lastDeliveryAt: row.lastDeliveryAt,
+				// Older receivers stamped siblings sharing a token. Project only
+				// kind-specific receipts, never the private registration metadata.
+				lastDeliveryAt: verifiedWebhookDelivery(
+					row.kind,
+					row.configuration,
+					row.lastDeliveryAt,
+				),
+				lastPollAt: observations?.get(targets.get(row.id)?.id ?? "")
+					?.lastPollAt,
 				updatedAt: row.updatedAt,
 				subject: row.encodingJob
 					? {

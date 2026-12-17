@@ -306,6 +306,17 @@ describe("heartbeat reception projection", () => {
 			await readHeartbeatReception(f.db, run, new Date("2026-09-07T07:05:00Z")),
 		).toMatchObject({ latest: null });
 	});
+	it("selects only the replacement encoding when one run has two heartbeat rows", async () => {
+		const f = fixture();
+		f.registration.mockImplementation(async ({ where }) =>
+			where.encodingId === encodingId
+				? { configuration, status: "ACTIVE" }
+				: { configuration, status: "DELETED" },
+		);
+		expect(
+			await readHeartbeatReception(f.db, run, new Date("2026-09-07T07:05:00Z")),
+		).toMatchObject({ registration: { status: "ACTIVE" } });
+	});
 	it("uses the run's frozen interval and exposes registration separately from receipts", async () => {
 		const f = fixture();
 		f.registration.mockResolvedValue({ configuration, status: "ACTIVE" });

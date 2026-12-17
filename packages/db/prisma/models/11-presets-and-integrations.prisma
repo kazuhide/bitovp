@@ -127,12 +127,13 @@ model WebhookRegistration {
   /// run row is gone (SetNull above) — the registration must be removable
   /// by what THIS row knows.
   bitmovinAccountId String                    @db.Uuid
+  /// Provider resource ID. Manifest subscriptions store the manifest ID.
   encodingId        String
-  /// finished | error | transferError | liveManifestReady, or liveEncodingHeartbeat for an `hb` row
+  /// ManagedWebhookKind for j, liveEncodingHeartbeat for hb.
   kind              String
   status            WebhookRegistrationStatus @default(SKIPPED)
   providerWebhookId String?
-  /// Frozen heartbeat capability/correlation intent; null is legacy.
+  /// Frozen heartbeat intent or per-resource registration and observation metadata.
   configuration     Json?
   url               String?
   tokenHash         String?

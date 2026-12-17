@@ -1,24 +1,44 @@
-import type { SecretCipher } from "@bitovp/core";
+import {
+	HEARTBEAT_WEBHOOK_KIND,
+	isManagedWebhookKind,
+	isWebhookRegistrationKind,
+	parseHeartbeatRegistrationConfig,
+	type SecretCipher,
+} from "@bitovp/core";
 import {
 	type ResetCleanupAccount,
 	revealResetCleanupAccount,
 } from "@bitovp/db";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import {
+	type EncodingHeartbeatHook,
+	ownedEncodingHeartbeatIds,
+} from "../webhooks/per-encoding-heartbeat";
+import {
+	findResourceNotifications,
+	legacyRotation,
+	recoveryConfiguration,
+	registrationIntent,
+	resourceNotification,
+	scanWebhookPages,
+} from "../webhooks/resource-notifications";
+import {
 	RESET_ENCODING_ABSENT,
 	type ResetCleanupProvider,
 	type ResetMutationWindow,
 } from "./cleanup";
 
+type HookPage = {
+	items?: Partial<EncodingHeartbeatHook>[];
+	offset?: number;
+	totalCount?: number;
+};
 type Hooks = {
 	listByEncodingId(
 		id: string,
 		query: { offset: number; limit: number },
-	): Promise<{ items?: { id?: string; url?: string }[] }>;
-	list(query: {
-		offset: number;
-		limit: number;
-	}): Promise<{ items?: { id?: string; url?: string }[] }>;
+	): Promise<HookPage>;
+	list(query: { offset: number; limit: number }): Promise<HookPage>;
 	deleteByEncodingIdAndWebhookId(id: string, hookId: string): Promise<unknown>;
 	deleteByWebhookId(id: string): Promise<unknown>;
 };
@@ -129,7 +149,104 @@ export function resetCleanupProvider(
 					}
 			},
 			async removeWebhook(hook) {
-				const groups = api.notifications.webhooks.encoding
+				if (hook.accountId !== account.id) return false;
+				const intent = registrationIntent(hook.configuration);
+				const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
+				if (hook.providerWebhookId && !legacyRotation(hook))
+					ownedIds.add(hook.providerWebhookId);
+				if (hook.scope === "j") {
+					if (
+						!ownedIds.size &&
+						!hook.claimedUntil &&
+						(intent.createAttempted === false ||
+							(!hook.url &&
+								hook.status === "SKIPPED" &&
+								intent.createAttempted === undefined))
+					)
+						return true;
+					if (
+						intent.resourceScopeVersion &&
+						intent.resourceScopeVersion !== account.resourceScopeVersion
+					)
+						return false;
+				}
+				// Per-encoding Heartbeat persists its URL and attempt together before
+				// POST. A reset can outlive the parent and any account rotation.
+				if (
+					hook.scope === "hb" &&
+					hook.kind === HEARTBEAT_WEBHOOK_KIND &&
+					!hook.encodingId.startsWith("account:") &&
+					(hook.status === "SKIPPED" || hook.status === "FAILED") &&
+					!ownedIds.size &&
+					!hook.claimedUntil &&
+					hook.url === null &&
+					parseHeartbeatRegistrationConfig(hook.configuration)
+						?.createAttempted === false
+				)
+					return true;
+				// Proven unsent intents need no provider call. Everything else must
+				// match the account recorded by the original job or run.
+				const stamp = hook.resourceAccount;
+				if (
+					stamp &&
+					(stamp === "conflict" ||
+						stamp.id !== account.id ||
+						stamp.version !== account.resourceScopeVersion)
+				)
+					return false;
+				if (
+					isManagedWebhookKind(hook.kind) &&
+					!isWebhookRegistrationKind(hook.kind)
+				) {
+					if (hook.scope !== "j") return false;
+					if (!ownedIds.size) {
+						if (!hook.url) return false;
+						const found = await findResourceNotifications(
+							(read) => makeApi({ ...options, fetch: read }),
+							hook.encodingId,
+							hook.kind,
+							hook.url,
+							undefined,
+							hook.configuration,
+						);
+						if (!Array.isArray(found)) return found;
+						// Absence does not prove a lost POST failed. A duplicate
+						// match is not evidence of which provider ID was ours.
+						if (found.length !== 1 || !found[0]) return false;
+						return { discoveredWebhookId: found[0] };
+					}
+					const notification = resourceNotification(
+						api,
+						hook.kind,
+						hook.encodingId,
+					);
+					for (const id of ownedIds) {
+						try {
+							await notification.remove(id);
+						} catch (error) {
+							if (!is404(error)) throw error;
+						}
+					}
+					return true;
+				}
+				// A heartbeat replacement can survive a successful deletion of
+				// the old ID. Check the saved receiver before acknowledging either.
+				if (hook.scope === "hb" && hook.kind !== HEARTBEAT_WEBHOOK_KIND)
+					return false;
+				const reconcileHeartbeat = hook.scope === "hb" && !!hook.url;
+				const registrationApi =
+					ownedIds.size && !reconcileHeartbeat
+						? api
+						: makeApi({
+								...options,
+								fetch: (url, init) =>
+									fetch(url, {
+										...init,
+										signal: AbortSignal.timeout(10_000),
+										redirect: "error",
+									}),
+							});
+				const groups = registrationApi.notifications.webhooks.encoding
 					.encodings as unknown as Record<string, Hooks>;
 				const hooks = groups[hook.kind];
 				if (!hooks) return false;
@@ -144,56 +261,101 @@ export function resetCleanupProvider(
 						if (!is404(error)) throw error;
 					}
 				};
-				const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
-				if (hook.providerWebhookId) ownedIds.add(hook.providerWebhookId);
-				// The complete token-bearing URL is the exact saved ownership marker.
-				// No match is unresolved: a CREATE may still return after this scan.
-
-				let listed = 0;
-				for (let offset = 0; offset < 10_000; offset += 100) {
-					const page = await (async () => {
-						try {
-							return accountLevel
-								? await hooks.list({ offset, limit: 100 })
-								: await hooks.listByEncodingId(hook.encodingId, {
-										offset,
-										limit: 100,
-									});
-						} catch (error) {
-							if (
-								!accountLevel &&
-								is404(error) &&
-								(await encodingAbsent(hook.encodingId))
-							)
-								return { items: [] };
-							throw error;
-						}
-					})();
-					listed += page.items?.length ?? 0;
-					for (const item of page.items ?? []) {
-						if (
-							item.id &&
-							item.url === hook.url &&
-							typeof hook.url === "string" &&
-							hook.url.length > 0
-						) {
-							ownedIds.add(item.id);
-						}
-					}
-					if ((page.items?.length ?? 0) < 100) {
-						// Complete pagination before DELETE, which otherwise shifts offsets.
-						for (const id of ownedIds) await remove(id);
-						if (ownedIds.size > 0) return true;
-						if (listed !== 0 || hook.claimedUntil || accountLevel) return false;
-						if (await encodingAbsent(hook.encodingId)) return true;
-						const status = String(
-							(await api.encoding.encodings.status(hook.encodingId)).status ??
-								"UNKNOWN",
-						);
-						return ["FINISHED", "ERROR", "CANCELED"].includes(status);
-					}
+				if (ownedIds.size && !reconcileHeartbeat) {
+					for (const id of ownedIds) await remove(id);
+					return true;
 				}
-				return false;
+				// scanWebhookPages checks all pages for uniqueness and re-reads
+				// a candidate from a previous sweep. Keep its current list metadata
+				// only until the dedicated customData request proves ownership.
+				const heartbeatEvidence: { candidate?: EncodingHeartbeatHook } = {};
+				let empty = false;
+				const load = async (offset: number) => {
+					let page: HookPage;
+					try {
+						page = accountLevel
+							? await hooks.list({ offset, limit: 100 })
+							: await hooks.listByEncodingId(hook.encodingId, {
+									offset,
+									limit: 100,
+								});
+					} catch (error) {
+						if (
+							!accountLevel &&
+							is404(error) &&
+							(await encodingAbsent(hook.encodingId))
+						)
+							page = { items: [], offset: 0, totalCount: 0 };
+						else throw error;
+					}
+					if (reconcileHeartbeat && !accountLevel) {
+						const matching = page.items?.find((item) => item?.url === hook.url);
+						if (matching?.id)
+							heartbeatEvidence.candidate = { ...matching, id: matching.id };
+					}
+					empty =
+						offset === 0 &&
+						page.totalCount === 0 &&
+						page.items?.length === 0 &&
+						page.offset === 0;
+					return page;
+				};
+				const found = await scanWebhookPages(
+					reconcileHeartbeat ? "heartbeat" : "resource",
+					load,
+					hook.encodingId,
+					hook.kind,
+					hook.url,
+					() => true,
+					hook.configuration,
+				).catch(() => null);
+				if (!found) return false;
+				if (!Array.isArray(found)) return found;
+				if (found.length > 1) return false;
+				if (found.length === 1 && found[0] && !ownedIds.has(found[0])) {
+					if (reconcileHeartbeat && !accountLevel) {
+						const config = parseHeartbeatRegistrationConfig(
+							recoveryConfiguration(hook.configuration, null),
+						);
+						const candidate = heartbeatEvidence.candidate;
+						if (config?.mode !== "PER_ENCODING" || candidate?.id !== found[0])
+							return false;
+						const heartbeat =
+							registrationApi.notifications.webhooks.encoding.encodings
+								.liveEncodingHeartbeat;
+						const ids = await ownedEncodingHeartbeatIds(
+							[candidate],
+							hook.url,
+							config,
+							async (id) =>
+								(
+									await heartbeat.customdata.getCustomDataByEncodingIdAndWebhookId(
+										hook.encodingId,
+										id,
+									)
+								).customData,
+						).catch(() => []);
+						if (ids[0] !== found[0]) return false;
+					}
+					return { discoveredWebhookId: found[0] };
+				}
+				if (reconcileHeartbeat && ownedIds.size) {
+					for (const id of ownedIds) await remove(id);
+					return true;
+				}
+				if (
+					!empty ||
+					hook.claimedUntil ||
+					accountLevel ||
+					(hook.scope === "j" && intent.createAttempted === true)
+				)
+					return false;
+				if (await encodingAbsent(hook.encodingId)) return true;
+				const status = String(
+					(await api.encoding.encodings.status(hook.encodingId)).status ??
+						"UNKNOWN",
+				);
+				return ["FINISHED", "ERROR", "CANCELED"].includes(status);
 			},
 		};
 	};

@@ -70,6 +70,7 @@ export type ExecutorContext = {
 	onEncodingStatus?: (
 		encodingId: string,
 		status: string | undefined,
+		progress?: number,
 	) => Promise<void>;
 };
 

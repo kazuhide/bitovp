@@ -1,0 +1,236 @@
+import Lean.Data.Json
+
+/-!
+Signed webhook observations for one encoding. The receiver checks ownership and
+authenticity before admitting a delivery. Keys model nonempty identifiers and
+raw payloads before hashing.
+Progress values represent ordered non-negative measurements in one common unit.
+The production code parses timestamps and validates the raw payload.
+-/
+
+namespace bitovp.Webhook
+
+open Lean Std
+set_option autoImplicit false
+
+inductive Mode where
+  | PER_ENCODING | POLL_ONLY | PENDING_VERSION
+  deriving DecidableEq, ToJson
+
+/-- A selected, canonical release is required for Push, even for a fixed request. -/
+def mode (oldRequest missing : Bool) : Option (Nat × Nat) → Mode
+  | some (major, minor) =>
+    if major = 2 ∧ minor ≥ 285 ∨ major = 3 then .PER_ENCODING
+    else if major = 2 then .POLL_ONLY else .PENDING_VERSION
+  | none => if oldRequest && missing then .POLL_ONLY else .PENDING_VERSION
+
+theorem pushExactlyForSupportedReleases (old missing : Bool) (release : Option (Nat × Nat)) :
+    mode old missing release = .PER_ENCODING ↔
+    ∃ major minor, release = some (major, minor) ∧
+      ((major = 2 ∧ minor ≥ 285) ∨ major = 3) := by
+  rcases release with _ | ⟨major, minor⟩
+  · cases old <;> cases missing <;> simp [mode]
+  · simp [mode, and_assoc]
+    split <;> simp_all
+
+def release (version : Option String) : Option (Nat × Nat) := do
+  let [major, minor, patch] := (← version).splitOn "." | none
+  let parse (part : String) : Option Nat := do
+    let n ← part.toNat?
+    guard (toString n == part && n ≤ 9007199254740991)
+    return n
+  let _ ← parse patch
+  return (← parse major, ← parse minor)
+
+def heartbeat (requested selected : Option String) : Mode :=
+  let old := mode false false (release requested) == .POLL_ONLY
+  mode old (selected.getD "").isEmpty (release selected)
+
+theorem heartbeatRequiresResolution (requested selected : Option String) :
+    heartbeat requested selected = .PER_ENCODING ↔
+    ∃ major minor, release selected = some (major, minor) ∧
+      ((major = 2 ∧ minor ≥ 285) ∨ major = 3) := by
+  exact pushExactlyForSupportedReleases _ _ _
+
+inductive Source where
+  | event (id : String)
+  | delivery (id : String)
+  | body (raw : String)
+  deriving DecidableEq
+
+structure Delivery where
+  scope : String
+  eventId : Option String
+  id : Option String
+  payload : String
+  deriving ToJson
+
+/-- The reused notification ID is never an event identifier. -/
+def key (d : Delivery) : String × Source :=
+  (d.scope, match d.eventId, d.id with
+    | some id, _ => .event id
+    | none, some id => .delivery id
+    | none, none => .body d.payload)
+
+theorem scopeIsolation (a b : Delivery) (h : a.scope ≠ b.scope) : key a ≠ key b :=
+  fun eq => h (congrArg Prod.fst eq)
+
+theorem eventIdentity (a b : Delivery) (x y : String)
+    (ha : a.eventId = some x) (hb : b.eventId = some y) :
+    key a = key b ↔ a.scope = b.scope ∧ x = y := by
+  simp [key, ha, hb]
+
+theorem deliveryIdentity (a b : Delivery) (x y : String)
+    (ha : a.eventId = none) (hb : b.eventId = none)
+    (hx : a.id = some x) (hy : b.id = some y) :
+    key a = key b ↔ a.scope = b.scope ∧ x = y := by
+  simp [key, ha, hb, hx, hy]
+
+theorem payloadIdentity (a b : Delivery)
+    (ha : a.eventId = none) (hb : b.eventId = none)
+    (hx : a.id = none) (hy : b.id = none) :
+    key a = key b ↔ a.scope = b.scope ∧ a.payload = b.payload := by
+  simp [key, ha, hb, hx, hy]
+
+def admit (seen : List (String × Source)) (d : Delivery) :=
+  if key d ∈ seen then seen else key d :: seen
+
+theorem retryIsIdempotent (seen : List (String × Source)) (a b : Delivery)
+    (sameKey : key a = key b) : admit (admit seen a) b = admit seen a := by
+  unfold admit
+  rw [sameKey]
+  split <;> simp_all
+
+/-- Newest timestamp, terminal status, known progress, error and ascending stage name. -/
+abbrev Rank := Nat × Bool × Option Nat × Bool × String
+local instance : Ord Rank :=
+  .lex inferInstance (.lex inferInstance (.lex inferInstance (.lex inferInstance (.opposite inferInstance))))
+
+def choose (a b : Rank) : Rank := if compare a b = .lt then b else a
+
+theorem newerWins (a b : Rank) (later : a.1 < b.1) : choose a b = b := by
+  unfold choose
+  apply ite_eq_left
+  change (compare a.1 b.1).then _ = .lt
+  rw [Nat.compare_eq_lt.mpr later]
+  rfl
+
+theorem idempotent (a : Rank) : choose a a = a := by simp [choose]
+
+theorem commutative (a b : Rank) : choose a b = choose b a := by
+  unfold choose
+  rw [OrientedOrd.eq_swap (a := b) (b := a)]
+  cases h : compare a b with
+  | eq => exact compare_eq_iff_eq.mp h
+  | _ => rfl
+
+theorem associative (a b c : Rank) : choose (choose a b) c = choose a (choose b c) := by
+  by_cases ab : compare a b = .lt
+  · by_cases bc : compare b c = .lt
+    · simp [choose, ab, bc, TransCmp.lt_trans ab bc]
+    · simp [choose, ab, bc]
+  · by_cases bc : compare b c = .lt
+    · simp [choose, ab, bc]
+    · have ac := Ordering.isGE_iff_ne_lt.mp (TransOrd.isGE_trans
+        (Ordering.ne_lt_iff_isGE.mp ab) (Ordering.ne_lt_iff_isGE.mp bc))
+      simp [choose, ab, bc, ac]
+
+theorem reorder (start : Rank) {xs ys : List Rank} (h : xs.Perm ys) :
+    xs.foldl choose start = ys.foldl choose start := by
+  induction h generalizing start with
+  | nil => rfl
+  | cons x _ ih => exact ih (choose start x)
+  | swap x y tail =>
+    simp only [List.foldl_cons, associative, commutative y x]
+  | trans _ _ ih jh => exact (ih start).trans (jh start)
+
+/-- A terminal notification requests a status read. Only the read can confirm completion. -/
+structure Signal where
+  api : Bool
+  status : String
+  deriving ToJson
+
+def terminal (word : String) : Bool :=
+  ["FINISHED", "ERROR", "CANCELED", "TRANSFER_ERROR"].contains word
+
+def confirmed (signals : List Signal) : Bool :=
+  signals.any fun s => s.api && terminal s.status
+
+theorem confirmedOnlyByRead (signals : List Signal) :
+    confirmed signals ↔ ∃ s ∈ signals, s.api = true ∧ terminal s.status = true := by
+  simp [confirmed]
+
+theorem webhookCannotTerminate (s : String) (rest : List Signal) :
+    confirmed (⟨false, s⟩ :: rest) = confirmed rest := rfl
+
+def versions : List (Option String) :=
+  [none, "", "BETA", "1.285.0", "2.284.9", "2.285.0", "2.296.0", "3.0.0", "3.1.2",
+    "3.0.0-rc.1", "3.00.0", "3.0.9007199254740992", "4.0.0", "3.0.0+build.1"]
+
+def deliveries : List Delivery :=
+  let ids := [none, some "first", some "second"]
+  ["receiver-a", "receiver-b"].flatMap fun scope =>
+    ids.flatMap fun event => ids.flatMap fun id =>
+      ["one", "two"].map fun body => ⟨scope, event, id, body⟩
+
+structure Stage where
+  observedNs : Nat
+  status : String
+  progress : Option Nat
+  name : String
+  deriving ToJson
+
+def Stage.rank (s : Stage) : Rank :=
+  (s.observedNs, s.status != "RUNNING", s.progress, s.status == "ERROR", s.name)
+
+def stages : List Stage :=
+  [0, 1, 1000000].flatMap fun ns =>
+    ["RUNNING", "FINISHED", "ERROR"].flatMap fun status =>
+      [none, some 0, some 42, some 100].flatMap fun progress =>
+        ["Encoding", "Per-Title analysis"].map fun name => ⟨ns, status, progress, name⟩
+
+def signals : List Signal :=
+  [false, true].flatMap fun api =>
+    ["CREATED", "QUEUED", "RUNNING", "FINISHED", "ERROR", "CANCELED", "TRANSFER_ERROR", "UNKNOWN"].map
+      fun word => ⟨api, word⟩
+
+/-- Only a recent provider observation and three terminal subscriptions
+    with the same key and receiver base allow a longer status read interval. -/
+def covered (age : Int) (key : String) (keys : List String) : Bool :=
+  decide (0 ≤ age ∧ age ≤ 60000 ∧ key ≠ "" ∧ keys.length = 3) &&
+    keys.all fun k => k == key
+
+theorem coverageRequiresSameRoute (age : Int) (key : String) (keys : List String) :
+    covered age key keys = true ↔
+    (0 ≤ age ∧ age ≤ 60000 ∧ key ≠ "" ∧ keys.length = 3) ∧
+    ∀ k ∈ keys, k = key := by
+  simp [covered]
+
+structure Coverage where
+  age : Int
+  key : String
+  keys : List String
+  accepted : Bool
+  deriving ToJson
+
+def coverage : List Coverage :=
+  let values := ["", "a@current", "b@current", "a@retired"]
+  [-1, 0, 59999, 60000, 60001].flatMap fun age =>
+    values.flatMap fun key => values.flatMap fun a =>
+      values.flatMap fun b => values.map fun c =>
+        ⟨age, key, [a,b,c], covered age key [a,b,c]⟩
+
+def vectors : Json := Json.mkObj [
+  ("coverage", toJson coverage),
+  ("versions", toJson versions),
+  ("modes", toJson (versions.map fun a => versions.map (heartbeat a))),
+  ("deliveries", toJson deliveries),
+  ("same", toJson (deliveries.map fun a => deliveries.map fun b => decide (key a = key b))),
+  ("stages", toJson stages),
+  ("prefer", toJson (stages.map fun a => stages.map fun b => decide (choose a.rank b.rank = a.rank))),
+  ("signals", toJson signals),
+  ("confirmed", toJson (signals.map fun s => confirmed [s]))]
+
+end bitovp.Webhook
+
+def main : IO Unit := IO.println bitovp.Webhook.vectors.compress

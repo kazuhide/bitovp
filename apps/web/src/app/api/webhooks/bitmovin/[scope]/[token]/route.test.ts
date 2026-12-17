@@ -37,7 +37,9 @@ beforeEach(() => {
 	create.mockResolvedValue({ id: "row-1" });
 	resolveWebhookOrganization.mockResolvedValue(null);
 	contextForOrganization.mockReturnValue({
-		prisma: { webhookEvent: { create } },
+		prisma: {
+			webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
+		},
 		cipher: {
 			encrypt: async () => {
 				throw new Error("not reached: env secret set");
@@ -81,7 +83,7 @@ describe("POST /api/webhooks/bitmovin/[scope]/[token]", () => {
 		expect(create).toHaveBeenCalledWith({
 			data: expect.objectContaining({
 				eventType: "ENCODING_ERROR",
-				externalEventId: "evt-9",
+				externalEventId: expect.stringMatching(/^[a-f0-9]{64}$/),
 				signatureValid: true,
 			}),
 		});

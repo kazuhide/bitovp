@@ -13741,6 +13741,73 @@ describe("Live Heartbeat Push monitoring", () => {
 		expect(t.run).toMatchObject({ lastHeartbeat: latest });
 	});
 
+	it("refreshes current input on a signed change even with fresh push coverage and ignores a superseded encoder", async () => {
+		const t = pushHarness();
+		await t.sweep.observeInputChange(t.run.id, "prior-encoding");
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		expect(t.sdk.getEncodingStatus).not.toHaveBeenCalled();
+		await t.sweep.observeInputChange(t.run.id, "push-encoding");
+		expect(t.sdk.getEncodingStatus).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+		expect(t.run.status).toBe("RUNNING");
+	});
+
+	it("retries an input change that races a status-only check without taking its epoch", async () => {
+		const t = pushHarness();
+		let entered = () => {},
+			release = () => {};
+		const reading = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.mocked(t.sdk.getEncodingStatus).mockImplementationOnce(async () => {
+			entered();
+			await held;
+			return { status: "RUNNING" };
+		});
+		const lifecycle = expect(
+			t.sweep.reconcileLifecycle(t.run.id, "push-encoding"),
+		).rejects.toThrow("awaiting provider confirmation");
+		await reading;
+		const epoch = t.run.heartbeatPollEpoch;
+		try {
+			await expect(
+				t.sweep.observeInputChange(t.run.id, "push-encoding"),
+			).rejects.toThrow("awaiting input confirmation");
+			expect(t.run.heartbeatPollEpoch).toBe(epoch);
+		} finally {
+			release();
+			await lifecycle;
+		}
+		vi.mocked(t.sdk.getLiveHeartbeat).mockRejectedValueOnce(new Error("busy"));
+		await expect(
+			t.sweep.observeInputChange(t.run.id, "push-encoding"),
+		).rejects.toThrow("awaiting input confirmation");
+		await t.sweep.observeInputChange(t.run.id, "push-encoding");
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledTimes(2);
+	});
+	it("retries input confirmation when a different worker acquires the poll epoch during the status read", async () => {
+		const t = pushHarness();
+		vi.mocked(t.sdk.getEncodingStatus).mockImplementationOnce(async () => {
+			t.run.heartbeatPollEpoch = (t.run.heartbeatPollEpoch ?? 0) + 1;
+			return { status: "RUNNING" };
+		});
+		await expect(
+			t.sweep.observeInputChange(t.run.id, "push-encoding"),
+		).rejects.toThrow("awaiting input confirmation");
+		expect(t.sdk.getLiveHeartbeat).not.toHaveBeenCalled();
+		await t.sweep.observeInputChange(t.run.id, "push-encoding");
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"push-encoding",
+		);
+	});
+
 	it("checks a bound terminal notification sooner than its scheduled deadline", async () => {
 		const t = pushHarness();
 		await t.sweep();

@@ -10,6 +10,10 @@ vi.mock("@/lib/server/moq-archive-cleanup", () => ({
 	cleanupDeletedMoqArchives: moqCleanup.cleanup,
 }));
 
+const readEncodingObservations = vi.hoisted(() => vi.fn(async () => new Map()));
+vi.mock("@/lib/server/encoding-observation", () => ({
+	readEncodingObservations,
+}));
 const findUnique = vi.fn();
 const aisaOwnerId = "00000000-0000-4000-8000-0000000000a2";
 const update = vi.fn();
@@ -352,6 +356,45 @@ describe("GET /api/live-channels/[id]", () => {
 		expect(credentialFindMany).not.toHaveBeenCalled();
 	});
 
+	it("limits input and manifest receipts to this run and omits VOD fields", async () => {
+		const run = {
+			id: "run-2",
+			seq: 2,
+			status: "RUNNING",
+			bitmovinEncodingId: "enc-2",
+		};
+		findUnique.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			name: "ch",
+			status: "RUNNING",
+			plan: { planVersion: 1 },
+			runs: [run],
+		});
+		const stamps = {
+			inputChangedAt: null,
+			manifestReadyAt: "2026-12-17T00:00:00.000Z",
+		};
+		readEncodingObservations.mockResolvedValueOnce(
+			new Map([
+				[
+					run.id,
+					{
+						...stamps,
+						stages: [{ type: "Encoding" }],
+						manifests: [{ manifestId: "not-for-live" }],
+					},
+				],
+			]),
+		);
+		const response = await GET(new Request("http://test"), ctx(CHANNEL_ID));
+		expect(readEncodingObservations).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			[{ id: run.id, bitmovinEncodingId: run.bitmovinEncodingId, live: true }],
+		);
+		expect((await response.json()).currentRun.encodingObservation).toEqual(
+			stamps,
+		);
+	});
 	it("the CURRENT run rides the detail response — newest by seq, null for a never-run channel (ledger #108 PR2)", async () => {
 		const run = {
 			id: "run-2",

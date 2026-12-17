@@ -2,6 +2,7 @@
 
 import {
 	deriveProviderLifecycle,
+	type EncodingObservation,
 	heartbeatSampleFresh,
 	type PersistedProviderState,
 } from "@bitovp/core";
@@ -152,6 +153,7 @@ export function DeliveryStatusPanel({
 	phase,
 	lastHeartbeat,
 	heartbeatReception,
+	encodingObservation,
 	openAlerts,
 	alertHistory,
 	playableCount,
@@ -177,6 +179,10 @@ export function DeliveryStatusPanel({
 	phase: LivePhase;
 	lastHeartbeat: unknown;
 	heartbeatReception?: HeartbeatReception;
+	encodingObservation?: Pick<
+		EncodingObservation,
+		"inputChangedAt" | "manifestReadyAt"
+	>;
 	openAlerts: ChannelAlertEvent[] | "unknown";
 	alertHistory: ChannelAlertEvent[];
 	playableCount: number | "unknown";
@@ -370,6 +376,21 @@ export function DeliveryStatusPanel({
 			],
 		],
 	};
+	// These are event timestamps only. Neither a receipt nor its absence is
+	// evidence of current input health or playable output.
+	if (run && monitoringAllowed && encodingObservation) {
+		const stamp = (iso: string | null) =>
+			iso ? formatDateTime(iso) : t("live.health.noReceipt");
+		metrics.ingest.push([
+			t("live.health.inputChangedAt"),
+			stamp(encodingObservation.inputChangedAt),
+		]);
+		if (manifestDelivery)
+			metrics.output.push([
+				t("live.health.manifestReadyAt"),
+				stamp(encodingObservation.manifestReadyAt),
+			]);
+	}
 	return (
 		<section
 			id="sec-delivery-status"

@@ -16,6 +16,13 @@ import {
 	readVerificationCleanupWork,
 } from "@bitovp/db";
 
+import {
+	legacyRotation,
+	type RecoveryProgress,
+	recoveryConfiguration,
+} from "../webhooks/resource-notifications";
+
+type RecoveryResult = { discoveredWebhookId: string } | RecoveryProgress;
 export const RESET_ENCODING_ABSENT = Symbol("verified encoding absence");
 export type ResetMutationWindow = { signal: AbortSignal; deadline: number };
 export type ResetMutationGuard = (
@@ -28,8 +35,9 @@ export type ResetCleanupProvider = {
 		id: string,
 		dispatch?: ResetMutationGuard,
 	): Promise<undefined | false>;
-	/** True only after an exact owned hook is deleted (including 404). */
-	removeWebhook(hook: ResetCleanupWebhook): Promise<boolean>;
+	/** A discovery must be journaled before a later sweep issues DELETE.
+	 * True means cleanup is proven, false leaves the receipt unresolved. */
+	removeWebhook(hook: ResetCleanupWebhook): Promise<boolean | RecoveryResult>;
 };
 
 /** Returns only proven completions. Unknown ownership remains durable. */
@@ -44,6 +52,7 @@ export async function cleanResetPayload(
 ) {
 	const encodings = new Set<string>();
 	const webhooks = new Set<string>();
+	const discoveredWebhooks = new Map<string, RecoveryResult>();
 	const providers = new Map<string, ResetCleanupProvider>();
 	const provider = async (accountId: string | null) => {
 		const account = payload.accounts.find((row) => row.id === accountId);
@@ -148,22 +157,78 @@ export async function cleanResetPayload(
 	}
 	for (const row of payload.webhooks) {
 		try {
-			if (
-				await (await provider(row.accountId)).removeWebhook({
-					...row,
-					claimedUntil: payload.pendingEntities.some(
-						(pending) => pending.entityKey === `webhookRegistration:${row.id}`,
-					)
-						? row.claimedUntil
-						: null,
-				})
-			)
-				webhooks.add(row.id);
+			const result = await (await provider(row.accountId)).removeWebhook({
+				...row,
+				claimedUntil: payload.pendingEntities.some(
+					(pending) => pending.entityKey === `webhookRegistration:${row.id}`,
+				)
+					? row.claimedUntil
+					: null,
+			});
+			if (result === true) webhooks.add(row.id);
+			else if (typeof result === "object")
+				discoveredWebhooks.set(row.id, result);
 		} catch {
 			/* Retain exact ownership evidence for the next tick. */
 		}
 	}
-	return { encodings, webhooks };
+	return { encodings, webhooks, discoveredWebhooks };
+}
+
+/** Merge only positive evidence for the same receiver. A concurrent
+ * registrar can add other IDs and ACK its own claim while the list runs. */
+function mergeDiscoveredWebhooks(
+	payload: ResetCleanupPayload,
+	snapshot: ResetCleanupPayload,
+	discovered: Map<string, RecoveryResult>,
+) {
+	if (!discovered.size) return;
+	const original = new Map(snapshot.webhooks.map((row) => [row.id, row]));
+	for (const hook of payload.webhooks) {
+		const result = discovered.get(hook.id);
+		const before = original.get(hook.id);
+		if (
+			!result ||
+			!before ||
+			hook.scope !== before.scope ||
+			hook.accountId !== before.accountId ||
+			hook.encodingId !== before.encodingId ||
+			hook.kind !== before.kind ||
+			hook.tokenHash !== before.tokenHash ||
+			hook.url !== before.url ||
+			JSON.stringify(hook.configuration) !==
+				JSON.stringify(before.configuration)
+		)
+			continue;
+		if ("resume" in result) {
+			// A concurrent registrar's exact ID supersedes any partial read.
+			if (
+				hook.scope === "hb" ||
+				((!hook.providerWebhookId || legacyRotation(hook)) &&
+					!hook.providerWebhookIds?.length)
+			) {
+				if (hook.scope !== "hb") hook.providerWebhookId = null;
+				hook.configuration = recoveryConfiguration(
+					hook.configuration,
+					result.resume,
+				);
+			}
+			continue;
+		}
+		const found = result.discoveredWebhookId;
+		if (!found) continue;
+		hook.configuration = recoveryConfiguration(hook.configuration, null);
+		const stale = legacyRotation(before) ? before.providerWebhookId : null;
+		if (hook.providerWebhookId === stale) hook.providerWebhookId = found;
+		hook.providerWebhookIds = [
+			...new Set([
+				...(hook.providerWebhookIds ?? []).filter((id) => id !== stale),
+				...(hook.providerWebhookId ? [hook.providerWebhookId] : []),
+				found,
+			]),
+		];
+		hook.providerWebhookId ??= found;
+	}
 }
 
 const cleanupOwnershipKey = (row: ResetCleanupEncoding) =>
@@ -314,6 +379,7 @@ export function createResetCleanupSweep(deps: {
 					deps.cipher,
 					task.id,
 					(payload) => {
+						mergeDiscoveredWebhooks(payload, snapshot, done.discoveredWebhooks);
 						// Do not consume a late append or a worker's remaining in-flight operation.
 						payload.encodings = payload.encodings.filter(
 							(row) =>
@@ -346,7 +412,23 @@ export function createResetCleanupSweep(deps: {
 					},
 					current.revision,
 				);
-				if (!applied) continue;
+				if (!applied) {
+					// The original completions are stale. Only append matching
+					// discoveries against the latest revision, never ACK here.
+					if (done.discoveredWebhooks.size)
+						await mutateResetCleanupTask(
+							deps.prisma,
+							deps.cipher,
+							task.id,
+							(payload) =>
+								mergeDiscoveredWebhooks(
+									payload,
+									snapshot,
+									done.discoveredWebhooks,
+								),
+						);
+					continue;
+				}
 				const latest = await readResetCleanupTask(
 					deps.prisma,
 					deps.cipher,

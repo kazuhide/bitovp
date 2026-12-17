@@ -5,17 +5,23 @@ import {
 	HEARTBEAT_WEBHOOK_KIND,
 	hashWebhookToken,
 	heartbeatRegistrationKey,
+	isManagedWebhookKind,
+	isManifestWebhookKind,
+	isWebhookRegistrationKind,
 	LIVE_RUN_LIVE_STATUSES,
+	LIVE_WEBHOOK_KINDS,
+	MANIFEST_WEBHOOK_KINDS,
+	type ManagedWebhookKind,
 	newWebhookToken,
 	nextRegistrationAttemptAt,
 	REGISTRATION_TOMBSTONE_TTL_MS,
 	type SecretCipher,
 	tokenFromReceiverUrl,
+	VOD_WEBHOOK_KINDS,
 	WEBHOOK_RECONCILE_REQUEST_KEY,
-	WEBHOOK_REGISTRATION_KINDS,
-	type WebhookRegistrationKind,
 	webhookKeyId,
 	webhookReceiverPath,
+	webhookResourceAccount,
 	webhookUrlMatchesBase,
 } from "@bitovp/core";
 import type {
@@ -23,7 +29,6 @@ import type {
 	EncodingJobStatus,
 	LiveChannelStatus,
 	Prisma,
-	WebhookRegistrationStatus,
 } from "@bitovp/db";
 import {
 	readIngressSnapshot,
@@ -31,37 +36,28 @@ import {
 	resolveWebhookMasterSecret,
 } from "@bitovp/db";
 import {
+	ProviderCreateRefusal,
+	withProviderCreateRefusal,
+} from "../orchestrator/provider-create-refusal";
+import {
 	type PerEncodingHeartbeatProvider,
 	reconcilePerEncodingHeartbeats,
 } from "./per-encoding-heartbeat";
+import {
+	legacyRotation,
+	type NotificationLookup,
+	type RecoveryProgress,
+	recoveryConfiguration,
+	registrationIntent,
+} from "./resource-notifications";
+import { vodWebhookResources } from "./vod-resources";
 
 /**
- * Per-encoding webhook registrar (WP-G G-2) — a RECONCILER, not a hook.
- *
- * The brief asked for registration "where the orchestrator persists the
- * encoding id". That persist sits inside the lease-fenced step loop of
- * `orchestrator/processor.ts` (and its live twin), the most delicate code in
- * the repository; a call added there would also be lost with the process the
- * moment it crashed between the persist and the provider call. So the
- * registrar reads what those loops PERSIST — `bitmovinEncodingId` on an active
- * job or run — every 10 s, and drives the `WebhookRegistration` table toward
- * the state the world implies:
- *
- *   1. RETIRE: an ACTIVE row whose job/run is terminal or gone, whose URL is
- *      not under the current public ingress, or whose key was derived from a
- *      previous master → `deleteByEncodingIdAndWebhookId` → DELETED.
- *   2. REGISTER: an active encoding with a kind that has no ACTIVE row → one
- *      token per encoding, `createByEncodingId` for three VOD kinds (plus
- *      liveManifestReady only for Live runs)
- *      with `signature: { HMAC, key }` → ACTIVE. No public ingress → the row
- *      is SKIPPED with `ingressUnavailable`, the job is never touched.
- *   3. PRUNE: DELETED rows older than the tombstone TTL.
- *
- * Idempotent by construction (a second start finds its rows), crash-safe
- * (the next tick resumes from the table), and serial + budgeted per tick so
- * an ingress change re-registering fifty encodings never bursts the
- * provider. Every provider mutation is CAS-claimed on the row first, so two
- * workers cannot both create the same hook.
+ * Register from durable ownership evidence before START and reconcile every
+ * 10 s to recover from crashes, provider failures and ingress changes. A
+ * single resource/kind claim covers both entry points. A manifest uses its
+ * own resource ID in the existing (encodingId, kind) key; its owning job
+ * stays in encodingJobId. A registration never supplies provider status.
  */
 
 /** Job statuses whose encoding should receive webhooks. */
@@ -86,15 +82,26 @@ export const TERMINAL_RUN_STATUSES = [
 ] as const satisfies readonly LiveChannelStatus[];
 
 export type RegistrarProviderApi = PerEncodingHeartbeatProvider & {
+	/** Version bound to the exact credentials read by providerFor(). */
+	resourceScopeVersion: string;
+	resourceScopeSince?: Date;
+	/** Return only exact matches for a CREATE whose response may have been lost. */
+	findOwned(
+		resourceId: string,
+		kind: ManagedWebhookKind,
+		receiver: string,
+		spendPage: () => boolean,
+		configuration?: unknown,
+	): Promise<NotificationLookup>;
 	create(
 		encodingId: string,
-		kind: WebhookRegistrationKind,
+		kind: ManagedWebhookKind,
 		payload: { url: string; signature: { type: "HMAC"; key: string } },
 	): Promise<{ id: string }>;
 	/** Resolves on 404 too — an already-gone hook is the desired state. */
 	remove(
 		encodingId: string,
-		kind: WebhookRegistrationKind,
+		kind: ManagedWebhookKind,
 		webhookId: string,
 	): Promise<void>;
 	/** Resolves on 404 too. */
@@ -109,7 +116,7 @@ export type RegistrarDeps = {
 	providerFor(bitmovinAccountId: string): Promise<RegistrarProviderApi>;
 	now?: () => Date;
 	log?: (message: string) => void;
-	/** Provider calls one tick may make; the rest waits for the next tick. */
+	/** Provider operations per tick. Recovery pagination has a separate bounded allowance. */
 	maxProviderCallsPerTick?: number;
 	/** Per-encoding cadence; null disables and retires heartbeat hooks.
 	 * idleMs and old mode aliases remain accepted for caller compatibility only.
@@ -138,24 +145,47 @@ export type RegistrarTickStats = {
 /** How long a CAS claim on a row keeps other workers off it. */
 const CLAIM_MS = 60_000;
 
-type RetireReason = "terminal" | "orphan" | "ingressChanged" | "keyRotated";
+type RetireReason =
+	| "terminal"
+	| "orphan"
+	| "ingressChanged"
+	| "keyRotated"
+	| "encoderReplaced"
+	| "accountScopeChanged";
+
+type RegistrationTarget =
+	| { encodingJobId: string }
+	| { liveChannelRunId: string };
+
+function uniqueWebhookId(matches: string[]): string {
+	const id = matches[0];
+	if (!id || matches.length !== 1)
+		throw new Error("Webhook ownership unresolved");
+	return id;
+}
+
+const ownerSelect = {
+	bitmovinAccountId: true,
+	bitmovinAccount: { select: { resourceScopeVersion: true } },
+} as const;
 
 export function createWebhookRegistrar(deps: RegistrarDeps) {
 	const now = deps.now ?? (() => new Date());
 	const log = deps.log ?? ((message: string) => console.log(message));
 	const maxCalls = deps.maxProviderCallsPerTick ?? 40;
-	const providers = new Map<string, Promise<RegistrarProviderApi>>();
-	const providerFor = (accountId: string) => {
-		let api = providers.get(accountId);
-		if (!api) {
-			api = deps.providerFor(accountId);
-			providers.set(accountId, api);
-		}
-		return api;
-	};
+	async function reconcile(
+		target?: RegistrationTarget,
+	): Promise<RegistrarTickStats> {
+		const providers = new Map<string, Promise<RegistrarProviderApi>>();
+		const providerFor = (accountId: string) => {
+			let api = providers.get(accountId);
+			if (!api) {
+				api = deps.providerFor(accountId);
+				providers.set(accountId, api);
+			}
+			return api;
+		};
 
-	async function tick(): Promise<RegistrarTickStats> {
-		providers.clear();
 		const at = now();
 		const stats: RegistrarTickStats = {
 			registered: 0,
@@ -167,8 +197,31 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			budgetExhausted: false,
 		};
 		let budget = maxCalls;
+		// A full account list may exceed the normal 40-call budget. Keep
+		// pagination off the preflight path, and bound the extra pages per sweep.
+		const extraPages = 99;
+		let recoveryPages = target ? 0 : extraPages;
+		const canBeginLookup = () => {
+			// Never spend half a large second scan and back it off with the
+			// first one. Leave the next intent due for the following sweep.
+			if (!target && recoveryPages === extraPages) return true;
+			stats.budgetExhausted = true;
+			return false;
+		};
+		const spendPage = (until: Date) => {
+			if (recoveryPages <= 0 || !canSend(until)) {
+				stats.budgetExhausted = true;
+				return false;
+			}
+			recoveryPages--;
+			return true;
+		};
+		// The pre-start path must yield to normal processing on a slow provider.
+		const deadline = target
+			? performance.now() + 10_000
+			: Number.POSITIVE_INFINITY;
 		const spend = () => {
-			if (budget <= 0) {
+			if (budget <= 0 || performance.now() >= deadline) {
 				stats.budgetExhausted = true;
 				return false;
 			}
@@ -176,6 +229,36 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			return true;
 		};
 
+		async function pauseLookup(
+			row: { id: string; configuration: Prisma.JsonValue; attempts: number },
+			claimUntil: Date,
+			progress: RecoveryProgress,
+			scopeVersion: string,
+		) {
+			// Leave the following sweep free for another due registration.
+			await completeRegistration(row.id, claimUntil, {
+				configuration: recoveryConfiguration(
+					row.configuration,
+					progress.resume,
+					scopeVersion,
+				),
+				status: "FAILED",
+				claimedUntil: null,
+				note: "provider: registration unresolved",
+				...(progress.resume
+					? { nextAttemptAt: new Date(now().getTime() + 20_000) }
+					: {
+							attempts: row.attempts + 1,
+							nextAttemptAt: nextRegistrationAttemptAt(row.attempts + 1, now()),
+						}),
+			});
+			if (progress.resume) stats.budgetExhausted = true;
+			else stats.failed++;
+		}
+
+		// Leave room for one bounded SDK call. A slow list or credential
+		// lookup must not release a fresh POST after another worker takes over.
+		const canSend = (until: Date) => now().getTime() + 15_000 < until.getTime();
 		const ingressBase =
 			(await readIngressSnapshot(deps.prisma))?.current?.baseUrl ?? null;
 		const master = await resolveWebhookMasterSecret({
@@ -185,6 +268,43 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		});
 		const keyId = webhookKeyId(master.secret);
 
+		// A legacy rotation could die after POST with the previous DELETED
+		// status and ID still on the replacement URL. Recover the intent first
+		// on both entry points. Only the periodic pass can spend lookup calls.
+		const interrupted = await deps.prisma.webhookRegistration.findMany({
+			where: {
+				...target,
+				scope: "j",
+				status: { in: ["DELETED", "SKIPPED"] },
+				claimedUntil: { lte: at },
+				url: { not: null },
+			},
+		});
+		for (const row of interrupted) {
+			if (!legacyRotation(row)) continue;
+			await deps.prisma.webhookRegistration.updateMany({
+				where: {
+					...target,
+					id: row.id,
+					scope: "j",
+					status: row.status,
+					updatedAt: row.updatedAt,
+					claimedUntil: row.claimedUntil,
+				},
+				data: {
+					status: "FAILED",
+					providerWebhookId: null,
+					claimedUntil: null,
+					deletedAt: null,
+					note: "provider: registration unresolved",
+				},
+			});
+		}
+
+		if (target) {
+			await register();
+			return stats;
+		}
 		await honourReconcileRequest(at);
 
 		// New heartbeat registrations are always scoped to a supported encoding.
@@ -215,6 +335,12 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			where: {
 				OR: [
 					{ status: "ACTIVE" },
+					// Include both uncertain POSTs and rows skipped before
+					// ingress existed. The latter need only local retirement.
+					{
+						scope: "j",
+						status: { in: ["FAILED", "SKIPPED"] },
+					},
 					{
 						scope: "hb",
 						encodingId: { startsWith: "account:" },
@@ -224,12 +350,27 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				],
 			},
 			include: {
-				encodingJob: { select: { status: true } },
-				liveChannelRun: { select: { status: true } },
+				encodingJob: {
+					select: {
+						status: true,
+						bitmovinEncodingId: true,
+						stepLog: true,
+						...ownerSelect,
+					},
+				},
+				liveChannelRun: {
+					select: {
+						status: true,
+						bitmovinEncodingId: true,
+						stepLog: true,
+						liveChannel: { select: ownerSelect },
+					},
+				},
 			},
 			orderBy: { createdAt: "asc" },
 		});
 		for (const row of active) {
+			if (row.scope !== "j" && row.scope !== "hb") continue;
 			// Individual heartbeat cleanup (including ambiguous FAILED intents) is
 			// handled above; never send an encoding hook to the account DELETE API.
 			if (row.scope === "hb" && !row.encodingId.startsWith("account:"))
@@ -240,11 +381,33 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 					row.encodingId !== heartbeatRegistrationKey(row.bitmovinAccountId))
 			)
 				continue;
+			const intent = registrationIntent(row.configuration);
+			const staleId = legacyRotation(row);
+			const neverInstalled =
+				row.scope === "j" &&
+				!row.providerWebhookId &&
+				(intent.createAttempted === false ||
+					(row.status === "SKIPPED" &&
+						!row.url &&
+						intent.createAttempted === undefined));
+			if (
+				row.scope === "j" &&
+				(!isManagedWebhookKind(row.kind) ||
+					(!neverInstalled &&
+						row.status !== "ACTIVE" &&
+						!intent.createAttempted &&
+						!row.providerWebhookId))
+			)
+				continue;
 			const reason =
 				row.scope === "hb"
 					? "perEncodingOnly"
 					: retireReason(row, ingressBase, keyId);
-			if (reason === null) {
+			if (
+				reason === null ||
+				(neverInstalled &&
+					(reason === "keyRotated" || reason === "ingressChanged"))
+			) {
 				continue;
 			}
 			if (row.nextAttemptAt && row.nextAttemptAt > at) {
@@ -253,38 +416,109 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			if (row.claimedUntil && row.claimedUntil > at) {
 				continue; // claimed by another worker
 			}
-			if (!spend()) {
-				break;
+			if (!neverInstalled && reason !== "accountScopeChanged") {
+				if ((!row.providerWebhookId || staleId) && !canBeginLookup()) continue;
+				if (!spend()) continue;
 			}
+			const claimUntil = new Date(now().getTime() + CLAIM_MS);
 			const claimed = await deps.prisma.webhookRegistration.updateMany({
 				where: {
 					id: row.id,
 					status: row.status,
+					updatedAt: row.updatedAt,
 					AND: [
 						{ OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: at } }] },
 						{ OR: [{ claimedUntil: null }, { claimedUntil: { lte: at } }] },
 					],
 				},
-				data: { claimedUntil: new Date(at.getTime() + CLAIM_MS) },
+				data: {
+					claimedUntil: claimUntil,
+					...(staleId ? { providerWebhookId: null } : {}),
+				},
 			});
 			if (claimed.count === 0) {
 				continue;
 			}
+			let providerWebhookId = staleId ? null : row.providerWebhookId;
+			let staleScope = reason === "accountScopeChanged";
 			try {
-				if (row.providerWebhookId) {
+				if (!neverInstalled) {
+					if (staleScope) throw new Error("Webhook credential scope changed");
 					const api = await providerFor(row.bitmovinAccountId);
+					const more = () => canSend(claimUntil) && spend();
+					if (!canSend(claimUntil)) throw new Error("Deletion claim expired");
 					if (row.scope === "hb") {
-						await api.removeHeartbeat(row.providerWebhookId);
+						if (providerWebhookId) await api.removeHeartbeat(providerWebhookId);
 					} else {
-						await api.remove(
-							row.encodingId,
-							row.kind as WebhookRegistrationKind,
-							row.providerWebhookId,
-						);
+						if (!isManagedWebhookKind(row.kind))
+							throw new Error("Unknown webhook kind");
+						const expectedScope =
+							intent.resourceScopeVersion ??
+							row.liveChannelRun?.liveChannel.bitmovinAccount
+								?.resourceScopeVersion ??
+							row.encodingJob?.bitmovinAccount?.resourceScopeVersion;
+						// A job-only reset leaves the subscription but clears both FKs.
+						// Without either journal or intent, only the credential read with
+						// the API key can establish continuity back to registration time.
+						if (
+							expectedScope
+								? expectedScope !== api.resourceScopeVersion
+								: !api.resourceScopeSince ||
+									!(api.resourceScopeSince < row.createdAt)
+						) {
+							staleScope = true;
+							throw new Error("Webhook credential scope changed");
+						}
+						if (!providerWebhookId) {
+							if (!row.url) throw new Error("Missing registration URL");
+							const found = await api.findOwned(
+								row.encodingId,
+								row.kind,
+								row.url,
+								() => spendPage(claimUntil),
+								row.configuration,
+							);
+							if (!Array.isArray(found)) {
+								await pauseLookup(
+									row,
+									claimUntil,
+									found,
+									api.resourceScopeVersion,
+								);
+								continue;
+							}
+							providerWebhookId = uniqueWebhookId(found);
+							// Persist positive evidence *before* DELETE. If the DELETE
+							// response or the following DB commit is lost we can still
+							// retry by this ID and bind delayed signed receipts.
+							const recorded = await deps.prisma.webhookRegistration.updateMany(
+								{
+									where: {
+										id: row.id,
+										claimedUntil: claimUntil,
+										providerWebhookId: null,
+									},
+									data: {
+										providerWebhookId,
+										configuration: recoveryConfiguration(
+											row.configuration,
+											null,
+											api.resourceScopeVersion,
+										),
+									},
+								},
+							);
+							if (!recorded.count) continue;
+							if (!more()) throw new Error("Deletion budget exhausted");
+						}
+						await api.remove(row.encodingId, row.kind, providerWebhookId);
 					}
 				}
-				await deps.prisma.webhookRegistration.update({
-					where: { id: row.id },
+				await deps.prisma.webhookRegistration.updateMany({
+					where: {
+						id: row.id,
+						claimedUntil: claimUntil,
+					},
 					data: {
 						status: "DELETED",
 						deletedAt: at,
@@ -296,10 +530,18 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 				});
 				stats.retired += 1;
 			} catch {
-				await deps.prisma.webhookRegistration.update({
-					where: { id: row.id },
+				await deps.prisma.webhookRegistration.updateMany({
+					where: {
+						id: row.id,
+						claimedUntil: claimUntil,
+					},
 					data: {
-						note: `delete failed (${reason})`,
+						...(staleScope ? { status: "FAILED" as const } : {}),
+						note: staleScope
+							? "provider: account scope changed"
+							: !providerWebhookId
+								? "provider: registration unresolved"
+								: `delete failed (${reason})`,
 						attempts: row.attempts + 1,
 						nextAttemptAt: nextRegistrationAttemptAt(row.attempts + 1, at),
 						claimedUntil: null,
@@ -320,15 +562,17 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						deps.prisma,
 						deps.cipher,
 						row.id,
-						null,
-						new Date(at.getTime() + CLAIM_MS).toISOString(),
+						providerWebhookId,
+						claimUntil.toISOString(),
 					);
 			}
 		}
 
 		// ---- 2. register -----------------------------------------------------
-		const candidates = await liveEncodings();
-		if (candidates.length > 0) {
+		await register();
+		async function register() {
+			const candidates = await liveEncodings(target);
+			if (!candidates.length) return;
 			const existing = await deps.prisma.webhookRegistration.findMany({
 				where: { encodingId: { in: candidates.map((c) => c.encodingId) } },
 			});
@@ -340,72 +584,90 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			}
 			for (const candidate of candidates) {
 				const rows = byEncoding.get(candidate.encodingId) ?? [];
-				const needed = WEBHOOK_REGISTRATION_KINDS.filter(
-					(kind) =>
-						// Live Manifest Ready is not supported by VOD encodings.
-						(kind !== "liveManifestReady" ||
-							candidate.liveChannelRunId !== null) &&
-						rows.find((r) => r.kind === kind)?.status !== "ACTIVE",
-				);
-				if (needed.length === 0) {
-					continue;
-				}
-				if (ingressBase === null) {
-					for (const kind of needed) {
-						const row = rows.find((r) => r.kind === kind);
-						if (
-							row?.status === "SKIPPED" &&
-							row.note === "ingressUnavailable"
-						) {
-							continue; // already recorded; no churn
-						}
-						await upsertRow(candidate, kind, {
-							status: "SKIPPED",
-							note: "ingressUnavailable",
-							providerWebhookId: null,
-							url: null,
-							tokenHash: null,
-							keyId: null,
-							nextAttemptAt: null,
-						});
-						stats.skipped += 1;
-					}
-					continue;
-				}
-				// Reuse failed-attempt tokens too: a lost response can have created
-				// a hook that cleanup must still discover by its exact receiver URL.
+				// Preserve the original shared endpoint for the four legacy
+				// kinds. Each new kind has its own independently revocable token.
 				const sibling = rows.find(
 					(r) =>
-						r.scope === "j" &&
+						isWebhookRegistrationKind(r.kind) &&
+						sameOwner(r, candidate) &&
 						(r.status === "ACTIVE" || r.status === "FAILED") &&
-						r.url !== null &&
+						r.url &&
 						r.keyId === keyId &&
+						ingressBase &&
 						webhookUrlMatchesBase(r.url, ingressBase),
 				);
-				const token =
+				const sharedToken =
 					(sibling?.url ? tokenFromReceiverUrl(sibling.url) : null) ??
 					newWebhookToken();
-				const url = `${ingressBase}${webhookReceiverPath("j", token)}`;
-				const signatureKey = deriveWebhookKey(master.secret, token);
-				const tokenHash = hashWebhookToken(token);
-				for (const kind of needed) {
+				for (const kind of candidate.kinds) {
 					const row = rows.find((r) => r.kind === kind);
-					if (row?.nextAttemptAt && row.nextAttemptAt > at) {
-						continue; // backing off
+					if (
+						row?.status === "ACTIVE" ||
+						(row?.nextAttemptAt && row.nextAttemptAt > at) ||
+						(row?.claimedUntil && row.claimedUntil > at) ||
+						(row && !sameOwner(row, candidate))
+					)
+						continue;
+					if (!ingressBase) {
+						if (!row) {
+							await ensureRow(candidate, kind, "ingressUnavailable");
+							stats.skipped++;
+						}
+						continue;
 					}
-					if (row?.claimedUntil && row.claimedUntil > at) {
-						continue; // claimed by another worker
-					}
-					if (!spend()) {
-						break;
-					}
-					// Ensure the row exists, then CAS-claim it before the provider
-					// call — two workers cannot both create this hook.
-					const owner = await upsertRow(candidate, kind, {});
-					const claimUntil = new Date(at.getTime() + CLAIM_MS);
+					const owner = await ensureRow(candidate, kind, "pending");
+					if (
+						!owner ||
+						!sameOwner(owner, candidate) ||
+						owner.status === "ACTIVE" ||
+						// A legacy claim may have appeared after normalization.
+						(owner.status === "DELETED" && owner.claimedUntil) ||
+						(owner.claimedUntil && owner.claimedUntil > at) ||
+						(owner.nextAttemptAt && owner.nextAttemptAt > at)
+					)
+						continue;
+					const intent = registrationIntent(owner.configuration);
+					const uncertain =
+						owner.status !== "DELETED" && intent.createAttempted === true;
+					if (
+						owner.status !== "DELETED" &&
+						owner.providerWebhookId &&
+						!legacyRotation(owner)
+					)
+						continue;
+					if (uncertain && !canBeginLookup()) continue;
+					if (
+						uncertain &&
+						intent.resourceScopeVersion &&
+						intent.resourceScopeVersion !== candidate.resourceScopeVersion
+					)
+						continue;
+					// Preserve an unresolved receiver until retirement can reconcile
+					// its exact URL. A stale snapshot cannot revoke someone else's hook.
+					const saved =
+						owner.url &&
+						owner.status !== "DELETED" &&
+						owner.keyId === keyId &&
+						webhookUrlMatchesBase(owner.url, ingressBase)
+							? tokenFromReceiverUrl(owner.url)
+							: null;
+					if (uncertain && !saved) continue;
+					const token =
+						saved ??
+						(isWebhookRegistrationKind(kind) ? sharedToken : newWebhookToken());
+					const url = `${ingressBase}${webhookReceiverPath("j", token)}`;
+					if (uncertain && url !== owner.url) continue;
+					if (!spend()) return;
+					const tokenHash = hashWebhookToken(token);
+					const claimUntil = new Date(now().getTime() + CLAIM_MS);
 					const claimed = await deps.prisma.webhookRegistration.updateMany({
 						where: {
 							id: owner.id,
+							updatedAt: owner.updatedAt,
+							scope: "j",
+							bitmovinAccountId: candidate.bitmovinAccountId,
+							encodingJobId: candidate.encodingJobId,
+							liveChannelRunId: candidate.liveChannelRunId,
 							encodingId: candidate.encodingId,
 							kind,
 							status: { in: ["SKIPPED", "FAILED", "DELETED"] },
@@ -417,25 +679,88 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							],
 						},
 						data: {
+							// If the previous token was retired, the new POST is an
+							// unresolved intent until its provider ID is committed.
+							status: "SKIPPED",
+							deletedAt: null,
 							claimedUntil: claimUntil,
 							url,
 							tokenHash,
 							keyId,
-							configuration: { createAttempted: true },
+							providerWebhookId: null,
+							...(owner.tokenHash !== tokenHash
+								? { lastDeliveryAt: null, registeredAt: null }
+								: {}),
+							...(!uncertain
+								? {
+										configuration: {
+											createAttempted: true,
+											resourceScopeVersion: candidate.resourceScopeVersion,
+										},
+									}
+								: {}),
 						},
 					});
-					if (claimed.count === 0) {
-						continue;
-					}
+					if (claimed.count === 0) continue;
+					let mayHaveCommitted = uncertain;
 					try {
 						const api = await providerFor(candidate.bitmovinAccountId);
-						const created = await api.create(candidate.encodingId, kind, {
-							url,
-							signature: { type: "HMAC", key: signatureKey },
-						});
+						if (api.resourceScopeVersion !== candidate.resourceScopeVersion)
+							throw new Error("Webhook credential scope changed");
+						const more = () => spendPage(claimUntil);
+						if (!canSend(claimUntil))
+							throw new Error("Registration claim expired");
+						let providerWebhookId: string;
+						if (uncertain) {
+							// A negative or non-unique listing does not disprove a lost
+							// POST. It may still commit after this GET returns.
+							const found = await api.findOwned(
+								candidate.encodingId,
+								kind,
+								url,
+								more,
+								owner.configuration,
+							);
+							if (!Array.isArray(found)) {
+								await pauseLookup(
+									owner,
+									claimUntil,
+									found,
+									api.resourceScopeVersion,
+								);
+								continue;
+							}
+							providerWebhookId = uniqueWebhookId(found);
+						} else {
+							const signature = {
+								type: "HMAC" as const,
+								key: deriveWebhookKey(master.secret, token),
+							};
+							mayHaveCommitted = true;
+							try {
+								const created = await withProviderCreateRefusal(() =>
+									api.create(candidate.encodingId, kind, { url, signature }),
+								);
+								providerWebhookId = created.id;
+							} catch (error) {
+								// Only a refusal from CREATE itself authorizes a retry.
+								if (error instanceof ProviderCreateRefusal)
+									mayHaveCommitted = false;
+								throw error;
+							}
+						}
 						await completeRegistration(owner.id, claimUntil, {
 							status: "ACTIVE",
-							providerWebhookId: created.id,
+							...(uncertain
+								? {
+										configuration: recoveryConfiguration(
+											owner.configuration,
+											null,
+											api.resourceScopeVersion,
+										),
+									}
+								: {}),
+							providerWebhookId,
 							url,
 							tokenHash,
 							keyId,
@@ -448,12 +773,21 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						});
 						stats.registered += 1;
 					} catch {
-						// SDK exceptions can embed the entire receiver URL + HMAC key
-						// inside stringified request bodies. Never persist or log them.
-						const attempts = (row?.attempts ?? 0) + 1;
+						// The provider exception can include the URL and HMAC key.
+						const attempts = owner.attempts + 1;
 						await completeRegistration(owner.id, claimUntil, {
 							status: "FAILED",
-							note: "provider: registration failed",
+							note: mayHaveCommitted
+								? "provider: registration unresolved"
+								: "provider: registration failed",
+							...(!mayHaveCommitted
+								? {
+										configuration: {
+											createAttempted: false,
+											resourceScopeVersion: candidate.resourceScopeVersion,
+										},
+									}
+								: {}),
 							attempts,
 							nextAttemptAt: nextRegistrationAttemptAt(attempts, at),
 							claimedUntil: null,
@@ -471,6 +805,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		const pruned = await deps.prisma.webhookRegistration.deleteMany({
 			where: {
 				status: "DELETED",
+				claimedUntil: null,
 				deletedAt: {
 					lt: new Date(at.getTime() - REGISTRATION_TOMBSTONE_TTL_MS),
 				},
@@ -502,47 +837,94 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 	}
 
 	type Candidate = {
+		resourceScopeVersion: string;
+		kinds: readonly ManagedWebhookKind[];
 		encodingId: string;
 		bitmovinAccountId: string;
 		encodingJobId: string | null;
 		liveChannelRunId: string | null;
 	};
 
-	async function liveEncodings(): Promise<Candidate[]> {
-		const jobs = await deps.prisma.encodingJob.findMany({
-			where: {
-				bitmovinEncodingId: { not: null },
-				bitmovinAccountId: { not: null },
-				status: { in: [...REGISTRABLE_JOB_STATUSES] },
-			},
-			select: { id: true, bitmovinEncodingId: true, bitmovinAccountId: true },
-		});
-		const runs = await deps.prisma.liveChannelRun.findMany({
-			where: {
-				bitmovinEncodingId: { not: null },
-				status: { in: [...LIVE_RUN_LIVE_STATUSES] },
-				liveChannel: { bitmovinAccountId: { not: null } },
-			},
-			select: {
-				id: true,
-				bitmovinEncodingId: true,
-				liveChannel: { select: { bitmovinAccountId: true } },
-			},
-		});
+	function sameOwner(
+		row: {
+			scope: string;
+			bitmovinAccountId: string;
+			encodingJobId: string | null;
+			liveChannelRunId: string | null;
+		},
+		candidate: Candidate,
+	) {
+		return (
+			row.scope === "j" &&
+			row.bitmovinAccountId === candidate.bitmovinAccountId &&
+			row.encodingJobId === candidate.encodingJobId &&
+			row.liveChannelRunId === candidate.liveChannelRunId
+		);
+	}
+
+	async function liveEncodings(
+		target?: RegistrationTarget,
+	): Promise<Candidate[]> {
+		const jobs =
+			target && "liveChannelRunId" in target
+				? []
+				: await deps.prisma.encodingJob.findMany({
+						where: {
+							...(target ? { id: target.encodingJobId } : {}),
+							bitmovinAccountId: { not: null },
+							status: { in: [...REGISTRABLE_JOB_STATUSES] },
+						},
+						select: {
+							id: true,
+							bitmovinEncodingId: true,
+							...ownerSelect,
+							stepLog: true,
+						},
+					});
+		const runs =
+			target && "encodingJobId" in target
+				? []
+				: await deps.prisma.liveChannelRun.findMany({
+						where: {
+							...(target ? { id: target.liveChannelRunId } : {}),
+							bitmovinEncodingId: { not: null },
+							status: { in: [...LIVE_RUN_LIVE_STATUSES] },
+							liveChannel: { bitmovinAccountId: { not: null } },
+						},
+						select: {
+							id: true,
+							bitmovinEncodingId: true,
+							stepLog: true,
+							liveChannel: { select: ownerSelect },
+						},
+					});
 		const out: Candidate[] = [];
 		for (const job of jobs) {
-			if (job.bitmovinEncodingId && job.bitmovinAccountId) {
-				out.push({
-					encodingId: job.bitmovinEncodingId,
-					bitmovinAccountId: job.bitmovinAccountId,
-					encodingJobId: job.id,
-					liveChannelRunId: null,
-				});
-			}
+			if (!job.bitmovinAccountId || !job.bitmovinAccount?.resourceScopeVersion)
+				continue;
+			const owner = {
+				bitmovinAccountId: job.bitmovinAccountId,
+				resourceScopeVersion: job.bitmovinAccount.resourceScopeVersion,
+				encodingJobId: job.id,
+				liveChannelRunId: null,
+			};
+			const { encodingIds, manifestIds } = vodWebhookResources(job);
+			for (const encodingId of encodingIds)
+				out.push({ ...owner, encodingId, kinds: VOD_WEBHOOK_KINDS });
+			for (const encodingId of manifestIds)
+				out.push({ ...owner, encodingId, kinds: MANIFEST_WEBHOOK_KINDS });
 		}
 		for (const run of runs) {
-			if (run.bitmovinEncodingId && run.liveChannel.bitmovinAccountId) {
+			if (
+				run.bitmovinEncodingId &&
+				run.liveChannel.bitmovinAccountId &&
+				run.liveChannel.bitmovinAccount?.resourceScopeVersion &&
+				liveOwnsRegistration(run, run.bitmovinEncodingId)
+			) {
 				out.push({
+					resourceScopeVersion:
+						run.liveChannel.bitmovinAccount.resourceScopeVersion,
+					kinds: LIVE_WEBHOOK_KINDS,
 					encodingId: run.bitmovinEncodingId,
 					bitmovinAccountId: run.liveChannel.bitmovinAccountId,
 					encodingJobId: null,
@@ -575,52 +957,45 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		return result;
 	}
 
-	async function upsertRow(
+	async function ensureRow(
 		candidate: Candidate,
-		kind: WebhookRegistrationKind | typeof HEARTBEAT_WEBHOOK_KIND,
-		data: {
-			scope?: "j" | "hb";
-			status?: WebhookRegistrationStatus;
-			providerWebhookId?: string | null;
-			url?: string | null;
-			tokenHash?: string | null;
-			keyId?: string | null;
-			note?: string | null;
-			attempts?: number;
-			nextAttemptAt?: Date | null;
-			claimedUntil?: Date | null;
-			registeredAt?: Date | null;
-			deletedAt?: Date | null;
-		},
+		kind: ManagedWebhookKind,
+		note: string,
 	) {
-		return deps.prisma.webhookRegistration.upsert({
-			where: { encodingId_kind: { encodingId: candidate.encodingId, kind } },
-			create: {
-				scope: data.scope ?? "j",
-				encodingId: candidate.encodingId,
-				kind,
-				bitmovinAccountId: candidate.bitmovinAccountId,
-				encodingJobId: candidate.encodingJobId,
-				liveChannelRunId: candidate.liveChannelRunId,
-				status: data.status ?? "SKIPPED",
-				note: data.note ?? "pending",
-				providerWebhookId: data.providerWebhookId ?? null,
-				url: data.url ?? null,
-				tokenHash: data.tokenHash ?? null,
-				keyId: data.keyId ?? null,
-				attempts: data.attempts ?? 0,
-				nextAttemptAt: data.nextAttemptAt ?? null,
-				claimedUntil: data.claimedUntil ?? null,
-				registeredAt: data.registeredAt ?? null,
-				deletedAt: data.deletedAt ?? null,
-			},
-			update: {
-				bitmovinAccountId: candidate.bitmovinAccountId,
-				encodingJobId: candidate.encodingJobId,
-				liveChannelRunId: candidate.liveChannelRunId,
-				...data,
-			},
-		});
+		const where = {
+			encodingId_kind: { encodingId: candidate.encodingId, kind },
+		};
+		try {
+			return await deps.prisma.webhookRegistration.upsert({
+				where,
+				create: {
+					scope: "j",
+					encodingId: candidate.encodingId,
+					kind,
+					bitmovinAccountId: candidate.bitmovinAccountId,
+					encodingJobId: candidate.encodingJobId,
+					liveChannelRunId: candidate.liveChannelRunId,
+					status: "SKIPPED",
+					note,
+				},
+				// No mutable ownership transfer, including in a concurrent tick.
+				update: {},
+			});
+		} catch (error) {
+			// An empty UPDATE can make this a read-then-insert in Prisma.
+			// A simultaneous preflight and sweep can therefore race on INSERT.
+			if (
+				error &&
+				typeof error === "object" &&
+				"code" in error &&
+				error.code === "P2002"
+			) {
+				// A globally unique resource/kind pair can be outside the
+				// tenant. Never assume ownership when no row is visible.
+				return deps.prisma.webhookRegistration.findUnique({ where });
+			}
+			throw error;
+		}
 	}
 
 	/**
@@ -664,21 +1039,81 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		);
 	}
 
-	return { tick };
+	return {
+		tick: () => reconcile(),
+		async registerFor(target: RegistrationTarget): Promise<void> {
+			await reconcile(target);
+		},
+	};
+}
+
+type ResourceOwner = {
+	bitmovinAccountId: string | null;
+	bitmovinAccount: { resourceScopeVersion: string } | null;
+};
+
+function liveOwnsRegistration(
+	run: { stepLog: unknown; liveChannel: ResourceOwner },
+	id: string,
+) {
+	return vodWebhookResources({
+		stepLog: run.stepLog,
+		bitmovinEncodingId: id,
+		...run.liveChannel,
+	}).encodingIds.includes(id);
 }
 
 function retireReason(
 	row: {
 		encodingJobId: string | null;
 		liveChannelRunId: string | null;
-		encodingJob: { status: EncodingJobStatus } | null;
-		liveChannelRun: { status: LiveChannelStatus } | null;
+		encodingId: string;
+		kind: string;
+		bitmovinAccountId: string;
+		configuration: Prisma.JsonValue;
+		encodingJob:
+			| (ResourceOwner & {
+					status: EncodingJobStatus;
+					stepLog: unknown;
+					bitmovinEncodingId: string | null;
+			  })
+			| null;
+		liveChannelRun: {
+			liveChannel: ResourceOwner;
+			stepLog: unknown;
+			status: LiveChannelStatus;
+			bitmovinEncodingId: string | null;
+		} | null;
 		url: string | null;
 		keyId: string | null;
 	},
 	ingressBase: string | null,
 	keyId: string,
 ): RetireReason | null {
+	const account = row.encodingJob ?? row.liveChannelRun?.liveChannel;
+	const scope = registrationIntent(row.configuration).resourceScopeVersion;
+	const origin = webhookResourceAccount(
+		row.encodingJob?.stepLog,
+		row.encodingId,
+	);
+	if (
+		origin &&
+		(origin === "conflict" ||
+			origin.id !== row.bitmovinAccountId ||
+			origin.version !== account?.bitmovinAccount?.resourceScopeVersion)
+	)
+		return "accountScopeChanged";
+	if (
+		row.liveChannelRun &&
+		!liveOwnsRegistration(row.liveChannelRun, row.encodingId)
+	)
+		return "accountScopeChanged";
+	if (
+		account &&
+		(account.bitmovinAccountId !== row.bitmovinAccountId ||
+			(scope && scope !== account.bitmovinAccount?.resourceScopeVersion))
+	)
+		return "accountScopeChanged";
 	if (row.encodingJobId === null && row.liveChannelRunId === null) {
 		return "orphan";
 	}
@@ -698,6 +1133,13 @@ function retireReason(
 	) {
 		return "terminal";
 	}
+	// An RTMP rebuild can replace an encoder within the same run.
+	// A ladder has no single active ID. Manifest IDs are separate resources.
+	const current =
+		row.liveChannelRun?.bitmovinEncodingId ??
+		row.encodingJob?.bitmovinEncodingId;
+	if (current && !isManifestWebhookKind(row.kind) && row.encodingId !== current)
+		return "encoderReplaced";
 	if (
 		ingressBase !== null &&
 		(row.url === null || !webhookUrlMatchesBase(row.url, ingressBase))

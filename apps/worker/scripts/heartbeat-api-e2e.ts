@@ -83,6 +83,7 @@ async function tick() {
 		providerFor: async (id) => {
 			assert.equal(id, accountId, "Fixture must not operate other accounts");
 			return {
+				resourceScopeSince: new Date(0),
 				getHeartbeatEncodingVersion: async () => ({
 					requested: "BETA",
 					resolved: "2.285.0",

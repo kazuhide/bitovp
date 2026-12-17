@@ -108,15 +108,14 @@ plan is rejected or a result is unclear.
 | C30 | Terminal Live encodings cannot restart. Broadcast the channel again for a new run/encoding. Restart applies only to a still-active provider encoding. |
 | C31 | Akamai Media Services Live (MSL) stream format limits containers/manifests. MSL4 uses account authentication; MSL5 uses saved publishing credentials, not Header-only authentication, and needs separate delivery validation. Manifests publish at the event root; child/segment paths remain relative to manifest `outputPath`. Keep run-specific media paths and inspect playback references. |
 | C36 | Insertable video must match ingest: H.264/AAC, resolution/frame rate, one audio stream, sample rate/channels, `yuv420p`, and closed groups of pictures (GOPs). MPEG-TS is required: MP4/MOV can play audio at half speed; MKV does not air. Non-matching movies are converted. Matching TS and JPG/PNG stills register directly; stills are silent, letterboxed, and need a duration. `READY` means registered, not proven playable. |
-| C37 | Heartbeat webhooks require a resolved 2.x encoder version of at least 2.285.0. Older versions poll; unresolved versions wait for capability detection. Default interval: 20 seconds; minimum: 1 second; zero disables registration. At most five named hooks per encoding. Check registration and receipt freshness in settings/channel details. |
+| C37 | Heartbeat registration requires a resolved 2.x release from 2.285.0 onward or a 3.x release. Older 2.x releases use polling. Polling continues while aliases, pre-releases or unknown major versions await resolution. The interval defaults to 20 seconds, with a minimum of one second. Zero disables registration. Up to five heartbeat hooks can be set per encoding. |
 
-The application manages heartbeat registration for each run and removes its
-registrations when the run ends. It does not create account-wide heartbeat
-hooks; older owned registrations remain available for cleanup and history.
-Finished, error, transfer-error, and live-manifest-ready notifications have
-managed registration and cleanup. The provider's live-input-stream-changed
-notification has a create-only API; do not assume it supports the same list and
-delete operations.
+The worker manages signed notifications for each job or run and retires them
+when it ends. Both VOD and Live use encoding finished, error and transfer
+error. VOD adds encoding status changes and manifest finished and error events.
+Live adds manifest ready, input stream changes and heartbeat. Check registration
+and receipt times separately in Settings. Legacy account-wide heartbeat
+registrations remain available for cleanup and history.
 
 ### Storage, credentials, and infrastructure
 

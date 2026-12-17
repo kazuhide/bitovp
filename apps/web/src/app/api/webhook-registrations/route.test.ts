@@ -1,6 +1,10 @@
 import { WEBHOOK_RECONCILE_REQUEST_KEY } from "@bitovp/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const readEncodingObservations = vi.hoisted(() => vi.fn(async () => new Map()));
+vi.mock("@/lib/server/encoding-observation", () => ({
+	readEncodingObservations,
+}));
 const findMany = vi.fn();
 const upsert = vi.fn();
 let ingressBase: string | null = "https://a.trycloudflare.com";
@@ -108,6 +112,118 @@ beforeEach(() => {
 
 describe("GET /api/webhook-registrations", () => {
 	it.each([
+		"finished",
+		"error",
+		"transferError",
+		"liveManifestReady",
+	])("withholds legacy shared-token timestamps until a %s delivery is confirmed", async (kind) => {
+		const [base] = await findMany();
+		const marker = { deliveredKind: kind, private: "SYNTHETIC_CONFIG_CANARY" };
+		findMany.mockResolvedValue([
+			{ ...base, kind, configuration: null },
+			{
+				...base,
+				id: "sibling",
+				kind,
+				configuration: { ...marker, deliveredKind: "differentKind" },
+			},
+			{ ...base, id: "verified", kind, configuration: marker },
+		]);
+		const data = await (await GET()).json();
+		expect(
+			data.rows.map(
+				(row: { lastDeliveryAt: string | null }) => row.lastDeliveryAt,
+			),
+		).toEqual([null, null, T.toISOString()]);
+		expect(JSON.stringify(data)).not.toMatch(
+			/SYNTHETIC_CONFIG_CANARY|configuration|deliveredKind/,
+		);
+	});
+
+	it("keeps receipts for kinds that always had separate delivery accounting", async () => {
+		const [base] = await findMany();
+		const kinds = [
+			"encodingStatusChanged",
+			"liveInputStreamChanged",
+			"manifestFinished",
+			"manifestError",
+			"liveEncodingHeartbeat",
+		];
+		findMany.mockResolvedValue(
+			kinds.map((kind) => ({
+				...base,
+				id: kind,
+				kind,
+				scope: kind === "liveEncodingHeartbeat" ? "hb" : "j",
+			})),
+		);
+		const data = await (await GET()).json();
+		expect(
+			data.rows.map(
+				(row: { lastDeliveryAt: string | null }) => row.lastDeliveryAt,
+			),
+		).toEqual(kinds.map(() => T.toISOString()));
+	});
+	it("only associates active, matching progress or heartbeat rows with poll evidence", async () => {
+		const [vod, run] = await findMany();
+		const current = {
+			...vod,
+			kind: "encodingStatusChanged",
+			lastDeliveryAt: null,
+			encodingJob: { ...vod.encodingJob, bitmovinEncodingId: vod.encodingId },
+		};
+		const live = {
+			...run,
+			scope: "hb",
+			kind: "liveEncodingHeartbeat",
+			liveChannelRun: {
+				...run.liveChannelRun,
+				bitmovinEncodingId: run.encodingId,
+			},
+		};
+		findMany.mockResolvedValue([
+			current,
+			live,
+			{ ...current, id: "old", encodingId: "retired" },
+			{ ...current, id: "wrong-scope", scope: "hb" },
+			{ ...live, id: "mixed-owner", encodingJobId: "job-1" },
+			{ ...live, id: "gone", status: "DELETED" },
+			{ ...current, id: "other", kind: "finished" },
+			{
+				...current,
+				id: "qc",
+				encodingJob: {
+					...current.encodingJob,
+					fileQcPublicationPhase: "BLOCKED",
+				},
+			},
+		]);
+		readEncodingObservations.mockResolvedValueOnce(
+			new Map([
+				["job-1", { lastPollAt: T.toISOString() }],
+				["run-1", { lastPollAt: null }],
+			]),
+		);
+		const body = await (await GET()).json();
+		expect(readEncodingObservations).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			[
+				{ id: "job-1", bitmovinEncodingId: "enc-1" },
+				{ id: "run-1", bitmovinEncodingId: "enc-2", live: true },
+			],
+		);
+		expect(body.rows[0]).toMatchObject({
+			lastPollAt: T.toISOString(),
+			lastDeliveryAt: null,
+		});
+		expect(body.rows[1]).toMatchObject({
+			lastPollAt: null,
+			lastDeliveryAt: null,
+		});
+		for (const row of body.rows.slice(2))
+			expect(row).not.toHaveProperty("lastPollAt");
+	});
+	it.each([
 		'provider: {"requestBody":"{\\"signature\\":{\\"key\\":\\"SYNTHETIC_SECRET_CANARY\\"}}"}',
 		"delete failed (terminal): https://example.invalid/api/webhooks/bitmovin/j/SYNTHETIC_SECRET_CANARY",
 		"SYNTHETIC_SECRET_CANARY",
@@ -116,6 +232,7 @@ describe("GET /api/webhook-registrations", () => {
 		"interval 20s\n",
 		"perEncodingOnly\nSYNTHETIC_SECRET_CANARY",
 		"delete failed (perEncodingOnly): SYNTHETIC_SECRET_CANARY",
+		"delete failed (encoderReplaced): SYNTHETIC_SECRET_CANARY",
 	])("fails closed for untrusted legacy notes (case %#)", async (note) => {
 		const rows = await findMany();
 		rows[0].note = note;
@@ -133,12 +250,16 @@ describe("GET /api/webhook-registrations", () => {
 		"orphan",
 		"ingressChanged",
 		"keyRotated",
+		"encoderReplaced",
+		"delete failed (encoderReplaced)",
 		"idle",
 		"intervalChanged",
 		"perEncodingOnly",
 		"delete failed (perEncodingOnly)",
 		"interval 20s",
 		"provider: registration failed",
+		"provider: account scope changed",
+		"provider: registration unresolved",
 		"delete failed (terminal)",
 		"heartbeat: slots",
 		"heartbeat: ambiguous",

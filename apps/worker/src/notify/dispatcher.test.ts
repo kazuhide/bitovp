@@ -43,8 +43,7 @@ function makeDeps() {
 	const findMany = vi.fn().mockResolvedValue([{ id: "event-1" }]);
 	const findJob = vi.fn().mockResolvedValue({ id: "job-1" });
 	const findRun = vi.fn().mockResolvedValue(null);
-	const findRegistration = vi.fn().mockResolvedValue({ id: "registration" });
-	const countRegistrations = vi.fn().mockResolvedValue(3);
+	const registrations = vi.fn().mockResolvedValue([]);
 	const updateMany = vi.fn().mockResolvedValue({ count: 1 });
 	const enqueue = vi.fn().mockResolvedValue(undefined);
 	const deliver = vi.fn().mockResolvedValue(undefined);
@@ -54,8 +53,7 @@ function makeDeps() {
 		encodingJob: { findFirst: findJob },
 		liveChannelRun: { findFirst: findRun },
 		webhookRegistration: {
-			findFirst: findRegistration,
-			count: countRegistrations,
+			findMany: registrations,
 		},
 	} as unknown as AppPrismaClient;
 	return {
@@ -64,8 +62,7 @@ function makeDeps() {
 		findMany,
 		findJob,
 		findRun,
-		findRegistration,
-		countRegistrations,
+		registrations,
 		updateMany,
 		enqueue,
 		deliver,
@@ -167,6 +164,17 @@ describe("readInboundEncodingWake", () => {
 		});
 	});
 
+	it("never routes an orphaned receiver through the account fallback", async () => {
+		const deps = makeDeps();
+		expect(
+			await readInboundEncodingWake(
+				deps.prisma,
+				row({ encodingJobId: null, receiverTokenHash: "orphan" }),
+			),
+		).toBeNull();
+		expect(deps.findJob).not.toHaveBeenCalled();
+		expect(deps.findRun).not.toHaveBeenCalled();
+	});
 	it("ignores callbacks for an encoding replaced on the bound job", async () => {
 		const deps = makeDeps();
 		deps.findJob.mockResolvedValueOnce(null);
@@ -200,37 +208,10 @@ describe("readInboundEncodingWake", () => {
 	});
 });
 
-it("only routes an independent Live readback for the current registered run", async () => {
+it("wakes legacy Live probes without requesting a lifecycle transition", async () => {
 	const deps = makeDeps();
 	deps.findRun.mockResolvedValue({ id: "run-1" });
-	const event = row({
-		encodingJobId: null,
-		liveChannelRunId: "run-1",
-		receiverTokenHash: "verified-token",
-		raw: {
-			encoding: { id: ENC },
-			eventType: "ENCODING_ERROR",
-			webhookId: "remote-hook",
-		},
-	});
-	expect(await readInboundEncodingWake(deps.prisma, event)).toEqual({
-		encodingId: ENC,
-		vodTerminal: false,
-		liveTerminalRunId: "run-1",
-	});
-	expect(deps.findRegistration).toHaveBeenCalledExactlyOnceWith({
-		where: {
-			scope: "j",
-			status: "ACTIVE",
-			encodingId: ENC,
-			liveChannelRunId: "run-1",
-			tokenHash: "verified-token",
-			kind: "error",
-			providerWebhookId: "remote-hook",
-		},
-		select: { id: true },
-	});
-	deps.findRegistration.mockResolvedValueOnce(null);
+	const event = row({ encodingJobId: null, liveChannelRunId: "run-1" });
 	expect(await readInboundEncodingWake(deps.prisma, event)).toEqual({
 		encodingId: ENC,
 		vodTerminal: false,
@@ -243,20 +224,79 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 	const deps = makeDeps();
 	const confirmed = () =>
 		hasVodTerminalRegistrations(deps.prisma, "job-1", ENC, "account-1");
+	const url = "https://example.test/api/webhooks/bitmovin/j/" + "a".repeat(22);
+	const stage = (age: number) => ({
+		url,
+		keyId: "active-key",
+		configuration: {
+			stages: [
+				{
+					type: "Encoding",
+					status: "RUNNING",
+					progress: 8,
+					observedAt: new Date(Date.now() - age).toISOString(),
+				},
+			],
+		},
+	});
+	const signed = ["finished", "error", "transferError"].map((kind) => ({
+		kind,
+		url: url.slice(0, -22) + "b".repeat(22),
+		keyId: "active-key",
+	}));
+	const fresh = {
+		...stage(500),
+		kind: "encodingStatusChanged",
+		lastDeliveryAt: new Date(),
+	};
+	deps.registrations.mockResolvedValueOnce([fresh, ...signed]);
 	expect(await confirmed()).toBe(true);
-	expect(deps.countRegistrations).toHaveBeenCalledExactlyOnceWith({
+	expect(deps.registrations).toHaveBeenCalledExactlyOnceWith({
 		where: {
 			scope: "j",
 			status: "ACTIVE",
-			kind: { in: ["finished", "error", "transferError"] },
-			encodingJobId: "job-1",
+			kind: {
+				in: ["finished", "error", "transferError", "encodingStatusChanged"],
+			},
 			encodingId: ENC,
+			encodingJobId: "job-1",
 			bitmovinAccountId: "account-1",
 			providerWebhookId: { not: null },
 			tokenHash: { not: null },
 			keyId: { not: null },
 		},
+		select: expect.objectContaining({
+			kind: true,
+			url: true,
+			keyId: true,
+			configuration: true,
+			lastDeliveryAt: true,
+			encodingJob: expect.any(Object),
+		}),
 	});
-	deps.countRegistrations.mockResolvedValueOnce(2);
-	expect(await confirmed()).toBe(false);
+	for (const hooks of [
+		signed,
+		[...signed, { ...fresh, lastDeliveryAt: null }],
+		[...signed, { ...fresh, ...stage(61_000) }],
+		[...signed, { ...fresh, ...stage(-90_000) }],
+		[...signed.slice(1), fresh],
+		[...signed.slice(1), { ...signed[0], keyId: "previous-key" }, fresh],
+		[
+			...signed.slice(1),
+			{ ...signed[0], url: url.replace("example.test", "retired.test") },
+			fresh,
+		],
+		[...signed, { ...fresh, url: null }],
+		[
+			...signed,
+			{
+				...fresh,
+				configuration: { ...fresh.configuration, resourceScopeVersion: "old" },
+				encodingJob: { bitmovinAccount: { resourceScopeVersion: "new" } },
+			},
+		],
+	]) {
+		deps.registrations.mockResolvedValueOnce(hooks);
+		expect(await confirmed()).toBe(false);
+	}
 });

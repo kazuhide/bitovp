@@ -13,6 +13,7 @@ import {
 	WEBHOOK_REGISTRATION_KINDS,
 	webhookKeyId,
 } from "@bitovp/core";
+import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { readPrismaSchema } from "../../../../packages/db/scripts/prisma-schema";
 import {
@@ -39,7 +40,12 @@ vi.mock("@bitovp/db", async (original) => ({
  */
 
 type Row = Record<string, unknown>;
-const VOD_KINDS = ["finished", "error", "transferError"];
+const VOD_KINDS = [
+	"finished",
+	"error",
+	"transferError",
+	"encodingStatusChanged",
+];
 
 const T0 = new Date("2026-09-02T09:00:00.000Z");
 const MASTER = "registrar-test-master";
@@ -72,6 +78,7 @@ function fakeProvider() {
 	const removed: { encodingId: string; kind: string; webhookId: string }[] = [];
 	let nextId = 0;
 	const failCreate = new Set<string>();
+	const lostCreate = new Set<string>();
 	const failRemove = new Set<string>();
 	const createHeartbeat = vi.fn(async () => ({
 		id: "forbidden-account-create",
@@ -79,6 +86,9 @@ function fakeProvider() {
 	const api: RegistrarProviderApi & {
 		createHeartbeat: typeof createHeartbeat;
 	} = {
+		resourceScopeVersion: "one",
+		resourceScopeSince: new Date(0),
+		findOwned: vi.fn(async () => []),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: null,
 			resolved: null,
@@ -89,8 +99,12 @@ function fakeProvider() {
 		removeEncodingHeartbeat: vi.fn(async () => {}),
 		async create(encodingId, kind, payload) {
 			if (failCreate.has(`${encodingId}/${kind}`)) {
-				throw new Error("provider 503");
+				throw Object.assign(new Error("provider refused"), {
+					httpStatusCode: 429,
+				});
 			}
+			if (lostCreate.has(`${encodingId}/${kind}`))
+				throw new Error("response lost");
 			created.push({
 				encodingId,
 				kind,
@@ -119,6 +133,7 @@ function fakeProvider() {
 		created,
 		removed,
 		failCreate,
+		lostCreate,
 		failRemove,
 		heartbeats,
 		removedHeartbeats,
@@ -176,11 +191,93 @@ function job(
 		id,
 		bitmovinEncodingId: encodingId,
 		bitmovinAccountId: account,
+		bitmovinAccount: { resourceScopeVersion: "one" },
 		status,
 	});
 }
 
 describe("webhook registrar — register on start", () => {
+	it.each([
+		-1,
+		0,
+		1,
+		null,
+	])("only retires an unstamped orphan under a continuous provider scope (since=%s)", async (delta) => {
+		const h = harness();
+		job(h.db, "job", "enc-old", "RUNNING");
+		await h.registrar.tick();
+		for (const row of h.db.registrations) {
+			Object.assign(row, {
+				createdAt: T0,
+				encodingJobId: null,
+				configuration: { createAttempted: true },
+			});
+		}
+		h.provider.api.resourceScopeSince =
+			delta === null ? undefined : new Date(T0.getTime() + delta);
+		await h.registrar.tick();
+		expect(h.provider.removed).toHaveLength(delta === -1 ? 4 : 0);
+		expect(
+			h.db.registrations.every(
+				(r) =>
+					r.note ===
+					(delta === -1 ? "orphan" : "provider: account scope changed"),
+			),
+		).toBe(true);
+	});
+	it("retains a confirmed legacy recovery ID after losing the DELETE response", async () => {
+		const h = harness();
+		const id = "ac711b73-820f-4144-94a4-e3be437630da";
+		job(h.db, "job", id, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "FAILED",
+			providerWebhookId: "confirmed",
+			configuration: { createAttempted: true },
+			deletedAt: null,
+			note: "delete failed (terminal)",
+		});
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		await h.registrar.tick();
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(
+			h.provider.removed
+				.filter((x) => x.kind === "finished")
+				.map((x) => x.webhookId),
+		).toEqual(["confirmed"]);
+		expect(row.status).toBe("DELETED");
+	});
+	it.each([
+		"ACTIVE",
+		"FAILED",
+	])("does not remove or recover a legacy %s hook after a credential rotation predating owner lookup", async (status) => {
+		const encId = "ac711b73-820f-4144-94a4-e3be437630da";
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status,
+			configuration: { createAttempted: true },
+			providerWebhookId: "old",
+		});
+		Object.assign(h.db.jobs[0] as Row, {
+			status: "FINISHED",
+			stepLog: [
+				{
+					kind: "CREATE_ENCODING",
+					resourceId: encId,
+					status: "DONE",
+					resourceAccount: { id: ACCOUNT, version: "prior" },
+				},
+			],
+		});
+		await h.registrar.tick();
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.provider.removed).toEqual([]);
+		expect(row.note).toBe("provider: account scope changed");
+	});
 	it.each([
 		false,
 		true,
@@ -259,32 +356,35 @@ describe("webhook registrar — register on start", () => {
 		"QUEUED",
 		"RUNNING",
 		"AWAITING_QC",
-	])("registers only the three VOD kinds for a %s job, one token per encoding, keys derived from the master", async (status) => {
+	])("registers four VOD kinds for a %s job, with a dedicated progress token and keys derived from the master", async (status) => {
 		const h = harness();
 		job(h.db, "job-1", "enc-1", status);
 		const stats = await h.registrar.tick();
 		expect(stats).toMatchObject({
-			registered: 3,
+			registered: 4,
 			skipped: 0,
 			failed: 0,
 			retired: 0,
 		});
 		expect(h.provider.created.map((c) => c.kind)).toEqual(VOD_KINDS);
 		const urls = new Set(h.provider.created.map((c) => c.url));
-		expect(urls.size).toBe(1);
-		const url = [...urls][0] as string;
-		expect(
-			url.startsWith("https://a.trycloudflare.com/api/webhooks/bitmovin/j/"),
-		).toBe(true);
-		const token = tokenFromReceiverUrl(url) as string;
-		expect(
-			h.provider.created.every(
-				(c) => c.key === deriveWebhookKey(MASTER, token),
-			),
-		).toBe(true);
+		expect(urls.size).toBe(2);
+		expect(h.provider.created[3]?.url).not.toBe(h.provider.created[0]?.url);
+		for (const delivery of h.provider.created) {
+			const { url, key } = delivery;
+			expect(
+				url.startsWith("https://a.trycloudflare.com/api/webhooks/bitmovin/j/"),
+			).toBe(true);
+			expect(key).toBe(
+				deriveWebhookKey(MASTER, tokenFromReceiverUrl(url) as string),
+			);
+		}
 		const rows = h.db.registrations;
-		expect(rows).toHaveLength(3);
+		expect(rows).toHaveLength(4);
 		for (const row of rows) {
+			const url = h.provider.created.find((c) => c.kind === row.kind)
+				?.url as string;
+			const token = tokenFromReceiverUrl(url) as string;
 			expect(row).toMatchObject({
 				status: "ACTIVE",
 				encodingJobId: "job-1",
@@ -300,7 +400,7 @@ describe("webhook registrar — register on start", () => {
 		expect(h.providerFor).toHaveBeenCalledWith(ACCOUNT);
 	});
 
-	it("keeps all four Live kinds beside a VOD job on the same account", async () => {
+	it("keeps all five Live kinds beside a VOD job on the same account", async () => {
 		const h = harness();
 		job(h.db, "job-1", "enc-1", "RUNNING");
 		h.db.channels.push({ id: "ch-1", bitmovinAccountId: ACCOUNT });
@@ -310,7 +410,7 @@ describe("webhook registrar — register on start", () => {
 			bitmovinEncodingId: "enc-live",
 			status: "RUNNING",
 		});
-		expect((await h.registrar.tick()).registered).toBe(7);
+		expect((await h.registrar.tick()).registered).toBe(9);
 		expect(
 			h.provider.created
 				.filter((c) => c.encodingId === "enc-1")
@@ -320,7 +420,7 @@ describe("webhook registrar — register on start", () => {
 			h.provider.created
 				.filter((c) => c.encodingId === "enc-live")
 				.map((c) => c.kind),
-		).toEqual([...WEBHOOK_REGISTRATION_KINDS]);
+		).toEqual([...WEBHOOK_REGISTRATION_KINDS, "liveInputStreamChanged"]);
 	});
 
 	it("preserves a legacy FAILED VOD liveManifestReady row without retrying it, including a manual re-register", async () => {
@@ -342,7 +442,7 @@ describe("webhook registrar — register on start", () => {
 			claimedUntil: null,
 		};
 		h.db.registrations.push(legacy);
-		expect((await h.registrar.tick()).registered).toBe(3);
+		expect((await h.registrar.tick()).registered).toBe(4);
 		expect(legacy).toMatchObject({
 			status: "FAILED",
 			note: "historical provider 409",
@@ -370,8 +470,8 @@ describe("webhook registrar — register on start", () => {
 		await h.registrar.tick();
 		const stats = await h.registrar.tick();
 		expect(stats.registered).toBe(0);
-		expect(h.provider.created).toHaveLength(3);
-		expect(h.db.registrations).toHaveLength(3);
+		expect(h.provider.created).toHaveLength(4);
+		expect(h.db.registrations).toHaveLength(4);
 	});
 
 	it("ignores jobs without an encoding id, terminal jobs, and jobs without an account", async () => {
@@ -400,7 +500,7 @@ describe("webhook registrar — register on start", () => {
 		});
 		h.provider.failCreate.add("enc-live/error");
 		const first = await h.registrar.tick();
-		expect(first).toMatchObject({ registered: 3, failed: 1 });
+		expect(first).toMatchObject({ registered: 4, failed: 1 });
 		expect(h.providerFor).toHaveBeenCalledWith(ACCOUNT_B);
 		const failed = h.db.registrations.find((r) => r.kind === "error") as Row;
 		expect(failed).toMatchObject({
@@ -420,7 +520,7 @@ describe("webhook registrar — register on start", () => {
 		h.advance(31_000);
 		expect((await h.registrar.tick()).registered).toBe(1);
 		const urls = new Set(h.db.registrations.map((r) => r.url));
-		expect(urls.size).toBe(1);
+		expect(urls.size).toBe(2);
 		expect(h.db.registrations.every((r) => r.status === "ACTIVE")).toBe(true);
 	});
 });
@@ -445,10 +545,10 @@ describe("webhook registrar — provider exception confidentiality", () => {
 		h.provider.api.create = async () => {
 			throw failure;
 		};
-		expect((await h.registrar.tick()).failed).toBe(3);
+		expect((await h.registrar.tick()).failed).toBe(4);
 		expect(
 			h.db.registrations.every(
-				(r) => r.note === "provider: registration failed",
+				(r) => r.note === "provider: registration unresolved",
 			),
 		).toBe(true);
 		expect(JSON.stringify(h.log.mock.calls)).not.toContain(canary);
@@ -464,7 +564,7 @@ describe("webhook registrar — provider exception confidentiality", () => {
 				},
 			};
 		};
-		expect((await h.registrar.tick()).failed).toBe(3);
+		expect((await h.registrar.tick()).failed).toBe(4);
 		expect(JSON.stringify(h.log.mock.calls)).not.toContain(canary);
 	});
 
@@ -476,7 +576,7 @@ describe("webhook registrar — provider exception confidentiality", () => {
 		h.provider.api.remove = async () => {
 			throw new Error(nested);
 		};
-		expect((await h.registrar.tick()).failed).toBe(3);
+		expect((await h.registrar.tick()).failed).toBe(4);
 		expect(
 			h.db.registrations.every(
 				(r) =>
@@ -494,7 +594,7 @@ describe("webhook registrar — no public ingress", () => {
 		const h = harness(null);
 		job(h.db, "job-1", "enc-1", "RUNNING");
 		const stats = await h.registrar.tick();
-		expect(stats).toMatchObject({ registered: 0, skipped: 3 });
+		expect(stats).toMatchObject({ registered: 0, skipped: 4 });
 		expect(h.provider.created).toHaveLength(0);
 		expect(
 			h.db.registrations.every(
@@ -504,7 +604,7 @@ describe("webhook registrar — no public ingress", () => {
 		// No churn: the second tick rewrites nothing.
 		expect((await h.registrar.tick()).skipped).toBe(0);
 		h.setIngress("https://b.trycloudflare.com");
-		expect((await h.registrar.tick()).registered).toBe(3);
+		expect((await h.registrar.tick()).registered).toBe(4);
 		expect(h.db.registrations.every((r) => r.status === "ACTIVE")).toBe(true);
 	});
 });
@@ -516,7 +616,7 @@ describe("webhook registrar — retire", () => {
 		await h.registrar.tick();
 		(h.db.jobs[0] as Row).status = "FINISHED";
 		const stats = await h.registrar.tick();
-		expect(stats.retired).toBe(3);
+		expect(stats.retired).toBe(4);
 		expect(h.provider.removed.map((r) => r.kind).sort()).toEqual(
 			[...VOD_KINDS].sort(),
 		);
@@ -547,13 +647,13 @@ describe("webhook registrar — retire", () => {
 			if (r.encodingJobId === "job-1") r.encodingJobId = null;
 		}
 		const stats = await h.registrar.tick();
-		expect(stats.retired).toBe(7);
+		expect(stats.retired).toBe(9);
 		expect(h.db.registrations.filter((r) => r.note === "orphan")).toHaveLength(
-			3,
+			4,
 		);
 		expect(
 			h.db.registrations.filter((r) => r.note === "terminal"),
-		).toHaveLength(4);
+		).toHaveLength(5);
 	});
 
 	it("a provider delete failure keeps the row ACTIVE with a backoff and retries later", async () => {
@@ -564,7 +664,7 @@ describe("webhook registrar — retire", () => {
 		h.provider.failRemove.add(target.providerWebhookId as string);
 		(h.db.jobs[0] as Row).status = "ERROR";
 		const stats = await h.registrar.tick();
-		expect(stats).toMatchObject({ retired: 2, failed: 1 });
+		expect(stats).toMatchObject({ retired: 3, failed: 1 });
 		expect(target.status).toBe("ACTIVE");
 		expect(String(target.note)).toContain("delete failed (terminal)");
 		h.provider.failRemove.clear();
@@ -583,7 +683,7 @@ describe("webhook registrar — retire", () => {
 		await h.registrar.tick();
 		h.advance(REGISTRATION_TOMBSTONE_TTL_MS + 1_000);
 		const stats = await h.registrar.tick();
-		expect(stats.pruned).toBe(3);
+		expect(stats.pruned).toBe(4);
 		expect(h.db.registrations).toHaveLength(0);
 	});
 });
@@ -596,11 +696,11 @@ describe("webhook registrar — re-registration", () => {
 		const oldUrl = h.db.registrations[0]?.url as string;
 		h.setIngress("https://b.trycloudflare.com");
 		const stats = await h.registrar.tick();
-		expect(stats).toMatchObject({ retired: 3, registered: 3 });
-		expect(h.provider.removed).toHaveLength(3);
-		expect(h.provider.created).toHaveLength(6);
+		expect(stats).toMatchObject({ retired: 4, registered: 4 });
+		expect(h.provider.removed).toHaveLength(4);
+		expect(h.provider.created).toHaveLength(8);
 		const rows = h.db.registrations;
-		expect(rows).toHaveLength(3);
+		expect(rows).toHaveLength(4);
 		expect(rows.every((r) => r.status === "ACTIVE")).toBe(true);
 		const newUrl = rows[0]?.url as string;
 		expect(newUrl.startsWith("https://b.trycloudflare.com/")).toBe(true);
@@ -613,7 +713,7 @@ describe("webhook registrar — re-registration", () => {
 		await h.registrar.tick();
 		for (const r of h.db.registrations) r.keyId = "0000000000000000"; // an older master
 		const stats = await h.registrar.tick();
-		expect(stats).toMatchObject({ retired: 3, registered: 3 });
+		expect(stats).toMatchObject({ retired: 4, registered: 4 });
 		expect(
 			h.db.registrations.every((r) => r.keyId === webhookKeyId(MASTER)),
 		).toBe(true);
@@ -626,7 +726,7 @@ describe("webhook registrar — re-registration", () => {
 		h.setIngress(null);
 		job(h.db, "job-2", "enc-2", "RUNNING");
 		const stats = await h.registrar.tick();
-		expect(stats).toMatchObject({ retired: 0, skipped: 3 });
+		expect(stats).toMatchObject({ retired: 0, skipped: 4 });
 		expect(
 			h.db.registrations
 				.filter((r) => r.encodingId === "enc-1")
@@ -680,7 +780,7 @@ describe("webhook registrar — budget and claims", () => {
 		const first = await registrar.tick();
 		expect(first).toMatchObject({ registered: 5, budgetExhausted: true });
 		const second = await registrar.tick();
-		expect(second).toMatchObject({ registered: 1, budgetExhausted: false });
+		expect(second).toMatchObject({ registered: 3, budgetExhausted: false });
 	});
 
 	it("a row claimed by another worker (claimedUntil in the future) is left alone", async () => {
@@ -871,7 +971,7 @@ describe("webhook registrar — rev412: the wirings the first round left unobser
 		await h.registrar.tick();
 		h.advance(REGISTRATION_TOMBSTONE_TTL_MS - 1_000);
 		expect((await h.registrar.tick()).pruned).toBe(0);
-		expect(h.db.registrations).toHaveLength(3);
+		expect(h.db.registrations).toHaveLength(4);
 	});
 
 	it("REGISTRABLE ∪ TERMINAL ∪ {DRAFT} is exactly the EncodingJobStatus enum of the schema — a new status cannot be silently neither (rev412 optional)", () => {
@@ -905,7 +1005,7 @@ describe("claim windows — a claim that lands BETWEEN this worker's read and it
 		await h.registrar.tick();
 		expect(
 			h.db.registrations.filter((r) => r.status === "FAILED"),
-		).toHaveLength(3);
+		).toHaveLength(4);
 		h.advance(61_000); // past the backoff
 		h.provider.failCreate.clear();
 		const delegate = (h.db.prisma as unknown as ReadHooks).webhookRegistration;
@@ -929,7 +1029,7 @@ describe("claim windows — a claim that lands BETWEEN this worker's read and it
 		expect(h.db.registrations.every((r) => r.status === "FAILED")).toBe(true);
 		delegate.findMany = realFindMany;
 		h.advance(51_000); // B's window expired without a result: A may claim
-		expect((await h.registrar.tick()).registered).toBe(3);
+		expect((await h.registrar.tick()).registered).toBe(4);
 	});
 
 	it("retire: the same stamp between read and CAS blocks the provider delete", async () => {
@@ -952,7 +1052,7 @@ describe("claim windows — a claim that lands BETWEEN this worker's read and it
 		expect(h.db.registrations.every((r) => r.status === "ACTIVE")).toBe(true);
 		delegate.findMany = realFindMany;
 		h.advance(51_000);
-		expect((await h.registrar.tick()).retired).toBe(3);
+		expect((await h.registrar.tick()).retired).toBe(4);
 	});
 });
 
@@ -1101,5 +1201,853 @@ describe("per-encoding only account retirement", () => {
 		expect(h.provider.removedHeartbeats).toEqual(["owned-old"]);
 		expect(h.provider.api.listEncodingHeartbeats).not.toHaveBeenCalled();
 		expect(h.provider.heartbeats).toHaveLength(0);
+	});
+});
+
+describe("targeted pre-start registration and recovery", () => {
+	const manifestId = "a11bb04e-e19b-437a-a1e5-355e18dcaa11";
+	const encId = "ac711b73-820f-4144-94a4-e3be437630da";
+	const second = "2636f0bf-59de-49c2-81f0-6bbd309d636f";
+	const completed = (kind: string, resourceId: string) => ({
+		kind,
+		status: "DONE",
+		resourceId,
+		resourceAccount: { id: ACCOUNT, version: "one" },
+	});
+	it("prepares each owned manifest and every ladder encoding before START without touching adjacent jobs, runs or cleanup", async () => {
+		const h = harness();
+		job(h.db, "ladder", null, "RUNNING");
+		job(h.db, "other", "enc-other", "RUNNING");
+		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+		h.db.runs.push({
+			id: "run",
+			liveChannelId: "channel",
+			bitmovinEncodingId: "enc-live",
+			status: "RUNNING",
+		});
+		const row = h.db.jobs[0] as Row;
+		row.stepLog = [
+			completed("CREATE_ENCODING", encId),
+			completed("CREATE_ENCODING", second),
+			completed("CREATE_MANIFEST_HLS", manifestId),
+			completed("CREATE_MANIFEST_HLS", manifestId),
+			{
+				...completed(
+					"CREATE_MANIFEST_DASH",
+					"00000000-0000-4000-8000-000000000001",
+				),
+				status: "FAILED",
+			},
+			{
+				...completed(
+					"CREATE_MANIFEST_DASH",
+					"00000000-0000-4000-8000-000000000002",
+				),
+				resourceAccount: { id: ACCOUNT_B, version: "one" },
+			},
+		];
+		const other = h.db.jobs[1] as Row;
+		other.stepLog = [
+			completed("CREATE_MANIFEST_DASH", "00000000-0000-4000-8000-000000000003"),
+		];
+		await h.registrar.registerFor({ encodingJobId: "ladder" });
+		expect(h.provider.created).toHaveLength(10);
+		for (const target of [encId, second])
+			expect(
+				h.provider.created
+					.filter((x) => x.encodingId === target)
+					.map((x) => x.kind),
+			).toEqual(VOD_KINDS);
+		const manifests = h.provider.created.filter(
+			(x) => x.encodingId === manifestId,
+		);
+		expect(manifests.map((x) => x.kind)).toEqual([
+			"manifestFinished",
+			"manifestError",
+		]);
+		expect(new Set(manifests.map((x) => x.url)).size).toBe(2);
+		expect(
+			h.db.registrations.every(
+				(r) => r.encodingJobId === "ladder" && r.liveChannelRunId === null,
+			),
+		).toBe(true);
+		await h.registrar.registerFor({ encodingJobId: "ladder" });
+		expect(h.provider.created).toHaveLength(10);
+		row.status = "FINISHED";
+		await h.registrar.registerFor({ liveChannelRunId: "run" });
+		expect(h.provider.created.slice(10).map((x) => x.kind)).toEqual([
+			...WEBHOOK_REGISTRATION_KINDS,
+			"liveInputStreamChanged",
+		]);
+		expect(h.provider.removed).toHaveLength(0);
+		await h.registrar.tick();
+		expect(h.provider.removed).toHaveLength(10);
+		expect(
+			h.provider.removed
+				.filter((r) => r.encodingId === manifestId)
+				.map((r) => r.kind),
+		).toEqual(["manifestFinished", "manifestError"]);
+	});
+	it("does not let a denormalized encoder ID override an explicit foreign account stamp", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		const row = h.db.jobs[0] as Row;
+		row.stepLog = [
+			{
+				...completed("CREATE_ENCODING", encId),
+				resourceAccount: { id: ACCOUNT, version: "previous" },
+			},
+		];
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(h.provider.created).toHaveLength(0);
+		row.stepLog = [
+			{
+				...completed("CREATE_ENCODING", encId),
+				resourceAccount: { id: ACCOUNT_B, version: "one" },
+			},
+		];
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(h.provider.created).toHaveLength(0);
+		row.stepLog = [completed("CREATE_ENCODING", encId)];
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(h.provider.created).toHaveLength(4);
+	});
+	it("rejects previous credential scopes and includes each supported manifest type in the current scope", async () => {
+		const h = harness();
+		job(h.db, "job", null, "RUNNING");
+		const jobRow = h.db.jobs[0] as Row;
+		jobRow.stepLog = [
+			...["HLS", "DASH", "SMOOTH"].map((type, index) =>
+				completed(
+					`CREATE_MANIFEST_${type}`,
+					[manifestId, second, encId][index] as string,
+				),
+			),
+			...["CREATE_MANIFEST_DASH", "CREATE_ENCODING"].map((kind) => ({
+				...completed(kind, "00000000-0000-4000-8000-000000000003"),
+				resourceAccount: { id: ACCOUNT, version: "old" },
+			})),
+		];
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(h.provider.created.map((call) => call.encodingId)).toEqual([
+			manifestId,
+			manifestId,
+			second,
+			second,
+			encId,
+			encId,
+		]);
+		expect(
+			h.provider.created.every(
+				(call) =>
+					call.kind === "manifestFinished" || call.kind === "manifestError",
+			),
+		).toBe(true);
+	});
+	it("honors Live's persisted CREATE account on preflight, retries and retirement", async () => {
+		const h = harness();
+		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+		const create = completed("CREATE_ENCODING", encId);
+		create.resourceAccount.version = "original";
+		const run = {
+			id: "run",
+			liveChannelId: "channel",
+			status: "PROVISIONING",
+			bitmovinEncodingId: encId,
+			stepLog: [create],
+		};
+		h.db.runs.push(run);
+		await h.registrar.registerFor({ liveChannelRunId: "run" });
+		await h.registrar.tick();
+		expect(h.provider.created).toHaveLength(0);
+		create.resourceAccount.version = "one";
+		await h.registrar.tick();
+		expect(h.provider.created).toHaveLength(5);
+		create.resourceAccount.version = "original";
+		run.status = "STOPPED";
+		await h.registrar.tick();
+		expect(h.provider.removed).toHaveLength(0);
+	});
+	it.each([
+		true,
+		false,
+	])("recovers the replacement URL of a failed legacy rotation instead of trusting its retired ID (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "FAILED",
+			configuration: { createAttempted: true },
+			providerWebhookId: "retired",
+			deletedAt: T0,
+			registeredAt: T0,
+		});
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["replacement"]);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			providerWebhookId: "replacement",
+			status: terminal ? "DELETED" : "ACTIVE",
+		});
+		expect(
+			h.provider.removed
+				.filter((call) => call.kind === "finished")
+				.map((call) => call.webhookId),
+		).toEqual(terminal ? ["replacement"] : []);
+		expect(h.provider.created).toHaveLength(4);
+	});
+	it.each([
+		"DELETED",
+		"SKIPPED",
+	])("normalizes a legacy %s replacement crash on preflight without resending or touching another owner", async (status) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		job(h.db, "other", second, "RUNNING");
+		await h.registrar.tick();
+		const stale = {
+			status,
+			providerWebhookId: "retired",
+			configuration: { createAttempted: true },
+			claimedUntil: T0,
+			deletedAt: T0,
+		};
+		const rows = h.db.registrations.filter((r) => r.kind === "finished");
+		for (const r of rows) Object.assign(r, stale);
+		const row = rows.find((r) => r.encodingId === encId) as Row;
+		const url = row.url;
+		const other = rows.find((r) => r.encodingId === second) as Row;
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			claimedUntil: null,
+			deletedAt: null,
+			url,
+		});
+		expect(other).toMatchObject(stale);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.provider.created).toHaveLength(8);
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["replacement"]);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "ACTIVE",
+			providerWebhookId: "replacement",
+			url,
+		});
+		expect(other).toMatchObject({
+			status: "ACTIVE",
+			providerWebhookId: "replacement",
+		});
+		expect(h.provider.created).toHaveLength(8);
+	});
+	it.each([
+		true,
+		false,
+	])("protects legacy DELETED POST evidence from TTL prune and reconciles only the replacement after expiry (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		const url = row.url;
+		const stale = {
+			status: "DELETED",
+			providerWebhookId: "retired",
+			configuration: { createAttempted: true },
+			claimedUntil: new Date(T0.getTime() + 1000),
+			deletedAt: new Date(T0.getTime() - REGISTRATION_TOMBSTONE_TTL_MS - 1),
+		};
+		Object.assign(row, stale);
+		const lookup = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(["replacement"]);
+		await h.registrar.tick();
+		expect(lookup).not.toHaveBeenCalled();
+		expect(h.db.registrations).toContain(row);
+		expect(row).toMatchObject(stale);
+		h.advance(1001);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			claimedUntil: null,
+			deletedAt: null,
+			url,
+		});
+		expect(lookup).toHaveBeenCalledTimes(1);
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: terminal ? "DELETED" : "ACTIVE",
+			providerWebhookId: "replacement",
+			url,
+		});
+		expect(
+			h.provider.removed
+				.filter((entry) => entry.kind === "finished")
+				.map((entry) => entry.webhookId),
+		).toEqual(terminal ? ["replacement"] : []);
+		expect(h.provider.created).toHaveLength(4);
+	});
+	it("keeps a finalized unclaimed legacy deletion eligible for TTL pruning", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "DELETED",
+			providerWebhookId: "retired",
+			configuration: { createAttempted: true },
+			claimedUntil: null,
+			deletedAt: new Date(T0.getTime() - REGISTRATION_TOMBSTONE_TTL_MS - 1),
+		});
+		const result = await h.registrar.tick();
+		expect(result.pruned).toBe(1);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.db.registrations).not.toContain(row);
+	});
+	it("never looks up or deletes an unresolved legacy rotation via a newly selected credential", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "FAILED",
+			configuration: { createAttempted: true },
+			providerWebhookId: "retired",
+			deletedAt: T0,
+		});
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.provider.api.resourceScopeVersion = "new";
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			note: "provider: account scope changed",
+		});
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.provider.removed).toEqual([]);
+	});
+	it("retires the replaced Live encoder on an RTMP rebuild without waiting for the new airing to finish", async () => {
+		const h = harness();
+		h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
+		const run = {
+			id: "run",
+			liveChannelId: "channel",
+			status: "PROVISIONING",
+			bitmovinEncodingId: encId,
+		};
+		h.db.runs.push(run);
+		await h.registrar.registerFor({ liveChannelRunId: "run" });
+		expect(h.provider.created).toHaveLength(5);
+		run.bitmovinEncodingId = second;
+		await h.registrar.tick();
+		expect(h.provider.removed).toHaveLength(5);
+		expect(h.provider.removed.every((call) => call.encodingId === encId)).toBe(
+			true,
+		);
+		expect(
+			h.db.registrations
+				.filter((row) => row.status === "ACTIVE")
+				.map((row) => row.encodingId),
+		).toEqual(Array(5).fill(second));
+	});
+	it("keeps a rotated receiver pending until its provider ID is durable, and resumes the same intent after a crash", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find(
+			(r) => r.kind === "encodingStatusChanged",
+		) as Row;
+		const oldUrl = row.url;
+		row.configuration = { createAttempted: true, stages: [{ stage: "old" }] };
+		row.lastDeliveryAt = T0;
+		let intent: Row | undefined;
+		const create = h.provider.api.create;
+		h.provider.api.create = async (id, kind, payload) => {
+			if (kind === "encodingStatusChanged") intent = structuredClone(row);
+			return create(id, kind, payload);
+		};
+		h.setIngress("https://b.trycloudflare.com");
+		await h.registrar.tick();
+		expect(intent).toMatchObject({
+			status: "SKIPPED",
+			deletedAt: null,
+			providerWebhookId: null,
+			lastDeliveryAt: null,
+			configuration: { createAttempted: true },
+		});
+		expect(intent?.url).not.toBe(oldUrl);
+		expect(intent?.configuration).toEqual({
+			createAttempted: true,
+			resourceScopeVersion: "one",
+		});
+		// Simulate a crash between POST and the successful DB update.
+		Object.assign(row, intent);
+		h.advance(61_000);
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["recovered"]);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "ACTIVE",
+			url: intent?.url,
+			providerWebhookId: "recovered",
+		});
+		expect(h.provider.created).toHaveLength(8);
+	});
+	it.each([
+		true,
+		false,
+	])("recovers a concurrent insert only when visible to this tenant (visible=%s)", async (visible) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		const table = h.db.prisma.webhookRegistration as unknown as {
+			upsert(args: Row): Promise<Row>;
+		};
+		const upsert = table.upsert.bind(table);
+		vi.spyOn(table, "upsert").mockImplementationOnce(async (args) => {
+			if (visible) await upsert(args);
+			throw Object.assign(new Error("simultaneous create"), { code: "P2002" });
+		});
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(h.provider.created.map((r) => r.kind)).toEqual(
+			visible ? VOD_KINDS : VOD_KINDS.slice(1),
+		);
+		expect(h.db.registrations.every((r) => r.status === "ACTIVE")).toBe(true);
+	});
+	it("recovers an uncertain creation by URL and keeps the registration secret out of logs", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		const r = h.db.registrations.find(
+			(row) => row.kind === "encodingStatusChanged",
+		) as Row;
+		const url = r.url;
+		expect(r.status).toBe("FAILED");
+		const configuration = {
+			createAttempted: true,
+			stages: [{ stage: "current" }],
+		};
+		r.configuration = configuration;
+		h.advance(61_000);
+		const find = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValue(["already-created"]);
+		await h.registrar.tick();
+		expect(find).toHaveBeenCalledWith(
+			encId,
+			"encodingStatusChanged",
+			url,
+			expect.any(Function),
+			configuration,
+		);
+		expect(r).toMatchObject({
+			url,
+			status: "ACTIVE",
+			providerWebhookId: "already-created",
+			configuration,
+		});
+		expect(h.provider.removed).toEqual([]);
+		expect(h.provider.created).toHaveLength(3);
+		expect(JSON.stringify(h.log.mock.calls)).not.toContain(url);
+	});
+	it("does not send a new POST after a slow lookup outlives its claim", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		h.provider.lostCreate.clear();
+		h.advance(61_000);
+		vi.spyOn(h.provider.api, "findOwned").mockImplementationOnce(async () => {
+			h.advance(61_000);
+			return [];
+		});
+		await h.registrar.tick();
+		expect(h.provider.created).toHaveLength(3);
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(h.provider.created).toHaveLength(3);
+	});
+	it.each([
+		400, 401, 403, 404, 422, 429,
+	])("allows replay only after a definitive CREATE refusal (HTTP %i)", async (httpStatusCode) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		vi.spyOn(h.provider.api, "create").mockRejectedValueOnce(
+			Object.assign(new Error("refused"), { httpStatusCode }),
+		);
+		await h.registrar.tick();
+		expect(h.db.registrations[0]).toMatchObject({
+			status: "FAILED",
+			configuration: { createAttempted: false },
+		});
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.db.registrations[0]).toMatchObject({
+			status: "ACTIVE",
+			configuration: { createAttempted: true },
+		});
+	});
+	it("retries a pre-send credential failure without treating it as a lost POST", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.providerFor.mockRejectedValueOnce(new Error("credentials unavailable"));
+		expect((await h.registrar.tick()).failed).toBe(4);
+		h.advance(61_000);
+		expect((await h.registrar.tick()).registered).toBe(4);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+	});
+	it.each([
+		408, 409, 500, 503,
+	])("never re-POSTs a possible delayed commit (HTTP %i), even after an empty or non-unique listing", async (httpStatusCode) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		const send = vi
+			.spyOn(h.provider.api, "create")
+			.mockRejectedValueOnce(
+				Object.assign(new Error("lost"), { httpStatusCode }),
+			);
+		await h.registrar.tick();
+		const row = h.db.registrations[0] as Row;
+		const url = row.url;
+		const find = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(["a", "b"])
+			.mockResolvedValueOnce(["committed"]);
+		h.advance(61_000);
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "FAILED",
+			attempts: 2,
+			providerWebhookId: null,
+		});
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "FAILED",
+			attempts: 3,
+			providerWebhookId: null,
+		});
+		expect(h.provider.removed).toEqual([]);
+		h.advance(241_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "ACTIVE",
+			providerWebhookId: "committed",
+		});
+		expect(send).toHaveBeenCalledTimes(4);
+		expect(find).toHaveBeenCalledTimes(3);
+	});
+	it("retains a lost CREATE past terminal and records the single provider ID before retrying a failed DELETE", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		const row = h.db.registrations.find(
+			(r) => r.kind === "encodingStatusChanged",
+		) as Row;
+		const url = row.url;
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const find = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(["a", "b"])
+			.mockResolvedValueOnce(["late"]);
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			url,
+		});
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			url,
+		});
+		expect(h.provider.removed).toHaveLength(3);
+		h.advance(241_000);
+		h.provider.failRemove.add("late");
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: "late",
+			url,
+		});
+		h.provider.failRemove.clear();
+		h.advance(481_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "DELETED",
+			providerWebhookId: "late",
+			url,
+		});
+		expect(find).toHaveBeenCalledTimes(3);
+		expect(h.provider.removed.at(-1)).toMatchObject({ webhookId: "late" });
+	});
+	it("backs off pending and active hooks after a credential change, without blocking other accounts", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		const before = h.db.registrations.map((r) => [r.providerWebhookId, r.url]);
+		(h.db.jobs[0] as Row).bitmovinAccount = {
+			resourceScopeVersion: "new-version",
+		};
+		job(h.db, "other", second, "RUNNING", ACCOUNT_B);
+		h.providerFor.mockClear();
+		h.advance(61_000);
+		const result = await h.registrar.tick();
+		expect(result).toMatchObject({ failed: 4, registered: 4 });
+		expect(h.providerFor.mock.calls).toEqual([[ACCOUNT_B]]);
+		expect(h.provider.removed).toEqual([]);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		const stale = h.db.registrations.slice(0, 4);
+		expect(stale.map((r) => [r.providerWebhookId, r.url])).toEqual(before);
+		expect(
+			stale.every(
+				(r) =>
+					r.status === "FAILED" && r.note === "provider: account scope changed",
+			),
+		).toBe(true);
+	});
+	it("does not delete through credentials that changed after the owner read", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.provider.api.resourceScopeVersion = "new-version";
+		expect((await h.registrar.tick()).failed).toBe(4);
+		expect(h.provider.removed).toEqual([]);
+	});
+	it("retains an unseen commit over an ingress change and only replaces after positive retirement", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		h.provider.lostCreate.clear();
+		const row = h.db.registrations.find(
+			(r) => r.kind === "encodingStatusChanged",
+		) as Row;
+		const url = row.url;
+		h.setIngress("https://b.trycloudflare.com");
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "FAILED",
+			providerWebhookId: null,
+		});
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["late"]);
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(h.provider.removed.at(-1)).toMatchObject({ webhookId: "late" });
+		expect(row.status).toBe("ACTIVE");
+		expect(row.url).not.toBe(url);
+	});
+	it("retires completed and orphan no-ingress rows locally and prunes them after the retention period", async () => {
+		const h = harness(null);
+		job(h.db, "complete", encId, "RUNNING");
+		job(h.db, "orphan", second, "RUNNING");
+		expect((await h.registrar.tick()).skipped).toBe(8);
+		expect((await h.registrar.tick()).retired).toBe(0);
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.db.jobs.pop();
+		for (const item of h.db.registrations)
+			if (item.encodingJobId === "orphan") item.encodingJobId = null;
+		expect((await h.registrar.tick()).retired).toBe(8);
+		h.advance(REGISTRATION_TOMBSTONE_TTL_MS + 1);
+		expect((await h.registrar.tick()).pruned).toBe(8);
+		expect(h.db.registrations).toEqual([]);
+		expect(h.providerFor).not.toHaveBeenCalled();
+	});
+	it("can reach a matching subscription on page 45 without consuming the normal 40-operation budget", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		h.advance(61_000);
+		const pages: boolean[] = [];
+		vi.spyOn(h.provider.api, "findOwned").mockImplementationOnce(
+			async (_id, _kind, _url, more) => {
+				for (let i = 1; i < 45; i++) pages.push(more());
+				return ["page-45"];
+			},
+		);
+		expect((await h.registrar.tick()).registered).toBe(1);
+		expect(pages).toEqual(Array(44).fill(true));
+	});
+	it("allows a second large scan to proceed the next sweep when the first had no match", async () => {
+		const h = harness();
+		job(h.db, "one", encId, "RUNNING");
+		job(h.db, "two", second, "RUNNING");
+		for (const id of [encId, second])
+			h.provider.lostCreate.add(`${id}/encodingStatusChanged`);
+		await h.registrar.tick();
+		h.advance(61_000);
+		const pages: boolean[] = [];
+		const find = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockImplementation(async (id, _kind, _url, more) => {
+				for (let i = 1; i < 100; i++) pages.push(more());
+				return id === second ? ["later"] : [];
+			});
+		const first = await h.registrar.tick();
+		expect(first).toMatchObject({ failed: 1, budgetExhausted: true });
+		expect(find).toHaveBeenCalledTimes(1);
+		h.advance(10_000);
+		expect((await h.registrar.tick()).registered).toBe(1);
+		expect(find).toHaveBeenCalledTimes(2);
+		expect(pages).toEqual(Array(198).fill(true));
+	});
+	it.each([
+		false,
+		true,
+	])("journals a partial account scan by claim and clears the cursor only after adoption (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		const r = h.db.registrations.find(
+			(row) => row.kind === "encodingStatusChanged",
+		) as Row;
+		const url = r.url;
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		const cursor = {
+			binding: "hash",
+			offset: 10000,
+			total: 10001,
+			boundary: "digest",
+			candidate: null,
+			candidateHash: null,
+		};
+		const recover = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce({ resume: cursor })
+			.mockResolvedValueOnce(["confirmed"]);
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(r).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			url,
+			claimedUntil: null,
+			configuration: {
+				createAttempted: true,
+				resourceScopeVersion: "one",
+				notificationCursor: cursor,
+			},
+		});
+		expect(
+			h.provider.removed.find((call) => call.kind === "encodingStatusChanged"),
+		).toBeUndefined();
+		const stored = structuredClone(r.configuration);
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(recover).toHaveBeenLastCalledWith(
+			encId,
+			"encodingStatusChanged",
+			url,
+			expect.any(Function),
+			stored,
+		);
+		expect(r).toMatchObject({
+			status: terminal ? "DELETED" : "ACTIVE",
+			providerWebhookId: "confirmed",
+		});
+		expect(r.configuration).not.toHaveProperty("notificationCursor");
+		expect(h.provider.created).toHaveLength(3);
+	});
+	it("holds on to an uncertain URL during an ingress outage and reconciles the remote hook after terminal", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		const r = h.db.registrations.find(
+			(row) => row.kind === "encodingStatusChanged",
+		) as Row;
+		const url = r.url;
+		h.advance(61_000);
+		h.setIngress(null);
+		await h.registrar.tick();
+		expect(r).toMatchObject({ status: "FAILED", url });
+		(h.db.jobs[0] as Row).status = "CANCELED";
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["remote"]);
+		await h.registrar.tick();
+		expect(r).toMatchObject({ status: "DELETED", providerWebhookId: "remote" });
+		expect(h.provider.removed).toContainEqual({
+			encodingId: encId,
+			kind: "encodingStatusChanged",
+			webhookId: "remote",
+		});
+	});
+	it("does not claim or refresh an existing registration belonging to another job/account", async () => {
+		const h = harness();
+		job(h.db, "foreign", encId, "RUNNING", ACCOUNT_B);
+		await h.registrar.tick();
+		h.db.registrations.forEach((x) => {
+			x.status = "FAILED";
+		});
+		const before = structuredClone(h.db.registrations);
+		job(h.db, "ours", encId, "RUNNING");
+		await h.registrar.registerFor({ encodingJobId: "ours" });
+		expect(h.db.registrations).toEqual(before);
+		expect(h.provider.created).toHaveLength(4);
+	});
+	it("interleaving pre-start triggers, sweeps and repeated terminal observations never doubles a CREATE or DELETE", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.array(fc.constantFrom("preflight", "sweep", "concurrent"), {
+					minLength: 1,
+					maxLength: 7,
+				}),
+				fc.constantFrom("FINISHED", "ERROR", "CANCELED", "QC_FAILED"),
+				async (order, terminal) => {
+					const h = harness();
+					job(h.db, "job", encId, "RUNNING");
+					(h.db.jobs[0] as Row).stepLog = [
+						completed("CREATE_MANIFEST_DASH", manifestId),
+					];
+					const trigger = () =>
+						h.registrar.registerFor({ encodingJobId: "job" });
+					for (const action of order) {
+						if (action === "concurrent")
+							await Promise.all([h.registrar.tick(), trigger(), trigger()]);
+						else if (action === "sweep") await h.registrar.tick();
+						else await trigger();
+						h.advance(1000);
+					}
+					expect(h.provider.created).toHaveLength(6);
+					expect(new Set(h.provider.created.map((x) => x.kind)).size).toBe(6);
+					(h.db.jobs[0] as Row).status = terminal;
+					await Promise.all([
+						h.registrar.tick(),
+						h.registrar.tick(),
+						trigger(),
+					]);
+					await h.registrar.tick();
+					expect(h.provider.created).toHaveLength(6);
+					expect(h.provider.removed).toHaveLength(6);
+					expect(new Set(h.provider.removed.map((x) => x.webhookId)).size).toBe(
+						6,
+					);
+					expect(h.db.registrations.every((r) => r.status === "DELETED")).toBe(
+						true,
+					);
+				},
+			),
+			{ numRuns: 40 },
+		);
 	});
 });

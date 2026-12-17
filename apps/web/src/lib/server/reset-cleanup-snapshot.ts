@@ -1,4 +1,4 @@
-import type { SecretCipher } from "@bitovp/core";
+import { type SecretCipher, webhookResourceAccount } from "@bitovp/core";
 import {
 	type AppTransactionClient,
 	createResetCleanupTask,
@@ -29,6 +29,7 @@ export async function snapshotResetCleanup(
 	};
 	const entityKeys: string[] = [];
 	const ownerSince = new Map<string, Date>();
+	const unversionedWebhooks = new Map<string, Date>();
 	const accountIds = new Set<string>();
 	const requireTerminal = new Set<string>();
 	let neverStarted = new Set<string>();
@@ -230,6 +231,10 @@ export async function snapshotResetCleanup(
 		selected.has("applicationSettings")
 	) {
 		const rows = await tx.webhookRegistration.findMany({
+			include: {
+				encodingJob: { select: { stepLog: true } },
+				liveChannelRun: { select: { stepLog: true } },
+			},
 			where: {
 				OR: [{ status: { not: "DELETED" } }, { claimedUntil: { not: null } }],
 			},
@@ -237,6 +242,15 @@ export async function snapshotResetCleanup(
 		for (const row of rows) {
 			entityKeys.push(`webhookRegistration:${row.id}`);
 			accountIds.add(row.bitmovinAccountId);
+			const config = row.configuration;
+			if (
+				!config ||
+				typeof config !== "object" ||
+				Array.isArray(config) ||
+				typeof config.resourceScopeVersion !== "string" ||
+				!config.resourceScopeVersion
+			)
+				unversionedWebhooks.set(row.id, row.createdAt);
 			payload.webhooks.push({
 				id: row.id,
 				scope: row.scope,
@@ -244,6 +258,11 @@ export async function snapshotResetCleanup(
 				accountId: row.bitmovinAccountId,
 				kind: row.kind,
 				providerWebhookId: row.providerWebhookId,
+				deletedAt: row.deletedAt?.toISOString() ?? null,
+				resourceAccount: webhookResourceAccount(
+					row.encodingJob?.stepLog ?? row.liveChannelRun?.stepLog,
+					row.encodingId,
+				),
 				url: row.url,
 				tokenHash: row.tokenHash,
 				configuration: row.configuration,
@@ -318,9 +337,22 @@ export async function snapshotResetCleanup(
 			id: true,
 			encryptedApiKey: true,
 			tenantOrgId: true,
+			resourceScopeVersion: true,
+			resourceScopeSince: true,
 			updatedAt: true,
 		},
 	});
+	// A job-only reset can precede this one. Do not attribute an orphaned
+	// legacy receiver to a credential newer than the receiver itself.
+	const since = new Map(
+		accounts.map((a) => [a.id, a.resourceScopeSince ?? a.updatedAt]),
+	);
+	for (const hook of payload.webhooks) {
+		const created = unversionedWebhooks.get(hook.id);
+		if (hook.resourceAccount || !created) continue;
+		const start = since.get(hook.accountId);
+		if (!start || !(start < created)) hook.resourceAccount = "conflict";
+	}
 	const versions = new Map(accounts.map((a) => [a.id, a.updatedAt]));
 	for (const pointer of payload.encodings) {
 		const version = pointer.accountId && versions.get(pointer.accountId);
@@ -329,7 +361,8 @@ export async function snapshotResetCleanup(
 			pointer.allowVerifiedMissing = true;
 	}
 	payload.accounts = accounts.map(
-		({ updatedAt: _updatedAt, ...account }) => account,
+		({ updatedAt: _updatedAt, resourceScopeSince: _since, ...account }) =>
+			account,
 	);
 	return createResetCleanupTask(tx, cipher, payload, entityKeys);
 }

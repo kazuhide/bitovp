@@ -318,7 +318,13 @@ Installations with the [optional Grafana dashboard](../../deploy/observability/R
 show **Open in Grafana** on the channel once it has a run. The link selects that
 channel and run. For a completed run it also selects its final 30 minutes (or its duration if shorter).
 
-Per-encoding heartbeat registration is automatic on supported encoder versions.
+On the broadcast, check the latest input change, manifest ready notification
+and poll time separately. An input change requests a fresh status and input
+check for that same broadcast. Verify the stream at its playback URL after
+the manifest is ready.
+
+Per-encoding heartbeat registration is automatic for resolved stable
+2.x releases starting at 2.285.0 and for stable 3.x releases.
 The application signs registrations, associates receipts with the exact run,
 and removes owned hooks after the run ends. Older encoders continue polling.
 

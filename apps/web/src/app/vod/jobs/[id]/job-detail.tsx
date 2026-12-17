@@ -1,6 +1,10 @@
 "use client";
 
-import type { PlayerClientConfig, QcVerdict } from "@bitovp/core";
+import type {
+	EncodingObservation,
+	PlayerClientConfig,
+	QcVerdict,
+} from "@bitovp/core";
 import {
 	historicalEncodingPlanSchema,
 	inputFileSummaries,
@@ -47,6 +51,7 @@ import { useT } from "@/lib/i18n/context";
 import { isJobDeletionBlocked } from "@/lib/job-status";
 import type { StandaloneVodAnalysisView } from "@/lib/standalone-vod-analysis";
 import { InternalHevcV2Badge } from "../../internal-hevc-v2-badge";
+import { EncoderProgress } from "../encoder-progress";
 import { AuxOutputsPanel } from "./aux-outputs-panel";
 import {
 	ChangeEncodingPriority,
@@ -67,7 +72,8 @@ import { anchorId, ResourcesTab } from "./resources-tab";
 import { StandaloneVodAnalysisPanel } from "./standalone-vod-analysis-panel";
 import { StoragePanel } from "./storage-panel";
 
-type JobRow = JobListItem & {
+type JobRow = Omit<JobListItem, "encodingObservation"> & {
+	encodingObservation?: EncodingObservation;
 	plan: unknown;
 	stepLog: unknown;
 	/**
@@ -498,6 +504,12 @@ export function JobDetail({
 						</span>
 					) : null}
 				</div>
+				{!fileQcPublication && row.encodingObservation ? (
+					<EncoderProgress
+						observation={row.encodingObservation}
+						active={isActive}
+					/>
+				) : null}
 				{fileQcPublication ? (
 					<FileQcPublicationStatus {...fileQcPublication} />
 				) : null}

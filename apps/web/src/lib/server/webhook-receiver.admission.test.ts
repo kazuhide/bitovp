@@ -23,6 +23,7 @@ const org = "00000000-0000-4000-8000-000000000001";
 const master = "fixture-master";
 const create = vi.fn();
 const findFirst = vi.fn();
+const updateMany = vi.fn();
 const registered = new Set<string>();
 const terminalToken = newWebhookToken();
 const terminalHash = hashWebhookToken(terminalToken);
@@ -47,8 +48,8 @@ beforeEach(() => {
 	});
 	contextForOrganization.mockReturnValue({
 		prisma: {
-			webhookRegistration: { findFirst, updateMany: vi.fn() },
-			webhookEvent: { create },
+			webhookRegistration: { findFirst, updateMany },
+			webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
 		},
 		cipher: {},
 	});
@@ -64,7 +65,7 @@ async function deliver(
 	token: string,
 	eventType = "LIVE_ENCODING_HEARTBEAT",
 ) {
-	const body = JSON.stringify({ eventType });
+	const body = JSON.stringify({ eventType, resourceId: "resource" });
 	const req = new Request("http://test", {
 		method: "POST",
 		body,
@@ -105,6 +106,24 @@ it("admits three waves of 160 newly registered hooks without spending any termin
 	expect(create).toHaveBeenCalledTimes(480 + 120);
 });
 
+it("separates a verified progress burst from terminal delivery and rechecks a revoked token", async () => {
+	const token = newWebhookToken();
+	const hash = hashWebhookToken(token);
+	registered.add(hash);
+	const prior = findFirst.getMockImplementation();
+	findFirst.mockImplementation(async (args) =>
+		args.where.scope === "j" && args.where.tokenHash === hash
+			? { encodingJobId: "progress-job", liveChannelRunId: null }
+			: prior?.(args),
+	);
+	updateMany.mockResolvedValueOnce({ count: 1 });
+	for (let i = 0; i < 150; i++)
+		expect(await deliver("j", token, "ENCODING_STATUS_CHANGED")).toBe(200);
+	registered.delete(hash);
+	expect(await deliver("j", token, "ENCODING_STATUS_CHANGED")).toBe(404);
+	expect(await deliver("j", terminalToken, "ENCODING_FINISHED")).toBe(200);
+	expect(create).toHaveBeenCalledTimes(151);
+});
 it("bounds pre-auth lookups even under a flood and never grants unregistered or wrong-scope hooks the large budget", async () => {
 	expect(await deliver("hb", terminalToken)).toBe(404);
 	for (let i = 1; i < 120; i++)

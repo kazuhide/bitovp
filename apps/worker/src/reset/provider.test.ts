@@ -1,13 +1,19 @@
-import type { SecretCipher } from "@bitovp/core";
+import { heartbeatCustomData, type SecretCipher } from "@bitovp/core";
 import { expect, it, vi } from "vitest";
 import type { BitmovinApi } from "../bitmovin/sdk-ctor";
+import { encodingHeartbeatName } from "../webhooks/per-encoding-heartbeat";
 import { RESET_ENCODING_ABSENT } from "./cleanup";
 import { resetCleanupProvider } from "./provider";
 
 async function fixture() {
 	const hooks = {
-		listByEncodingId: vi.fn().mockResolvedValue({ items: [] }),
+		listByEncodingId: vi
+			.fn()
+			.mockResolvedValue({ items: [], offset: 0, totalCount: 0 }),
 		deleteByEncodingIdAndWebhookId: vi.fn(),
+		customdata: { getCustomDataByEncodingIdAndWebhookId: vi.fn() },
+		list: vi.fn(),
+		deleteByWebhookId: vi.fn(),
 	};
 	const keys = {
 		list: vi.fn().mockResolvedValue({ items: [] }),
@@ -26,7 +32,11 @@ async function fixture() {
 	const api = {
 		encoding: { encodings, live: { streamKeys: keys } },
 		notifications: {
-			webhooks: { encoding: { encodings: { finished: hooks } } },
+			webhooks: {
+				encoding: {
+					encodings: { finished: hooks, liveEncodingHeartbeat: hooks },
+				},
+			},
 		},
 	} as unknown as BitmovinApi;
 	const cipher = {
@@ -51,6 +61,23 @@ async function fixture() {
 	};
 	return { provider, encodings, hooks, keys, hook };
 }
+it("retains legacy registrations whose captured source account predates the reset credential", async () => {
+	const f = await fixture();
+	for (const resourceAccount of [
+		{ id: "account", version: "before" },
+		{ id: "other", version: "one" },
+		"conflict" as const,
+	]) {
+		const hook = {
+			...f.hook,
+			providerWebhookId: "old",
+			status: "ACTIVE",
+			resourceAccount,
+		};
+		expect(await f.provider.removeWebhook(hook)).toBe(false);
+	}
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+});
 it("stops live and VOD resources through their distinct provider endpoints", async () => {
 	const f = await fixture();
 	f.encodings.get.mockResolvedValue({ id: "encoding", type: "LIVE" });
@@ -129,6 +156,175 @@ it("bounds the native mutation at transport entry and never follows or retries a
 		vi.unstubAllGlobals();
 	}
 });
+const heartbeatConfig = {
+	v: 1,
+	mode: "PER_ENCODING",
+	requestedEncoderVersion: "BETA",
+	resolvedEncoderVersion: "3.0.0",
+	intervalS: 20,
+	registrationId: "a65fc906-7704-4fdd-b6bf-e1a69c50790a",
+	channelId: "85741999-6bfd-4783-9bf6-7ac5f0c62f1d",
+	runId: "5123a1bc-7f67-4325-9624-2d1a4b334bcb",
+	createAttempted: true,
+} as const;
+it("settles only a proven unsent per-encoding heartbeat locally after the parent and credentials change", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		status: "SKIPPED",
+		resourceAccount: "conflict" as const,
+		configuration: { ...heartbeatConfig, createAttempted: false },
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(true);
+	expect(await f.provider.removeWebhook({ ...hook, status: "FAILED" })).toBe(
+		true,
+	);
+	for (const patch of [
+		{ claimedUntil: new Date().toISOString() },
+		{ configuration: heartbeatConfig },
+		{ configuration: { createAttempted: false } },
+		{ url: "https://receiver/heartbeat" },
+		{ encodingId: "account:old" },
+		{ providerWebhookId: "known" },
+		{ providerWebhookIds: ["known"] },
+		{ status: "ACTIVE" },
+	]) {
+		expect(await f.provider.removeWebhook({ ...hook, ...patch })).toBe(false);
+	}
+	expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+});
+const heartbeatDestination = {
+	id: "new",
+	name: encodingHeartbeatName(heartbeatConfig),
+	interval: heartbeatConfig.intervalS,
+	url: "https://receiver/heartbeat",
+};
+it.each([
+	"registrationId",
+	"channelId",
+	"runId",
+	"name",
+	"interval",
+	"malformed",
+	"scope",
+	"missing",
+])("keeps a same-URL heartbeat unresolved when the %s identity check fails", async (field) => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		url: heartbeatDestination.url,
+		providerWebhookId: "old",
+		configuration: field === "malformed" ? {} : heartbeatConfig,
+		...(field === "scope"
+			? { resourceAccount: { id: "account", version: "stale" } }
+			: {}),
+	};
+	const get = f.hooks.customdata.getCustomDataByEncodingIdAndWebhookId;
+	const data = heartbeatCustomData(heartbeatConfig);
+	get.mockResolvedValue({
+		customData: { bitOvp: { ...data.bitOvp, [field]: "other" } },
+	});
+	if (field === "missing")
+		get.mockRejectedValueOnce({ httpStatusCode: 404, errorCode: 1001 });
+	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [
+			{
+				...heartbeatDestination,
+				...(field === "name" || field === "interval"
+					? { [field]: "other" }
+					: {}),
+				customData: data,
+			},
+		],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	if (field === "scope")
+		expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+	if (["registrationId", "channelId", "runId", "missing"].includes(field))
+		expect(get).toHaveBeenCalledExactlyOnceWith("encoding", "new");
+	else expect(get).not.toHaveBeenCalled();
+});
+it("keeps account heartbeat discovery separate from per-encoding metadata", async () => {
+	const f = await fixture();
+	f.hooks.list.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [{ id: "other", url: heartbeatDestination.url }],
+	});
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		encodingId: "account:account",
+		url: heartbeatDestination.url,
+	};
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "other",
+	});
+	expect(
+		f.hooks.customdata.getCustomDataByEncodingIdAndWebhookId,
+	).not.toHaveBeenCalled();
+	expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+});
+it("checks for a replacement heartbeat at the saved URL before accepting an old ID's 404", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		url: heartbeatDestination.url,
+		configuration: heartbeatConfig,
+		providerWebhookId: "old",
+	};
+	const get = f.hooks.customdata.getCustomDataByEncodingIdAndWebhookId;
+	get.mockResolvedValue({ customData: heartbeatCustomData(heartbeatConfig) });
+	const list = f.hooks.listByEncodingId;
+	const remove = f.hooks.deleteByEncodingIdAndWebhookId;
+	list.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
+		items: [heartbeatDestination, { id: "foreign", url: "https://elsewhere" }],
+	});
+	remove.mockRejectedValueOnce({ httpStatusCode: 404, errorCode: 1001 });
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "new",
+	});
+	expect(get).toHaveBeenCalledExactlyOnceWith("encoding", "new");
+	expect(remove).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookIds: ["old", "new"],
+		}),
+	).toBe(true);
+	expect(remove.mock.calls).toEqual([
+		["encoding", "old"],
+		["encoding", "new"],
+	]);
+	remove.mockClear();
+	list.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
+		items: [heartbeatDestination],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(remove).not.toHaveBeenCalled();
+	list.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [{ id: "foreign", url: "https://elsewhere" }],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(true);
+	expect(remove.mock.calls).toEqual([["encoding", "old"]]);
+});
 it("clears historical unknown hooks only after an empty list and terminal parent", async () => {
 	const f = await fixture();
 	await expect(f.provider.removeWebhook(f.hook)).resolves.toBe(true);
@@ -153,9 +349,11 @@ it("retains an in-flight create despite an empty list", async () => {
 		}),
 	).resolves.toBe(false);
 });
-it("deletes only the exact owned URL and not neighboring hooks", async () => {
+it("discovers only the exact URL and requires a recorded ID before deletion", async () => {
 	const f = await fixture();
 	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
 		items: [
 			{ id: "ours", url: "https://receiver/ours" },
 			{ id: "theirs", url: "https://receiver/theirs" },
@@ -163,7 +361,11 @@ it("deletes only the exact owned URL and not neighboring hooks", async () => {
 	});
 	await expect(
 		f.provider.removeWebhook({ ...f.hook, url: "https://receiver/ours" }),
-	).resolves.toBe(true);
+	).resolves.toEqual({ discoveredWebhookId: "ours" });
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({ ...f.hook, providerWebhookId: "ours" }),
+	).toBe(true);
 	expect(f.hooks.deleteByEncodingIdAndWebhookId.mock.calls).toEqual([
 		["encoding", "ours"],
 	]);
@@ -199,4 +401,247 @@ it("releases only temporary keys assigned to the selected encoding", async () =>
 		limit: 100,
 	});
 	expect(f.keys.delete.mock.calls).toEqual([["ours"]]);
+});
+
+it.each([
+	["liveInputStreamChanged", "/notifications/ours"],
+	[
+		"encodingStatusChanged",
+		"/notifications/webhooks/encoding/encodings/encoding-status-changed/ours",
+	],
+	[
+		"manifestFinished",
+		"/notifications/webhooks/encoding/manifest/finished/ours",
+	],
+	["manifestError", "/notifications/webhooks/encoding/manifest/error/ours"],
+] as const)("cleans up %s only for the stored account and with the captured notification ID", async (kind, expected) => {
+	const f = await fixture();
+	const transport = vi.fn(async (url: string, init: RequestInit) => {
+		expect(init.method).toBe("DELETE");
+		expect(new URL(url).pathname).toBe(`/v1${expected}`);
+		return Response.json({ data: { result: { id: "ours" } } });
+	});
+	const cipher = { decrypt: async () => "fake" } as unknown as SecretCipher;
+	const provider = await resetCleanupProvider(cipher)({
+		id: "account",
+		tenantOrgId: null,
+		encryptedApiKey: "fixture",
+	});
+	vi.stubGlobal("fetch", transport);
+	try {
+		const hook = { ...f.hook, kind, providerWebhookId: "ours" };
+		expect(
+			await provider.removeWebhook({ ...hook, accountId: "another-account" }),
+		).toBe(false);
+		expect(await provider.removeWebhook({ ...hook, scope: "hb" })).toBe(false);
+		expect(transport).not.toHaveBeenCalled();
+		expect(await provider.removeWebhook(hook)).toBe(true);
+		expect(transport).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+it.each([
+	"DELETED",
+	"SKIPPED",
+])("does not delete a retired ID when a legacy %s rotation crashed during CREATE", async (status) => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		status,
+		providerWebhookId: "retired",
+		url: "https://receiver/new",
+		configuration: { createAttempted: true },
+		claimedUntil: new Date(0).toISOString(),
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [{ id: "replacement", url: hook.url }],
+	});
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "replacement",
+	});
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookId: "replacement",
+			providerWebhookIds: ["replacement"],
+		}),
+	).toBe(true);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId.mock.calls).toEqual([
+		["encoding", "replacement"],
+	]);
+});
+it("keeps a possible lost legacy POST unresolved after a negative lookup, even if its encoder finished", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		url: "https://receiver/ours",
+		configuration: { createAttempted: true },
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(f.encodings.status).not.toHaveBeenCalled();
+	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
+		items: [
+			{ id: "one", url: hook.url },
+			{ id: "two", url: hook.url },
+		],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [{ id: "one", url: hook.url }],
+	});
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "one",
+	});
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookId: "one",
+			providerWebhookIds: ["one"],
+		}),
+	).toBe(true);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId.mock.calls).toEqual([
+		["encoding", "one"],
+	]);
+});
+it("never deletes with different credential scope and skips a proven unsent registration locally", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		kind: "manifestFinished",
+		configuration: { createAttempted: true, resourceScopeVersion: "prior" },
+		providerWebhookId: "owned",
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookId: null,
+			url: "https://receiver/ours",
+			configuration: { createAttempted: false },
+			resourceAccount: { id: "account", version: "prior" },
+		}),
+	).toBe(true);
+	expect(
+		await f.provider.removeWebhook({
+			...f.hook,
+			status: "SKIPPED",
+			resourceAccount: { id: "account", version: "prior" },
+		}),
+	).toBe(true);
+	expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+});
+it("checks all notification identity fields before removing ambiguous live input registrations", async () => {
+	const f = await fixture();
+	const ourUrl = "https://example.invalid/api/webhooks/bitmovin/j/test";
+	let count = 0;
+	const transport = vi.fn(async (url: string, init: RequestInit) => {
+		if (init.method === "GET") {
+			const ours = {
+				id: "ours",
+				resourceId: "encoding",
+				eventType: "LIVE_INPUT_STREAM_CHANGED",
+				type: "WEBHOOK",
+				url: ourUrl,
+			};
+			const items = [
+				{ ...ours, id: "remote", url: "https://example.invalid/other" },
+				{ ...ours, id: "other-type", eventType: "ENCODING_STATUS_CHANGED" },
+				{ ...ours, id: "neighbour", resourceId: "other" },
+				...(count > 0 ? [ours] : []),
+				...(count > 1 ? [{ ...ours, id: "duplicate" }] : []),
+			];
+			return Response.json({
+				data: { result: { items, totalCount: items.length, offset: 0 } },
+			});
+		}
+		expect(new URL(url).pathname).toBe("/v1/notifications/ours");
+		return Response.json({ data: { result: { id: "ours" } } });
+	});
+	const cipher = { decrypt: async () => "fake" } as unknown as SecretCipher;
+	const provider = await resetCleanupProvider(cipher)({
+		id: "account",
+		tenantOrgId: null,
+		encryptedApiKey: "fixture",
+	});
+	vi.stubGlobal("fetch", transport);
+	try {
+		const hook = { ...f.hook, kind: "liveInputStreamChanged", url: ourUrl };
+		expect(
+			await provider.removeWebhook({
+				...hook,
+				claimedUntil: new Date().toISOString(),
+			}),
+		).toBe(false);
+		expect(transport).toHaveBeenCalledTimes(1);
+		expect(await provider.removeWebhook(hook)).toBe(false);
+		count = 2;
+		expect(await provider.removeWebhook(hook)).toBe(false);
+		expect(
+			transport.mock.calls.every(([, init]) => init.method === "GET"),
+		).toBe(true);
+		count = 1;
+		expect(await provider.removeWebhook(hook)).toEqual({
+			discoveredWebhookId: "ours",
+		});
+		expect(
+			transport.mock.calls.every(([, init]) => init.method === "GET"),
+		).toBe(true);
+		expect(
+			await provider.removeWebhook({ ...hook, providerWebhookId: "ours" }),
+		).toBe(true);
+		expect(transport).toHaveBeenCalledTimes(5);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it("requires complete, consistent legacy pagination and fully identified results", async () => {
+	const f = await fixture();
+	const url = "https://receiver/ours";
+	const item = { id: "one", url };
+	const hook = { ...f.hook, url, configuration: { createAttempted: true } };
+	for (const page of [
+		{ offset: 1, totalCount: 1, items: [item] },
+		{ offset: 0, totalCount: 2, items: [item] },
+		{ offset: 0, totalCount: 0, items: [item] },
+		{ offset: 0, totalCount: 2, items: [item, { id: "other" }] },
+		{ offset: 0, totalCount: 2, items: [item, { url }] },
+		{ offset: 0, totalCount: 2, items: [item, { id: "other", url: "  " }] },
+		{ offset: 0, items: [item] },
+		{ totalCount: 1, items: [item] },
+	]) {
+		f.hooks.listByEncodingId.mockResolvedValueOnce(page);
+		expect(await f.provider.removeWebhook(hook)).toBe(false);
+	}
+	const items = Array.from({ length: 100 }, (_, i) =>
+		i ? { id: `other-${i}`, url: `other-${i}` } : item,
+	);
+	f.hooks.listByEncodingId
+		.mockResolvedValueOnce({ offset: 0, totalCount: 102, items })
+		.mockResolvedValueOnce({
+			offset: 100,
+			totalCount: 101,
+			items: [{ id: "last", url: "other" }],
+		});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	f.hooks.listByEncodingId.mockResolvedValueOnce({
+		offset: 0,
+		totalCount: 100,
+		items,
+	});
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "one",
+	});
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
 });

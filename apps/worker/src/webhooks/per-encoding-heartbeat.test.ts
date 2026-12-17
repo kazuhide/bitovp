@@ -33,6 +33,8 @@ function fixture() {
 		name: string;
 	}[] = [];
 	const api = {
+		resourceScopeVersion: "one",
+		resourceScopeSince: new Date(0),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: "BETA",
 			resolved: "2.285.0",
@@ -80,6 +82,68 @@ function fixture() {
 }
 
 describe("per-encoding heartbeat reconciliation", () => {
+	it.each([
+		"CREATE_ENCODING",
+		"RESOLVE_AISA_LIVE_ENCODING",
+	])("never registers or deletes heartbeats with credentials different from %s", async (kind) => {
+		const f = fixture();
+		const run = f.db.runs[0];
+		if (!run) throw Error("no run");
+		run.stepLog = [
+			{
+				kind,
+				status: "DONE",
+				resourceId: "enc-1",
+				resourceAccount: { id: "account-1", version: "one" },
+			},
+		];
+		f.api.resourceScopeVersion = "other";
+		await f.tick();
+		expect(f.api.getHeartbeatEncodingVersion).not.toHaveBeenCalled();
+		expect(f.api.createEncodingHeartbeat).not.toHaveBeenCalled();
+		f.api.resourceScopeVersion = "one";
+		await f.tick(new Date(+at + 120000));
+		expect(f.api.createEncodingHeartbeat).toHaveBeenCalledOnce();
+		f.api.resourceScopeVersion = "other";
+		run.status = "STOPPED";
+		await f.tick(new Date(+at + 240000));
+		expect(f.api.removeEncodingHeartbeat).not.toHaveBeenCalled();
+	});
+	it("does not delete an orphan heartbeat under a newer credential", async () => {
+		const f = fixture();
+		await f.tick();
+		expect(f.api.createEncodingHeartbeat).toHaveBeenCalledOnce();
+		f.db.runs.length = 0;
+		f.api.resourceScopeSince = new Date("2100-01-01T00:00:00Z");
+		await f.tick(new Date(+at + 120000));
+		expect(f.api.removeEncodingHeartbeat).not.toHaveBeenCalled();
+	});
+	it("retires the former Encoder 3.x heartbeat after a same-run rebuild without reactivating it", async () => {
+		const f = fixture();
+		f.api.getHeartbeatEncodingVersion.mockResolvedValue({
+			requested: "3.0.0",
+			resolved: "3.0.0",
+		});
+		await f.tick();
+		const run = f.db.runs[0];
+		if (!run) throw Error("run missing");
+		run.bitmovinEncodingId = "enc-2";
+		await f.tick(new Date(at.getTime() + 60_000));
+		await f.tick(new Date(at.getTime() + 120_000));
+		expect(f.api.removeEncodingHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"enc-1",
+			"hook-1",
+		);
+		expect(f.api.createEncodingHeartbeat.mock.calls.map(([id]) => id)).toEqual([
+			"enc-1",
+			"enc-2",
+		]);
+		expect(f.db.registrations.map((r) => [r.encodingId, r.status])).toEqual([
+			["enc-1", "DELETED"],
+			["enc-2", "ACTIVE"],
+		]);
+	});
+
 	it.each([
 		"discover",
 		"version",
@@ -146,6 +210,33 @@ describe("per-encoding heartbeat reconciliation", () => {
 		).toMatchObject({
 			configuration: { mode: "POLL_ONLY", intervalS: 20 },
 		});
+	});
+	it("activates a pending v3.0.0 intent on recheck without duplicating it", async () => {
+		const f = fixture();
+		const version = { requested: "3.0.0", resolved: "3.0.0" };
+		f.api.getHeartbeatEncodingVersion
+			.mockResolvedValueOnce({
+				...version,
+				resolved: "3.0.0-rc.1",
+			})
+			.mockResolvedValue(version);
+		await f.tick();
+		expect(f.api.createEncodingHeartbeat).not.toHaveBeenCalled();
+		const row = f.db.registrations[0];
+		expect(row).toMatchObject({
+			status: "SKIPPED",
+			configuration: { mode: "PENDING_VERSION" },
+		});
+		await f.tick(new Date(at.getTime() + 10_000));
+		await f.tick(new Date(at.getTime() + 20_000));
+		expect(f.db.registrations).toHaveLength(1);
+		expect(f.db.registrations[0]).toMatchObject({
+			id: row?.id,
+			status: "ACTIVE",
+			configuration: { mode: "PER_ENCODING", resolvedEncoderVersion: "3.0.0" },
+		});
+		expect(f.api.createEncodingHeartbeat).toHaveBeenCalledTimes(1);
+		expect(f.api.getHeartbeatEncodingVersion).toHaveBeenCalledTimes(2);
 	});
 	it("CAS fences concurrent reconcilers to one create", async () => {
 		const f = fixture();

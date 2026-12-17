@@ -40,6 +40,7 @@ function fixture(label: string, createdAt = at) {
 	});
 	const payloads: EncodingHeartbeatPayload[] = [];
 	const api = {
+		resourceScopeSince: new Date(0),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: "2.285.0",
 			resolved: "2.285.0",

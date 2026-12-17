@@ -1135,7 +1135,7 @@ postgres("tenant PostgreSQL reset", () => {
 		const [primary, secondary] = [randomUUID(), randomUUID()];
 		const { account, run, channel } = await archiveFixture(prisma, primary, []);
 		await claimFixture(channel.id, run.id, primary, [secondary]);
-		await prisma.bitmovinAccount.update({
+		const rotated = await prisma.bitmovinAccount.update({
 			where: { id: account.id },
 			data: {
 				encryptedApiKey: "different-scope",
@@ -1156,7 +1156,12 @@ postgres("tenant PostgreSQL reset", () => {
 			result.cleanupTaskId,
 		);
 		expect(task?.payload.accounts).toEqual([
-			{ id: account.id, encryptedApiKey: "different-scope", tenantOrgId: null },
+			{
+				id: account.id,
+				encryptedApiKey: "different-scope",
+				tenantOrgId: null,
+				resourceScopeVersion: rotated.resourceScopeVersion,
+			},
 		]);
 		expect(task?.payload.encodings).toEqual(
 			expect.arrayContaining([

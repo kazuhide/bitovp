@@ -2057,6 +2057,11 @@ function ChannelConsole({
 							(aisaOperatorAllowed && row.monitoringSafeForViewer !== true)
 						}
 						heartbeatReception={heartbeatReception}
+						encodingObservation={
+							ingestVisible && !startRequested
+								? run?.encodingObservation
+								: undefined
+						}
 						openAlerts={
 							alerts.isPending || alerts.isError
 								? "unknown"

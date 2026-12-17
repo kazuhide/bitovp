@@ -7,8 +7,8 @@ import {
 
 /**
  * ACCOUNT-LEVEL Bitmovin webhook registrations  — since WP-G
- * G-2 a read-and-remove surface only: the worker's registrar registers the
- * four kinds PER ENCODING, and this module lists what the account still
+ * G-2 a read-and-remove surface only: the worker manages resource-specific
+ * hooks, and this module lists what the account still
  * holds at account level (hooks registered by earlier versions, or by hand)
  * so an operator can see and delete them.
  *
@@ -19,9 +19,9 @@ import {
  * any create; the feature shipped 100% non-functional under six green
  * tests). Probed per kind against the pinned SDK (the probe is a test):
  * finished/error/transferError/liveManifestReady carry list+deleteByWebhookId
- * (and the per-encoding pair the registrar uses); liveInputStreamChanged is
- * create-only (unmanageable). The kinds themselves are core's
- * `WEBHOOK_REGISTRATION_KINDS`, shared with the registrar.
+ * (and the per-encoding pair the registrar uses); liveInputStreamChanged
+ * instead uses the generic notification service for owned ID cleanup.
+ * Account-level controls remain restricted to WEBHOOK_REGISTRATION_KINDS.
  */
 
 export const REGISTRATION_KINDS = WEBHOOK_REGISTRATION_KINDS;
@@ -142,7 +142,7 @@ export async function listRegistrations(
 
 /**
  * WP-G G-2: the account-level "standard set" registration is GONE — the
- * worker's registrar registers the four kinds PER ENCODING
+ * worker's registrar registers individual encodings
  * (`createByEncodingId`, apps/worker/src/webhooks/registrar.ts). What is
  * left here is the account-level LIST (so hooks registered by earlier
  * versions, or by hand, stay visible and removable) and the delete.

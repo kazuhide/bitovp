@@ -11,6 +11,7 @@ import {
 	registrarFetch,
 	WEBHOOK_REGISTRAR_ACTOR,
 } from "./provider";
+import { scanWebhookPages } from "./resource-notifications";
 
 /**
  * Review-187 C1's lesson, applied to the per-encoding surface: the mock must
@@ -87,6 +88,7 @@ describe("per-encoding heartbeat wire", () => {
 			revealBitmovinAccount: async () => ({
 				apiKey: "fake",
 				tenantOrgId: null,
+				resourceScopeVersion: "one",
 			}),
 			makeApi: () => new BitmovinApi({ apiKey: "fake", fetch: fetchStub }),
 		})("account");
@@ -172,7 +174,11 @@ describe("createRegistrarProvider", () => {
 			},
 		},
 	} as unknown as AppPrismaClient;
-	const reveal = vi.fn(async () => ({ apiKey: "k", tenantOrgId: "org" }));
+	const reveal = vi.fn(async () => ({
+		apiKey: "k",
+		tenantOrgId: "org",
+		resourceScopeVersion: "one",
+	}));
 
 	it("creates with url + HMAC signature, audits the call with the KEY redacted, under the registrar actor", async () => {
 		auditRows.length = 0;
@@ -191,6 +197,8 @@ describe("createRegistrarProvider", () => {
 		});
 		expect(result).toEqual({ id: "wh-1" });
 		expect(sdk.createByEncodingId).toHaveBeenCalledWith("enc-1", {
+			method: "POST",
+			insecureSsl: false,
 			url: "https://x/api/webhooks/bitmovin/j/AAAAAAAAAAAAAAAAAAAAAA",
 			signature: { type: "HMAC", key: "s3cret-key" },
 		});
@@ -307,5 +315,565 @@ describe("createRegistrarProvider", () => {
 		expect(sdk.heartbeatDelete).toHaveBeenCalledWith("hb-old");
 		expect(sdk.heartbeatCreate).not.toHaveBeenCalled();
 		expect(auditRows[0]).toMatchObject({ method: "DELETE", statusCode: 404 });
+	});
+});
+
+describe("per-resource subscription wires with the real SDK", () => {
+	const endpoint =
+		"https://receiver.invalid/api/webhooks/bitmovin/j/AAAAAAAAAAAAAAAAAAAAAA";
+	const payload = {
+		url: endpoint,
+		signature: { type: "HMAC" as const, key: "test-secret" },
+	};
+	function setup(fetchStub: typeof fetch) {
+		const entries: unknown[] = [];
+		const provider = createRegistrarProvider({
+			prisma: {
+				auditLog: {
+					create: async ({ data }: { data: unknown }) => {
+						entries.push(data);
+					},
+				},
+			} as unknown as AppPrismaClient,
+			revealBitmovinAccount: async () => ({
+				apiKey: "fake",
+				tenantOrgId: "unit-org",
+				resourceScopeVersion: "one",
+			}),
+			makeApi: (options) =>
+				new BitmovinApi({ ...options, fetch: options.fetch ?? fetchStub }),
+		})("test-account");
+		return { provider, entries };
+	}
+	it.each([
+		[
+			"encodingStatusChanged",
+			"/encodings/resource/encoding-status-changed",
+			"/webhooks/encoding/encodings/encoding-status-changed/notification",
+		],
+		[
+			"liveInputStreamChanged",
+			"/encodings/resource/live-input-stream-changed",
+			"/notification",
+		],
+		[
+			"manifestFinished",
+			"/manifest/resource/finished",
+			"/webhooks/encoding/manifest/finished/notification",
+		],
+		[
+			"manifestError",
+			"/manifest/resource/error",
+			"/webhooks/encoding/manifest/error/notification",
+		],
+	] as const)("creates and deletes %s by the correct identifier without exposing the signing material", async (kind, creation, removal) => {
+		const requests: { url: string; init: RequestInit }[] = [];
+		const f = setup(async (url, init) => {
+			requests.push({ url: new URL(String(url)).pathname, init: init ?? {} });
+			return Response.json({
+				status: "SUCCESS",
+				data: { result: { id: "notification" } },
+			});
+		});
+		const api = await f.provider;
+		const { id } = await api.create("resource", kind, payload);
+		await api.remove("resource", kind, id);
+		expect(requests.map(({ url, init }) => [url, init.method])).toEqual([
+			[`/v1/notifications/webhooks/encoding${creation}`, "POST"],
+			[`/v1/notifications${removal}`, "DELETE"],
+		]);
+		expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
+			...payload,
+			method: "POST",
+			insecureSsl: false,
+		});
+		expect(f.entries).toHaveLength(2);
+		expect(f.entries[0]).toMatchObject({
+			method: "POST",
+			path: requests[0]?.url.slice(3),
+			bitmovinAccountId: "test-account",
+		});
+		expect(f.entries[1]).toMatchObject({
+			method: "DELETE",
+			path: requests[1]?.url.slice(3),
+			bitmovinAccountId: "test-account",
+		});
+		expect(JSON.stringify(f.entries)).not.toContain("test-secret");
+		expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+	});
+	it.each([
+		["finished", "finished"],
+		["error", "error"],
+		["transferError", "transfer-error"],
+		["liveManifestReady", "live-manifest-ready"],
+	] as const)("reconciles legacy %s by resource and URL and records the actual SDK paths", async (kind, suffix) => {
+		const requests: string[] = [];
+		const f = setup(async (url, init) => {
+			requests.push(new URL(String(url)).pathname.slice(3));
+			const result =
+				init?.method === "GET"
+					? {
+							offset: 0,
+							totalCount: 2,
+							items: [
+								{ id: "foreign", url: `${endpoint}other` },
+								{ id: "owned", url: endpoint },
+							],
+						}
+					: { id: "owned" };
+			return Response.json({ status: "SUCCESS", data: { result } });
+		});
+		const api = await f.provider;
+		await api.create("resource", kind, payload);
+		expect(await api.findOwned("resource", kind, endpoint, () => true)).toEqual(
+			["owned"],
+		);
+		await api.remove("resource", kind, "owned");
+		const path = `/notifications/webhooks/encoding/encodings/resource/${suffix}`;
+		expect(requests).toEqual([path, path, `${path}/owned`]);
+		expect(f.entries.map((row) => (row as { path: string }).path)).toEqual(
+			requests,
+		);
+		expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+	});
+	it("never retries a lost creation blindly, even on the new manifest and input routes", async () => {
+		for (const path of [
+			"encodings/enc/live-input-stream-changed",
+			"manifest/manifest-id/finished",
+		]) {
+			const lost = vi.fn(async () => {
+				throw new Error("lost response");
+			});
+			await expect(
+				registrarFetch(lost)(
+					`https://api.bitmovin.com/v1/notifications/webhooks/encoding/${path}`,
+					{ method: "POST" },
+				),
+			).rejects.toThrow("lost response");
+			expect(lost).toHaveBeenCalledTimes(1);
+		}
+	});
+	it("paginates legacy notifications only via the exact per-encoding route and rejects incomplete pages", async () => {
+		const pages: number[] = [];
+		let short = false;
+		const f = setup(async (url) => {
+			const route = new URL(String(url));
+			expect(route.pathname).toBe(
+				"/v1/notifications/webhooks/encoding/encodings/target/finished",
+			);
+			const offset = Number(route.searchParams.get("offset"));
+			pages.push(offset);
+			const totalCount = 10001;
+			const items = Array.from(
+				{ length: short ? 1 : Math.min(100, totalCount - offset) },
+				(_, i) => ({
+					id: `hook-${offset + i}`,
+					url: offset + i === 10000 || short ? endpoint : "other",
+				}),
+			);
+			return Response.json({ data: { result: { items, offset, totalCount } } });
+		});
+		const api = await f.provider;
+		const partial = await api.findOwned(
+			"target",
+			"finished",
+			endpoint,
+			() => true,
+		);
+		expect(partial).toMatchObject({ resume: { offset: 10000 } });
+		if (Array.isArray(partial)) throw new Error("Expected checkpoint");
+		pages.length = 0;
+		const checking = await api.findOwned(
+			"target",
+			"finished",
+			endpoint,
+			() => true,
+			{ notificationCursor: partial.resume },
+		);
+		expect(checking).toMatchObject({ resume: { offset: 9800 } });
+		if (Array.isArray(checking))
+			throw new Error("Expected verification checkpoint");
+		expect(pages).toHaveLength(100);
+		expect(pages.slice(0, 3)).toEqual([9900, 10000, 0]);
+		pages.length = 0;
+		expect(
+			await api.findOwned("target", "finished", endpoint, () => true, {
+				notificationCursor: checking.resume,
+			}),
+		).toEqual(["hook-10000"]);
+		expect(pages).toEqual([9700, 9800, 9900, 10000]);
+		short = true;
+		await expect(
+			api.findOwned("target", "finished", endpoint, () => true),
+		).rejects.toThrow("incomplete");
+	});
+	it("recovers a lost response by receiver, resource and event across pages including the SDK's unprojected URL", async () => {
+		const ours = {
+			id: "owned",
+			type: "WEBHOOK",
+			url: endpoint,
+			resourceId: "target",
+			eventType: "LIVE_INPUT_STREAM_CHANGED",
+		};
+		const transport = vi.fn(async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("GET");
+			expect(new URL(url).pathname).toBe("/v1/notifications");
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			const items =
+				offset === 0
+					? Array.from({ length: 100 }, (_, index) => ({
+							...ours,
+							id: `other-${index}`,
+							url: `${endpoint}different`,
+						}))
+					: [
+							{ ...ours, id: "other-encoding", resourceId: "other" },
+							{ ...ours, id: "account", resourceId: null },
+							{
+								...ours,
+								id: "other-kind",
+								eventType: "ENCODING_STATUS_CHANGED",
+							},
+							{ ...ours, id: "email", type: "EMAIL" },
+							ours,
+						];
+			return Response.json({
+				status: "SUCCESS",
+				data: { result: { totalCount: 105, offset, items } },
+			});
+		});
+		vi.stubGlobal("fetch", transport);
+		try {
+			const f = setup(fetch);
+			const api = await f.provider;
+			const spend = vi.fn(() => true);
+			expect(
+				await api.findOwned(
+					"target",
+					"liveInputStreamChanged",
+					endpoint,
+					spend,
+				),
+			).toEqual(["owned"]);
+			expect(spend).toHaveBeenCalledTimes(1);
+			expect(transport).toHaveBeenCalledTimes(2);
+			expect(f.entries).toHaveLength(1);
+			expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+			await expect(
+				api.findOwned(
+					"target",
+					"liveInputStreamChanged",
+					endpoint,
+					() => false,
+				),
+			).resolves.toMatchObject({ resume: { offset: 100 } });
+			expect(transport).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it.each([
+		"duplicate",
+		"different-id",
+		"stable",
+	])("verifies every prior page of the 10,001-hook list before adoption (%s)", async (mode) => {
+		let window = 0;
+		const offsets: number[][] = [[], [], []];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				const offset = Number(new URL(url).searchParams.get("offset"));
+				offsets[window]?.push(offset);
+				const items = Array.from(
+					{ length: Math.min(100, 10001 - offset) },
+					(_, i) => {
+						// The count, candidate page and previous boundary stay identical.
+						const interior = window > 0 && offset + i === 1250;
+						return {
+							id:
+								interior && mode === "different-id"
+									? "replaced"
+									: `hook-${offset + i}`,
+							resourceId: "target",
+							eventType: "MANIFEST_ERROR",
+							type: "WEBHOOK",
+							url:
+								offset + i === 10000 || (interior && mode === "duplicate")
+									? endpoint
+									: "other",
+						};
+					},
+				);
+				return Response.json({
+					data: { result: { totalCount: 10001, offset, items } },
+				});
+			}),
+		);
+		try {
+			const api = await setup(fetch).provider;
+			const scan = (notificationCursor?: unknown) =>
+				api.findOwned("target", "manifestError", endpoint, () => true, {
+					notificationCursor,
+				});
+			let result = await scan();
+			expect(result).toMatchObject({ resume: { offset: 10000 } });
+			while (!Array.isArray(result) && result.resume && window < 2) {
+				expect(JSON.stringify(result)).not.toContain(endpoint);
+				window++;
+				result = await scan(result.resume);
+			}
+			expect(result).toEqual(
+				mode === "stable" ? ["hook-10000"] : { resume: null },
+			);
+			expect(offsets.every((read) => read.length <= 100)).toBe(true);
+			expect(offsets.slice(1).flat()).toContain(1200);
+			if (mode === "stable") {
+				expect(window).toBe(2);
+				expect(new Set(offsets.slice(1).flat()).size).toBe(101);
+			}
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it("resumes a 10,001-hook list at its verified boundary and restarts when that boundary changes", async () => {
+		const seen: number[] = [];
+		let changed = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				const offset = Number(new URL(url).searchParams.get("offset"));
+				seen.push(offset);
+				const items = Array.from(
+					{ length: Math.min(100, 10001 - offset) },
+					(_, i) => ({
+						id:
+							changed && offset === 9900 && i === 0
+								? "changed"
+								: `hook-${offset + i}`,
+						resourceId: "target",
+						eventType: "MANIFEST_ERROR",
+						type: "WEBHOOK",
+						url: offset + i === 10000 ? endpoint : "other",
+					}),
+				);
+				return Response.json({
+					data: { result: { totalCount: 10001, offset, items } },
+				});
+			}),
+		);
+		try {
+			const f = setup(fetch);
+			const api = await f.provider;
+			const partial = await api.findOwned(
+				"target",
+				"manifestError",
+				endpoint,
+				() => true,
+			);
+			expect(partial).toMatchObject({ resume: { offset: 10000 } });
+			if (Array.isArray(partial)) throw new Error("Expected checkpoint");
+			expect(JSON.stringify(partial)).not.toContain(endpoint);
+			const config = { notificationCursor: partial.resume };
+			seen.length = 0;
+			const checking = await api.findOwned(
+				"target",
+				"manifestError",
+				endpoint,
+				() => true,
+				config,
+			);
+			expect(checking).toMatchObject({ resume: { offset: 9800 } });
+			expect(seen.slice(0, 3)).toEqual([9900, 10000, 0]);
+			changed = true;
+			seen.length = 0;
+			expect(
+				await api.findOwned(
+					"target",
+					"manifestError",
+					endpoint,
+					() => true,
+					config,
+				),
+			).toEqual({ resume: null });
+			expect(seen).toEqual([9900]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it.each([
+		"match",
+		"moved",
+		"count",
+		"duplicate",
+	])("resumes after the 40s sweep and revalidates the original candidate page (%s)", async (mode) => {
+		let now = 0;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		const seen: number[] = [];
+		let resumed = false;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				const offset = Number(new URL(url).searchParams.get("offset"));
+				seen.push(offset);
+				if (!resumed) now += 21_000;
+				const totalCount = resumed && mode === "count" ? 202 : 201;
+				const items = Array.from(
+					{ length: Math.min(100, totalCount - offset) },
+					(_, i) => ({
+						id: `hook-${offset + i}`,
+						resourceId: "target",
+						eventType: "MANIFEST_ERROR",
+						type: "WEBHOOK",
+						url:
+							(offset + i === 1 && (!resumed || mode !== "moved")) ||
+							(offset + i === 200 && mode === "duplicate")
+								? endpoint
+								: "other",
+					}),
+				);
+				return Response.json({
+					data: { result: { totalCount, offset, items } },
+				});
+			}),
+		);
+		try {
+			const api = await setup(fetch).provider;
+			const partial = await api.findOwned(
+				"target",
+				"manifestError",
+				endpoint,
+				() => true,
+			);
+			expect(partial).toMatchObject({ resume: { offset: 200, candidate: 0 } });
+			if (Array.isArray(partial)) throw new Error("Expected checkpoint");
+			expect(seen).toEqual([0, 100]);
+			seen.length = 0;
+			resumed = true;
+			const result = await api.findOwned(
+				"target",
+				"manifestError",
+				endpoint,
+				() => true,
+				{ notificationCursor: partial.resume },
+			);
+			if (mode === "match") {
+				expect(result).toEqual(["hook-1"]);
+				expect(seen).toEqual([100, 200, 0, 100, 200, 0]);
+			} else expect(result).toEqual({ resume: null });
+		} finally {
+			clock.mockRestore();
+			vi.unstubAllGlobals();
+		}
+	});
+	it("preserves the second pass across repeated 40s sweep cutoffs", async () => {
+		let now = 0;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		const pages: number[] = [];
+		const load = async (offset: number) => {
+			pages.push(offset);
+			now += 21_000;
+			const items = Array.from(
+				{ length: Math.min(100, 201 - offset) },
+				(_, i) => ({
+					id: `hook-${offset + i}`,
+					url: i + offset === 1 ? endpoint : "other",
+				}),
+			);
+			return { offset, totalCount: 201, items };
+		};
+		try {
+			const scan = (notificationCursor?: unknown) =>
+				scanWebhookPages(
+					"resource",
+					load,
+					"target",
+					"finished",
+					endpoint,
+					() => true,
+					{ notificationCursor },
+				);
+			let result = await scan();
+			for (let i = 0; i < 6 && !Array.isArray(result) && result.resume; i++)
+				result = await scan(result.resume);
+			expect(result).toEqual(["hook-1"]);
+			expect(pages).toEqual([0, 100, 100, 200, 0, 100, 100, 200, 200, 0]);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+	it("distinguishes a complete heartbeat absence from ambiguous or changing pages", async () => {
+		const scan = (urls: string[], countChanged = false) =>
+			scanWebhookPages(
+				"heartbeat",
+				async (offset) => ({
+					offset,
+					totalCount: urls.length + (countChanged && offset > 0 ? 1 : 0),
+					items: urls
+						.slice(offset, offset + 100)
+						.map((url, i) => ({ id: `hook-${offset + i}`, url })),
+				}),
+				"target",
+				"liveEncodingHeartbeat",
+				endpoint,
+				() => true,
+			);
+		expect(await scan(["other"])).toEqual([]);
+		expect(await scan(["other", endpoint])).toEqual(["hook-1"]);
+		expect(await scan([endpoint, endpoint])).toEqual({ resume: null });
+		expect(await scan(Array(101).fill("other"), true)).toEqual({
+			resume: null,
+		});
+	});
+	it("stops on a full final page when the provider reports the total count, even past page 40", async () => {
+		const transport = vi.fn(async (url: string) => {
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			const items = Array.from({ length: 100 }, (_, i) => ({
+				id: `hook-${offset + i}`,
+				resourceId: "target",
+				eventType: "MANIFEST_ERROR",
+				type: "WEBHOOK",
+				url: offset + i === 4099 ? endpoint : "other",
+			}));
+			return Response.json({
+				data: { result: { totalCount: 4100, offset, items } },
+			});
+		});
+		vi.stubGlobal("fetch", transport);
+		try {
+			const f = setup(fetch);
+			const api = await f.provider;
+			const spend = vi.fn(() => true);
+			expect(
+				await api.findOwned("target", "manifestError", endpoint, spend),
+			).toEqual(["hook-4099"]);
+			expect(spend).toHaveBeenCalledTimes(40);
+			expect(transport).toHaveBeenCalledTimes(41);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it("treats missing destination evidence for the same event as ambiguous", async () => {
+		const rows = [
+			{
+				id: "unknown",
+				type: "WEBHOOK",
+				eventType: "MANIFEST_ERROR",
+				resourceId: "manifest",
+			},
+		];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ data: { result: { items: rows } } })),
+		);
+		try {
+			const f = setup(fetch);
+			const api = await f.provider;
+			await expect(
+				api.findOwned("manifest", "manifestError", endpoint, () => true),
+			).rejects.toBeDefined();
+			expect(JSON.stringify(f.entries)).not.toContain("AAAAAAAAAAAAAAAAAAAAAA");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

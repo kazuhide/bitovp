@@ -11,10 +11,17 @@ import {
 	parseHeartbeatRegistrationConfig,
 	resolveHeartbeatMode,
 	webhookReceiverPath,
+	webhookResourceAccount,
 	webhookUrlMatchesBase,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 
+/** Stable provider identity for both existing and new subscriptions. */
+export function encodingHeartbeatName(
+	config: Pick<HeartbeatRegistrationConfig, "registrationId">,
+): string {
+	return `Bitmovin OVP ${config.registrationId}`;
+}
 export type EncodingHeartbeatPayload = {
 	name: string;
 	url: string;
@@ -29,6 +36,8 @@ export type EncodingHeartbeatHook = {
 	interval?: number;
 };
 export type PerEncodingHeartbeatProvider = {
+	resourceScopeVersion?: string;
+	resourceScopeSince?: Date;
 	getHeartbeatEncodingVersion(
 		encodingId: string,
 	): Promise<{ requested: string | null; resolved: string | null }>;
@@ -164,7 +173,16 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 	}
 	const rows = await prisma.webhookRegistration.findMany({
 		where: { scope: "hb", kind: HEARTBEAT_WEBHOOK_KIND },
-		include: { liveChannelRun: { select: { status: true } } },
+		include: {
+			liveChannelRun: {
+				select: {
+					status: true,
+					bitmovinEncodingId: true,
+					stepLog: true,
+					createdAt: true,
+				},
+			},
+		},
 		orderBy: { createdAt: "asc" },
 	});
 	for (const stale of rows) {
@@ -173,6 +191,7 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 		if (!config) continue; // malformed intent has no authority to mutate provider resources
 		const live =
 			stale.liveChannelRun &&
+			stale.liveChannelRun.bitmovinEncodingId === stale.encodingId &&
 			(LIVE_RUN_LIVE_STATUSES as readonly string[]).includes(
 				stale.liveChannelRun.status,
 			);
@@ -234,7 +253,21 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 		let learnedProviderId: string | null = null;
 		try {
 			const api = await deps.providerFor(stale.bitmovinAccountId);
+			// A replacement credential can see the original heartbeat as absent.
+			// Check the creator stamp before any remote read or mutation. For legacy
+			// entries use the earliest retained evidence from the run or registration.
+			const stamp = webhookResourceAccount(
+				stale.liveChannelRun?.stepLog,
+				stale.encodingId,
+			);
+			const earliest = stale.liveChannelRun?.createdAt ?? stale.createdAt;
+			const sameScope = stamp
+				? stamp !== "conflict" &&
+					stamp.id === stale.bitmovinAccountId &&
+					stamp.version === api.resourceScopeVersion
+				: !!api.resourceScopeSince && api.resourceScopeSince < earliest;
 			const call = async <T>(operation: () => Promise<T>): Promise<T> => {
+				if (!sameScope) throw new Error("scope");
 				if (!deps.spend()) throw new Error("budget");
 				return operation();
 			};
@@ -244,10 +277,14 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 					const hooks = await call(() =>
 						api.listEncodingHeartbeats(stale.encodingId),
 					);
-					ids = await ownedHooks(hooks, stale.url, config, (id) =>
-						call(() =>
-							api.getEncodingHeartbeatCustomData(stale.encodingId, id),
-						),
+					ids = await ownedEncodingHeartbeatIds(
+						hooks,
+						stale.url,
+						config,
+						(id) =>
+							call(() =>
+								api.getEncodingHeartbeatCustomData(stale.encodingId, id),
+							),
 					);
 					// An absent list cannot prove a timed-out POST never committed.
 					if (!ids.length) {
@@ -311,7 +348,7 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 			const hooks = await call(() =>
 				api.listEncodingHeartbeats(stale.encodingId),
 			);
-			const ids = await ownedHooks(hooks, url, config, (id) =>
+			const ids = await ownedEncodingHeartbeatIds(hooks, url, config, (id) =>
 				call(() => api.getEncodingHeartbeatCustomData(stale.encodingId, id)),
 			);
 			let id = ids[0];
@@ -337,7 +374,7 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 				if (!persisted.count) continue;
 				id = (
 					await api.createEncodingHeartbeat(stale.encodingId, {
-						name: `Bitmovin OVP ${config.registrationId}`,
+						name: encodingHeartbeatName(config),
 						url,
 						interval: config.intervalS,
 						signature: {
@@ -375,7 +412,7 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 		} catch (error) {
 			const code =
 				error instanceof Error &&
-				["budget", "slots", "ambiguous"].includes(error.message)
+				["budget", "slots", "ambiguous", "scope"].includes(error.message)
 					? error.message
 					: "provider";
 			await update({
@@ -410,7 +447,7 @@ function object(value: unknown): Record<string, unknown> | null {
 		: null;
 }
 
-async function ownedHooks(
+export async function ownedEncodingHeartbeatIds(
 	hooks: EncodingHeartbeatHook[],
 	url: string | null,
 	config: HeartbeatRegistrationConfig,
@@ -421,7 +458,7 @@ async function ownedHooks(
 		if (
 			hook.url !== url ||
 			hook.interval !== config.intervalS ||
-			hook.name !== `Bitmovin OVP ${config.registrationId}`
+			hook.name !== encodingHeartbeatName(config)
 		)
 			continue;
 		const data = object(object(await customData(hook.id))?.bitOvp);

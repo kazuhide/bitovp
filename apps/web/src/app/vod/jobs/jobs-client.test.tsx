@@ -92,6 +92,35 @@ afterEach(() => {
 });
 
 describe("JobsClient", () => {
+	it("labels orchestration steps separately from timestamped stage progress", async () => {
+		const observedAt = "2026-12-15T11:00:00.000Z";
+		mockList([
+			job({
+				status: "RUNNING",
+				finishedAt: null,
+				doneSteps: 2,
+				encodingObservation: {
+					stage: {
+						type: "Per-Title analysis",
+						status: "RUNNING",
+						progress: 63,
+						observedAt,
+					},
+					lastPollAt: "2026-12-15T11:00:10.000Z",
+					pollProgress: 37,
+				},
+			}),
+		]);
+		const view = wrap(<JobsClient />, "ja");
+		expect(await screen.findByText("Per-Title 解析")).toBeVisible();
+		expect(screen.getByText("63%")).toBeVisible();
+		expect(screen.queryByText("37%")).toBeNull();
+		expect(screen.getByText("Webhook")).toBeVisible();
+		expect(screen.getByText("ステップ 2/5")).toBeVisible();
+		expect(
+			view.container.querySelector(`time[datetime="${observedAt}"]`),
+		).toBeVisible();
+	});
 	it("retains the dashboard cohort across pages and offers a clear link", async () => {
 		const cursor = job().id;
 		apiFetch.mockImplementation(async (input: string) =>

@@ -7,6 +7,7 @@ import { DEFAULT_ORGANIZATION_ID, tenantOrganizationId } from "./tenant-client";
 export type ResetCleanupAccount = {
 	id: string;
 	encryptedApiKey: string;
+	resourceScopeVersion?: string;
 	tenantOrgId: string | null;
 };
 export type ResetCleanupEncoding = {
@@ -30,6 +31,9 @@ export type ResetCleanupWebhook = {
 	kind: string;
 	providerWebhookId: string | null;
 	providerWebhookIds?: string[];
+	deletedAt?: string | null;
+	/** Journal evidence survives removal of the job or run during reset. */
+	resourceAccount?: { id: string; version: string } | "conflict";
 	url: string | null;
 	tokenHash: string | null;
 	configuration: Prisma.JsonValue;

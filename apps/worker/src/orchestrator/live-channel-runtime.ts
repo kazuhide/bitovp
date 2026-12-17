@@ -26,6 +26,9 @@ export type LiveChannelDeps = {
 	/** Product-event emit ; never throws. */
 	emitEvent?: EmitProductEvent;
 	/** Webhook-driven early wake ; optional. */
+	registerWebhooks?(
+		target: { encodingJobId: string } | { liveChannelRunId: string },
+	): Promise<void>;
 	wakeSleep?(ms: number, interestedIds: () => string[]): Promise<void>;
 	prisma: AppPrismaClient;
 	revealBitmovinAccount(accountId: string): Promise<{

@@ -102,6 +102,7 @@ import { VerificationProviderIdPersistenceError } from "./ops/encoding";
 import { destinationOf } from "./ops/exec-shared";
 import { BitmovinCallError } from "./ops/shared";
 import { pollSleepFor } from "./poll-sleep";
+import { prepareWebhooks } from "./prepare-webhooks";
 import { ProviderCreateRefusal } from "./provider-create-refusal";
 import type { SdkOps } from "./sdk-ops";
 import {
@@ -247,6 +248,9 @@ export type OrchestratorDeps = {
 	 * interest set is READ per sleep (a getter), because the encoding id
 	 * only exists after CREATE_ENCODING runs.
 	 */
+	registerWebhooks?(
+		target: { encodingJobId: string } | { liveChannelRunId: string },
+	): Promise<void>;
 	wakeSleep?(ms: number, interestedIds: () => string[]): Promise<void>;
 	watchVodEncoding?(encodingId: string): WakeWatch;
 };
@@ -1915,16 +1919,26 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 			onEncodingStatus: async (
 				encodingId: string,
 				status: string | undefined,
+				progress?: number,
 			) => {
 				const entry = activeEntry;
 				if (!entry || !soleStep || entry.refs.encodingId !== soleStep) return;
 				const previous = entry.response;
-				if (status !== "QUEUED" && previous === undefined) return;
-
-				entry.response =
-					status === "QUEUED"
-						? { encodingId, status, observedAt: deps.now() }
-						: undefined;
+				const observing = status === "QUEUED" || status === "RUNNING";
+				if (!observing && previous === undefined) return;
+				entry.response = observing
+					? {
+							encodingId,
+							status,
+							observedAt: deps.now(),
+							...(status === "RUNNING" &&
+							progress !== undefined &&
+							progress >= 0 &&
+							progress <= 100
+								? { progress }
+								: {}),
+						}
+					: undefined;
 				// This optional UI observation must not move the attempt lease.
 				// If the DB commits before losing the reply, the next fenced write
 				// can proceed with the same lease and resolve the job normally.
@@ -1942,7 +1956,7 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 				if (!write) {
 					// A later poll retries a clear when its outcome is ambiguous.
 					if (status !== "QUEUED") entry.response = previous;
-					console.warn("Could not save the provider queue observation", {
+					console.warn("Could not save the provider status observation", {
 						encodingJobId,
 					});
 					return;
@@ -2315,6 +2329,16 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						);
 						if (conflict) throw new Error(conflict.message);
 						checkedSupplementStorage = true;
+						if (await checkCancel()) return await finalizeCancel();
+					}
+					// A preflight must not create evidence of an unsent START.
+					if (
+						(entry.kind === "START_ENCODING" ||
+							entry.kind.startsWith("START_MANIFEST_")) &&
+						deps.registerWebhooks
+					) {
+						await prepareWebhooks(deps.registerWebhooks, { encodingJobId });
+						await assertStopLease();
 						if (await checkCancel()) return await finalizeCancel();
 					}
 					// A resume can reconcile the exact payload if the reply is lost.

@@ -29,9 +29,11 @@ async function fixture() {
 		stop: vi.fn(),
 		live: { stop: vi.fn() },
 	};
+	const notifications = { get: vi.fn(), delete: vi.fn() };
 	const api = {
 		encoding: { encodings, live: { streamKeys: keys } },
 		notifications: {
+			...notifications,
 			webhooks: {
 				encoding: {
 					encodings: { finished: hooks, liveEncodingHeartbeat: hooks },
@@ -59,7 +61,7 @@ async function fixture() {
 		status: "FAILED",
 		claimedUntil: null,
 	};
-	return { provider, encodings, hooks, keys, hook };
+	return { provider, encodings, hooks, keys, hook, notifications };
 }
 it("retains legacy registrations whose captured source account predates the reset credential", async () => {
 	const f = await fixture();
@@ -409,16 +411,28 @@ it.each([
 		"encodingStatusChanged",
 		"/notifications/webhooks/encoding/encodings/encoding-status-changed/ours",
 	],
-	[
-		"manifestFinished",
-		"/notifications/webhooks/encoding/manifest/finished/ours",
-	],
-	["manifestError", "/notifications/webhooks/encoding/manifest/error/ours"],
+	["manifestFinished", "/notifications/ours"],
+	["manifestError", "/notifications/ours"],
 ] as const)("cleans up %s only for the stored account and with the captured notification ID", async (kind, expected) => {
 	const f = await fixture();
 	const transport = vi.fn(async (url: string, init: RequestInit) => {
-		expect(init.method).toBe("DELETE");
 		expect(new URL(url).pathname).toBe(`/v1${expected}`);
+		if (init.method === "GET") {
+			return Response.json({
+				data: {
+					result: {
+						id: "ours",
+						type: "WEBHOOK",
+						resourceId: "encoding",
+						eventType:
+							kind === "manifestFinished"
+								? "MANIFEST_FINISHED"
+								: "MANIFEST_ERROR",
+						resourceType: "NONE",
+					},
+				},
+			});
+		}
 		return Response.json({ data: { result: { id: "ours" } } });
 	});
 	const cipher = { decrypt: async () => "fake" } as unknown as SecretCipher;
@@ -436,10 +450,53 @@ it.each([
 		expect(await provider.removeWebhook({ ...hook, scope: "hb" })).toBe(false);
 		expect(transport).not.toHaveBeenCalled();
 		expect(await provider.removeWebhook(hook)).toBe(true);
-		expect(transport).toHaveBeenCalledTimes(1);
+		expect(transport.mock.calls.map(([, init]) => init.method)).toEqual(
+			kind === "manifestFinished" || kind === "manifestError"
+				? ["GET", "DELETE"]
+				: ["DELETE"],
+		);
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+it("retains manifest reset evidence when lookup or DELETE is ambiguous and retries by ID", async () => {
+	const f = await fixture();
+	const hook = { ...f.hook, kind: "manifestError", providerWebhookId: "ours" };
+	const remote = {
+		id: "ours",
+		type: "WEBHOOK",
+		resourceId: "encoding",
+		eventType: "MANIFEST_ERROR",
+	};
+	const missing = { httpStatusCode: 404, errorCode: 1001 };
+	const remove = () => f.provider.removeWebhook(hook);
+	const { get, delete: removeNotification } = f.notifications;
+	for (const mismatch of [
+		{ id: "another" },
+		{ type: "EMAIL" },
+		{ resourceId: "another" },
+		{ eventType: "MANIFEST_FINISHED" },
+	]) {
+		get.mockResolvedValueOnce({ ...remote, ...mismatch });
+		await expect(remove()).rejects.toThrow("Manifest notification");
+	}
+	for (const error of [
+		{ httpStatusCode: 404 },
+		{ httpStatusCode: 503, errorCode: 1001 },
+	]) {
+		get.mockRejectedValueOnce(error);
+		await expect(remove()).rejects.toThrow("Manifest notification");
+	}
+	expect(removeNotification).not.toHaveBeenCalled();
+	get.mockResolvedValueOnce(remote).mockResolvedValueOnce(remote);
+	removeNotification.mockRejectedValueOnce(missing);
+	await expect(remove()).rejects.toThrow("Manifest notification");
+	get.mockResolvedValueOnce(remote).mockRejectedValueOnce(missing);
+	removeNotification.mockRejectedValueOnce(missing);
+	await expect(remove()).resolves.toBe(true);
+	get.mockRejectedValueOnce(missing);
+	await expect(remove()).resolves.toBe(true);
+	expect(removeNotification.mock.calls).toEqual([["ours"], ["ours"]]);
 });
 it.each([
 	"DELETED",

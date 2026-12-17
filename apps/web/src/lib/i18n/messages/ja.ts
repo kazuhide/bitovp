@@ -2791,6 +2791,7 @@ export const ja = {
 		stageSource: "Webhook",
 		downloadStage: "入力ファイルのダウンロード",
 		analysisStage: "入力ファイルの解析",
+		generalAnalysisStage: "解析",
 		perTitleStage: "Per-Title 解析",
 		encodeStage: "エンコード",
 		muxingStage: "プログレッシブ多重化",

@@ -147,6 +147,7 @@ export function validPercent(x: unknown): number | null {
 const stageTypes = new Set([
 	"Input file download",
 	"Input file analysis",
+	"Analysis",
 	"Per-Title analysis",
 	"Encoding",
 	"Progressive Muxing",
@@ -223,4 +224,47 @@ export function mergeEncodingStages(
 		if (!prior || compareStage(stage, prior) < 0) latest.set(stage.type, stage);
 	}
 	return [...latest.values()].sort(compareStage);
+}
+
+/**
+ * A RUNNING 100% sample can be emitted *after* an explicit completion.
+ * Keep two independent maxima per stage so a reordered restart between
+ * FINISHED and that sample still produces the same result after a reload.
+ * Only the visible winner is exposed to the dashboard.
+ */
+export function mergeStageEvidence(config: unknown, next: EncodingStage) {
+	const full = new Map<string, EncodingStage>();
+	const other = new Map<string, EncodingStage>();
+	for (const stage of [
+		next,
+		...storedEncodingStages(config),
+		...storedEncodingStages({ stages: record(config).stageAlternates }),
+	]) {
+		const group =
+			stage.status === "RUNNING" && stage.progress === 100 ? full : other;
+		const prior = group.get(stage.type);
+		if (!prior || compareStage(stage, prior) < 0) group.set(stage.type, stage);
+	}
+	const stages: EncodingStage[] = [];
+	const stageAlternates: EncodingStage[] = [];
+	for (const [type, stage] of other) {
+		const sample = full.get(type);
+		if (!sample) {
+			stages.push(stage);
+			continue;
+		}
+		full.delete(type);
+		if (stage.status === "RUNNING" && compareStage(sample, stage) < 0) {
+			stages.push(sample);
+			stageAlternates.push(stage);
+		} else {
+			stages.push(stage);
+			stageAlternates.push(sample);
+		}
+	}
+	stages.push(...full.values());
+	return {
+		stages: stages.sort(compareStage),
+		stageAlternates: stageAlternates.sort(compareStage),
+	};
 }

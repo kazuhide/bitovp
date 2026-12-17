@@ -244,8 +244,11 @@ play the output and check the expected video and audio renditions. A terminal
 encoding status alone does not prove CDN delivery or browser playback.
 
 The job list and details show provider updates. **Encoding Status Changed**
-reports progress within one stage. A new stage can start at zero. Open the
-job to compare its stage times with the latest overall status poll and
+reports progress within one stage. Several stages may arrive together.
+**Analysis** and **Input file analysis** are separate stages. After a stage
+finishes or fails, a later 100% progress sample alone cannot reopen it.
+A fresh task can start at zero. Open the job to compare its stage times
+with the latest overall status poll and
 check manifest completion or error notifications. Missing samples have no
 percentage. The worker confirms final results with the provider.
 

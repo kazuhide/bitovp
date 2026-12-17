@@ -232,7 +232,7 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					status: "ACTIVE",
 					providerWebhookId: webhookId,
 					tokenHash: "token-hash",
-					registeredAt: openedAt,
+					registeredAt: new Date(openedAt.getTime() + 137),
 					configuration: {
 						v: 1,
 						mode: "PER_ENCODING",
@@ -306,6 +306,33 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					}),
 					onSample,
 				);
+			}
+			// Prisma binds Date as timestamptz while the registration column
+			// contains UTC wall time. Exercise the entire Push write in both
+			// database zones, rolling back each sample to reuse the same run.
+			for (const zone of ["UTC", "Asia/Tokyo"]) {
+				const url = new URL(runtimeUrl ?? "");
+				url.searchParams.set("options", `-c TimeZone=${zone}`);
+				const client = createPrismaClient(url.toString());
+				try {
+					const local = createTenantPrismaClient(client, organizationIds[0]);
+					expect(
+						await local.$queryRaw`SELECT current_setting('TimeZone') AS zone`,
+					).toEqual([{ zone }]);
+					const rollback = new Error("Checked Push write");
+					await expect(
+						deliver(local, now, "CONNECTED", async (tx, change) => {
+							expect(change.sample.source).toBe("PUSH");
+							const current = await tx.liveChannelRun.findUniqueOrThrow({
+								where: { id: run.id },
+							});
+							expect(current.lastHeartbeatPushAt).toEqual(now);
+							throw rollback;
+						}),
+					).rejects.toBe(rollback);
+				} finally {
+					await client.$disconnect();
+				}
 			}
 			await expect(deliver(otherTenant, now)).resolves.toBeNull();
 			await expect(deliver(tenant, olderProviderPush)).resolves.toBeNull();

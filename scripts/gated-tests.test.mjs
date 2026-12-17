@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes both channel measurements and the scene meter in native File QC.
-const EXPECTED_PLAIN_WORKER_SKIPS = 416;
+const EXPECTED_PLAIN_WORKER_SKIPS = 417;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(

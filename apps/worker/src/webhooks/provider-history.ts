@@ -7,6 +7,10 @@ import { type AppPrismaClient, DB_NULL } from "@bitovp/db";
 export type HistorySummary = {
 	status: "complete" | "partial" | "unavailable";
 	total: number | null;
+	/** Carry the first total through a growing confirmation until the prior
+	 * snapshot has been checked against both reads. */
+	firstPageTotal?: number;
+	conflicted?: true;
 	/** A partial page can prove a minimum number of RESOLVED states.
 	 * The full count only follows from total minus fired on a complete page. */
 	resolvedOnPage?: number;
@@ -35,6 +39,7 @@ export const unavailableHistory: HistorySummary = {
 
 type HistoryPage = {
 	offset?: number;
+	limit?: number;
 	next?: string;
 	totalCount?: number;
 	items?: {
@@ -57,7 +62,10 @@ export function summarizeHistory(
 	if (
 		!Array.isArray(items) ||
 		items.length > HISTORY_LIMIT ||
-		(page.offset != null && page.offset !== 0) ||
+		(page.offset !== undefined && page.offset !== 0) ||
+		(page.limit !== undefined &&
+			(!Number.isSafeInteger(page.limit) ||
+				page.limit < Math.max(1, items.length))) ||
 		(total != null && (!Number.isSafeInteger(total) || total < items.length))
 	)
 		return unavailableHistory;
@@ -105,7 +113,7 @@ export function summarizeHistory(
 	};
 }
 
-type Snapshot = HistorySummary & { capturedAt: string; conflicted?: true };
+type Snapshot = HistorySummary & { capturedAt: string };
 type Observation = Snapshot & { fired: number; muted: number };
 
 const validCount = (x: unknown): x is number =>
@@ -121,6 +129,11 @@ function observed(value: unknown): value is Observation {
 		row.muted <= row.fired &&
 		validCount(row.resolvedOnPage ?? 0) &&
 		validCount(row.totalFloor ?? 0) &&
+		(row.firstPageTotal === undefined ||
+			(row.status === "partial" &&
+				validCount(row.firstPageTotal) &&
+				validCount(row.total) &&
+				row.firstPageTotal < row.total)) &&
 		(row.legacySpan === undefined ||
 			(row.legacySpan != null &&
 				validCount(row.legacySpan.count) &&
@@ -197,7 +210,10 @@ function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 	const conflict = { ...previous, conflicted: true } as const;
 	const priorTotal = previous.total ?? previous.totalFloor ?? 0;
 	const total = next.total;
-	if (total !== null && total < priorTotal) return conflict;
+	// 2 → 1 → 2 is still a regression, even if the last total recovered.
+	const firstTotal = next.firstPageTotal ?? total;
+	if (next.conflicted || (firstTotal !== null && firstTotal < priorTotal))
+		return conflict;
 	const times = mergeTimes(knownTimes(previous), knownTimes(next));
 	const span = legacyInterval(previous);
 	const outside = span
@@ -216,7 +232,7 @@ function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 	// No page large enough to settle this comparison can be read.
 	if (
 		times.length > HISTORY_LIMIT ||
-		(total !== null && fired + resolved > total)
+		(firstTotal !== null && fired + resolved > firstTotal)
 	)
 		return conflict;
 	const complete =

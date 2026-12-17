@@ -108,8 +108,11 @@ else
     # its old shutdown code (it lacks the updated workload checks).
     if [[ ! -e "$scripts/install-drain.mjs" ]]; then
       [[ ! -e /run/bitovp-gateway/draining ]]
+      install -d -m 0700 "$pending"
+      control "$stage" upgrade
+    else
+      NODE_PATH="$stage/$scripts/node_modules" node --env-file=.env "$stage/$scripts/safe-stop.mjs"
     fi
-    NODE_PATH="$stage/$scripts/node_modules" node --env-file=.env "$stage/$scripts/safe-stop.mjs"
     mode=stopped
   else
     [[ ! -e docker-compose.yml && ! -e deploy ]]

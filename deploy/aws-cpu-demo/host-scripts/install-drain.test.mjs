@@ -308,10 +308,11 @@ test("the old release and image pins survive the CLI EXIT trap until five-servic
 		"}",
 		"node() {",
 		"  if [[ $1 == --import ]]; then return; fi",
+		'  if [[ $# -ge 3 && $3 == upgrade ]]; then [[ $2 == "$STAGE/"* && $(cat packages/label) == old ]] || exit 57; touch "$STAGE/upgraded"; return; fi',
 		"  if [[ $2 == */safe-stop.mjs ]]; then [[ $(cat packages/label) == old ]]; return; fi",
 		"  [[ $(cat .deploy-pending/previous/packages/label) == old ]]",
 		"  case $3 in",
-		'    stopped) touch .deploy-pending/journal.json "$HOST/run/bitovp-gateway/draining";;',
+		'    stopped) [[ -e "$STAGE/upgraded" ]] || exit 58; touch .deploy-pending/journal.json "$HOST/run/bitovp-gateway/draining";;',
 		'    retry) [[ $2 == "$STAGE/"* ]]; mkdir -p "$HOST/etc/systemd/system/bitovp-watch-route-sync.service.d"; touch "$HOST/etc/systemd/system/bitovp-watch-route-sync.service.d/bitovp-deploy.conf";;',
 		'    start) [[ ! -e "$HOST/run/bitovp-install-start" ]] || exit 56; touch "$STAGE/recorded";;',
 		'    activate) [[ $FAIL != health ]] || return 1; rm "$HOST/run/bitovp-gateway/draining";;',
@@ -599,10 +600,29 @@ test("a pre-journal deployment requires explicit proof and two fresh scans even 
 		};
 		if (fault) {
 			await assert.rejects(transition(io, "legacy", path));
-			await assert.rejects(readFile(path), { code: "ENOENT" });
-			assert.equal((await drain.read()).state, marker.state);
-			if (["owner", "store", "missing"].includes(fault))
+			if (["owner", "store", "missing"].includes(fault)) {
+				await assert.rejects(readFile(path), { code: "ENOENT" });
+				assert.deepEqual(await drain.read(), marker);
 				assert.deepEqual(io.events, []);
+				continue;
+			}
+			assert.equal(JSON.parse(await readFile(path, "utf8")).phase, "legacy");
+			if (fault === "changed") {
+				await assert.rejects(transition(io, "retry", path), /DRAIN_CHANGED/);
+				continue;
+			}
+			const durable = JSON.parse(await readFile(join(dir, "draining"), "utf8"));
+			assert.equal(durable.state, "deploying");
+			assert.deepEqual(durable, await drain.read());
+			// Simulate tmpfiles restoring the marker on reboot with no running apps.
+			await rm(join(dir, "run"), { recursive: true });
+			await drain.write(durable);
+			const retry = Object.assign(fixture(), { drain });
+			await assert.rejects(transition(retry, "retry", path), /STORE_CHANGED/);
+			Object.assign(retry.containers, io.containers);
+			await transition(retry, "retry", path);
+			assert.equal(retry.events.filter((e) => e === "scan").length, 2);
+			assert.equal(JSON.parse(await readFile(path, "utf8")).phase, "prepared");
 		} else {
 			await transition(io, "legacy", path);
 			assert.deepEqual(
@@ -614,4 +634,34 @@ test("a pre-journal deployment requires explicit proof and two fresh scans even 
 			assert.equal(JSON.parse(await readFile(path, "utf8")).phase, "prepared");
 		}
 	}
+});
+
+test("a running pre-journal host replaces its older socket server under drain before strict reconciliation", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "bitovp-upgrade-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const drain = drainFile(join(dir, "run"));
+	const path = join(dir, "journal.json");
+	const io = Object.assign(fixture(), { drain });
+	for (const service of ["web", "worker", "gateway"])
+		io.containers[service].status = "running";
+	let installed = 0,
+		scans = 0;
+	io.repairWatch = async () => {
+		assert.equal((await drain.read()).state, "draining");
+		installed++;
+	};
+	io.reconcile = async () => {
+		if (!installed) throw new Error("old socket rejects reconcileForStop");
+		scans++;
+	};
+	const stop = io.stop;
+	io.stop = (service, verify) => stop(service, verify, service);
+	io.close = async () => {};
+	io.stopStack = async () => {};
+	await transition(io, "upgrade", path);
+	assert.equal(installed, 1);
+	assert.equal(scans, 2);
+	assert.equal((await drain.read()).state, "draining");
+	await assert.rejects(transition(io, "upgrade", path), /DRAIN_CHANGED/);
+	assert.equal(installed, 1);
 });

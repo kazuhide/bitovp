@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { cleanExit, runtime } from "./safe-stop.mjs";
+import { cleanExit, runtime, safeStop } from "./safe-stop.mjs";
 
 const exec = promisify(execFile);
 const apps = ["web", "worker", "gateway"];
@@ -141,7 +141,11 @@ export async function repairWatchServer({
 }
 
 export async function appRestartPolicy(services, policy, run = exec) {
-	const ids = apps.map((name) => services[name]?.id);
+	// Recovery can have only a subset of the three application containers.
+	const ids = apps
+		.filter((name) => policy !== "no" || services[name])
+		.map((name) => services[name]?.id);
+	if (!ids.length) return;
 	if (!ids.every((id) => /^[a-f0-9]{64}$/.test(id)))
 		throw new Error("INVALID_CONTAINER_ID");
 	await run("docker", ["update", `--restart=${policy}`, ...ids]);
@@ -199,8 +203,60 @@ async function claim(io, record, path) {
 	await save({ ...record, phase: "prepared" }, path);
 }
 
+// The pre-journal host supplied no prior quiescence proof. A restart of
+// this phase always repeats both scans, including for an offline inventory.
+async function recoverLegacy(io, record, path) {
+	const drain = await io.drain.read();
+	const held = { ...record.original, state: "deploying" };
+	if (
+		!isDeepStrictEqual(record.original, drain) &&
+		!isDeepStrictEqual(held, drain)
+	)
+		throw new Error("DRAIN_CHANGED");
+	const sameStores = (services) => {
+		for (const name of ["postgres", "redis"]) {
+			if (services[name]?.id !== record.before[name].id)
+				throw new Error("DEPLOYMENT_STORE_CHANGED");
+		}
+	};
+	const services = await io.inventory();
+	sameStores(services);
+	// A boot must restore the same owner's gate and suppress automatic
+	// activation before we restart even just a data store or sync server.
+	await save(held, join(dirname(path), "draining"));
+	await save(record, path);
+	await io.drain.write(held);
+	await io.appRestartPolicy(services, "no");
+	await quiesceCandidate(io, record);
+	const before = await io.inventory();
+	offline(before);
+	sameStores(before);
+	if (!isDeepStrictEqual(held, await io.drain.read()))
+		throw new Error("DRAIN_CHANGED");
+	await save(
+		{ ownerRunId: record.ownerRunId, before, phase: "prepared" },
+		path,
+	);
+}
+
 export async function transition(io, operation, path = journal) {
 	const drain = await io.drain.read();
+	if (operation === "upgrade") {
+		if (drain) throw new Error("DRAIN_CHANGED");
+		// Pre-journal sync servers do not support reconcileForStop. Swap
+		// their service once, after draining and before the first check.
+		let repair = io.repairWatch;
+		const result = await safeStop({
+			...io,
+			async reconcile() {
+				await repair?.();
+				repair = undefined;
+				await io.reconcile();
+			},
+		});
+		if (!result.ok) throw new Error(result.code);
+		return;
+	}
 	// A pre-journal installer can leave a failed release behind a drain.
 	// Its stop command would try to boot that release. An operator must
 	// independently identify both existing stores and the specific gate.
@@ -224,23 +280,16 @@ export async function transition(io, operation, path = journal) {
 			)
 				throw new Error("DEPLOYMENT_STORE_CHANGED");
 		}
-		await quiesceCandidate(io, { phase: "legacy", before });
-		const after = await io.inventory();
-		offline(after);
-		if (
-			["postgres", "redis"].some((name) => after[name]?.id !== approval[name])
-		)
-			throw new Error("DEPLOYMENT_STORE_CHANGED");
-		if (!isDeepStrictEqual(drain, await io.drain.read()))
-			throw new Error("DRAIN_CHANGED");
-		const record = {
-			ownerRunId: drain.ownerRunId,
-			priorState: drain.state,
-			before: after,
-			phase: "claiming",
-		};
-		await save(record, path);
-		return claim(io, record, path);
+		return recoverLegacy(
+			io,
+			{
+				ownerRunId: drain.ownerRunId,
+				original: drain,
+				before,
+				phase: "legacy",
+			},
+			path,
+		);
 	}
 	if (operation === "fresh" || operation === "stopped") {
 		const before = await io.inventory();
@@ -261,6 +310,8 @@ export async function transition(io, operation, path = journal) {
 		return claim(io, record, path);
 	}
 	const record = JSON.parse(await readFile(path, "utf8"));
+	if (operation === "retry" && record.phase === "legacy")
+		return recoverLegacy(io, record, path);
 	// A process may have died between journaling the successful shutdown
 	// and publishing its gate. No release files have been replaced yet.
 	if (operation === "retry" && record.phase === "claiming") {
@@ -273,9 +324,7 @@ export async function transition(io, operation, path = journal) {
 			!record.ownerRunId ||
 			(!fresh &&
 				(drain?.ownerRunId !== record.ownerRunId ||
-					![record.priorState ?? "draining", "deploying"].includes(
-						drain.state,
-					))) ||
+					!["draining", "deploying"].includes(drain.state))) ||
 			!unchanged({ ...record, phase: "prepared" }, services)
 		)
 			throw new Error("DRAIN_CHANGED");

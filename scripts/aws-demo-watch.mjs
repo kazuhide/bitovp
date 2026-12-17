@@ -75,6 +75,24 @@ const types = [
 	"QueueConfigurations",
 	"TopicConfigurations",
 ];
+// S3 accepts "prefix" but returns "Prefix". Compare filter names without
+// changing the stored document or the case-sensitive object key values.
+function comparableRule(item) {
+	const copy = structuredClone(item);
+	for (const rule of copy.Filter?.Key?.FilterRules ?? []) {
+		if (/^(prefix|suffix)$/i.test(rule.Name))
+			rule.Name = rule.Name.toLowerCase();
+	}
+	return copy;
+}
+function comparableDocument(config) {
+	return {
+		...config,
+		LambdaFunctionConfigurations: (
+			config.LambdaFunctionConfigurations ?? []
+		).map(comparableRule),
+	};
+}
 export function mergeNotifications(current, arn, tenant, prefix, detach) {
 	const ownedId = `bitovp-${tenant}-${sha(`${arn}\n${prefix ?? ""}`)}`;
 	const lambda = current.LambdaFunctionConfigurations ?? [];
@@ -105,7 +123,10 @@ export function mergeNotifications(current, arn, tenant, prefix, detach) {
 	};
 	for (const item of types.flatMap((type) => current[type] ?? [])) {
 		if (item.Id === ownedId) {
-			demand(isDeepStrictEqual(item, rule), "Notification identifier in use");
+			demand(
+				isDeepStrictEqual(comparableRule(item), rule),
+				"Notification identifier in use",
+			);
 			continue;
 		}
 		if (!item.Events.some((event) => event.startsWith("s3:ObjectCreated:")))
@@ -179,16 +200,7 @@ export function configureBucket(call, { arn, bucket, tenant, prefix, detach }) {
 			(item) => item.LambdaFunctionArn === arn,
 		);
 	const same = (a, b) =>
-		isDeepStrictEqual(
-			{
-				...a,
-				LambdaFunctionConfigurations: a.LambdaFunctionConfigurations ?? [],
-			},
-			{
-				...b,
-				LambdaFunctionConfigurations: b.LambdaFunctionConfigurations ?? [],
-			},
-		);
+		isDeepStrictEqual(comparableDocument(a), comparableDocument(b));
 	if (!same(before, after)) {
 		try {
 			// S3 replaces the complete document. Refuse a concurrent change and

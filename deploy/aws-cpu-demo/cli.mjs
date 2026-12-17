@@ -133,6 +133,10 @@ aws s3api get-object --region ap-northeast-1 --bucket ${bucket} --key ${key} sou
 echo '${sha}  source.tgz' | sha256sum --check -
 tar -xzf source.tgz --no-same-owner
 rm source.tgz
+# Normalize source modes before Docker COPY. Local files may have been
+# created under umask 077. Keep the private stage itself and host env intact.
+find . -mindepth 1 -type d -exec chmod 0755 {} +
+find . -type f -exec chmod a+rX,go-w {} +
 ./deploy/aws-cpu-demo/host-scripts/install.sh ${installArgs.join(" ")}`;
 }
 

@@ -29,6 +29,9 @@ const inputs = [
 	"scripts",
 	"patches",
 	"docker",
+	// The Web server imports the generated option catalog even on CPU hosts.
+	"native/nvenc-experiments/catalog/sdk-13.0.json",
+	"native/nvenc-experiments/catalog/LICENSE.nvEncodeAPI.txt",
 	root,
 	"tools/s3-watch-folder",
 ];
@@ -74,10 +77,14 @@ function archiveLocal(destination) {
 	}
 	if (/_auth|password|\$\{/i.test(readFileSync(".npmrc", "utf8")))
 		throw new Error("Private npm settings cannot be deployed");
-	execFileSync("tar", ["-czf", destination, "--null", "-T", "-"], {
-		input: listing,
-		env: { ...process.env, COPYFILE_DISABLE: "1" },
-	});
+	execFileSync(
+		"tar",
+		["-czf", destination, "--no-xattrs", "--null", "-T", "-"],
+		{
+			input: listing,
+			env: { ...process.env, COPYFILE_DISABLE: "1" },
+		},
+	);
 }
 
 // Build the ZIP without the workstation's node_modules. Lambda provides AWS SDK v3.

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import fc from "fast-check";
@@ -58,10 +59,16 @@ async function run({ env, directory }) {
 			[id],
 		);
 		assert.deepEqual(await databaseBlockers(app), []);
-		assert.equal(
-			await aisaBlocked({ aisaAnalysisId: id, aisaStatus: "CREATED" }, {}),
-			true,
+		await admin.query(
+			`INSERT INTO "NativeEncodingOperation" ("organizationId", id, "bitmovinAccountId", "scopeVersion", action, fingerprint, state, "updatedAt")
+VALUES ($1,$2,$3,$4,'check-s3-output',repeat('a',64),'PENDING',now())`,
+			[other, id, randomUUID(), randomUUID()],
 		);
+		assert.deepEqual(await databaseBlockers(app), ["NativeEncodingOperation"]);
+		await admin.query('DELETE FROM "NativeEncodingOperation" WHERE id=$1', [
+			id,
+		]);
+		await aisaFixture();
 		await admin.query(
 			`INSERT INTO "EncodingJob" (id,"organizationId",name,status,plan,"updatedAt") VALUES ($1,$2,'fixture','RUNNING','{}',now())`,
 			[id, other],
@@ -86,6 +93,16 @@ async function run({ env, directory }) {
 		} finally {
 			await lock.release();
 		}
+		// Only interrupt the single connection borrowed from this isolated fixture.
+		const connection = await app.connect();
+		const interrupted = await fence({ connect: async () => connection });
+		await connection.end();
+		await assert.rejects(interrupted.verify());
+		await interrupted.release().catch(() => {});
+		assert.deepEqual(await databaseBlockers(app), ["EncodingJob"]);
+		console.log(
+			"AISA proof, pending native operation and lost lock connection passed",
+		);
 		const flag = fc.boolean();
 		const flags = fc.record({
 			pointer: fc.constantFrom("a", "b", null),
@@ -148,6 +165,126 @@ async function run({ env, directory }) {
 		await Promise.all([app.end(), admin.end()]);
 	}
 }
+async function aisaFixture() {
+	const id = randomUUID(),
+		analysisId = randomUUID(),
+		encodingId = randomUUID();
+	const receipt = {
+		analysisId,
+		encodingId,
+		observedAt: new Date().toISOString(),
+	};
+	const channel = {
+		bitmovinEncodingId: encodingId,
+		encoderStoppedConfirmedFor: encodingId,
+		stepLog: [
+			"CREATE_AISA_LIVE_ANALYSIS",
+			"RESOLVE_AISA_LIVE_ENCODING",
+			"START_AISA_LIVE_ANALYSIS",
+			"AWAIT_LIVE_RUNNING",
+		].map((kind, index) => ({
+			step: `step${index}`,
+			kind,
+			refs: {},
+			payload: {},
+			status: index < 2 ? "DONE" : "PENDING",
+			...(index < 2 ? { resourceId: [analysisId, encodingId][index] } : {}),
+		})),
+	};
+	const bound = { ...channel, id, aisaAnalysisId: analysisId };
+	const failed = {
+		...bound,
+		aisaStatus: "TRANSFER_ERROR",
+		providerStatus: "ERROR",
+	};
+	assert.equal(await aisaBlocked(failed, channel), true);
+	assert.equal(
+		await aisaBlocked(
+			{
+				...failed,
+				aisaFinalization: {
+					...receipt,
+					status: "TRANSFER_ERROR",
+					result: "UNAVAILABLE_TERMINAL_FAILURE",
+				},
+			},
+			channel,
+		),
+		false,
+	);
+	const created = {
+		...bound,
+		aisaStatus: "CREATED",
+		providerStatus: "CREATED",
+	};
+	assert.equal(await aisaBlocked(created, channel), true);
+	const cancelled = {
+		...created,
+		aisaFinalization: {
+			...receipt,
+			kind: "NEVER_STARTED",
+			basis: "BOUND_CREATED_NOT_STARTED",
+			runId: id,
+			analysisStatus: "CREATED",
+			encodingStatus: "CREATED",
+		},
+	};
+	assert.equal(await aisaBlocked(cancelled, channel), false);
+	assert.equal(
+		await aisaBlocked({ ...cancelled, id: randomUUID() }, channel),
+		true,
+	);
+}
+
+// Exercise the actual shell gate with an independent lock holder on Linux,
+// including when the test driver runs on a machine without flock.
+function concurrentStopFixture() {
+	const image = readFileSync(
+		new URL("../docker-compose.yml", import.meta.url),
+		"utf8",
+	).match(/image: (postgres:[^\s]+@sha256:[a-f0-9]{64})/)[1];
+	const script = readFileSync(
+		new URL(
+			"../deploy/aws-cpu-demo/host-scripts/bitovp-aws-safe-stop.sh",
+			import.meta.url,
+		),
+		"utf8",
+	);
+	const busy = execFileSync(
+		"docker",
+		[
+			"run",
+			"--rm",
+			"-i",
+			"--network",
+			"none",
+			"--entrypoint",
+			"/bin/bash",
+			image,
+			"-es",
+		],
+		{
+			input: `mkdir -p /opt/bitovp
+exec 8>/run/bitovp-safe-stop.lock
+flock -n 8
+rc=0
+bash -s -- --poweroff <<'STOP' || rc=$?
+${script}
+STOP
+test "$rc" = 1
+`,
+			encoding: "utf8",
+			timeout: 120000,
+		},
+	);
+	assert.deepEqual(JSON.parse(busy), {
+		ok: false,
+		code: "STOP_BUSY",
+		blockers: [],
+	});
+	console.log("Concurrent stop rejected under Linux flock");
+}
+concurrentStopFixture();
 await runFixture({ run });
 async function watchFixture({ admin, app, db, org, directory }) {
 	const preset = randomUUID(),

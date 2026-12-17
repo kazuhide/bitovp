@@ -223,8 +223,12 @@ async function recoverLegacy(io, record, path) {
 	sameStores(services);
 	// A boot must restore the same owner's gate and suppress automatic
 	// activation before we restart even just a data store or sync server.
-	await save(held, join(dirname(path), "draining"));
+	// Until the journal exists a reboot enters through explicit approval.
+	// Persist the marker that this entry point can validate first.
+	const durable = join(dirname(path), "draining");
+	await save(drain, durable);
 	await save(record, path);
+	await save(held, durable);
 	await io.drain.write(held);
 	await io.appRestartPolicy(services, "no");
 	await quiesceCandidate(io, record);

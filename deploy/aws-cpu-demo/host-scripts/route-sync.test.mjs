@@ -122,6 +122,60 @@ test("bounded history delegates older events and counts UTF8 bytes", () => {
 	assert.equal(meta.windowOverflowBeforeMs, 2);
 	assert.throws(() => routeMeta({ ...row, prefix: "あ".repeat(1450) }, url));
 });
+test("a deleted route must wait the full 30 seconds to recreate its token and metadata", async () => {
+	let elapsed = 0;
+	const params = new Map([
+		["token", { current: token }],
+		["meta", { organizationId: org }],
+	]);
+	const sync = createSync({
+		db: {
+			rule: async (_request, _lock, fn) => fn(null),
+			absent: async () => true,
+		},
+		store: {
+			get: async (kind) => params.get(kind),
+			put: async (kind, _id, value) => params.set(kind, value),
+			remove: async (kind) => params.delete(kind),
+		},
+		now: () => elapsed,
+		origin: url,
+	});
+	const request = (operation, fields = {}) =>
+		sync.request({ operation, ruleId, organizationId: org, ...fields });
+	await request("deleteRoute");
+	assert.equal(params.size, 0);
+	const begin = () =>
+		request("beginTransition", {
+			transitionId,
+			targetSyncVersion: 1,
+			bucket: "input",
+			prefix: "",
+			extensions: [],
+			configRevision: 1,
+		});
+	const issue = () =>
+		request("stageToken", {
+			oldTokenHash: null,
+			newToken: token,
+			tokenVersion: 1,
+		});
+	for (const [ms, retryAfter] of [
+		[0, 30],
+		[29500, 1],
+		[29999, 1],
+	]) {
+		elapsed = ms;
+		for (const operation of [issue, begin])
+			await assert.rejects(operation(), { retryAfter });
+		assert.equal(params.size, 0);
+	}
+	elapsed = 30000;
+	await begin();
+	await issue();
+	assert.equal(params.get("token").current, token);
+	assert.equal(params.get("meta").pendingTransition.transitionId, transitionId);
+});
 test("explicit token reissue repairs missing or revoked SSM slots but refuses an unrelated active token", async () => {
 	for (const pair of [
 		undefined,

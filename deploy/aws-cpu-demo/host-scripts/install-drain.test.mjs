@@ -624,6 +624,17 @@ test("a pre-journal deployment requires explicit proof and two fresh scans even 
 			assert.equal(retry.events.filter((e) => e === "scan").length, 2);
 			assert.equal(JSON.parse(await readFile(path, "utf8")).phase, "prepared");
 		} else {
+			// Force the first journal publication to fail between atomic renames.
+			// A reboot must restore the operator-approved gate in this case.
+			await mkdir(path);
+			await assert.rejects(transition(io, "legacy", path), { code: "EISDIR" });
+			await rm(path, { recursive: true });
+			const restored = JSON.parse(
+				await readFile(join(dir, "draining"), "utf8"),
+			);
+			assert.deepEqual(restored, marker);
+			assert.deepEqual(io.events, []);
+			await drain.write(restored);
 			await transition(io, "legacy", path);
 			assert.deepEqual(
 				io.events.filter((e) => e !== "verify"),

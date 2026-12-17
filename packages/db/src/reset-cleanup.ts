@@ -31,6 +31,9 @@ export type ResetCleanupWebhook = {
 	kind: string;
 	providerWebhookId: string | null;
 	providerWebhookIds?: string[];
+	deletedAt?: string | null;
+	/** Journal evidence survives removal of the job or run during reset. */
+	resourceAccount?: { id: string; version: string } | "conflict";
 	url: string | null;
 	tokenHash: string | null;
 	configuration: Prisma.JsonValue;

@@ -143,6 +143,14 @@ export function resetCleanupProvider(
 			},
 			async removeWebhook(hook) {
 				if (hook.accountId !== account.id) return false;
+				const stamp = hook.resourceAccount;
+				if (
+					stamp &&
+					(stamp === "conflict" ||
+						stamp.id !== account.id ||
+						stamp.version !== account.resourceScopeVersion)
+				)
+					return false;
 				const intent = registrationIntent(hook.configuration);
 				const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
 				if (hook.providerWebhookId && !legacyRotation(hook))
@@ -198,17 +206,21 @@ export function resetCleanupProvider(
 					}
 					return true;
 				}
-				const registrationApi = ownedIds.size
-					? api
-					: makeApi({
-							...options,
-							fetch: (url, init) =>
-								fetch(url, {
-									...init,
-									signal: AbortSignal.timeout(10_000),
-									redirect: "error",
-								}),
-						});
+				// A heartbeat replacement can survive a successful deletion of
+				// the old ID. Check the saved receiver before acknowledging either.
+				const reconcileHeartbeat = hook.scope === "hb" && !!hook.url;
+				const registrationApi =
+					ownedIds.size && !reconcileHeartbeat
+						? api
+						: makeApi({
+								...options,
+								fetch: (url, init) =>
+									fetch(url, {
+										...init,
+										signal: AbortSignal.timeout(10_000),
+										redirect: "error",
+									}),
+							});
 				const groups = registrationApi.notifications.webhooks.encoding
 					.encodings as unknown as Record<string, Hooks>;
 				const hooks = groups[hook.kind];
@@ -224,7 +236,7 @@ export function resetCleanupProvider(
 						if (!is404(error)) throw error;
 					}
 				};
-				if (ownedIds.size) {
+				if (ownedIds.size && !reconcileHeartbeat) {
 					for (const id of ownedIds) await remove(id);
 					return true;
 				}
@@ -255,7 +267,7 @@ export function resetCleanupProvider(
 					return page;
 				};
 				const found = await scanWebhookPages(
-					"resource",
+					reconcileHeartbeat ? "heartbeat" : "resource",
 					load,
 					hook.encodingId,
 					hook.kind,
@@ -265,8 +277,13 @@ export function resetCleanupProvider(
 				).catch(() => null);
 				if (!found) return false;
 				if (!Array.isArray(found)) return found;
-				if (found.length === 1 && found[0])
+				if (found.length > 1) return false;
+				if (found.length === 1 && found[0] && !ownedIds.has(found[0]))
 					return { discoveredWebhookId: found[0] };
+				if (reconcileHeartbeat && ownedIds.size) {
+					for (const id of ownedIds) await remove(id);
+					return true;
+				}
 				if (
 					!empty ||
 					hook.claimedUntil ||

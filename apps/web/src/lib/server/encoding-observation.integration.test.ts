@@ -9,12 +9,14 @@ import {
 import {
 	createPrismaClient,
 	createTenantPrismaClient,
+	readResetCleanupTask,
 	resolveWebhookMasterSecret,
 } from "@bitovp/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readInboundEncodingWake } from "../../../../worker/src/notify/dispatcher";
 import type { ServerContext } from "./context";
 import { readEncodingObservations } from "./encoding-observation";
+import { snapshotResetCleanup } from "./reset-cleanup-snapshot";
 import { receiveSignedWebhook } from "./webhook-receiver";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
@@ -225,6 +227,21 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				(await readEncodingObservations(db, [{ ...job, stepLog }])).get(job.id)
 					?.manifests,
 			).toEqual([{ manifestId: id, status: "ERROR", observedAt: now }]);
+			// A later reset must retain the exact creation account even when the
+			// subscription predates credential stamps and the job will be deleted.
+			const taskId = await db.$transaction((tx) =>
+				snapshotResetCleanup(tx, new Set(["webhookRegistrations"]), cipher),
+			);
+			if (!taskId) throw new Error("Expected reset evidence");
+			try {
+				const task = await readResetCleanupTask(db, cipher, taskId);
+				expect(
+					task?.payload.webhooks.find((x) => x.encodingId === id)
+						?.resourceAccount,
+				).toEqual({ id: account, version });
+			} finally {
+				await db.resetCleanupTask.delete({ where: { id: taskId } });
+			}
 			await db.encodingJob.update({
 				where: { id: job.id },
 				data: { stepLog: [] },

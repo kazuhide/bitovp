@@ -54,6 +54,47 @@ export function isManagedWebhookKind(raw: string): raw is ManagedWebhookKind {
 	);
 }
 
+/** A registration may predate versioned intents. Retain the exact creator's
+ * account when the job or run is removed. A conflicting stamp is never a
+ * license to use the current credential. */
+export function webhookResourceAccount(
+	stepLog: unknown,
+	id: string,
+): { id: string; version: string } | "conflict" | undefined {
+	if (!Array.isArray(stepLog)) return;
+	let result: { id: string; version: string } | undefined;
+	for (const step of stepLog) {
+		if (
+			step?.status !== "DONE" ||
+			step.resourceId !== id ||
+			step.resourceAccount == null
+		)
+			continue;
+		switch (step.kind) {
+			case "CREATE_ENCODING":
+			case "RESOLVE_AISA_LIVE_ENCODING":
+			case "CREATE_MANIFEST_DASH":
+			case "CREATE_MANIFEST_HLS":
+			case "CREATE_MANIFEST_SMOOTH":
+				break;
+			default:
+				continue;
+		}
+		const account = step.resourceAccount;
+		if (
+			typeof account.id !== "string" ||
+			!account.id ||
+			typeof account.version !== "string" ||
+			!account.version ||
+			(result &&
+				(result.id !== account.id || result.version !== account.version))
+		)
+			return "conflict";
+		result = { id: account.id, version: account.version };
+	}
+	return result;
+}
+
 const providerId =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

@@ -17,11 +17,75 @@ import {
 	VOD_WEBHOOK_KINDS,
 	WEBHOOK_REGISTRATION_KINDS,
 	webhookKeyId,
+	webhookResourceAccount,
 	webhookResourceIds,
 	webhookUrlMatchesBase,
 } from "./registration";
 
 describe("webhook registration contract (WP-G G-2)", () => {
+	it("retains only unambiguous credentials for the exact resource across retries, replacements and AISA resolution", () => {
+		fc.assert(
+			fc.property(
+				fc.array(
+					fc.record({
+						status: fc.constantFrom("DONE", "DONE", "PENDING"),
+						resourceId: fc.constantFrom("current", "replaced"),
+						kind: fc.constantFrom(
+							"RESOLVE_AISA_LIVE_ENCODING",
+							"CREATE_ENCODING",
+							"CREATE_MANIFEST_HLS",
+							"CREATE_MANIFEST_DASH",
+							"CREATE_MANIFEST_SMOOTH",
+							"START_ENCODING",
+						),
+						resourceAccount: fc.option(
+							fc.record({
+								id: fc.constantFrom("a", "b"),
+								version: fc.constantFrom("one", "two"),
+							}),
+						),
+					}),
+					{ maxLength: 30 },
+				),
+				(entries) => {
+					const owners = entries
+						.filter(
+							(e) =>
+								e.status === "DONE" &&
+								e.resourceId === "current" &&
+								e.kind !== "START_ENCODING" &&
+								e.resourceAccount,
+						)
+						.map((e) => e.resourceAccount);
+					const expected =
+						new Set(owners.map((o) => JSON.stringify(o))).size > 1
+							? "conflict"
+							: owners[0];
+					expect(webhookResourceAccount(entries, "current")).toEqual(expected);
+					expect(
+						webhookResourceAccount(
+							[...entries, ...entries].reverse(),
+							"current",
+						),
+					).toEqual(expected);
+				},
+			),
+			{ numRuns: 500 },
+		);
+		expect(
+			webhookResourceAccount(
+				[
+					{
+						kind: "CREATE_ENCODING",
+						resourceId: "current",
+						status: "DONE",
+						resourceAccount: { id: "a" },
+					},
+				],
+				"current",
+			),
+		).toBe("conflict");
+	});
 	it("keeps account-level management limited to the four list/delete groups", () => {
 		expect([...WEBHOOK_REGISTRATION_KINDS]).toEqual([
 			"finished",

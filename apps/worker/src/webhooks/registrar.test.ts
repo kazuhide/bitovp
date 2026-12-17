@@ -196,6 +196,59 @@ function job(
 }
 
 describe("webhook registrar — register on start", () => {
+	it("retains a confirmed legacy recovery ID after losing the DELETE response", async () => {
+		const h = harness();
+		const id = "ac711b73-820f-4144-94a4-e3be437630da";
+		job(h.db, "job", id, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "FAILED",
+			providerWebhookId: "confirmed",
+			configuration: { createAttempted: true },
+			deletedAt: null,
+			note: "delete failed (terminal)",
+		});
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		await h.registrar.tick();
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(
+			h.provider.removed
+				.filter((x) => x.kind === "finished")
+				.map((x) => x.webhookId),
+		).toEqual(["confirmed"]);
+		expect(row.status).toBe("DELETED");
+	});
+	it.each([
+		"ACTIVE",
+		"FAILED",
+	])("does not remove or recover a legacy %s hook after a credential rotation predating owner lookup", async (status) => {
+		const encId = "ac711b73-820f-4144-94a4-e3be437630da";
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status,
+			configuration: { createAttempted: true },
+			providerWebhookId: "old",
+		});
+		Object.assign(h.db.jobs[0] as Row, {
+			status: "FINISHED",
+			stepLog: [
+				{
+					kind: "CREATE_ENCODING",
+					resourceId: encId,
+					status: "DONE",
+					resourceAccount: { id: ACCOUNT, version: "prior" },
+				},
+			],
+		});
+		await h.registrar.tick();
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.provider.removed).toEqual([]);
+		expect(row.note).toBe("provider: account scope changed");
+	});
 	it.each([
 		false,
 		true,
@@ -1314,6 +1367,118 @@ describe("targeted pre-start registration and recovery", () => {
 				.map((call) => call.webhookId),
 		).toEqual(terminal ? ["replacement"] : []);
 		expect(h.provider.created).toHaveLength(4);
+	});
+	it.each([
+		"DELETED",
+		"SKIPPED",
+	])("normalizes a legacy %s replacement crash on preflight without resending or touching another owner", async (status) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		job(h.db, "other", second, "RUNNING");
+		await h.registrar.tick();
+		const stale = {
+			status,
+			providerWebhookId: "retired",
+			configuration: { createAttempted: true },
+			claimedUntil: T0,
+			deletedAt: T0,
+		};
+		const rows = h.db.registrations.filter((r) => r.kind === "finished");
+		for (const r of rows) Object.assign(r, stale);
+		const row = rows.find((r) => r.encodingId === encId) as Row;
+		const url = row.url;
+		const other = rows.find((r) => r.encodingId === second) as Row;
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			claimedUntil: null,
+			deletedAt: null,
+			url,
+		});
+		expect(other).toMatchObject(stale);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.provider.created).toHaveLength(8);
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["replacement"]);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "ACTIVE",
+			providerWebhookId: "replacement",
+			url,
+		});
+		expect(other).toMatchObject({
+			status: "ACTIVE",
+			providerWebhookId: "replacement",
+		});
+		expect(h.provider.created).toHaveLength(8);
+	});
+	it.each([
+		true,
+		false,
+	])("protects legacy DELETED POST evidence from TTL prune and reconciles only the replacement after expiry (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		const url = row.url;
+		const stale = {
+			status: "DELETED",
+			providerWebhookId: "retired",
+			configuration: { createAttempted: true },
+			claimedUntil: new Date(T0.getTime() + 1000),
+			deletedAt: new Date(T0.getTime() - REGISTRATION_TOMBSTONE_TTL_MS - 1),
+		};
+		Object.assign(row, stale);
+		const lookup = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(["replacement"]);
+		await h.registrar.tick();
+		expect(lookup).not.toHaveBeenCalled();
+		expect(h.db.registrations).toContain(row);
+		expect(row).toMatchObject(stale);
+		h.advance(1001);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			claimedUntil: null,
+			deletedAt: null,
+			url,
+		});
+		expect(lookup).toHaveBeenCalledTimes(1);
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: terminal ? "DELETED" : "ACTIVE",
+			providerWebhookId: "replacement",
+			url,
+		});
+		expect(
+			h.provider.removed
+				.filter((entry) => entry.kind === "finished")
+				.map((entry) => entry.webhookId),
+		).toEqual(terminal ? ["replacement"] : []);
+		expect(h.provider.created).toHaveLength(4);
+	});
+	it("keeps a finalized unclaimed legacy deletion eligible for TTL pruning", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const row = h.db.registrations.find((r) => r.kind === "finished") as Row;
+		Object.assign(row, {
+			status: "DELETED",
+			providerWebhookId: "retired",
+			configuration: { createAttempted: true },
+			claimedUntil: null,
+			deletedAt: new Date(T0.getTime() - REGISTRATION_TOMBSTONE_TTL_MS - 1),
+		});
+		const result = await h.registrar.tick();
+		expect(result.pruned).toBe(1);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.db.registrations).not.toContain(row);
 	});
 	it("never looks up or deletes an unresolved legacy rotation via a newly selected credential", async () => {
 		const h = harness();

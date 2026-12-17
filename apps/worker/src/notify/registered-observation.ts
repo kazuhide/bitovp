@@ -9,6 +9,7 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma, WebhookEvent } from "@bitovp/db";
 
+import { legacyRotation } from "../webhooks/resource-notifications";
 import { vodWebhookResources } from "../webhooks/vod-resources";
 export type ProviderWake = {
 	encodingId: string;
@@ -72,13 +73,16 @@ export async function observeRegisteredDelivery(
 			Array<{
 				id: string;
 				providerWebhookId: string | null;
+				url: string | null;
+				claimedUntil: Date | null;
+				deletedAt: Date | null;
 				status: string;
 				bitmovinAccountId: string;
 				configuration: Prisma.JsonValue;
 				lastDeliveryAt: Date | null;
 			}>
 		>`
-			SELECT id,"providerWebhookId",status,"bitmovinAccountId",configuration,"lastDeliveryAt"
+			SELECT id,"providerWebhookId",url,"claimedUntil","deletedAt",status,"bitmovinAccountId",configuration,"lastDeliveryAt"
 			FROM "WebhookRegistration"
 			WHERE "organizationId"=${organizationId}::uuid AND scope='j'
 				AND "tokenHash"=${receiverTokenHash} AND kind=${kind} AND "encodingId"=${id}
@@ -87,6 +91,10 @@ export async function observeRegisteredDelivery(
 			FOR UPDATE
 		`;
 		if (!reg) return null;
+		// The previous registrar could leave a retired ID beside the new URL.
+		// Keep the verified delivery pending until list reconciliation resolves it.
+		if (legacyRotation({ ...reg, scope: "j", kind }))
+			throw new Error("Awaiting webhook registration confirmation");
 		if (!reg.providerWebhookId) {
 			// The first delivery can beat the registration POST's response.
 			if (reg.status === "SKIPPED" || reg.status === "FAILED")

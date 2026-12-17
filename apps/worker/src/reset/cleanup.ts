@@ -203,10 +203,11 @@ function mergeDiscoveredWebhooks(
 		if ("resume" in result) {
 			// A concurrent registrar's exact ID supersedes any partial read.
 			if (
-				(!hook.providerWebhookId || legacyRotation(hook)) &&
-				!hook.providerWebhookIds?.length
+				hook.scope === "hb" ||
+				((!hook.providerWebhookId || legacyRotation(hook)) &&
+					!hook.providerWebhookIds?.length)
 			) {
-				hook.providerWebhookId = null;
+				if (hook.scope !== "hb") hook.providerWebhookId = null;
 				hook.configuration = recoveryConfiguration(
 					hook.configuration,
 					result.resume,

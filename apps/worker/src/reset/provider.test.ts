@@ -28,7 +28,11 @@ async function fixture() {
 	const api = {
 		encoding: { encodings, live: { streamKeys: keys } },
 		notifications: {
-			webhooks: { encoding: { encodings: { finished: hooks } } },
+			webhooks: {
+				encoding: {
+					encodings: { finished: hooks, liveEncodingHeartbeat: hooks },
+				},
+			},
 		},
 	} as unknown as BitmovinApi;
 	const cipher = {
@@ -53,6 +57,23 @@ async function fixture() {
 	};
 	return { provider, encodings, hooks, keys, hook };
 }
+it("retains legacy registrations whose captured source account predates the reset credential", async () => {
+	const f = await fixture();
+	for (const resourceAccount of [
+		{ id: "account", version: "before" },
+		{ id: "other", version: "one" },
+		"conflict" as const,
+	]) {
+		const hook = {
+			...f.hook,
+			providerWebhookId: "old",
+			status: "ACTIVE",
+			resourceAccount,
+		};
+		expect(await f.provider.removeWebhook(hook)).toBe(false);
+	}
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+});
 it("stops live and VOD resources through their distinct provider endpoints", async () => {
 	const f = await fixture();
 	f.encodings.get.mockResolvedValue({ id: "encoding", type: "LIVE" });
@@ -130,6 +151,56 @@ it("bounds the native mutation at transport entry and never follows or retries a
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+it("checks for a replacement heartbeat at the saved URL before accepting an old ID's 404", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		url: "https://receiver/heartbeat",
+		providerWebhookId: "old",
+	};
+	const list = f.hooks.listByEncodingId;
+	const remove = f.hooks.deleteByEncodingIdAndWebhookId;
+	list.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
+		items: [
+			{ id: "new", url: hook.url },
+			{ id: "foreign", url: "https://elsewhere" },
+		],
+	});
+	remove.mockRejectedValueOnce({ httpStatusCode: 404, errorCode: 1001 });
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "new",
+	});
+	expect(remove).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookIds: ["old", "new"],
+		}),
+	).toBe(true);
+	expect(remove.mock.calls).toEqual([
+		["encoding", "old"],
+		["encoding", "new"],
+	]);
+	remove.mockClear();
+	list.mockResolvedValue({
+		offset: 0,
+		totalCount: 2,
+		items: [{ id: "new", url: hook.url }],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(remove).not.toHaveBeenCalled();
+	list.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [{ id: "foreign", url: "https://elsewhere" }],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(true);
+	expect(remove.mock.calls).toEqual([["encoding", "old"]]);
 });
 it("clears historical unknown hooks only after an empty list and terminal parent", async () => {
 	const f = await fixture();
@@ -246,6 +317,40 @@ it.each([
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+it.each([
+	"DELETED",
+	"SKIPPED",
+])("does not delete a retired ID when a legacy %s rotation crashed during CREATE", async (status) => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		status,
+		providerWebhookId: "retired",
+		url: "https://receiver/new",
+		configuration: { createAttempted: true },
+		claimedUntil: new Date(0).toISOString(),
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	f.hooks.listByEncodingId.mockResolvedValue({
+		offset: 0,
+		totalCount: 1,
+		items: [{ id: "replacement", url: hook.url }],
+	});
+	expect(await f.provider.removeWebhook(hook)).toEqual({
+		discoveredWebhookId: "replacement",
+	});
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookId: "replacement",
+			providerWebhookIds: ["replacement"],
+		}),
+	).toBe(true);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId.mock.calls).toEqual([
+		["encoding", "replacement"],
+	]);
 });
 it("keeps a possible lost legacy POST unresolved after a negative lookup, even if its encoder finished", async () => {
 	const f = await fixture();

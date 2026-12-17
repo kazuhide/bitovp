@@ -21,6 +21,7 @@ import {
 	WEBHOOK_RECONCILE_REQUEST_KEY,
 	webhookKeyId,
 	webhookReceiverPath,
+	webhookResourceAccount,
 	webhookUrlMatchesBase,
 } from "@bitovp/core";
 import type {
@@ -266,6 +267,39 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		});
 		const keyId = webhookKeyId(master.secret);
 
+		// A legacy rotation could die after POST with the previous DELETED
+		// status and ID still on the replacement URL. Recover the intent first
+		// on both entry points. Only the periodic pass can spend lookup calls.
+		const interrupted = await deps.prisma.webhookRegistration.findMany({
+			where: {
+				...target,
+				scope: "j",
+				status: { in: ["DELETED", "SKIPPED"] },
+				claimedUntil: { lte: at },
+				url: { not: null },
+			},
+		});
+		for (const row of interrupted) {
+			if (!legacyRotation(row)) continue;
+			await deps.prisma.webhookRegistration.updateMany({
+				where: {
+					...target,
+					id: row.id,
+					scope: "j",
+					status: row.status,
+					updatedAt: row.updatedAt,
+					claimedUntil: row.claimedUntil,
+				},
+				data: {
+					status: "FAILED",
+					providerWebhookId: null,
+					claimedUntil: null,
+					deletedAt: null,
+					note: "provider: registration unresolved",
+				},
+			});
+		}
+
 		if (target) {
 			await register();
 			return stats;
@@ -316,7 +350,12 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			},
 			include: {
 				encodingJob: {
-					select: { status: true, bitmovinEncodingId: true, ...ownerSelect },
+					select: {
+						status: true,
+						bitmovinEncodingId: true,
+						stepLog: true,
+						...ownerSelect,
+					},
 				},
 				liveChannelRun: {
 					select: {
@@ -572,6 +611,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						!owner ||
 						!sameOwner(owner, candidate) ||
 						owner.status === "ACTIVE" ||
+						// A legacy claim may have appeared after normalization.
+						(owner.status === "DELETED" && owner.claimedUntil) ||
 						(owner.claimedUntil && owner.claimedUntil > at) ||
 						(owner.nextAttemptAt && owner.nextAttemptAt > at)
 					)
@@ -755,6 +796,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		const pruned = await deps.prisma.webhookRegistration.deleteMany({
 			where: {
 				status: "DELETED",
+				claimedUntil: null,
 				deletedAt: {
 					lt: new Date(at.getTime() - REGISTRATION_TOMBSTONE_TTL_MS),
 				},
@@ -1023,6 +1065,7 @@ function retireReason(
 		encodingJob:
 			| (ResourceOwner & {
 					status: EncodingJobStatus;
+					stepLog: unknown;
 					bitmovinEncodingId: string | null;
 			  })
 			| null;
@@ -1040,6 +1083,17 @@ function retireReason(
 ): RetireReason | null {
 	const account = row.encodingJob ?? row.liveChannelRun?.liveChannel;
 	const scope = registrationIntent(row.configuration).resourceScopeVersion;
+	const origin = webhookResourceAccount(
+		row.encodingJob?.stepLog,
+		row.encodingId,
+	);
+	if (
+		origin &&
+		(origin === "conflict" ||
+			origin.id !== row.bitmovinAccountId ||
+			origin.version !== account?.bitmovinAccount?.resourceScopeVersion)
+	)
+		return "accountScopeChanged";
 	if (
 		row.liveChannelRun &&
 		!liveOwnsRegistration(row.liveChannelRun, row.encodingId)

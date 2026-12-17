@@ -1,4 +1,4 @@
-import { webhookResourceIds } from "@bitovp/core";
+import { webhookResourceAccount, webhookResourceIds } from "@bitovp/core";
 
 /** The worker may subscribe to, and accept receipts for, the same resources. */
 export function vodWebhookResources(job: {
@@ -16,19 +16,19 @@ export function vodWebhookResources(job: {
 		version,
 	);
 	const single = job.bitmovinEncodingId;
-	if (!single) return { encodingIds, manifestIds };
-	// The single-ID column predates journal account stamps. A recorded
-	// conflicting scope always vetoes this historical fallback.
-	const conflicting =
-		Array.isArray(job.stepLog) &&
-		job.stepLog.some(
-			(step) =>
-				step?.kind === "CREATE_ENCODING" &&
-				step.status === "DONE" &&
-				step.resourceId === single &&
-				step.resourceAccount != null &&
-				(step.resourceAccount.id !== account ||
-					step.resourceAccount.version !== version),
+	// Pre-versioned single-ID jobs have no stamp. A known conflict always
+	// vetoes the column fallback, including AISA Live resolutions.
+	const owns = (id: string) => {
+		const stamp = webhookResourceAccount(job.stepLog, id);
+		return (
+			stamp === undefined ||
+			(stamp !== "conflict" &&
+				stamp.id === account &&
+				stamp.version === version)
 		);
-	return { encodingIds: conflicting ? [] : [single], manifestIds };
+	};
+	return {
+		encodingIds: (single ? [single] : encodingIds).filter(owns),
+		manifestIds: manifestIds.filter(owns),
+	};
 }

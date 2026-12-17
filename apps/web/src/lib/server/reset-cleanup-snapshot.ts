@@ -1,4 +1,4 @@
-import type { SecretCipher } from "@bitovp/core";
+import { type SecretCipher, webhookResourceAccount } from "@bitovp/core";
 import {
 	type AppTransactionClient,
 	createResetCleanupTask,
@@ -230,6 +230,10 @@ export async function snapshotResetCleanup(
 		selected.has("applicationSettings")
 	) {
 		const rows = await tx.webhookRegistration.findMany({
+			include: {
+				encodingJob: { select: { stepLog: true } },
+				liveChannelRun: { select: { stepLog: true } },
+			},
 			where: {
 				OR: [{ status: { not: "DELETED" } }, { claimedUntil: { not: null } }],
 			},
@@ -244,6 +248,11 @@ export async function snapshotResetCleanup(
 				accountId: row.bitmovinAccountId,
 				kind: row.kind,
 				providerWebhookId: row.providerWebhookId,
+				deletedAt: row.deletedAt?.toISOString() ?? null,
+				resourceAccount: webhookResourceAccount(
+					row.encodingJob?.stepLog ?? row.liveChannelRun?.stepLog,
+					row.encodingId,
+				),
 				url: row.url,
 				tokenHash: row.tokenHash,
 				configuration: row.configuration,

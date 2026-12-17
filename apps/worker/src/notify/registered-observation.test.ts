@@ -8,6 +8,9 @@ function setup() {
 		id: "reg",
 		status: "ACTIVE",
 		providerWebhookId: "hook" as string | null,
+		url: "https://receiver/current",
+		deletedAt: new Date(0),
+		claimedUntil: null as Date | null,
 		bitmovinAccountId: "account",
 		configuration: {} as Record<string, unknown>,
 		lastDeliveryAt: receivedAt,
@@ -107,6 +110,29 @@ it("retries a valid first delivery during registration, then accepts only the pr
 		data: { configuration: { deliveredKind: "finished" } },
 	});
 });
+it.each([
+	"FAILED",
+	"DELETED",
+])("retries the first receipt for an unresolved %s legacy rotation", async (status) => {
+	const { reg, act, update } = setup();
+	Object.assign(reg, {
+		status,
+		configuration: { createAttempted: true },
+		providerWebhookId: "retired",
+		claimedUntil: status === "DELETED" ? new Date(0) : null,
+	});
+	await expect(act()).rejects.toThrow(
+		"Awaiting webhook registration confirmation",
+	);
+	expect(update).not.toHaveBeenCalled();
+	Object.assign(reg, {
+		status: "ACTIVE",
+		providerWebhookId: "hook",
+		claimedUntil: null,
+	});
+	expect(await act()).toEqual({ encodingId: "current", vodTerminal: true });
+	expect(update).toHaveBeenCalledOnce();
+});
 it("replaces an unconfirmed legacy sibling timestamp when processing a delayed manifest receipt", async () => {
 	const { reg, act, update } = setup();
 	const newer = new Date(receivedAt.getTime() + 8000);
@@ -126,11 +152,14 @@ it("replaces an unconfirmed legacy sibling timestamp when processing a delayed m
 	await act(manifest, owner);
 	expect(update).not.toHaveBeenCalled();
 });
-it("ignores a Live subscription claimed under credentials newer than its run", async () => {
+it.each([
+	"CREATE_ENCODING",
+	"RESOLVE_AISA_LIVE_ENCODING",
+])("ignores a Live subscription claimed under credentials newer than %s", async (kind) => {
 	const { reg, act, run, update } = setup();
 	reg.configuration = { resourceScopeVersion: "version" };
 	run.stepLog.push({
-		kind: "CREATE_ENCODING",
+		kind,
 		status: "DONE",
 		resourceId: "current",
 		resourceAccount: { id: "account", version: "prior" },

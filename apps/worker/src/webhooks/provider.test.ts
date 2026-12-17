@@ -11,6 +11,7 @@ import {
 	registrarFetch,
 	WEBHOOK_REGISTRAR_ACTOR,
 } from "./provider";
+import { scanWebhookPages } from "./resource-notifications";
 
 /**
  * Review-187 C1's lesson, applied to the per-encoding surface: the mock must
@@ -482,12 +483,25 @@ describe("per-resource subscription wires with the real SDK", () => {
 		expect(partial).toMatchObject({ resume: { offset: 10000 } });
 		if (Array.isArray(partial)) throw new Error("Expected checkpoint");
 		pages.length = 0;
+		const checking = await api.findOwned(
+			"target",
+			"finished",
+			endpoint,
+			() => true,
+			{ notificationCursor: partial.resume },
+		);
+		expect(checking).toMatchObject({ resume: { offset: 9800 } });
+		if (Array.isArray(checking))
+			throw new Error("Expected verification checkpoint");
+		expect(pages).toHaveLength(100);
+		expect(pages.slice(0, 3)).toEqual([9900, 10000, 0]);
+		pages.length = 0;
 		expect(
 			await api.findOwned("target", "finished", endpoint, () => true, {
-				notificationCursor: partial.resume,
+				notificationCursor: checking.resume,
 			}),
 		).toEqual(["hook-10000"]);
-		expect(pages).toEqual([9900, 10000]);
+		expect(pages).toEqual([9700, 9800, 9900, 10000]);
 		short = true;
 		await expect(
 			api.findOwned("target", "finished", endpoint, () => true),
@@ -558,6 +572,69 @@ describe("per-resource subscription wires with the real SDK", () => {
 			vi.unstubAllGlobals();
 		}
 	});
+	it.each([
+		"duplicate",
+		"different-id",
+		"stable",
+	])("verifies every prior page of the 10,001-hook list before adoption (%s)", async (mode) => {
+		let window = 0;
+		const offsets: number[][] = [[], [], []];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				const offset = Number(new URL(url).searchParams.get("offset"));
+				offsets[window]?.push(offset);
+				const items = Array.from(
+					{ length: Math.min(100, 10001 - offset) },
+					(_, i) => {
+						// The count, candidate page and previous boundary stay identical.
+						const interior = window > 0 && offset + i === 1250;
+						return {
+							id:
+								interior && mode === "different-id"
+									? "replaced"
+									: `hook-${offset + i}`,
+							resourceId: "target",
+							eventType: "MANIFEST_ERROR",
+							type: "WEBHOOK",
+							url:
+								offset + i === 10000 || (interior && mode === "duplicate")
+									? endpoint
+									: "other",
+						};
+					},
+				);
+				return Response.json({
+					data: { result: { totalCount: 10001, offset, items } },
+				});
+			}),
+		);
+		try {
+			const api = await setup(fetch).provider;
+			const scan = (notificationCursor?: unknown) =>
+				api.findOwned("target", "manifestError", endpoint, () => true, {
+					notificationCursor,
+				});
+			let result = await scan();
+			expect(result).toMatchObject({ resume: { offset: 10000 } });
+			while (!Array.isArray(result) && result.resume && window < 2) {
+				expect(JSON.stringify(result)).not.toContain(endpoint);
+				window++;
+				result = await scan(result.resume);
+			}
+			expect(result).toEqual(
+				mode === "stable" ? ["hook-10000"] : { resume: null },
+			);
+			expect(offsets.every((read) => read.length <= 100)).toBe(true);
+			expect(offsets.slice(1).flat()).toContain(1200);
+			if (mode === "stable") {
+				expect(window).toBe(2);
+				expect(new Set(offsets.slice(1).flat()).size).toBe(101);
+			}
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 	it("resumes a 10,001-hook list at its verified boundary and restarts when that boundary changes", async () => {
 		const seen: number[] = [];
 		let changed = false;
@@ -598,16 +675,15 @@ describe("per-resource subscription wires with the real SDK", () => {
 			expect(JSON.stringify(partial)).not.toContain(endpoint);
 			const config = { notificationCursor: partial.resume };
 			seen.length = 0;
-			expect(
-				await api.findOwned(
-					"target",
-					"manifestError",
-					endpoint,
-					() => true,
-					config,
-				),
-			).toEqual(["hook-10000"]);
-			expect(seen).toEqual([9900, 10000]);
+			const checking = await api.findOwned(
+				"target",
+				"manifestError",
+				endpoint,
+				() => true,
+				config,
+			);
+			expect(checking).toMatchObject({ resume: { offset: 9800 } });
+			expect(seen.slice(0, 3)).toEqual([9900, 10000, 0]);
 			changed = true;
 			seen.length = 0;
 			expect(
@@ -682,12 +758,71 @@ describe("per-resource subscription wires with the real SDK", () => {
 			);
 			if (mode === "match") {
 				expect(result).toEqual(["hook-1"]);
-				expect(seen).toEqual([100, 200, 0]);
+				expect(seen).toEqual([100, 200, 0, 100, 200, 0]);
 			} else expect(result).toEqual({ resume: null });
 		} finally {
 			clock.mockRestore();
 			vi.unstubAllGlobals();
 		}
+	});
+	it("preserves the second pass across repeated 40s sweep cutoffs", async () => {
+		let now = 0;
+		const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+		const pages: number[] = [];
+		const load = async (offset: number) => {
+			pages.push(offset);
+			now += 21_000;
+			const items = Array.from(
+				{ length: Math.min(100, 201 - offset) },
+				(_, i) => ({
+					id: `hook-${offset + i}`,
+					url: i + offset === 1 ? endpoint : "other",
+				}),
+			);
+			return { offset, totalCount: 201, items };
+		};
+		try {
+			const scan = (notificationCursor?: unknown) =>
+				scanWebhookPages(
+					"resource",
+					load,
+					"target",
+					"finished",
+					endpoint,
+					() => true,
+					{ notificationCursor },
+				);
+			let result = await scan();
+			for (let i = 0; i < 6 && !Array.isArray(result) && result.resume; i++)
+				result = await scan(result.resume);
+			expect(result).toEqual(["hook-1"]);
+			expect(pages).toEqual([0, 100, 100, 200, 0, 100, 100, 200, 200, 0]);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+	it("distinguishes a complete heartbeat absence from ambiguous or changing pages", async () => {
+		const scan = (urls: string[], countChanged = false) =>
+			scanWebhookPages(
+				"heartbeat",
+				async (offset) => ({
+					offset,
+					totalCount: urls.length + (countChanged && offset > 0 ? 1 : 0),
+					items: urls
+						.slice(offset, offset + 100)
+						.map((url, i) => ({ id: `hook-${offset + i}`, url })),
+				}),
+				"target",
+				"liveEncodingHeartbeat",
+				endpoint,
+				() => true,
+			);
+		expect(await scan(["other"])).toEqual([]);
+		expect(await scan(["other", endpoint])).toEqual(["hook-1"]);
+		expect(await scan([endpoint, endpoint])).toEqual({ resume: null });
+		expect(await scan(Array(101).fill("other"), true)).toEqual({
+			resume: null,
+		});
 	});
 	it("stops on a full final page when the provider reports the total count, even past page 40", async () => {
 		const transport = vi.fn(async (url: string) => {

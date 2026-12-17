@@ -94,10 +94,13 @@ export function resourceNotification(
 }
 
 /** Older rotations wrote the replacement URL before POST but retained the
- * previous, already deleted ID on failure. Never treat it as positive evidence
- * for the replacement. New intents pin their account version before POST. */
+ * previous, already deleted ID on failure. A crash before finalization also
+ * left the old status and a lease. An unclaimed DELETED row is a tombstone.
+ * New intents pin their account version before POST. */
 export function legacyRotation(row: {
 	status: string;
+	claimedUntil: Date | string | null;
+	deletedAt?: Date | string | null;
 	scope: string;
 	kind: string;
 	url: string | null;
@@ -109,10 +112,17 @@ export function legacyRotation(row: {
 	return (
 		row.scope === "j" &&
 		isWebhookRegistrationKind(row.kind) &&
-		row.status === "FAILED" &&
+		// The old rotation retained deletedAt. A FAILED row with a known
+		// null deletion time can carry a confirmed ID saved before DELETE.
+		// Older reset payloads omitted the field and still need reconciliation.
+		((row.status === "FAILED" &&
+			row.deletedAt !== null &&
+			!!row.providerWebhookId) ||
+			((row.status === "DELETED" || row.status === "SKIPPED") &&
+				row.claimedUntil != null)) &&
 		!!row.url &&
-		!!row.providerWebhookId &&
-		!row.providerWebhookIds?.includes(row.providerWebhookId) &&
+		(!row.providerWebhookId ||
+			!row.providerWebhookIds?.includes(row.providerWebhookId)) &&
 		intent.createAttempted === true &&
 		intent.resourceScopeVersion === undefined
 	);
@@ -129,6 +139,9 @@ type NotificationCursor = {
 	boundary: string;
 	candidate: number | null;
 	candidateHash: string | null;
+	// Old cursors without a page chain are decoded as a fresh search.
+	listHash?: string;
+	expectedHash?: string;
 };
 export type RecoveryProgress = { resume: NotificationCursor | null };
 export type NotificationLookup = string[] | RecoveryProgress;
@@ -162,7 +175,11 @@ function resumeCursor(configuration: unknown, binding: string) {
 		state.binding !== binding ||
 		!Number.isSafeInteger(state.total) ||
 		!Number.isSafeInteger(state.offset) ||
-		state.offset <= 0 ||
+		state.offset < 0 ||
+		(state.offset === 0 && !state.expectedHash) ||
+		typeof state.listHash !== "string" ||
+		(state.expectedHash !== undefined &&
+			typeof state.expectedHash !== "string") ||
 		state.offset > state.total ||
 		(state.offset !== state.total && state.offset % 100 !== 0) ||
 		typeof state.boundary !== "string" ||
@@ -184,8 +201,7 @@ function resumeCursor(configuration: unknown, binding: string) {
  * Recovery after an ambiguous POST. The SDK projects URLs out of the
  * account list and exposes only offset and limit, so validate the GET's
  * wire envelope. Bound each sweep, not the number of pages in the account.
- * Resume by checking the last complete page, and recheck a candidate
- * from any earlier page before releasing its exact ID for adoption.
+ * The shared scanner verifies all pages before adopting a resumed match.
  */
 export async function findResourceNotifications(
 	client: (read: NotificationFetch) => BitmovinApi,
@@ -231,9 +247,15 @@ export async function findResourceNotifications(
 
 /** Per-encoding endpoints already constrain kind and resource. The generic
  * account endpoint must prove both from the raw notification fields.
- * Both endpoints must prove completeness, uniqueness and exact receiver. */
+ * Both endpoints must prove completeness, uniqueness and exact receiver.
+ * Heartbeat reset also distinguishes a proven zero from an inconclusive
+ * lookup: only the former returns an empty array.
+ *
+ * The API has no snapshot token. For multi-sweep lookups we require two
+ * independent identical ordered observations of the whole list. This
+ * detects changes on interior pages, but cannot make provider reads atomic. */
 export async function scanWebhookPages(
-	source: "account" | "resource",
+	source: "account" | "resource" | "heartbeat",
 	load: (
 		offset: number,
 	) => Promise<{ items?: unknown[]; offset?: number; totalCount?: number }>,
@@ -280,7 +302,7 @@ export async function scanWebhookPages(
 				throw new Error("Notification identity unavailable");
 			ids.add(entry.id);
 			if (
-				source === "resource" ||
+				source !== "account" ||
 				(entry.type === "WEBHOOK" &&
 					entry.resourceId === resourceId &&
 					typeof entry.eventType === "string" &&
@@ -312,42 +334,68 @@ export async function scanWebhookPages(
 
 	let last: Awaited<ReturnType<typeof readPage>> = null;
 	const seen = new Set<string>();
-	if (state) {
+	const inconclusive = (): NotificationLookup =>
+		initial || source === "heartbeat" ? { resume: null } : [];
+	if (state && state.offset > 0) {
 		last = await readPage(Math.floor((state.offset - 1) / 100) * 100);
 		if (!last || last === "changed" || last.boundary !== state.boundary)
 			return { resume: null };
 		for (const id of last.ids) seen.add(id);
 	}
-	while (!state || state.offset < state.total) {
-		const offset = state?.offset ?? 0;
-		try {
-			last = await readPage(offset);
-		} catch (error) {
-			// A transient read failure must not discard progress through an
-			// otherwise stable large account. Retry this same page next sweep.
-			if (state && state !== initial) return { resume: state };
-			throw error;
+	for (;;) {
+		while (!state || state.offset < state.total) {
+			const offset = state?.offset ?? 0;
+			try {
+				last = await readPage(offset);
+			} catch (error) {
+				// A transient read failure must not discard progress through an
+				// otherwise stable large account. Retry this same page next sweep.
+				if (state && state !== initial) return { resume: state };
+				throw error;
+			}
+			if (!last) return { resume: state ?? null };
+			if (last === "changed") return inconclusive();
+			for (const id of last.ids) {
+				if (seen.has(id)) return { resume: null };
+				seen.add(id);
+			}
+			if (last.ambiguous || (last.match && state?.candidate != null))
+				return inconclusive();
+			state = {
+				binding,
+				total: last.total,
+				offset: offset + last.length,
+				boundary: last.boundary,
+				listHash: digest([state?.listHash ?? binding, offset, last.boundary]),
+				...(state?.expectedHash ? { expectedHash: state.expectedHash } : {}),
+				candidate: last.match ? offset : (state?.candidate ?? null),
+				candidateHash: last.match
+					? last.boundary
+					: (state?.candidateHash ?? null),
+			};
 		}
-		if (!last) return { resume: state ?? null };
-		if (last === "changed") return initial ? { resume: null } : [];
-		for (const id of last.ids) {
-			if (seen.has(id)) return { resume: null };
-			seen.add(id);
+		if (state.candidate === null && source !== "heartbeat")
+			return inconclusive();
+		if (!initial) break;
+		if (state.expectedHash) {
+			if (state.listHash !== state.expectedHash) return { resume: null };
+			break;
 		}
-		if (last.ambiguous || (last.match && state?.candidate != null))
-			return initial ? { resume: null } : [];
+		// A recheck is itself resumable. Only this transition rewinds offset;
+		// a checkpoint during the second pass carries its own rolling hash.
+		seen.clear();
 		state = {
 			binding,
-			total: last.total,
-			offset: offset + last.length,
-			boundary: last.boundary,
-			candidate: last.match ? offset : (state?.candidate ?? null),
-			candidateHash: last.match
-				? last.boundary
-				: (state?.candidateHash ?? null),
+			total: state.total,
+			offset: 0,
+			boundary: binding,
+			candidate: null,
+			candidateHash: null,
+			listHash: binding,
+			expectedHash: state.listHash,
 		};
 	}
-	if (state.candidate === null) return initial ? { resume: null } : [];
+	if (state.candidate === null) return [];
 	if (state.candidate !== Math.floor((state.offset - 1) / 100) * 100) {
 		last = await readPage(state.candidate);
 		if (!last) return { resume: state };

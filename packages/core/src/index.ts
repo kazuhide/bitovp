@@ -1968,6 +1968,7 @@ export {
 	WEBHOOK_RECONCILE_REQUEST_KEY,
 	WEBHOOK_REGISTRATION_KINDS,
 	webhookKeyId,
+	webhookResourceAccount,
 	webhookResourceIds,
 	webhookUrlMatchesBase,
 } from "./webhooks/registration";

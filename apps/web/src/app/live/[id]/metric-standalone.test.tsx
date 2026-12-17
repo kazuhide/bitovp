@@ -102,6 +102,35 @@ describe("detached measurements", () => {
 		await tick();
 		expect(slider).toHaveFocus();
 	});
+	it("keeps focus without showing old readings when resuming after a long pin", async () => {
+		renderLocalized(
+			<MetricWindow
+				{...windowProps}
+				initial={{
+					minutes: 30,
+					keys: ["bit"],
+					pin: { at: 120000, end: 180000 },
+				}}
+			/>,
+		);
+		await tick();
+		await tick(60000);
+		const slider = screen.getByRole("slider");
+		slider.focus();
+		const waiting = Promise.withResolvers<Response>();
+		fetcher.mockImplementationOnce(() => waiting.promise);
+		fireEvent.keyDown(slider, { key: "Escape" });
+		expect(slider).toHaveFocus();
+		expect(slider).not.toHaveAttribute(
+			"aria-valuetext",
+			expect.stringContaining("4.30"),
+		);
+		waiting.resolve(body());
+		await tick();
+		expect(slider).toHaveFocus();
+		fireEvent.keyDown(slider, { key: "ArrowLeft" });
+		expect(slider).toHaveAttribute("aria-valuenow", "170000");
+	});
 	it("checks for completion without sliding or repeatedly querying the pinned interval", async () => {
 		renderLocalized(
 			<MetricWindow
@@ -135,6 +164,79 @@ describe("detached measurements", () => {
 			"aria-valuenow",
 			"120000",
 		);
+	});
+	it("adopts a new runningSince and drops a pin and measurements before the restart", async () => {
+		fetcher.mockImplementation(async (_url, opts) =>
+			opts?.method === "HEAD"
+				? new Response(null, {
+						headers: {
+							...headers,
+							"x-bitovp-run-status": "RUNNING",
+							"x-bitovp-run-window-start": stamp(150000),
+						},
+					})
+				: body(),
+		);
+		fetcher.mockResolvedValueOnce(body(true, "ERROR"));
+		renderLocalized(
+			<MetricWindow
+				{...windowProps}
+				now={200000}
+				status="ERROR"
+				end={199000}
+				initial={{
+					minutes: 30,
+					keys: ["bit"],
+					pin: { at: 120000, end: 180000 },
+				}}
+			/>,
+		);
+		await tick();
+		expect(screen.getByRole("slider")).toHaveAttribute(
+			"aria-valuenow",
+			"120000",
+		);
+		await tick(30000);
+		expect(screen.getByRole("slider")).toHaveAttribute(
+			"aria-valuemin",
+			"150000",
+		);
+		expect(screen.getByRole("slider")).toHaveAttribute(
+			"aria-valuenow",
+			"230000",
+		);
+		const q = new URL(
+			String(fetcher.mock.calls.at(-1)?.[0]),
+			"http://localhost",
+		).searchParams;
+		expect(q.get("from")).toBe(stamp(150000));
+	});
+	it("detects completion even when every playback-only request fails", async () => {
+		fetcher.mockImplementation(async (_url, opts) =>
+			opts?.method === "HEAD"
+				? new Response(null, {
+						headers: {
+							...headers,
+							"x-bitovp-run-status": "STOPPED",
+							"x-bitovp-run-window-end": stamp(199000),
+						},
+					})
+				: new Response(null, { status: 503 }),
+		);
+		renderLocalized(
+			<MetricWindow
+				{...windowProps}
+				status="RUNNING"
+				access={{ ...windowProps.access, available: true }}
+				initial={{ minutes: 30, keys: ["views"] }}
+			/>,
+		);
+		await tick();
+		await tick(30000);
+		expect(screen.getByText("Ended")).toBeInTheDocument();
+		const calls = fetcher.mock.calls.length;
+		await tick(150000);
+		expect(fetcher).toHaveBeenCalledTimes(calls);
 	});
 	it.each([
 		true,

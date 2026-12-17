@@ -28,6 +28,7 @@ import { jumpToLiveSection } from "./section-focus";
 /* The run timeline starts at ENCODER_RUNNING, with allocation wait shown separately. Input, encoder, and output observations share a numeric epoch-millisecond axis with discrete lifecycle events. A category axis would collapse events whose timestamps do not exactly match poll samples. An ordered text list preserves exact times and accessible history. */
 
 const LANE_BASE = { output: 0, encoder: 1.2, ingest: 2.4 } as const;
+const laneColor = { ingest: "#38bdf8", encoder: "#10b981", output: "#f59e0b" };
 const ON = 0.85;
 const OFF = 0.1;
 const laneY = (lane: keyof typeof LANE_BASE, on: boolean) =>
@@ -163,12 +164,13 @@ export function RunTimelineChart({
 	const [fromMs, toMs] = domain;
 	// SVG clipping alone still lets a step span the entire viewport when
 	// its two observations are both outside the selected time range.
+	const ordered = useMemo(
+		() => points.slice().sort((a, b) => a.atMs - b.atMs),
+		[points],
+	);
 	const observed = useMemo(
-		() =>
-			points
-				.filter((p) => p.atMs >= fromMs && p.atMs <= toMs)
-				.sort((a, b) => a.atMs - b.atMs),
-		[points, fromMs, toMs],
+		() => ordered.filter((p) => p.atMs >= fromMs && p.atMs <= toMs),
+		[ordered, fromMs, toMs],
 	);
 	// Keep every change and the time bounds, not thousands of identical polls.
 	// These are observations only, never inferred states between samples.
@@ -184,6 +186,19 @@ export function RunTimelineChart({
 			(outputObservable && p.output !== previous.output)
 		);
 	});
+	// A one-point segment has no visible stroke. Mark only those samples.
+	const isolated = useMemo(
+		() =>
+			observed.filter((p, i, all) => {
+				const before = all[i - 1],
+					after = all[i + 1];
+				return (
+					(!before || p.atMs - before.atMs > RUN_HEALTH_SPAN_GAP_MS) &&
+					(!after || after.atMs - p.atMs > RUN_HEALTH_SPAN_GAP_MS)
+				);
+			}),
+		[observed],
+	);
 	const rows = useMemo(() => {
 		const result: Array<Record<string, number>> = [];
 		// Only empty boundaries need scale anchors. Never insert an empty
@@ -341,18 +356,26 @@ export function RunTimelineChart({
 												? "live.health.encoder"
 												: "live.health.output",
 									)}
-									stroke={
-										lane === "ingest"
-											? "#38bdf8"
-											: lane === "encoder"
-												? "#10b981"
-												: "#f59e0b"
-									}
+									stroke={laneColor[lane]}
 									strokeWidth={1.5}
 									dot={false}
 									isAnimationActive={false}
 								/>
 							))}
+							{isolated.flatMap((p) =>
+								lanes.map((lane) => (
+									<ReferenceDot
+										className="isolated-observation"
+										key={`${lane}-${p.atMs}`}
+										x={p.atMs}
+										y={laneY(lane, p[lane])}
+										fill={laneColor[lane]}
+										stroke="none"
+										r={2.5}
+										ifOverflow="hidden"
+									/>
+								)),
+							)}
 							{events.map((e, i) => (
 								<ReferenceDot
 									// kind+atMs can collide only for same-kind same-ms
@@ -381,7 +404,7 @@ export function RunTimelineChart({
 				{cursor && (
 					<TimePicker
 						cursor={cursor}
-						points={observed}
+						points={ordered}
 						outputObservable={outputObservable}
 					/>
 				)}
@@ -510,6 +533,8 @@ function TimePicker({
 	const previous = points[index];
 	const observed =
 		previous &&
+		previous.atMs >= c.fromMs &&
+		// The first sample beyond the visible edge can prove a gap.
 		(previous.atMs === c.atMs ||
 			(points[index + 1]?.atMs ?? c.atMs) - previous.atMs <=
 				RUN_HEALTH_SPAN_GAP_MS)

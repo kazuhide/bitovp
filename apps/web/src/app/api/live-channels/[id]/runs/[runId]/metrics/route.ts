@@ -89,10 +89,12 @@ async function serve(
 			return privateResponse(jsonError(403, "Run metrics access denied"));
 
 		const nowMs = Date.now();
+		const windowStart = (run.runningSince ?? run.createdAt).toISOString();
 		const windowEnd = await metricWindowEnd(ctx, run, nowMs);
 		if (!query) {
 			const headers = new Headers({ [scopeHeader]: scope });
 			headers.set("x-bitovp-run-status", run.status);
+			headers.set("x-bitovp-run-window-start", windowStart);
 			if (windowEnd)
 				headers.set("x-bitovp-run-window-end", windowEnd.toISOString());
 			if (run.endedAt)
@@ -134,6 +136,7 @@ async function serve(
 			runId: run.id,
 			status: run.status,
 			endedAt: run.endedAt?.toISOString() ?? null,
+			windowStart,
 			windowEnd: windowEnd?.toISOString() ?? null,
 			serverNow: new Date(nowMs).toISOString(),
 			from: new Date(fromMs).toISOString(),

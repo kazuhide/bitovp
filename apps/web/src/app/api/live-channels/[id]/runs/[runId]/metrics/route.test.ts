@@ -159,6 +159,7 @@ describe("run metrics", () => {
 			expect(result.status).toBe(200);
 			expect(result.body).toBeNull();
 			expect(result.headers.get(header)).toBe(scope);
+			expect(result.headers.get("x-bitovp-run-window-start")).toBe(iso(0));
 			expect(result.headers.get("cache-control")).toBe("private, no-store");
 		}
 		expect(running.headers.get("x-bitovp-run-status")).toBe("RUNNING");
@@ -212,6 +213,7 @@ describe("run metrics", () => {
 			expect(result.headers.has(header)).toBe(false);
 			expect(result.headers.has("x-bitovp-run-ended-at")).toBe(false);
 			expect(result.headers.has("x-bitovp-run-status")).toBe(false);
+			expect(result.headers.has("x-bitovp-run-window-start")).toBe(false);
 			expect(result.headers.has("x-bitovp-run-window-end")).toBe(false);
 			expect(result.headers.get("cache-control")).toBe("private, no-store");
 		}
@@ -249,6 +251,7 @@ describe("run metrics", () => {
 			from: iso(0),
 			to: iso(1800),
 			status: "RUNNING",
+			windowStart: iso(0),
 			serverNow: iso(3600),
 			streamIds: ["7"],
 		});
@@ -327,6 +330,7 @@ describe("run metrics", () => {
 			from: iso(0),
 			to: iso(60),
 			endedAt: iso(60),
+			windowStart: iso(0),
 			windowEnd: iso(60),
 			status: "STOPPED",
 		});
@@ -349,14 +353,27 @@ describe("run metrics", () => {
 		expect(read).not.toHaveBeenCalled();
 	});
 	it.each([
-		"STOPPED",
-		"ERROR",
-	])("freezes a legacy %s window without inferring a stop, and releases it on resume", async (status) => {
-		const saved = { ...run, status, lastHeartbeatAt: new Date(base + 120_000) };
+		{ status: "STOPPED", poll: 120, push: 118 },
+		{ status: "ERROR", poll: 118, push: 120 },
+	])("freezes a legacy $status window without inferring a stop, and releases it on resume", async ({
+		status,
+		poll,
+		push,
+	}) => {
+		const saved = {
+			...run,
+			status,
+			runningSince: new Date(base + 60_000),
+			lastHeartbeat: { at: iso(poll) },
+			lastHeartbeatAt: new Date(base + poll * 1000),
+			lastHeartbeatPushAt: new Date(base + push * 1000),
+		};
 		find.mockResolvedValue(saved);
+		read.mockResolvedValue([{ atMs: base + 119_000 }]);
 		const bounded = await get({ metrics: "views" });
 		expect(await bounded.json()).toMatchObject({
 			status,
+			windowStart: iso(60),
 			windowEnd: iso(120),
 			endedAt: null,
 			to: iso(120),
@@ -366,16 +383,78 @@ describe("run metrics", () => {
 		);
 		vi.setSystemTime(base + 7200_000);
 		const ended = await head();
+		expect(ended.headers.get("x-bitovp-run-window-start")).toBe(iso(60));
 		expect(ended.headers.get("x-bitovp-run-window-end")).toBe(iso(120));
 		expect(ended.headers.has("x-bitovp-run-ended-at")).toBe(false);
-		find.mockResolvedValue({ ...saved, status: "RUNNING" });
-		expect((await head()).headers.has("x-bitovp-run-window-end")).toBe(false);
+		expect(read).toHaveBeenCalledTimes(2);
+		read.mockClear();
+		find.mockResolvedValue({
+			...saved,
+			status: "RUNNING",
+			runningSince: new Date(base + 150_000),
+		});
+		const resumed = await head();
+		expect(resumed.headers.has("x-bitovp-run-window-end")).toBe(false);
+		expect(resumed.headers.get("x-bitovp-run-window-start")).toBe(iso(150));
 		expect(await (await get({ metrics: "views" })).json()).toMatchObject({
 			endedAt: null,
+			windowStart: iso(150),
 			windowEnd: null,
+			from: iso(0),
 			to: iso(1800),
 		});
 		expect(read).not.toHaveBeenCalled();
+	});
+	it("keeps the last provider sample when it follows the legacy heartbeat clock", async () => {
+		find.mockResolvedValue({
+			...run,
+			status: "STOPPED",
+			lastHeartbeatAt: new Date(base + 5000),
+			lastHeartbeat: { at: iso(5) },
+		});
+		read
+			.mockResolvedValueOnce([{ atMs: base + 6000 }])
+			.mockResolvedValueOnce([{ atMs: base + 6000 }])
+			.mockResolvedValueOnce([{ streamIds: ["7"], points: [point(6, 3)] }]);
+		const bound = await head();
+		expect(bound.headers.get("x-bitovp-run-window-end")).toBe(iso(6));
+		expect(bound.headers.has("x-bitovp-run-ended-at")).toBe(false);
+		const body = await (await get({ metrics: "bit" })).json();
+		expect(body).toMatchObject({
+			windowEnd: iso(6),
+			to: iso(6),
+			endedAt: null,
+			series: [{ points: [{ at: iso(6), value: 3 }] }],
+		});
+	});
+	it("ignores a migration-only heartbeat clock when recovering the real tail", async () => {
+		const legacy = {
+			...run,
+			status: "STOPPED",
+			runningSince: new Date(base + 15_000),
+			lastHeartbeatAt: new Date(base + 3_000_000),
+		};
+		for (const lastHeartbeat of [
+			null,
+			{},
+			{ at: "invalid" },
+			{ at: iso(4000) },
+			{ at: iso(2) },
+		]) {
+			find.mockResolvedValue({ ...legacy, lastHeartbeat });
+			read
+				.mockResolvedValueOnce([{ atMs: base + 60_000 }])
+				.mockResolvedValueOnce([{ atMs: null }]);
+			expect(await (await get({ metrics: "views" })).json()).toMatchObject({
+				endedAt: null,
+				windowStart: iso(15),
+				windowEnd: iso(60),
+				to: iso(60),
+			});
+			expect((await head()).headers.get("x-bitovp-run-window-end")).toBe(
+				iso(15),
+			);
+		}
 	});
 	it("resolves only the authorized legacy run's latest valid observation and falls back to its start", async () => {
 		const saved = {

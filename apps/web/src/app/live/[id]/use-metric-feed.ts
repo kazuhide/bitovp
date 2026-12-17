@@ -18,7 +18,7 @@ type Source = {
 	end: number;
 	ended: boolean;
 	status?: string;
-	onStatus?: (status: string, end?: number) => void;
+	onStatus?: (status: string, end?: number, start?: number) => void;
 	view: MetricView;
 };
 function accessLost(response: Response, scope: string) {
@@ -37,8 +37,9 @@ function useDetachedStatus(source: Source, enabled: boolean, deny: () => void) {
 		runId,
 		access: { scope },
 	} = source;
-	const report = useEffectEvent((status: string, end?: number) =>
-		source.onStatus?.(status, end),
+	const report = useEffectEvent(
+		(status: string, end?: number, start?: number) =>
+			source.onStatus?.(status, end, start),
 	);
 	const denied = useEffectEvent(deny);
 	useEffect(() => {
@@ -68,12 +69,19 @@ function useDetachedStatus(source: Source, enabled: boolean, deny: () => void) {
 					response.headers.get("x-bitovp-run-window-end") ??
 					response.headers.get("x-bitovp-run-ended-at");
 				const status = response.headers.get("x-bitovp-run-status");
+				const start = response.headers.get("x-bitovp-run-window-start");
 				if (
 					response.ok &&
 					status &&
 					(!stamp || Number.isFinite(Date.parse(stamp)))
 				) {
-					report(status, stamp ? Date.parse(stamp) : undefined);
+					report(
+						status,
+						stamp ? Date.parse(stamp) : undefined,
+						start && Number.isFinite(Date.parse(start))
+							? Date.parse(start)
+							: undefined,
+					);
 				}
 			} catch {
 				/* Keep the frozen interval on a transient network error. */
@@ -133,7 +141,11 @@ function useSeries(
 	const report = useEffectEvent((data: RunMetrics) => {
 		const stamp = data.windowEnd ?? data.endedAt;
 		if (data.status)
-			source.onStatus?.(data.status, stamp ? Date.parse(stamp) : undefined);
+			source.onStatus?.(
+				data.status,
+				stamp ? Date.parse(stamp) : undefined,
+				data.windowStart ? Date.parse(data.windowStart) : undefined,
+			);
 	});
 	// biome-ignore lint/correctness/useExhaustiveDependencies: retry restarts only this feed while preserving its last successful snapshot.
 	useEffect(() => {
@@ -224,11 +236,26 @@ function useSeries(
 		(snapshot.request === request || nearby)
 			? snapshot
 			: undefined;
+	// If the window moved too far, retain the row for keyboard focus only.
+	// No values or coverage from the old window are shown while loading.
+	const pending = enabled && !!keys && !current;
+	const display = useMemo(() => {
+		if (pending && snapshot?.family === family)
+			return snapshot.data?.series.map((row) => ({
+				...row,
+				state: "empty" as const,
+				points: [],
+				lastObservedAt: null,
+				truncated: false,
+			}));
+		return current?.data?.series;
+	}, [pending, snapshot, family, current]);
 	return {
+		display,
 		data: current?.data,
 		failed:
 			current?.failed || current?.data?.series.some((s) => s.state === "error"),
-		pending: enabled && !!keys && !current,
+		pending,
 		retry: () => setRetry((n) => n + 1),
 	};
 }
@@ -272,24 +299,29 @@ export function useMetricFeed(source: Source, open: boolean) {
 	const allowed = !denied && Boolean(trusted);
 	const enabled = visible && open && allowed;
 	const deny = () => setDenied(true);
+	const health = useSeries(source, enabled, false, deny);
+	const analytics = useSeries(source, enabled, true, deny);
 	useDetachedStatus(
 		source,
 		Boolean(
 			enabled &&
 				source.onStatus &&
-				((view.pin && !source.ended) || source.status === "ERROR"),
+				((!source.ended &&
+					(view.pin ||
+						health.failed ||
+						analytics.failed ||
+						view.keys.every(isPlaybackMetric))) ||
+					source.status === "ERROR"),
 		),
 		deny,
 	);
-	const health = useSeries(source, enabled, false, deny);
-	const analytics = useSeries(source, enabled, true, deny);
-	const { data: heartbeatRows } = health;
-	const { data: playbackRows } = analytics;
+	const heartbeatRows = health.display;
+	const playbackRows = analytics.display;
 	const series = useMemo(
 		() =>
 			view.keys.flatMap(
 				(key) =>
-					(isPlaybackMetric(key) ? playbackRows : heartbeatRows)?.series.filter(
+					(isPlaybackMetric(key) ? playbackRows : heartbeatRows)?.filter(
 						(s) => s.key === key,
 					) ?? [],
 			),

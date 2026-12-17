@@ -1,4 +1,11 @@
-import { act, renderHook, screen, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	renderHook,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { cloneElement, isValidElement, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
@@ -100,6 +107,69 @@ function health(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe("StreamHealth", () => {
+	it("uses the measured legacy bound once expanded and never extends the axis to later audit events", async () => {
+		const base = health();
+		apiFetch.mockResolvedValue({
+			...base,
+			run: { ...base.run, status: "STOPPED" },
+			timeline: timeline({
+				window: { startMs: T0 - 120000 },
+				events: [
+					...base.timeline.events.slice(0, -1),
+					{ kind: "STOP_REQUESTED", atMs: T0 + 50000, source: "audit" },
+				],
+			}),
+		});
+		const windowEnd = new Date(T0 + 31000).toISOString();
+		const fetcher = vi.fn(async (url: string) =>
+			Response.json(
+				{
+					status: "STOPPED",
+					channelId: "ch-1",
+					runId: "run-1",
+					endedAt: null,
+					windowEnd,
+					series: [],
+					streamIds: [],
+					to: new URL(url, "http://localhost").searchParams.get("to"),
+				},
+				{ headers: { "x-bitovp-metrics-scope": "scope" } },
+			),
+		);
+		vi.stubGlobal("fetch", fetcher);
+		try {
+			wrap(
+				<StreamHealth
+					channelId="ch-1"
+					runId="run-1"
+					mode="finished"
+					metricAccess={{
+						scope: "scope",
+						organizationId: "org",
+						actor: null,
+						user: null,
+						role: "ADMIN",
+						available: false,
+						intervalSeconds: 60,
+					}}
+				/>,
+			);
+			const slider = await screen.findByRole("slider");
+			expect(slider).toHaveAttribute("aria-valuemax", String(T0 + 30000));
+			expect(fetcher).not.toHaveBeenCalled();
+			fireEvent.click(screen.getByRole("button", { name: /Detailed charts/i }));
+			await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+			expect(
+				new URL(
+					fetcher.mock.calls[1]?.[0] ?? "",
+					"http://localhost",
+				).searchParams.get("to"),
+			).toBe(windowEnd);
+			expect(slider).toHaveAttribute("aria-valuemax", String(T0 + 31000));
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 	it.each([
 		"STOPPED",
 		"ERROR",

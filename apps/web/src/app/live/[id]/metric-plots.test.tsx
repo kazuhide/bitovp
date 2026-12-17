@@ -209,6 +209,24 @@ describe("run metric plots", () => {
 			expect.stringContaining("Missing"),
 		);
 	});
+	it("excludes the exact baseline when packet timestamps differ by fractional milliseconds", () => {
+		const start = Date.parse("2026-12-17T10:18:00.000Z");
+		const a = "2026-12-17T10:18:00.000006Z";
+		const b = "2026-12-17T10:18:10.000012Z";
+		const model = samples(
+			row(
+				[
+					{ ...sample(0, null), at: a, reason: "baseline" },
+					{ ...sample(0, 9), at: b, intervalMs: 10000.006 },
+				],
+				{ key: "corrupt", unit: "packets" },
+			),
+			start,
+			start + 11000,
+		);
+		expect(readMetric(model, observationMs(a), false).sample?.value).toBeNull();
+		expect(readMetric(model, start + 0.007, false).sample?.value).toBe(9);
+	});
 	it("matches packet deltas to (previous observation, observation] instead of carrying them into later bars", () => {
 		const deltas = row(
 			[

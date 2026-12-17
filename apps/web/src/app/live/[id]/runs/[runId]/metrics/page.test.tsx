@@ -109,7 +109,7 @@ describe("standalone run monitoring page", () => {
 			expect.objectContaining({
 				where: { id: runId, liveChannelId: id },
 				select: expect.objectContaining({
-					lastHeartbeatAt: true,
+					lastHeartbeat: true,
 					lastHeartbeatPushAt: true,
 					aisaAnalysisId: true,
 					aisaStatus: true,
@@ -176,13 +176,20 @@ describe("standalone run monitoring page", () => {
 			...run,
 			status: "ERROR",
 			endedAt: null,
-			lastHeartbeatAt: new Date(end),
+			lastHeartbeat: { at: new Date(end - 2000).toISOString() },
+			lastHeartbeatAt: new Date(end - 2000),
+			lastHeartbeatPushAt: new Date(end - 1000),
 		};
 		find.mockResolvedValue(legacy);
+		latest
+			.mockResolvedValueOnce([{ atMs: end }])
+			.mockResolvedValueOnce([{ atMs: end }]);
 		expect((await open()).props).toMatchObject({ start, end, status: "ERROR" });
 		await expect(
 			open({ at: String(end + 1), end: String(end + 1) }),
 		).rejects.toThrow("not found");
+		expect(latest).toHaveBeenCalledTimes(2);
+		latest.mockClear();
 		find.mockResolvedValue({ ...legacy, status: "RUNNING" });
 		expect((await open()).props.end).toBeUndefined();
 		expect(latest).not.toHaveBeenCalled();
@@ -192,7 +199,8 @@ describe("standalone run monitoring page", () => {
 			...run,
 			status: "STOPPED",
 			endedAt: null,
-			lastHeartbeatAt: null,
+			lastHeartbeat: {},
+			lastHeartbeatAt: new Date(now),
 		});
 		latest
 			.mockResolvedValueOnce([{ atMs: end }])

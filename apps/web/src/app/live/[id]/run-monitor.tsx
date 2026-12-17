@@ -42,12 +42,13 @@ type MonitorProps = {
 	start: number;
 	end: number;
 	ended: boolean;
+	estimatedEnd?: boolean;
 	hls: boolean;
 	chart?: ComponentProps<typeof RunTimelineChart>;
 	initial?: MetricView;
 	header?: ReactNode;
 	status?: string;
-	onStatus?: (status: string, end?: number) => void;
+	onStatus?: (status: string, end?: number, start?: number) => void;
 };
 
 export function RunMonitor({
@@ -55,7 +56,8 @@ export function RunMonitor({
 	runId,
 	access,
 	start,
-	end: limit,
+	end,
+	estimatedEnd,
 	ended: stopped,
 	hls,
 	chart,
@@ -66,6 +68,10 @@ export function RunMonitor({
 }: MonitorProps) {
 	const { t } = useT();
 	const detailId = useId();
+	// Poll time may precede the last measurement. Once expanded, use the
+	// same verified legacy boundary as the separate window.
+	const [confirmed, setConfirmed] = useState<number>();
+	const limit = estimatedEnd ? (confirmed ?? end) : end;
 	const [open, setOpen] = useState(!chart);
 	const [hover, setHover] = useState<number | null>(null);
 	const [unlinked, setUnlinked] = useState(false);
@@ -80,9 +86,11 @@ export function RunMonitor({
 		const valid = selection.keys.filter((k) => allowed.includes(k));
 		return {
 			...selection,
+			pin:
+				selection.pin && selection.pin.at >= start ? selection.pin : undefined,
 			keys: valid.length ? valid : defaultMetrics(allowed),
 		};
-	}, [selection, allowed]);
+	}, [selection, allowed, start]);
 	const full = { fromMs: start, toMs: Math.max(start + 1, limit) };
 	const bounds = open ? timeWindow(start, limit, view) : full;
 	const feed = useMetricFeed(
@@ -94,7 +102,7 @@ export function RunMonitor({
 			end: limit,
 			ended: stopped,
 			status,
-			onStatus,
+			onStatus: estimatedEnd ? (_, until) => setConfirmed(until) : onStatus,
 			view,
 		},
 		open,

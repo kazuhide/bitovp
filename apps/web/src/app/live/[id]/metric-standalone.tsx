@@ -7,7 +7,7 @@ import { RunMonitor } from "./run-monitor";
 export function MetricWindow({
 	name,
 	seq,
-	start,
+	start: initialStart,
 	end: initialEnd,
 	status: initialStatus,
 	now,
@@ -25,7 +25,8 @@ export function MetricWindow({
 	initial: MetricView;
 	access: MetricAccess;
 }) {
-	const [{ status, end }, setRun] = useState({
+	const [{ status, end, start }, setRun] = useState({
+		start: initialStart,
 		status: initialStatus,
 		end: initialEnd,
 	});
@@ -49,9 +50,9 @@ export function MetricWindow({
 				end={end ?? time}
 				ended={end !== undefined}
 				status={status}
-				onStatus={(next, until) => {
-					if (next !== status || until !== end)
-						setRun({ status: next, end: until });
+				onStatus={(next, until, from = start) => {
+					if (next !== status || until !== end || from !== start)
+						setRun({ status: next, end: until, start: from });
 				}}
 			/>
 		</section>

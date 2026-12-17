@@ -87,14 +87,14 @@ function observations(
 	)`;
 }
 
-/** Only for legacy closed runs with neither a stop nor a heartbeat clock.
+/** A sample newer than the known clock must also have arrived after it.
  * Ceiling keeps a final submillisecond observation inside an inclusive JS window. */
 export async function latestMetricObservation(
 	prisma: AppPrismaClient,
 	input: Omit<SampleWindow, "keys" | "streamId">,
 ) {
 	const [row] = await prisma.$queryRaw<{ atMs: number | null }[]>(dbSql`
-		WITH ${observations(input, true)}
+		WITH ${observations(input, false)}
 		SELECT ceil(extract(epoch FROM max(observed)) * 1000)::double precision AS "atMs" FROM samples`);
 	return row?.atMs == null ? null : new Date(row.atMs);
 }

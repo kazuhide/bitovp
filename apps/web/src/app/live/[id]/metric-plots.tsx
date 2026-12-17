@@ -1,6 +1,6 @@
 "use client";
 
-import { type MouseEvent, useId, useMemo } from "react";
+import { type MouseEvent, useId, useMemo, useState } from "react";
 import { useT } from "@/lib/i18n/context";
 import type { MetricSeries } from "@/lib/run-metrics";
 import { MetricGraph, plotMargins, TimeAxis } from "./metric-plots-graph";
@@ -89,6 +89,7 @@ function MetricRow({
 	onReset,
 }: Omit<Props, "series"> & { row: MetricSeries; hint: string }) {
 	const { locale, t } = useT();
+	const [focused, setFocused] = useState(false);
 	const { model, paths } = useMemo(
 		() => prepare(row, fromMs, toMs, playbackToMs),
 		[row, fromMs, toMs, playbackToMs],
@@ -159,9 +160,11 @@ function MetricRow({
 			{truncated && (
 				<p className="mb-1 px-3 text-[11px] text-amber-400">{truncated}</p>
 			)}
-			{first && (
+			{(first || focused) && (
 				<div
 					role="slider"
+					onFocus={() => setFocused(true)}
+					onBlur={() => setFocused(false)}
 					tabIndex={0}
 					aria-label={t("live.metrics.plotSlider", { name: label })}
 					aria-describedby={hint}

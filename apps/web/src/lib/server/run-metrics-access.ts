@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { hasAisaLiveBinding, isAisaManagedLivePlan } from "@bitovp/core";
+import { z } from "zod";
 import { roleAtLeast } from "@/lib/auth/roles";
 import { aisaLiveAccessAllowed } from "./aisa-live-access";
 import type { ServerContext } from "./context";
@@ -63,7 +64,7 @@ export function findMetricRun(
 			createdAt: true,
 			runningSince: true,
 			endedAt: true,
-			lastHeartbeatAt: true,
+			lastHeartbeat: true,
 			lastHeartbeatPushAt: true,
 			bitmovinEncodingId: true,
 			stepLog: true,
@@ -77,6 +78,8 @@ export function findMetricRun(
 	});
 }
 
+const persistedHeartbeat = z.object({ at: z.iso.datetime({ offset: true }) });
+
 /** Resolve only after the tenant and AISA checks. The display bound of a
  * legacy closed run does not establish an audited stop time. */
 export async function metricWindowEnd(
@@ -89,19 +92,25 @@ export async function metricWindowEnd(
 	const start = run.runningSince ?? run.createdAt;
 	const valid = (date: Date | null) =>
 		date && date >= start && date.getTime() <= nowMs ? date : null;
-	let last = valid(run.lastHeartbeatAt);
-	if (!last && ctx.tenant) {
-		last = await latestMetricObservation(ctx.prisma, {
-			organizationId: ctx.tenant.organizationId,
-			channelId: run.liveChannelId,
-			runId: run.id,
-			encodingId: run.bitmovinEncodingId,
-			fromMs: start.getTime(),
-			toMs: nowMs,
-			nowMs,
-		});
-	}
+	// Migration 20260817040152 also filled lastHeartbeatAt with its own
+	// timestamp for silent runs. Only the saved sample proves a Poll clock.
+	const saved = persistedHeartbeat.safeParse(run.lastHeartbeat);
+	const poll = (saved.success && valid(new Date(saved.data.at))) || start;
 	const push = valid(run.lastHeartbeatPushAt);
-	const observed = valid(last) ?? start;
-	return push && push > observed ? push : observed;
+	const clock = push && push > poll ? push : poll;
+	if (!ctx.tenant) return clock;
+
+	// Poll can start before the provider observation and Push clocks may
+	// truncate microseconds. Include later observations in either case.
+	const latest = await latestMetricObservation(ctx.prisma, {
+		organizationId: ctx.tenant.organizationId,
+		channelId: run.liveChannelId,
+		runId: run.id,
+		encodingId: run.bitmovinEncodingId,
+		fromMs: clock.getTime(),
+		toMs: nowMs,
+		nowMs,
+	});
+	const observed = valid(latest);
+	return observed && observed > clock ? observed : clock;
 }

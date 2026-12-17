@@ -230,9 +230,9 @@ export function StreamHealth({
 		timeline?.window.endMs ??
 		(terminal && timeline
 			? Math.max(
-					timeline.window.startMs,
+					timeline.events.find((e) => e.kind === "ENCODER_RUNNING")?.atMs ??
+						timeline.window.startMs,
 					points.at(-1)?.atMs ?? 0,
-					displayEvents.at(-1)?.atMs ?? 0,
 				)
 			: undefined);
 	const chart = timeline
@@ -321,6 +321,7 @@ export function StreamHealth({
 						}
 						end={windowEnd ?? tickingNowMs}
 						ended={windowEnd !== undefined}
+						estimatedEnd={terminal && timeline.window.endMs === undefined}
 						hls={outputObservable}
 					/>
 				) : (

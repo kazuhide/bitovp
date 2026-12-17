@@ -93,7 +93,12 @@ export type Sample = {
 	source: string;
 };
 export function counterStart(sample: Sample) {
-	return sample.ms - (sample.intervalMs ?? 0);
+	// Subtract in integral microseconds to preserve the open interval edge.
+	return (
+		(Math.round(sample.ms * 1000) -
+			Math.round((sample.intervalMs ?? 0) * 1000)) /
+		1000
+	);
 }
 export type Samples = {
 	fromMs: number;

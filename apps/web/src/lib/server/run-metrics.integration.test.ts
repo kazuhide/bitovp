@@ -6,12 +6,14 @@ import {
 	type Prisma,
 } from "@bitovp/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ServerContext } from "./context";
 import {
 	hasRunInput,
 	latestMetricObservation,
 	readMetricSamples,
 	type SampleWindow,
 } from "./run-metric-samples";
+import { findMetricRun, metricWindowEnd } from "./run-metrics-access";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 const runtimeUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
@@ -341,6 +343,27 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			]);
 		});
 		it("requires all tenant, run and channel identities and a current encoding binding", async () => {
+			// The historical staleness migration used its own clock for runs
+			// without an at field. That synthetic clock cannot hide earlier data.
+			const ctx = { prisma, tenant: { organizationId } } as ServerContext;
+			await prisma.liveChannelRun.update({
+				where: { id: runId },
+				data: {
+					status: "STOPPED",
+					lastHeartbeatAt: instant(120),
+					lastHeartbeat: { raw: {} },
+				},
+			});
+			const legacy = await findMetricRun(ctx, channelId, runId);
+			if (!legacy) throw new Error("Missing legacy fixture");
+			expect(await metricWindowEnd(ctx, legacy, at(180))).toEqual(instant(60));
+			expect(
+				await latestMetricObservation(prisma, {
+					...input,
+					fromMs: at(5),
+					nowMs: at(7),
+				}),
+			).toEqual(instant(6));
 			expect(
 				await latestMetricObservation(prisma, { ...input, nowMs: at(63) }),
 			).toEqual(instant(60));
@@ -377,6 +400,23 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			).toEqual({ streamIds: [], points: [] });
 		});
 		it("uses the first Push after the upper boundary for overlap but never returns out-of-window points", async () => {
+			await prisma.webhookEvent.create({
+				data: push(64, {
+					timestamp: "2025-01-01T00:01:04.000123Z",
+					...streams({ id: "3", rate: 24 }),
+				}),
+			});
+			const tail = { ...input, fromMs: at(64), toMs: at(66), nowMs: at(66) };
+			const latest = await latestMetricObservation(prisma, tail);
+			expect(latest).toEqual(new Date(at(64) + 1));
+			const sample = await readMetricSamples(prisma, {
+				...tail,
+				keys: ["fps"],
+				toMs: latest?.getTime() ?? at(64),
+			});
+			expect(sample.points).toMatchObject([
+				{ at: at(64) + 0.123, source: "push", value: 24 },
+			]);
 			await prisma.liveHeartbeat.create({ data: poll(80, counter(136)) });
 			await prisma.webhookEvent.createMany({
 				data: [push(70, counter(0)), push(83, counter(1))],

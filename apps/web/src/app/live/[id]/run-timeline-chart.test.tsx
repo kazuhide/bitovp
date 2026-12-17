@@ -243,6 +243,30 @@ describe("selecting times on the broadcast timeline", () => {
 		fireEvent.focus(screen.getByRole("slider"));
 		expect(screen.getByRole("tooltip")).toHaveTextContent("Missing");
 	});
+	it("draws markers for isolated observations without joining their lanes across the outage", () => {
+		const { container } = renderLocalized(
+			<RunTimelineChart
+				{...base}
+				expanded
+				cursor={cursor(30000)}
+				points={[point(1000), point(121000)]}
+			/>,
+		);
+		expect(paths(container).some((path) => path.includes("L"))).toBe(false);
+		expect(container.querySelectorAll(".isolated-observation")).toHaveLength(6);
+	});
+	it("recognizes a gap even if its next sample falls beyond the visible right boundary", () => {
+		renderLocalized(
+			<RunTimelineChart
+				{...base}
+				expanded
+				cursor={{ ...cursor(30_000), toMs: 60000 }}
+				points={[point(120000), point(0)]}
+			/>,
+		);
+		fireEvent.focus(screen.getByRole("slider"));
+		expect(screen.getByRole("tooltip")).toHaveTextContent("Missing");
+	});
 	it("breaks all three lanes past the silence bound, retaining exact-bound pairs at the edges", () => {
 		const { container } = renderLocalized(
 			<RunTimelineChart

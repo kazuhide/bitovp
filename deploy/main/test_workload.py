@@ -193,6 +193,7 @@ class QueueVocabularyTest(unittest.TestCase):
             first = root / "queue-drain.mjs"
             inbox = root / "queue-drain-inbox.mjs"
             sweeps = root / "queue-drain-sweeps.mjs"
+            counters = root / "queue-drain-counters.mjs"
             guard = {"pinned": lambda name, digest: (root / name).read_bytes()}
 
             def protected(path):
@@ -203,6 +204,7 @@ class QueueVocabularyTest(unittest.TestCase):
             with patch.object(workload, "LEGACY_SCANNER", hashlib.sha256(b"legacy").hexdigest()), \
                     patch.object(workload, "INBOX_SCANNER", hashlib.sha256(b"inbox").hexdigest()), \
                     patch.object(workload, "SWEEP_SCANNER", hashlib.sha256(b"sweeps").hexdigest()), \
+                    patch.object(workload, "COUNTER_SCANNER", hashlib.sha256(b"counters").hexdigest()), \
                     patch.object(workload, "protected_file", side_effect=protected):
                 for bindings in (legacy, current):
                     with self.assertRaisesRegex(DeploymentDeferred, "QUEUE_INBOX_SCANNER_REQUIRED"):
@@ -210,7 +212,18 @@ class QueueVocabularyTest(unittest.TestCase):
                 inbox.write_bytes(b"inbox")
                 for bindings in (legacy, current):
                     self.assertEqual(workload.queue_scanner(root, guard, bindings), (b"sweeps", set(current.values())))
-                for path in (first, inbox, sweeps):
+                counters.write_bytes(b"counters")
+                for bindings in (legacy, current):
+                    self.assertEqual(workload.queue_scanner(root, guard, bindings), (b"counters", set(current.values())))
+                sweeps.unlink()
+                with self.assertRaisesRegex(DeploymentDeferred, "QUEUE_SWEEP_SCANNER_REQUIRED"):
+                    workload.queue_scanner(root, guard, legacy)
+                inbox.unlink()
+                with self.assertRaisesRegex(DeploymentDeferred, "QUEUE_INBOX_SCANNER_REQUIRED"):
+                    workload.queue_scanner(root, guard, legacy)
+                inbox.write_bytes(b"inbox")
+                sweeps.write_bytes(b"sweeps")
+                for path in (first, inbox, sweeps, counters):
                     original = path.read_bytes()
                     path.write_bytes(b"drift")
                     with self.subTest(drift=path.name), self.assertRaisesRegex(DeploymentDeferred, "QUEUE_SCANNER_REVISION"):

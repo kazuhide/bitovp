@@ -19,6 +19,16 @@ explicit expectations for all seven names, UUID variants, malformed keys,
 active owners and TTL boundaries. A Redis transaction fixture models the
 five-byte read that distinguishes `idle` from a longer string.
 
+The `counters` mode models passive webhook outcome hashes. Lean proves that
+an accepted hash has a canonical tenant key for the current or previous
+two UTC hour buckets, a PTTL of 1–7,200,000 ms and only canonical positive
+signed 64-bit counts. A hash containing an unrecognized field fails because
+the number of populated fields from the seven known names must equal HLEN.
+The test compares Lean, `isPassiveWebhookCounter` and explicit expectations
+across all 128 field masks, HLEN values 0–8, seeded counts, malformed keys
+and rows, and time boundaries. It assumes the scanner supplies a single
+consistent snapshot in the expected field order.
+
 It does not certify the host's installed scanners, database, or outstanding
 work. Follow the [native deployment procedure](../../../deploy/main/README.md)
 for host qualification.

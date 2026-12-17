@@ -262,6 +262,35 @@ the sweep settles. Preserve the records and all normal database and queue
 checks. If the [coordinator](../../apps/worker/src/tenant/sweep-coordinator.ts)
 or its callers change, recheck these limits and the scanner digest.
 
+### Recognize hourly webhook counters
+
+The receiver and Worker increment expiring Redis hashes for the delivery
+panel. Earlier scanners treat them as unknown keys and defer deployment
+for up to two hours after the last event. Leave the counters to expire.
+Prepare the fourth scanner alongside the three pinned files.
+
+```sh
+set -eu
+test ! -e queue-drain-counters.mjs
+printf '%s  %s\n' e5d7cdc744c1d83f90a930af9d0d8f80269a137798af1c68e4fd2caae22e893f queue-drain-sweeps.mjs | sha256sum -c -
+patch --batch -F 0 -o queue-drain-counters.mjs queue-drain-sweeps.mjs "$source/deploy/main/queue-drain-counters.patch"
+cat "$source/deploy/main/webhook-counter.mjs" >> queue-drain-counters.mjs
+printf '%s  %s\n' 0d0931caa9492424086fd6183b77e41092e1adeeffb3fc45635af7eb0d59c863 queue-drain-counters.mjs | sha256sum -c -
+```
+
+Pause activation, verify the updater is idle, install the new file with the
+same owner and permissions as the sweep scanner and install the matching
+updater. Retain all four files during application rollback. If restoring
+the previous updater, expect the earlier deferral until the hashes expire.
+
+The [counter check](./webhook-counter.mjs) uses Redis `EVAL_RO` for a bounded
+read. Only hashes for a valid tenant UUID and the current or previous two UTC
+hour buckets qualify. The remaining TTL must be positive and at most two hours.
+Every field must match one of the [seven outcomes](../../packages/core/src/webhooks/delivery-counters.ts)
+and hold a positive signed 64-bit count. Any extra field, read error, missing
+predecessor or digest mismatch defers deployment. The queue, ownership and
+database checks still run in both directions.
+
 ### Historical Live airings
 
 An older failed run can have a different provider encoding from its current

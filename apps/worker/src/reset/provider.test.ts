@@ -166,6 +166,35 @@ const heartbeatConfig = {
 	runId: "5123a1bc-7f67-4325-9624-2d1a4b334bcb",
 	createAttempted: true,
 } as const;
+it("settles only a proven unsent per-encoding heartbeat locally after the parent and credentials change", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		scope: "hb",
+		kind: "liveEncodingHeartbeat",
+		status: "SKIPPED",
+		resourceAccount: "conflict" as const,
+		configuration: { ...heartbeatConfig, createAttempted: false },
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(true);
+	expect(await f.provider.removeWebhook({ ...hook, status: "FAILED" })).toBe(
+		true,
+	);
+	for (const patch of [
+		{ claimedUntil: new Date().toISOString() },
+		{ configuration: heartbeatConfig },
+		{ configuration: { createAttempted: false } },
+		{ url: "https://receiver/heartbeat" },
+		{ encodingId: "account:old" },
+		{ providerWebhookId: "known" },
+		{ providerWebhookIds: ["known"] },
+		{ status: "ACTIVE" },
+	]) {
+		expect(await f.provider.removeWebhook({ ...hook, ...patch })).toBe(false);
+	}
+	expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+});
 const heartbeatDestination = {
 	id: "new",
 	name: `Bitmovin OVP ${heartbeatConfig.registrationId}`,

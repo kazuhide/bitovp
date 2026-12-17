@@ -170,6 +170,20 @@ export function resetCleanupProvider(
 					)
 						return false;
 				}
+				// Per-encoding Heartbeat persists its URL and attempt together before
+				// POST. A reset can outlive the parent and any account rotation.
+				if (
+					hook.scope === "hb" &&
+					hook.kind === HEARTBEAT_WEBHOOK_KIND &&
+					!hook.encodingId.startsWith("account:") &&
+					(hook.status === "SKIPPED" || hook.status === "FAILED") &&
+					!ownedIds.size &&
+					!hook.claimedUntil &&
+					hook.url === null &&
+					parseHeartbeatRegistrationConfig(hook.configuration)
+						?.createAttempted === false
+				)
+					return true;
 				// Proven unsent intents need no provider call. Everything else must
 				// match the account recorded by the original job or run.
 				const stamp = hook.resourceAccount;

@@ -29,6 +29,52 @@ const stage = {
 } as const;
 
 describe("Encoder progress", () => {
+	it.each([
+		0, 1, 2,
+	])("shows exact coverage for %i out of two progress webhooks independently from receipts", (active) => {
+		const observation = {
+			...empty,
+			registered: active === 2,
+			progressCoverage: { active, total: 2 },
+		};
+		const view = renderLocalized(
+			<EncoderProgress active observation={observation} />,
+		);
+		expect(
+			screen.getByText(
+				`Progress webhooks registered for ${active}/2 encodings`,
+			),
+		).toBeVisible();
+		expect(screen.queryByText("Progress webhook registered")).toBeNull();
+		expect(screen.queryByText("Progress webhook unregistered")).toBeNull();
+		expect(screen.getByText(/None received/)).toBeVisible();
+		view.unmount();
+		renderLocalized(<EncoderProgress active observation={observation} />, "ja");
+		expect(screen.getByText(`進捗通知の登録 ${active}/2 件`)).toBeVisible();
+	});
+
+	it("retains the stage at the minute boundary and keeps older stages on detail", () => {
+		const cutoff = "2026-12-15T11:01:00.000Z";
+		const view = renderLocalized(
+			<EncoderSummary view={{ stage, lastPollAt: cutoff, pollProgress: 43 }} />,
+		);
+		expect(screen.getByText("0%")).toBeVisible();
+		expect(screen.queryByText("Last poll")).toBeNull();
+		const later = "2026-12-15T11:02:00.000Z";
+		view.rerender(
+			<EncoderProgress
+				active
+				observation={{
+					...empty,
+					stages: [stage],
+					lastPollAt: later,
+					pollProgress: 43,
+				}}
+			/>,
+		);
+		expect(screen.getByText("0%")).toBeVisible();
+		expect(screen.getByText(/Last poll/)).toHaveTextContent("43%");
+	});
 	it("keeps registration, receipt, per-encoding stages and aggregate Poll separate", () => {
 		const view = renderLocalized(
 			<EncoderProgress active observation={empty} />,
@@ -98,6 +144,20 @@ describe("Encoder progress", () => {
 		expect(screen.queryByText("進捗通知 登録済み")).toBeNull();
 	});
 
+	it("shows the aggregate poll when a stage is over a minute behind", () => {
+		renderLocalized(
+			<EncoderSummary
+				view={{
+					stage: { ...stage, progress: 8 },
+					lastPollAt: "2026-12-15T11:01:00.001Z",
+					pollProgress: 70,
+				}}
+			/>,
+		);
+		expect(screen.getByText("Last poll")).toBeVisible();
+		expect(screen.getByText(/70%/)).toBeVisible();
+		expect(screen.queryByText("8%")).toBeNull();
+	});
 	it("never manufactures a percentage or substitutes a poll for missing stage progress", () => {
 		const value = fc.option(fc.integer({ min: -10, max: 110 }), { nil: null });
 		const messages = messagesFor("en");
@@ -107,26 +167,32 @@ describe("Encoder progress", () => {
 				fc.boolean(),
 				value,
 				value,
-				(hasStage, hasPoll, progress, pollProgress) => {
+				fc.integer({ min: -120_000, max: 180_000 }),
+				(hasStage, hasPoll, progress, pollProgress, delay) => {
+					const pollAt = new Date(Date.parse(received) + delay).toISOString();
 					const html = renderToStaticMarkup(
 						<LocaleProvider locale="en" messages={messages}>
 							<EncoderSummary
 								view={{
 									stage: hasStage ? { ...stage, progress } : undefined,
-									lastPollAt: hasPoll ? polled : null,
+									lastPollAt: hasPoll ? pollAt : null,
 									pollProgress,
 								}}
 							/>
 						</LocaleProvider>,
 					);
-					const expected = hasStage ? progress : hasPoll ? pollProgress : null;
+					const showStage = hasStage && (!hasPoll || delay <= 60_000);
+					const expected = showStage ? progress : hasPoll ? pollProgress : null;
 					expect(html.match(/-?\d+%/g) ?? []).toEqual(
 						expected !== null && expected >= 0 && expected <= 100
 							? [`${expected}%`]
 							: [],
 					);
-					expect(html.includes(received)).toBe(hasStage);
-					expect(html.includes(polled)).toBe(!hasStage && hasPoll);
+					expect(html.includes("Webhook stage")).toBe(showStage);
+					expect(html.includes("Last poll")).toBe(!showStage && hasPoll);
+					expect(html.includes(showStage ? received : pollAt)).toBe(
+						hasStage || hasPoll,
+					);
 				},
 			),
 			{ numRuns: 150 },

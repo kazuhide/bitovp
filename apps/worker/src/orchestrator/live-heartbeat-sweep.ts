@@ -604,7 +604,11 @@ export function buildLiveHeartbeatSweep(
 			if (run?.id !== runId || run.bitmovinEncodingId !== encodingId) return;
 			// The event may describe an intermediate switch. Consult the
 			// current input using the same poll fencing as the normal sweep.
-			await processChannel(row, { run, statusOnly: false });
+			const outcome = await processChannel(row, { run, statusOnly: false });
+			// Keep the signed receipt pending across skipped claims and transient
+			// provider failures. A retry rechecks the run and encoder above.
+			if (outcome.pollFailed || outcome.claimSkipped)
+				throw new Error("Live input change is awaiting input confirmation");
 		},
 
 		async reconcileLifecycle(runId: string, encodingId: string): Promise<void> {

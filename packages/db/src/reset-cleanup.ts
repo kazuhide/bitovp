@@ -7,6 +7,7 @@ import { DEFAULT_ORGANIZATION_ID, tenantOrganizationId } from "./tenant-client";
 export type ResetCleanupAccount = {
 	id: string;
 	encryptedApiKey: string;
+	resourceScopeVersion?: string;
 	tenantOrgId: string | null;
 };
 export type ResetCleanupEncoding = {

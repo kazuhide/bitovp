@@ -86,7 +86,11 @@ const webhookRegistration = {
 };
 const ctx = () =>
 	({
-		prisma: { webhookEvent: { create }, appSetting, webhookRegistration },
+		prisma: {
+			webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
+			appSetting,
+			webhookRegistration,
+		},
 		cipher,
 	}) as unknown as ServerContext;
 
@@ -517,7 +521,10 @@ describe("secret resolution on the receiver", () => {
 		vi.unstubAllEnvs();
 		const broken = () =>
 			({
-				prisma: { webhookEvent: { create }, appSetting },
+				prisma: {
+					webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
+					appSetting,
+				},
 				cipher: {
 					encrypt: async () => {
 						throw new MasterKeyConfigError("MASTER_KEY is not set");

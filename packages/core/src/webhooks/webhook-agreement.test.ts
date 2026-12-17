@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import {
+	canWaitForVodWebhooks,
 	compareStage,
 	deliveryIdentity,
 	type EncodingStage,
@@ -205,5 +206,26 @@ it("rejects contradictory ownership evidence for all ordinary callback types", (
 			},
 		),
 		{ numRuns: 250, seed: 140001 },
+	);
+});
+
+it("never reduces polling for an incomplete key rotation, a stale observation or a future sample", () => {
+	const key = fc.constantFrom("a", "b", null);
+	fc.assert(
+		fc.property(
+			fc.integer({ min: -1000, max: 65_000 }),
+			key,
+			fc.array(key, { minLength: 0, maxLength: 4 }),
+			(age, k, keys) => {
+				expect(canWaitForVodWebhooks(age, k, keys)).toBe(
+					age >= 0 &&
+						age <= 60_000 &&
+						k !== null &&
+						keys.filter((x) => x === k).length === 3 &&
+						keys.length === 3,
+				);
+			},
+		),
+		{ numRuns: 1000 },
 	);
 });

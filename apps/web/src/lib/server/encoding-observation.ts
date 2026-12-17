@@ -82,7 +82,10 @@ export async function readEncodingObservations(
 			manifestIds,
 			live: !!target.live,
 		});
-		result.set(target.id, empty());
+		const observation = empty();
+		if (!target.live && ids.length > 1)
+			observation.progressCoverage = { active: 0, total: ids.length };
+		result.set(target.id, observation);
 	}
 	if (!result.size) return result;
 	try {
@@ -96,6 +99,25 @@ export async function readEncodingObservations(
 					],
 				},
 				select: {
+					bitmovinAccountId: true,
+					encodingJob: {
+						select: {
+							bitmovinAccount: {
+								select: { id: true, resourceScopeVersion: true },
+							},
+						},
+					},
+					liveChannelRun: {
+						select: {
+							liveChannel: {
+								select: {
+									bitmovinAccount: {
+										select: { id: true, resourceScopeVersion: true },
+									},
+								},
+							},
+						},
+					},
 					encodingJobId: true,
 					liveChannelRunId: true,
 					kind: true,
@@ -121,6 +143,23 @@ export async function readEncodingObservations(
 			const o = result.get(id);
 			if (!owner || !o || owner.live !== Boolean(hook.liveChannelRunId))
 				continue;
+			const config = hook.configuration;
+			if (
+				config &&
+				typeof config === "object" &&
+				!Array.isArray(config) &&
+				config.resourceScopeVersion != null
+			) {
+				const actual =
+					hook.encodingJob?.bitmovinAccount ??
+					hook.liveChannelRun?.liveChannel.bitmovinAccount;
+				if (
+					!actual ||
+					actual.id !== hook.bitmovinAccountId ||
+					actual.resourceScopeVersion !== config.resourceScopeVersion
+				)
+					continue;
+			}
 			const manifest = isManifestWebhookKind(hook.kind);
 			if (
 				!(manifest ? owner.manifestIds : owner.encodingIds).includes(
@@ -136,7 +175,11 @@ export async function readEncodingObservations(
 			if (at && (!o.lastWebhookAt || at > o.lastWebhookAt))
 				o.lastWebhookAt = at;
 			if (hook.kind === "encodingStatusChanged" && !owner.live) {
-				if (hook.status === "ACTIVE") o.registered = true;
+				if (hook.status === "ACTIVE") {
+					const coverage = o.progressCoverage;
+					if (coverage) coverage.active++;
+					o.registered = !coverage || coverage.active === coverage.total;
+				}
 				for (const stage of storedEncodingStages(hook.configuration)) {
 					o.stages.push(
 						owner.encodingIds.length > 1

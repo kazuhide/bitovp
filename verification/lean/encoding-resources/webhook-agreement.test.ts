@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { classifyProviderStatusWord } from "../../../packages/core/src/live/provider-lifecycle.ts";
 import {
-	compareStage,
+	canWaitForVodWebhooks,compareStage,
 	deliveryIdentity,
 	mergeEncodingStages,
 	readEncodingStage,
@@ -11,6 +11,7 @@ import {
 import { resolveHeartbeatMode } from "../../../packages/core/src/webhooks/heartbeat-registration.ts";
 
 type Cases = {
+coverage:{age:number;key:string;keys:string[];accepted:boolean}[];
 	versions: (string | null)[];
 	modes: string[][];
 	deliveries: {
@@ -39,6 +40,10 @@ const checks: Cases = JSON.parse(
 	}),
 );
 
+test("only fresh samples and complete terminal coverage on the same key reduce polling",()=>{
+	assert.equal(checks.coverage.length,405);
+	for (const {age,key,keys,accepted} of checks.coverage) assert.equal(canWaitForVodWebhooks(age,key||null,keys.map(k=>k||null)),accepted);
+});
 test("a heartbeat subscription requires a supported resolved release", () => {
 	const { versions, modes } = checks;
 	assert.equal(versions.length, 14);

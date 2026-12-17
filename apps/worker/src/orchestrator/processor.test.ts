@@ -1418,6 +1418,7 @@ describe("orchestrator processor", () => {
 		["SMOOTH", "cancel-during-start"],
 		["SMOOTH", "cancel-at-error-write"],
 		["SMOOTH", "cancel-opening-journal"],
+		["SMOOTH", "cancel-during-webhooks"],
 		["SMOOTH", "status-503"],
 		["SMOOTH", "owner-503"],
 		["SMOOTH", "owner-forbidden"],
@@ -1571,6 +1572,11 @@ describe("orchestrator processor", () => {
 				return persist(args);
 			});
 		}
+		if (scenario === "cancel-during-webhooks") {
+			h.deps.registerWebhooks = vi.fn(async () => {
+				h.row.cancelRequested = true;
+			});
+		}
 		if (scenario === "cancel-opening-journal") {
 			const persist = h.updateMany.getMockImplementation();
 			if (!persist) throw new Error("Missing fixture persistence");
@@ -1669,6 +1675,7 @@ describe("orchestrator processor", () => {
 									{
 										permission:
 											scenario === "upstream-safe" ||
+											scenario === "cancel-during-webhooks" ||
 											scenario === "cancel-opening-journal" ||
 											lostStart
 												? "PRIVATE"
@@ -1767,6 +1774,19 @@ describe("orchestrator processor", () => {
 				if (displaced) return;
 			}
 			const outcome = await h.processor({ encodingJobId: JOB_ID });
+			if (scenario === "cancel-during-webhooks") {
+				expect(h.deps.registerWebhooks).toHaveBeenCalledExactlyOnceWith({
+					encodingJobId: JOB_ID,
+				});
+				expect(outcome.status).toBe("CANCELED");
+				expect(
+					(h.row.stepLog as StepLogEntry[]).find((s) => s.kind === startKind)
+						?.startedAt,
+				).toBeUndefined();
+				expect(reads).not.toContain(`POST ${path}/start`);
+				expect(stopped).toBe(false);
+				return;
+			}
 			if (scenario === "cancel-opening-journal") {
 				expect(outcome.status).toBe("MANIFEST_STOP_PENDING");
 				expect(h.row).toMatchObject({

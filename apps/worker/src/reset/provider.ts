@@ -10,6 +10,7 @@ import {
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import {
 	findResourceNotifications,
+	registrationIntent,
 	resourceNotification,
 } from "../webhooks/resource-notifications";
 import {
@@ -138,28 +139,42 @@ export function resetCleanupProvider(
 			},
 			async removeWebhook(hook) {
 				if (hook.accountId !== account.id) return false;
+				const intent = registrationIntent(hook.configuration);
+				const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
+				if (hook.providerWebhookId) ownedIds.add(hook.providerWebhookId);
+				if (hook.scope === "j") {
+					if (
+						!ownedIds.size &&
+						!hook.claimedUntil &&
+						(intent.createAttempted === false ||
+							(!hook.url &&
+								hook.status === "SKIPPED" &&
+								intent.createAttempted === undefined))
+					)
+						return true;
+					if (
+						intent.resourceScopeVersion &&
+						intent.resourceScopeVersion !== account.resourceScopeVersion
+					)
+						return false;
+				}
 				if (
 					isManagedWebhookKind(hook.kind) &&
 					!isWebhookRegistrationKind(hook.kind)
 				) {
 					if (hook.scope !== "j") return false;
-					const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
-					if (hook.providerWebhookId) ownedIds.add(hook.providerWebhookId);
 					if (!ownedIds.size) {
-						if (!hook.url)
-							return !hook.claimedUntil && hook.status === "SKIPPED";
-						// The CREATE may have succeeded without a recorded ID. Match
-						// resource, event type and exact token-bearing URL together.
-						for (const id of await findResourceNotifications(
+						if (!hook.url) return false;
+						const found = await findResourceNotifications(
 							(read) => makeApi({ ...options, fetch: read }),
 							hook.encodingId,
 							hook.kind,
 							hook.url,
-						))
-							ownedIds.add(id);
-						// A claim may still return after a negative lookup. The
-						// reset sweep retains the receipt while that claim is open.
-						if (!ownedIds.size && hook.claimedUntil) return false;
+						);
+						// Absence does not prove a lost POST failed. A duplicate
+						// match is not evidence of which provider ID was ours.
+						if (found.length !== 1 || !found[0]) return false;
+						ownedIds.add(found[0]);
 					}
 					const notification = resourceNotification(
 						api,
@@ -190,11 +205,11 @@ export function resetCleanupProvider(
 						if (!is404(error)) throw error;
 					}
 				};
-				const ownedIds = new Set<string>(hook.providerWebhookIds ?? []);
-				if (hook.providerWebhookId) ownedIds.add(hook.providerWebhookId);
-				// The complete token-bearing URL is the exact saved ownership marker.
-				// No match is unresolved: a CREATE may still return after this scan.
-
+				if (hook.scope === "j" && ownedIds.size) {
+					for (const id of ownedIds) await remove(id);
+					return true;
+				}
+				const matches = new Set<string>();
 				let listed = 0;
 				for (let offset = 0; offset < 10_000; offset += 100) {
 					const page = await (async () => {
@@ -223,14 +238,22 @@ export function resetCleanupProvider(
 							typeof hook.url === "string" &&
 							hook.url.length > 0
 						) {
-							ownedIds.add(item.id);
+							matches.add(item.id);
 						}
 					}
 					if ((page.items?.length ?? 0) < 100) {
 						// Complete pagination before DELETE, which otherwise shifts offsets.
+						if (hook.scope === "j" && matches.size > 1) return false;
+						for (const id of matches) ownedIds.add(id);
 						for (const id of ownedIds) await remove(id);
 						if (ownedIds.size > 0) return true;
-						if (listed !== 0 || hook.claimedUntil || accountLevel) return false;
+						if (
+							listed !== 0 ||
+							hook.claimedUntil ||
+							accountLevel ||
+							(hook.scope === "j" && intent.createAttempted === true)
+						)
+							return false;
 						if (await encodingAbsent(hook.encodingId)) return true;
 						const status = String(
 							(await api.encoding.encodings.status(hook.encodingId)).status ??

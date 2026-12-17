@@ -128,6 +128,10 @@ function noteLabel(
 	) {
 		return null;
 	}
+	if (note === "provider: account scope changed")
+		return t("webhookReg.noteScopeChanged");
+	if (note === "provider: registration unresolved")
+		return t("webhookReg.noteUnresolved");
 	if (note === "ingressUnavailable") {
 		return t("webhookReg.noteIngressUnavailable");
 	}
@@ -153,6 +157,9 @@ function noteLabel(
 	if (note === "terminal") {
 		return t("webhookReg.noteTerminal");
 	}
+	if (note === "encoderReplaced") return t("webhookReg.noteEncoderReplaced");
+	if (note === "delete failed (encoderReplaced)")
+		return t("webhookReg.noteEncoderReplacedFailed");
 	if (note === "orphan") {
 		return t("webhookReg.noteOrphan");
 	}

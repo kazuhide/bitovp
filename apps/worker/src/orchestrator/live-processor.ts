@@ -5864,6 +5864,18 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 					isVerificationRun &&
 					entry.kind === "CREATE_ENCODING" &&
 					(entry.startedAt !== undefined || entry.finishedAt !== undefined);
+				if (
+					entry.kind === "START_LIVE_ENCODING" &&
+					currentRunId &&
+					deps.registerWebhooks
+				) {
+					await prepareWebhooks(deps.registerWebhooks, {
+						liveChannelRunId: currentRunId,
+					});
+					if (!(await renewLease()))
+						throw new ProvisionLeaseLostError(liveChannelId);
+					if (await shouldCancel()) return finishCancellation();
+				}
 				entry.status = "RUNNING";
 				entry.startedAt = deps.now();
 				entry.error = undefined;
@@ -5884,16 +5896,6 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 					activeLeaseTicker = ticker;
 					let result: Awaited<ReturnType<typeof executeStep>>;
 					try {
-						if (
-							entry.kind === "START_LIVE_ENCODING" &&
-							currentRunId &&
-							deps.registerWebhooks
-						) {
-							await prepareWebhooks(deps.registerWebhooks, {
-								liveChannelRunId: currentRunId,
-							});
-							if (ticker.lost) throw new ProvisionLeaseLostError(liveChannelId);
-						}
 						result = await executeStep(entry, ctx, { wasRunning });
 					} finally {
 						try {

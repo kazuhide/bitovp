@@ -16,6 +16,7 @@ export type EncodingStage = {
 export type EncodingObservation = {
 	stages: EncodingStage[];
 	registered: boolean;
+	progressCoverage?: { active: number; total: number };
 	lastWebhookAt: string | null;
 	manifestReadyAt: string | null;
 	inputChangedAt: string | null;
@@ -106,6 +107,24 @@ export function notificationResource(
 	if (hook != null && (typeof hook !== "string" || !hook || hook.length > 128))
 		return null;
 	return { kind, id, webhookId: typeof hook === "string" ? hook : undefined };
+}
+
+/** The caller supplies the signing key fingerprints for finished, error
+ * and transferError in that order. Missing or stale observations fail closed.
+ */
+export function canWaitForVodWebhooks(
+	ageMs: number,
+	progressKey: string | null,
+	terminalKeys: readonly (string | null)[],
+): boolean {
+	return (
+		Number.isSafeInteger(ageMs) &&
+		ageMs >= 0 &&
+		ageMs <= 60_000 &&
+		!!progressKey &&
+		terminalKeys.length === 3 &&
+		terminalKeys.every((key) => key === progressKey)
+	);
 }
 
 export function validPercent(x: unknown): number | null {

@@ -579,7 +579,11 @@ Push window elapses. Runs without a signed active registration use Poll every
 30 seconds.
 
 The worker attempts registration before start and retries missing hooks in
-the periodic sweep. VOD keeps the usual status polling until all three
+the periodic sweep. If a registration response is lost, the worker looks
+for its exact callback URL, resource and event kind. An empty or ambiguous
+result leaves it pending for reconciliation. A changed account scope pauses
+cleanup for that hook. Check the account and receiver in Webhook settings
+before taking manual action. VOD keeps the usual status polling until all three
 terminal registrations exist and a recent signed stage has been processed.
 During that period of coverage, a terminal event wakes the status check,
 with a scheduled readback within 60 seconds. A stage percentage never

@@ -232,6 +232,7 @@ describe("GET /api/webhook-registrations", () => {
 		"interval 20s\n",
 		"perEncodingOnly\nSYNTHETIC_SECRET_CANARY",
 		"delete failed (perEncodingOnly): SYNTHETIC_SECRET_CANARY",
+		"delete failed (encoderReplaced): SYNTHETIC_SECRET_CANARY",
 	])("fails closed for untrusted legacy notes (case %#)", async (note) => {
 		const rows = await findMany();
 		rows[0].note = note;
@@ -249,12 +250,16 @@ describe("GET /api/webhook-registrations", () => {
 		"orphan",
 		"ingressChanged",
 		"keyRotated",
+		"encoderReplaced",
+		"delete failed (encoderReplaced)",
 		"idle",
 		"intervalChanged",
 		"perEncodingOnly",
 		"delete failed (perEncodingOnly)",
 		"interval 20s",
 		"provider: registration failed",
+		"provider: account scope changed",
+		"provider: registration unresolved",
 		"delete failed (terminal)",
 		"heartbeat: slots",
 		"heartbeat: ambiguous",

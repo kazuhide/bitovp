@@ -87,6 +87,7 @@ describe("per-encoding heartbeat wire", () => {
 			revealBitmovinAccount: async () => ({
 				apiKey: "fake",
 				tenantOrgId: null,
+				resourceScopeVersion: "one",
 			}),
 			makeApi: () => new BitmovinApi({ apiKey: "fake", fetch: fetchStub }),
 		})("account");
@@ -172,7 +173,11 @@ describe("createRegistrarProvider", () => {
 			},
 		},
 	} as unknown as AppPrismaClient;
-	const reveal = vi.fn(async () => ({ apiKey: "k", tenantOrgId: "org" }));
+	const reveal = vi.fn(async () => ({
+		apiKey: "k",
+		tenantOrgId: "org",
+		resourceScopeVersion: "one",
+	}));
 
 	it("creates with url + HMAC signature, audits the call with the KEY redacted, under the registrar actor", async () => {
 		auditRows.length = 0;
@@ -332,6 +337,7 @@ describe("per-resource subscription wires with the real SDK", () => {
 			revealBitmovinAccount: async () => ({
 				apiKey: "fake",
 				tenantOrgId: "unit-org",
+				resourceScopeVersion: "one",
 			}),
 			makeApi: (options) =>
 				new BitmovinApi({ ...options, fetch: options.fetch ?? fetchStub }),
@@ -505,6 +511,34 @@ describe("per-resource subscription wires with the real SDK", () => {
 				),
 			).rejects.toBeDefined();
 			expect(transport).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it("stops on a full final page when the provider reports the total count, even past page 40", async () => {
+		const transport = vi.fn(async (url: string) => {
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			const items = Array.from({ length: 100 }, (_, i) => ({
+				id: `hook-${offset + i}`,
+				resourceId: "target",
+				eventType: "MANIFEST_ERROR",
+				type: "WEBHOOK",
+				url: offset + i === 4099 ? endpoint : "other",
+			}));
+			return Response.json({
+				data: { result: { totalCount: 4100, offset, items } },
+			});
+		});
+		vi.stubGlobal("fetch", transport);
+		try {
+			const f = setup(fetch);
+			const api = await f.provider;
+			const spend = vi.fn(() => true);
+			expect(
+				await api.findOwned("target", "manifestError", endpoint, spend),
+			).toEqual(["hook-4099"]);
+			expect(spend).toHaveBeenCalledTimes(40);
+			expect(transport).toHaveBeenCalledTimes(41);
 		} finally {
 			vi.unstubAllGlobals();
 		}

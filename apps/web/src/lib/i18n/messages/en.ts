@@ -2833,6 +2833,8 @@ export const en = {
 		muxingStage: "Progressive Muxing",
 		encoderPoll: "Last poll",
 		noEncoderObservation: "Awaiting encoder progress",
+		progressCoverage:
+			"Progress webhooks registered for {active}/{total} encodings",
 		progressRegistered: "Progress webhook registered",
 		progressNotRegistered: "Progress webhook unregistered",
 		lastWebhook: "Last webhook",
@@ -6607,6 +6609,12 @@ export const en = {
 		noteIngressChanged: "public ingress moved — re-registered",
 		noteIngressUnavailable: "no public ingress — waiting",
 		noteKeyRotated: "signature key rotated — re-registered",
+		noteScopeChanged: "Account scope changed. Webhook operations paused.",
+		noteUnresolved:
+			"Registration outcome unknown. Checking again automatically.",
+		noteEncoderReplaced: "Webhook removed after the encoder changed",
+		noteEncoderReplacedFailed:
+			"Could not remove the previous encoder’s webhook",
 		noteOrphan: "encoding deleted — hook removed",
 		noteTerminal: "encoding finished — hook removed",
 		perEncodingLead:

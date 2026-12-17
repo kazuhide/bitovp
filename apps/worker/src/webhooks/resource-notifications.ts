@@ -8,6 +8,27 @@ import type { BitmovinApi } from "../bitmovin/sdk-ctor";
 
 type ExtendedKind = Exclude<ManagedWebhookKind, WebhookRegistrationKind>;
 
+/** One explicit no-send/refusal is retryable. An attempted CREATE with
+ * no ID is unresolved until a unique remote registration is observed. */
+export function registrationIntent(configuration: unknown) {
+	const record =
+		configuration &&
+		typeof configuration === "object" &&
+		!Array.isArray(configuration)
+			? (configuration as Record<string, unknown>)
+			: {};
+	return {
+		createAttempted:
+			typeof record.createAttempted === "boolean"
+				? record.createAttempted
+				: undefined,
+		resourceScopeVersion:
+			typeof record.resourceScopeVersion === "string"
+				? record.resourceScopeVersion
+				: undefined,
+	};
+}
+
 /**
  * These four subscriptions have per-resource CREATE but no
  * deleteByEncodingIdAndWebhookId. The generic DELETE takes a notification
@@ -85,7 +106,7 @@ export async function findResourceNotifications(
 	spendPage: () => boolean = () => true,
 ): Promise<string[]> {
 	const matches = new Set<string>();
-	const signal = AbortSignal.timeout(15_000);
+	const signal = AbortSignal.timeout(40_000);
 	let observed = false;
 	const api = client(async (url, init) => {
 		const response = await fetch(url, { ...init, signal, redirect: "error" });
@@ -131,6 +152,7 @@ export async function findResourceNotifications(
 			(page.offset !== undefined && page.offset !== offset)
 		)
 			throw new Error("Notification list incomplete");
+		if (page.totalCount === offset + page.items.length) return [...matches];
 		if (page.items.length < 100) {
 			if (
 				page.totalCount !== undefined &&

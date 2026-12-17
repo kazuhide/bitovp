@@ -6,10 +6,10 @@ import {
 	notificationResource,
 	readEncodingStage,
 	storedEncodingStages,
-	webhookResourceIds,
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma, WebhookEvent } from "@bitovp/db";
 
+import { vodWebhookResources } from "../webhooks/vod-resources";
 export type ProviderWake = {
 	encodingId: string;
 	vodTerminal: boolean;
@@ -94,44 +94,49 @@ export async function observeRegisteredDelivery(
 			return null;
 		}
 		if (webhookId && webhookId !== reg.providerWebhookId) return null;
+		const cfg =
+			reg.configuration &&
+			typeof reg.configuration === "object" &&
+			!Array.isArray(reg.configuration)
+				? reg.configuration
+				: {};
 		let channelId: string | undefined;
 		if (encodingJobId) {
 			const job = await tx.encodingJob.findFirst({
 				where: { id: encodingJobId, bitmovinAccountId: reg.bitmovinAccountId },
 				select: {
 					bitmovinEncodingId: true,
+					bitmovinAccountId: true,
 					bitmovinAccount: { select: { resourceScopeVersion: true } },
-					stepLog: manifest,
+					stepLog: true,
 				},
 			});
-			if (!job?.bitmovinAccount) return null;
-			if (manifest || !job.bitmovinEncodingId) {
-				const log =
-					job.stepLog ??
-					(
-						await tx.encodingJob.findUnique({
-							where: { id: encodingJobId },
-							select: { stepLog: true },
-						})
-					)?.stepLog;
-				const resources = webhookResourceIds(
-					log,
-					reg.bitmovinAccountId,
-					job.bitmovinAccount.resourceScopeVersion,
-				);
-				if (
-					!(manifest ? resources.manifestIds : resources.encodingIds).includes(
-						id,
-					)
-				)
-					return null;
-			} else if (job.bitmovinEncodingId !== id) return null;
+			if (
+				!job?.bitmovinAccount ||
+				(cfg.resourceScopeVersion != null &&
+					cfg.resourceScopeVersion !== job.bitmovinAccount.resourceScopeVersion)
+			)
+				return null;
+			const resources = vodWebhookResources(job);
+			if (
+				!(manifest ? resources.manifestIds : resources.encodingIds).includes(id)
+			)
+				return null;
 		} else if (liveChannelRunId) {
 			const run = await tx.liveChannelRun.findFirst({
 				where: {
 					id: liveChannelRunId,
 					bitmovinEncodingId: id,
-					liveChannel: { bitmovinAccountId: reg.bitmovinAccountId },
+					liveChannel: {
+						bitmovinAccountId: reg.bitmovinAccountId,
+						...(typeof cfg.resourceScopeVersion === "string"
+							? {
+									bitmovinAccount: {
+										resourceScopeVersion: cfg.resourceScopeVersion,
+									},
+								}
+							: {}),
+					},
 				},
 				select: { liveChannelId: true },
 			});
@@ -139,12 +144,6 @@ export async function observeRegisteredDelivery(
 			channelId = run.liveChannelId;
 		}
 
-		const cfg =
-			reg.configuration &&
-			typeof reg.configuration === "object" &&
-			!Array.isArray(reg.configuration)
-				? reg.configuration
-				: {};
 		const previous = storedEncodingStages(cfg);
 		const stages = stage ? mergeEncodingStages(previous, stage) : previous;
 		const changed = Boolean(

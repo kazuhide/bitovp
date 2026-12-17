@@ -59,13 +59,21 @@ function Stamp({ at }: { at: string }) {
 	);
 }
 
+const STAGE_LAG_MS = 60_000;
+
 // The Status API's aggregate percentage never belongs to a Webhook stage.
 export function EncoderSummary({ view }: { view: EncoderSummaryView }) {
 	const { t } = useT();
 	const { stage, lastPollAt, pollProgress } = view;
+	// Use the relative age of the two observations. The detail page
+	// retains the stage and its timestamp.
+	const stale =
+		stage &&
+		lastPollAt &&
+		Date.parse(lastPollAt) - Date.parse(stage.observedAt) > STAGE_LAG_MS;
 	return (
 		<div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-300">
-			{stage ? (
+			{stage && !stale ? (
 				<>
 					<span className="text-zinc-400">{t("jobs.stageSource")}</span>
 					<span className="wrap-anywhere">{stageName(stage, t)}</span>
@@ -108,6 +116,7 @@ export function EncoderProgress({
 		pollProgress,
 		lastWebhookAt,
 		registered,
+		progressCoverage,
 	} = observation;
 	if (
 		!active &&
@@ -122,12 +131,24 @@ export function EncoderProgress({
 		<div className="mt-2 space-y-2 text-xs">
 			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-zinc-300">
 				{active ? (
-					<span>
-						{t(
-							registered
-								? "jobs.progressRegistered"
-								: "jobs.progressNotRegistered",
-						)}
+					<span
+						className={
+							progressCoverage &&
+							progressCoverage.active < progressCoverage.total
+								? "text-amber-300"
+								: undefined
+						}
+					>
+						{progressCoverage
+							? t("jobs.progressCoverage", {
+									active: progressCoverage.active,
+									total: progressCoverage.total,
+								})
+							: t(
+									registered
+										? "jobs.progressRegistered"
+										: "jobs.progressNotRegistered",
+								)}
 					</span>
 				) : null}
 				<span>

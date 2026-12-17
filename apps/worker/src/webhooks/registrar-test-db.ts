@@ -17,7 +17,9 @@ export function fakeDb() {
 	// the shared reading then THROWS on a shape this double does not know.
 	const rel = (row: Row, key: string): Row | null | undefined => {
 		if (key === "bitmovinAccount")
-			return (row.bitmovinAccount as Row | undefined) ?? null;
+			return row.bitmovinAccount === undefined && row.bitmovinAccountId
+				? { resourceScopeVersion: "one" }
+				: (row.bitmovinAccount as Row | null);
 		if (key === "liveChannel") {
 			return channels.find((c) => c.id === row.liveChannelId) ?? null;
 		}
@@ -31,13 +33,13 @@ export function fakeDb() {
 		if (include.encodingJob) {
 			const job = jobs.find((j) => j.id === row.encodingJobId) ?? null;
 			out.encodingJob = job
-				? { status: job.status, bitmovinEncodingId: job.bitmovinEncodingId }
+				? project(job, (include.encodingJob as Row).select as Row)
 				: null;
 		}
 		if (include.liveChannelRun) {
 			const run = runs.find((r) => r.id === row.liveChannelRunId) ?? null;
 			out.liveChannelRun = run
-				? { status: run.status, bitmovinEncodingId: run.bitmovinEncodingId }
+				? project(run, (include.liveChannelRun as Row).select as Row)
 				: null;
 		}
 		return out;

@@ -164,7 +164,9 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 	}
 	const rows = await prisma.webhookRegistration.findMany({
 		where: { scope: "hb", kind: HEARTBEAT_WEBHOOK_KIND },
-		include: { liveChannelRun: { select: { status: true } } },
+		include: {
+			liveChannelRun: { select: { status: true, bitmovinEncodingId: true } },
+		},
 		orderBy: { createdAt: "asc" },
 	});
 	for (const stale of rows) {
@@ -173,6 +175,7 @@ export async function reconcilePerEncodingHeartbeats(deps: {
 		if (!config) continue; // malformed intent has no authority to mutate provider resources
 		const live =
 			stale.liveChannelRun &&
+			stale.liveChannelRun.bitmovinEncodingId === stale.encodingId &&
 			(LIVE_RUN_LIVE_STATUSES as readonly string[]).includes(
 				stale.liveChannelRun.status,
 			);

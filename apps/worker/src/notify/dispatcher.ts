@@ -1,4 +1,4 @@
-import { storedEncodingStages } from "@bitovp/core";
+import { canWaitForVodWebhooks, storedEncodingStages } from "@bitovp/core";
 import type { AppPrismaClient, WebhookEvent } from "@bitovp/db";
 import {
 	findProcessableWebhookEvents,
@@ -79,34 +79,53 @@ export async function hasVodTerminalRegistrations(
 	bitmovinAccountId: string,
 ): Promise<boolean> {
 	const kinds = [...terminalKinds.values()];
-	const scope = {
-		scope: "j",
-		status: "ACTIVE",
-		encodingJobId,
-		encodingId,
-		bitmovinAccountId,
-		providerWebhookId: { not: null },
-		tokenHash: { not: null },
-		keyId: { not: null },
-	} as const;
-	const count = await prisma.webhookRegistration.count({
-		where: { ...scope, kind: { in: kinds } },
-	});
-	if (count !== kinds.length) return false;
-	const now = Date.now();
-	const cutoff = now - 60_000;
-	const progress = await prisma.webhookRegistration.findFirst({
+	// Read the four registrations together. A partial rotation can leave
+	// a previously signed terminal hook ACTIVE until its DELETE succeeds.
+	const hooks = await prisma.webhookRegistration.findMany({
 		where: {
-			...scope,
-			kind: "encodingStatusChanged",
-			lastDeliveryAt: { gte: new Date(cutoff) },
+			scope: "j",
+			status: "ACTIVE",
+			encodingJobId,
+			encodingId,
+			bitmovinAccountId,
+			providerWebhookId: { not: null },
+			tokenHash: { not: null },
+			keyId: { not: null },
+			kind: { in: [...kinds, "encodingStatusChanged"] },
 		},
-		select: { configuration: true },
+		select: {
+			kind: true,
+			keyId: true,
+			lastDeliveryAt: true,
+			configuration: true,
+			encodingJob: {
+				select: { bitmovinAccount: { select: { resourceScopeVersion: true } } },
+			},
+		},
 	});
-	const latest = storedEncodingStages(progress?.configuration)[0];
-	if (!latest) return false;
-	const sample = Date.parse(latest.observedAt);
-	return sample >= cutoff && sample <= now;
+	const current = new Map<string, string | null>();
+	let sampleAt: number | undefined;
+	for (const hook of hooks) {
+		const expected = object(hook.configuration).resourceScopeVersion;
+		if (
+			expected != null &&
+			expected !== hook.encodingJob?.bitmovinAccount?.resourceScopeVersion
+		)
+			continue;
+		current.set(hook.kind, hook.keyId);
+		if (hook.kind === "encodingStatusChanged" && hook.lastDeliveryAt) {
+			const latest = storedEncodingStages(hook.configuration)[0];
+			if (latest) sampleAt = Date.parse(latest.observedAt);
+		}
+	}
+	return (
+		sampleAt !== undefined &&
+		canWaitForVodWebhooks(
+			Date.now() - sampleAt,
+			current.get("encodingStatusChanged") ?? null,
+			kinds.map((k) => current.get(k) ?? null),
+		)
+	);
 }
 
 function object(raw: unknown): Record<string, unknown> {

@@ -78,6 +78,7 @@ function fakeProvider() {
 	const removed: { encodingId: string; kind: string; webhookId: string }[] = [];
 	let nextId = 0;
 	const failCreate = new Set<string>();
+	const lostCreate = new Set<string>();
 	const failRemove = new Set<string>();
 	const createHeartbeat = vi.fn(async () => ({
 		id: "forbidden-account-create",
@@ -85,6 +86,7 @@ function fakeProvider() {
 	const api: RegistrarProviderApi & {
 		createHeartbeat: typeof createHeartbeat;
 	} = {
+		resourceScopeVersion: "one",
 		findOwned: vi.fn(async () => []),
 		getHeartbeatEncodingVersion: vi.fn(async () => ({
 			requested: null,
@@ -96,8 +98,12 @@ function fakeProvider() {
 		removeEncodingHeartbeat: vi.fn(async () => {}),
 		async create(encodingId, kind, payload) {
 			if (failCreate.has(`${encodingId}/${kind}`)) {
-				throw new Error("provider 503");
+				throw Object.assign(new Error("provider refused"), {
+					httpStatusCode: 429,
+				});
 			}
+			if (lostCreate.has(`${encodingId}/${kind}`))
+				throw new Error("response lost");
 			created.push({
 				encodingId,
 				kind,
@@ -126,6 +132,7 @@ function fakeProvider() {
 		created,
 		removed,
 		failCreate,
+		lostCreate,
 		failRemove,
 		heartbeats,
 		removedHeartbeats,
@@ -459,7 +466,7 @@ describe("webhook registrar — provider exception confidentiality", () => {
 		expect((await h.registrar.tick()).failed).toBe(4);
 		expect(
 			h.db.registrations.every(
-				(r) => r.note === "provider: registration failed",
+				(r) => r.note === "provider: registration unresolved",
 			),
 		).toBe(true);
 		expect(JSON.stringify(h.log.mock.calls)).not.toContain(canary);
@@ -1305,7 +1312,10 @@ describe("targeted pre-start registration and recovery", () => {
 			configuration: { createAttempted: true },
 		});
 		expect(intent?.url).not.toBe(oldUrl);
-		expect(intent?.configuration).toEqual({ createAttempted: true });
+		expect(intent?.configuration).toEqual({
+			createAttempted: true,
+			resourceScopeVersion: "one",
+		});
 		// Simulate a crash between POST and the successful DB update.
 		Object.assign(row, intent);
 		h.advance(61_000);
@@ -1341,7 +1351,7 @@ describe("targeted pre-start registration and recovery", () => {
 	it("recovers an uncertain creation by URL and keeps the registration secret out of logs", async () => {
 		const h = harness();
 		job(h.db, "job", encId, "RUNNING");
-		h.provider.failCreate.add(`${encId}/encodingStatusChanged`);
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
 		await h.registrar.registerFor({ encodingJobId: "job" });
 		const r = h.db.registrations.find(
 			(row) => row.kind === "encodingStatusChanged",
@@ -1356,7 +1366,7 @@ describe("targeted pre-start registration and recovery", () => {
 		h.advance(61_000);
 		const find = vi
 			.spyOn(h.provider.api, "findOwned")
-			.mockResolvedValue(["already-created", "extra"]);
+			.mockResolvedValue(["already-created"]);
 		await h.registrar.tick();
 		expect(find).toHaveBeenCalledWith(
 			encId,
@@ -1370,18 +1380,16 @@ describe("targeted pre-start registration and recovery", () => {
 			providerWebhookId: "already-created",
 			configuration,
 		});
-		expect(h.provider.removed).toEqual([
-			{ encodingId: encId, kind: "encodingStatusChanged", webhookId: "extra" },
-		]);
+		expect(h.provider.removed).toEqual([]);
 		expect(h.provider.created).toHaveLength(3);
 		expect(JSON.stringify(h.log.mock.calls)).not.toContain(url);
 	});
 	it("does not send a new POST after a slow lookup outlives its claim", async () => {
 		const h = harness();
 		job(h.db, "job", encId, "RUNNING");
-		h.provider.failCreate.add(`${encId}/encodingStatusChanged`);
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
 		await h.registrar.tick();
-		h.provider.failCreate.clear();
+		h.provider.lostCreate.clear();
 		h.advance(61_000);
 		vi.spyOn(h.provider.api, "findOwned").mockImplementationOnce(async () => {
 			h.advance(61_000);
@@ -1391,12 +1399,252 @@ describe("targeted pre-start registration and recovery", () => {
 		expect(h.provider.created).toHaveLength(3);
 		h.advance(121_000);
 		await h.registrar.tick();
-		expect(h.provider.created).toHaveLength(4);
+		expect(h.provider.created).toHaveLength(3);
+	});
+	it.each([
+		400, 401, 403, 404, 422, 429,
+	])("allows replay only after a definitive CREATE refusal (HTTP %i)", async (httpStatusCode) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		vi.spyOn(h.provider.api, "create").mockRejectedValueOnce(
+			Object.assign(new Error("refused"), { httpStatusCode }),
+		);
+		await h.registrar.tick();
+		expect(h.db.registrations[0]).toMatchObject({
+			status: "FAILED",
+			configuration: { createAttempted: false },
+		});
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		expect(h.db.registrations[0]).toMatchObject({
+			status: "ACTIVE",
+			configuration: { createAttempted: true },
+		});
+	});
+	it("retries a pre-send credential failure without treating it as a lost POST", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.providerFor.mockRejectedValueOnce(new Error("credentials unavailable"));
+		expect((await h.registrar.tick()).failed).toBe(4);
+		h.advance(61_000);
+		expect((await h.registrar.tick()).registered).toBe(4);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+	});
+	it.each([
+		408, 409, 500, 503,
+	])("never re-POSTs a possible delayed commit (HTTP %i), even after an empty or non-unique listing", async (httpStatusCode) => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		const send = vi
+			.spyOn(h.provider.api, "create")
+			.mockRejectedValueOnce(
+				Object.assign(new Error("lost"), { httpStatusCode }),
+			);
+		await h.registrar.tick();
+		const row = h.db.registrations[0] as Row;
+		const url = row.url;
+		const find = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(["a", "b"])
+			.mockResolvedValueOnce(["committed"]);
+		h.advance(61_000);
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "FAILED",
+			attempts: 2,
+			providerWebhookId: null,
+		});
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "FAILED",
+			attempts: 3,
+			providerWebhookId: null,
+		});
+		expect(h.provider.removed).toEqual([]);
+		h.advance(241_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "ACTIVE",
+			providerWebhookId: "committed",
+		});
+		expect(send).toHaveBeenCalledTimes(4);
+		expect(find).toHaveBeenCalledTimes(3);
+	});
+	it("retains a lost CREATE past terminal and records the single provider ID before retrying a failed DELETE", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		const row = h.db.registrations.find(
+			(r) => r.kind === "encodingStatusChanged",
+		) as Row;
+		const url = row.url;
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		const find = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce(["a", "b"])
+			.mockResolvedValueOnce(["late"]);
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			url,
+		});
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: null,
+			url,
+		});
+		expect(h.provider.removed).toHaveLength(3);
+		h.advance(241_000);
+		h.provider.failRemove.add("late");
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "FAILED",
+			providerWebhookId: "late",
+			url,
+		});
+		h.provider.failRemove.clear();
+		h.advance(481_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			status: "DELETED",
+			providerWebhookId: "late",
+			url,
+		});
+		expect(find).toHaveBeenCalledTimes(3);
+		expect(h.provider.removed.at(-1)).toMatchObject({ webhookId: "late" });
+	});
+	it("backs off pending and active hooks after a credential change, without blocking other accounts", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		const before = h.db.registrations.map((r) => [r.providerWebhookId, r.url]);
+		(h.db.jobs[0] as Row).bitmovinAccount = {
+			resourceScopeVersion: "new-version",
+		};
+		job(h.db, "other", second, "RUNNING", ACCOUNT_B);
+		h.providerFor.mockClear();
+		h.advance(61_000);
+		const result = await h.registrar.tick();
+		expect(result).toMatchObject({ failed: 4, registered: 4 });
+		expect(h.providerFor.mock.calls).toEqual([[ACCOUNT_B]]);
+		expect(h.provider.removed).toEqual([]);
+		expect(h.provider.api.findOwned).not.toHaveBeenCalled();
+		const stale = h.db.registrations.slice(0, 4);
+		expect(stale.map((r) => [r.providerWebhookId, r.url])).toEqual(before);
+		expect(
+			stale.every(
+				(r) =>
+					r.status === "FAILED" && r.note === "provider: account scope changed",
+			),
+		).toBe(true);
+	});
+	it("does not delete through credentials that changed after the owner read", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		await h.registrar.tick();
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.provider.api.resourceScopeVersion = "new-version";
+		expect((await h.registrar.tick()).failed).toBe(4);
+		expect(h.provider.removed).toEqual([]);
+	});
+	it("retains an unseen commit over an ingress change and only replaces after positive retirement", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		h.provider.lostCreate.clear();
+		const row = h.db.registrations.find(
+			(r) => r.kind === "encodingStatusChanged",
+		) as Row;
+		const url = row.url;
+		h.setIngress("https://b.trycloudflare.com");
+		h.advance(61_000);
+		await h.registrar.tick();
+		expect(row).toMatchObject({
+			url,
+			status: "FAILED",
+			providerWebhookId: null,
+		});
+		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["late"]);
+		h.advance(121_000);
+		await h.registrar.tick();
+		expect(h.provider.removed.at(-1)).toMatchObject({ webhookId: "late" });
+		expect(row.status).toBe("ACTIVE");
+		expect(row.url).not.toBe(url);
+	});
+	it("retires completed and orphan no-ingress rows locally and prunes them after the retention period", async () => {
+		const h = harness(null);
+		job(h.db, "complete", encId, "RUNNING");
+		job(h.db, "orphan", second, "RUNNING");
+		expect((await h.registrar.tick()).skipped).toBe(8);
+		expect((await h.registrar.tick()).retired).toBe(0);
+		(h.db.jobs[0] as Row).status = "FINISHED";
+		h.db.jobs.pop();
+		for (const item of h.db.registrations)
+			if (item.encodingJobId === "orphan") item.encodingJobId = null;
+		expect((await h.registrar.tick()).retired).toBe(8);
+		h.advance(REGISTRATION_TOMBSTONE_TTL_MS + 1);
+		expect((await h.registrar.tick()).pruned).toBe(8);
+		expect(h.db.registrations).toEqual([]);
+		expect(h.providerFor).not.toHaveBeenCalled();
+	});
+	it("can reach a matching subscription on page 45 without consuming the normal 40-operation budget", async () => {
+		const h = harness();
+		job(h.db, "job", encId, "RUNNING");
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
+		await h.registrar.tick();
+		h.advance(61_000);
+		const pages: boolean[] = [];
+		vi.spyOn(h.provider.api, "findOwned").mockImplementationOnce(
+			async (_id, _kind, _url, more) => {
+				for (let i = 1; i < 45; i++) pages.push(more());
+				return ["page-45"];
+			},
+		);
+		expect((await h.registrar.tick()).registered).toBe(1);
+		expect(pages).toEqual(Array(44).fill(true));
+	});
+	it("allows a second large scan to proceed the next sweep when the first had no match", async () => {
+		const h = harness();
+		job(h.db, "one", encId, "RUNNING");
+		job(h.db, "two", second, "RUNNING");
+		for (const id of [encId, second])
+			h.provider.lostCreate.add(`${id}/encodingStatusChanged`);
+		await h.registrar.tick();
+		h.advance(61_000);
+		const pages: boolean[] = [];
+		const find = vi
+			.spyOn(h.provider.api, "findOwned")
+			.mockImplementation(async (id, _kind, _url, more) => {
+				for (let i = 1; i < 100; i++) pages.push(more());
+				return id === second ? ["later"] : [];
+			});
+		const first = await h.registrar.tick();
+		expect(first).toMatchObject({ failed: 1, budgetExhausted: true });
+		expect(find).toHaveBeenCalledTimes(1);
+		h.advance(10_000);
+		expect((await h.registrar.tick()).registered).toBe(1);
+		expect(find).toHaveBeenCalledTimes(2);
+		expect(pages).toEqual(Array(198).fill(true));
 	});
 	it("holds on to an uncertain URL during an ingress outage and reconciles the remote hook after terminal", async () => {
 		const h = harness();
 		job(h.db, "job", encId, "RUNNING");
-		h.provider.failCreate.add(`${encId}/encodingStatusChanged`);
+		h.provider.lostCreate.add(`${encId}/encodingStatusChanged`);
 		await h.registrar.tick();
 		const r = h.db.registrations.find(
 			(row) => row.kind === "encodingStatusChanged",
@@ -1409,7 +1657,7 @@ describe("targeted pre-start registration and recovery", () => {
 		(h.db.jobs[0] as Row).status = "CANCELED";
 		vi.spyOn(h.provider.api, "findOwned").mockResolvedValue(["remote"]);
 		await h.registrar.tick();
-		expect(r.status).toBe("DELETED");
+		expect(r).toMatchObject({ status: "DELETED", providerWebhookId: "remote" });
 		expect(h.provider.removed).toContainEqual({
 			encodingId: encId,
 			kind: "encodingStatusChanged",

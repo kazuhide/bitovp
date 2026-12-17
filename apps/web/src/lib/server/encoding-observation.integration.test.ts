@@ -78,7 +78,10 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 					tokenHash: hashWebhookToken(token),
 					keyId: "test",
 					registeredAt: new Date(now),
-					configuration: { createAttempted: true },
+					configuration: {
+						createAttempted: true,
+						resourceScopeVersion: version,
+					},
 				},
 			});
 			return {
@@ -252,6 +255,85 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				data: { bitmovinEncodingId: randomUUID() },
 			});
 			expect(await readInboundEncodingWake(db, e)).toBeNull();
+		});
+		it("recognizes a plain-key replay across upgrades while admitting another event on that same hook", async () => {
+			const job = await vod(),
+				id = job.bitmovinEncodingId as string;
+			const owner = { encodingJobId: job.id };
+			const { reg, send } = await subscribe("finished", id, owner);
+			const notificationId = reg.providerWebhookId,
+				eventId = randomUUID();
+			await db.webhookEvent.create({
+				data: {
+					...owner,
+					receiverTokenHash: reg.tokenHash,
+					externalEventId: notificationId,
+					signatureValid: true,
+					eventType: "ENCODING_FINISHED",
+					raw: {
+						eventId,
+						notificationId,
+						resourceId: id,
+						eventType: "ENCODING_FINISHED",
+						state: "FIRED",
+					},
+				},
+			});
+			expect(await send("ENCODING_FINISHED", {}, eventId)).toMatchObject({
+				duplicate: true,
+			});
+			expect(
+				(
+					await db.webhookRegistration.findUniqueOrThrow({
+						where: { id: reg.id },
+					})
+				).lastDeliveryAt,
+			).toBeNull();
+			await send("ENCODING_FINISHED");
+			expect(await db.webhookEvent.count({ where: owner })).toBe(2);
+		});
+
+		it("reports partial coverage while matching receipts to the stamped account, including singleton jobs", async () => {
+			const job = await vod(),
+				id = job.bitmovinEncodingId as string;
+			const owner = { encodingJobId: job.id };
+			const stepLog = [id, randomUUID()].map((resourceId) => ({
+				kind: "CREATE_ENCODING",
+				status: "DONE",
+				resourceId,
+				resourceAccount: { id: account, version },
+			}));
+			await db.encodingJob.update({ where: { id: job.id }, data: { stepLog } });
+			const { send } = await subscribe("encodingStatusChanged", id, owner);
+			await send("ENCODING_STATUS_CHANGED", {
+				triggeredAt: now,
+				encodingStatus: { type: "Encoding", progress: 77, status: "RUNNING" },
+			});
+			const event = await db.webhookEvent.findFirstOrThrow({ where: owner });
+			expect(
+				(
+					await readEncodingObservations(db, [
+						{ ...job, stepLog, bitmovinEncodingId: null },
+					])
+				).get(job.id),
+			).toMatchObject({
+				registered: false,
+				progressCoverage: { active: 1, total: 2 },
+			});
+			const changed = await db.bitmovinAccount.update({
+				where: { id: account },
+				data: { tenantOrgId: randomUUID() },
+			});
+			expect(changed.resourceScopeVersion).not.toBe(version);
+			version = changed.resourceScopeVersion;
+			expect(await readInboundEncodingWake(db, event)).toBeNull();
+			const row = await db.webhookRegistration.findFirstOrThrow({
+				where: owner,
+			});
+			expect(row.configuration).not.toHaveProperty("stages");
+			expect(
+				(await readEncodingObservations(db, [job])).get(job.id),
+			).toMatchObject({ registered: false, stages: [], lastWebhookAt: null });
 		});
 		it("separates Live input, manifest readiness and terminal checks from actual Poll samples", async () => {
 			const id = randomUUID();

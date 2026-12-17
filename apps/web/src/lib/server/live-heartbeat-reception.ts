@@ -86,6 +86,7 @@ export async function bindHeartbeatRun(
 		const selected = await prisma.webhookRegistration.findFirst({
 			where: {
 				liveChannelRunId: run.id,
+				encodingId: parsed.encodingId,
 				kind: "liveEncodingHeartbeat",
 				scope: "hb",
 			},
@@ -136,6 +137,7 @@ export async function bindHeartbeatRun(
 		const selected = await prisma.webhookRegistration.findFirst({
 			where: {
 				liveChannelRunId: run.id,
+				encodingId: parsed.encodingId,
 				kind: "liveEncodingHeartbeat",
 				scope: "hb",
 			},
@@ -176,6 +178,7 @@ export async function readHeartbeatReception(
 		const registration = await prisma.webhookRegistration.findFirst({
 			where: {
 				liveChannelRunId: run.id,
+				encodingId: run.bitmovinEncodingId,
 				kind: "liveEncodingHeartbeat",
 				scope: "hb",
 			},

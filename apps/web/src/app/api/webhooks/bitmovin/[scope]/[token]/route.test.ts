@@ -37,7 +37,9 @@ beforeEach(() => {
 	create.mockResolvedValue({ id: "row-1" });
 	resolveWebhookOrganization.mockResolvedValue(null);
 	contextForOrganization.mockReturnValue({
-		prisma: { webhookEvent: { create } },
+		prisma: {
+			webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
+		},
 		cipher: {
 			encrypt: async () => {
 				throw new Error("not reached: env secret set");

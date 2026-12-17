@@ -1899,6 +1899,7 @@ export {
 	sameQcTargetPopulation,
 } from "./vmaf/targets";
 export {
+	canWaitForVodWebhooks,
 	compareStage,
 	deliveryIdentity,
 	type EncodingObservation,

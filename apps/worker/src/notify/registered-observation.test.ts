@@ -16,6 +16,8 @@ function setup() {
 	const update = vi.fn();
 	const findFirst = vi.fn().mockResolvedValue({
 		bitmovinEncodingId: "current",
+		bitmovinAccountId: "account",
+		stepLog: [],
 		bitmovinAccount: { resourceScopeVersion: "version" },
 	});
 	const prisma = {

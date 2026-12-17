@@ -19,7 +19,10 @@ afterEach(() => {
 const ctx = () =>
 	({
 		prisma: {
-			webhookEvent: { create: vi.fn() },
+			webhookEvent: {
+				create: vi.fn(),
+				findFirst: vi.fn().mockResolvedValue(null),
+			},
 			webhookRegistration: { findFirst: vi.fn(async () => null) },
 		},
 		cipher: {},

@@ -80,6 +80,32 @@ function fixture() {
 }
 
 describe("per-encoding heartbeat reconciliation", () => {
+	it("retires the former Encoder 3.x heartbeat after a same-run rebuild without reactivating it", async () => {
+		const f = fixture();
+		f.api.getHeartbeatEncodingVersion.mockResolvedValue({
+			requested: "3.0.0",
+			resolved: "3.0.0",
+		});
+		await f.tick();
+		const run = f.db.runs[0];
+		if (!run) throw Error("run missing");
+		run.bitmovinEncodingId = "enc-2";
+		await f.tick(new Date(at.getTime() + 60_000));
+		await f.tick(new Date(at.getTime() + 120_000));
+		expect(f.api.removeEncodingHeartbeat).toHaveBeenCalledExactlyOnceWith(
+			"enc-1",
+			"hook-1",
+		);
+		expect(f.api.createEncodingHeartbeat.mock.calls.map(([id]) => id)).toEqual([
+			"enc-1",
+			"enc-2",
+		]);
+		expect(f.db.registrations.map((r) => [r.encodingId, r.status])).toEqual([
+			["enc-1", "DELETED"],
+			["enc-2", "ACTIVE"],
+		]);
+	});
+
 	it.each([
 		"discover",
 		"version",

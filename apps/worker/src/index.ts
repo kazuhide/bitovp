@@ -755,7 +755,7 @@ const webhookRegistrar = tenantService(() =>
 			revealBitmovinAccount: async (accountId) => {
 				const account = await bitmovinAccounts.revealForEncoding(accountId);
 				if (!account) throw new Error("Bitmovin account no longer exists");
-				return { apiKey: account.apiKey, tenantOrgId: account.tenantOrgId };
+				return account;
 			},
 		}),
 	}),

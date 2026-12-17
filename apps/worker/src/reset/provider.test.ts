@@ -239,10 +239,54 @@ it.each([
 		vi.unstubAllGlobals();
 	}
 });
+it("keeps a possible lost legacy POST unresolved after a negative lookup, even if its encoder finished", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		url: "https://receiver/ours",
+		configuration: { createAttempted: true },
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(f.encodings.status).not.toHaveBeenCalled();
+	f.hooks.listByEncodingId.mockResolvedValue({
+		items: [
+			{ id: "one", url: hook.url },
+			{ id: "two", url: hook.url },
+		],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId).not.toHaveBeenCalled();
+	f.hooks.listByEncodingId.mockResolvedValue({
+		items: [{ id: "one", url: hook.url }],
+	});
+	expect(await f.provider.removeWebhook(hook)).toBe(true);
+	expect(f.hooks.deleteByEncodingIdAndWebhookId.mock.calls).toEqual([
+		["encoding", "one"],
+	]);
+});
+it("never deletes with different credential scope and skips a proven unsent registration locally", async () => {
+	const f = await fixture();
+	const hook = {
+		...f.hook,
+		kind: "manifestFinished",
+		configuration: { createAttempted: true, resourceScopeVersion: "prior" },
+		providerWebhookId: "owned",
+	};
+	expect(await f.provider.removeWebhook(hook)).toBe(false);
+	expect(
+		await f.provider.removeWebhook({
+			...hook,
+			providerWebhookId: null,
+			url: "https://receiver/ours",
+			configuration: { createAttempted: false },
+		}),
+	).toBe(true);
+	expect(f.hooks.listByEncodingId).not.toHaveBeenCalled();
+});
 it("checks all notification identity fields before removing ambiguous live input registrations", async () => {
 	const f = await fixture();
 	const ourUrl = "https://example.invalid/api/webhooks/bitmovin/j/test";
-	let observable = false;
+	let count = 0;
 	const transport = vi.fn(async (url: string, init: RequestInit) => {
 		if (init.method === "GET") {
 			const ours = {
@@ -256,7 +300,8 @@ it("checks all notification identity fields before removing ambiguous live input
 				{ ...ours, id: "remote", url: "https://example.invalid/other" },
 				{ ...ours, id: "other-type", eventType: "ENCODING_STATUS_CHANGED" },
 				{ ...ours, id: "neighbour", resourceId: "other" },
-				...(observable ? [ours] : []),
+				...(count > 0 ? [ours] : []),
+				...(count > 1 ? [{ ...ours, id: "duplicate" }] : []),
 			];
 			return Response.json({ data: { result: { items } } });
 		}
@@ -279,9 +324,15 @@ it("checks all notification identity fields before removing ambiguous live input
 			}),
 		).toBe(false);
 		expect(transport).toHaveBeenCalledTimes(1);
-		observable = true;
+		expect(await provider.removeWebhook(hook)).toBe(false);
+		count = 2;
+		expect(await provider.removeWebhook(hook)).toBe(false);
+		expect(
+			transport.mock.calls.every(([, init]) => init.method === "GET"),
+		).toBe(true);
+		count = 1;
 		expect(await provider.removeWebhook(hook)).toBe(true);
-		expect(transport).toHaveBeenCalledTimes(3);
+		expect(transport).toHaveBeenCalledTimes(5);
 	} finally {
 		vi.unstubAllGlobals();
 	}

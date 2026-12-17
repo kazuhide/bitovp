@@ -49,7 +49,7 @@ beforeEach(() => {
 	contextForOrganization.mockReturnValue({
 		prisma: {
 			webhookRegistration: { findFirst, updateMany },
-			webhookEvent: { create },
+			webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
 		},
 		cipher: {},
 	});

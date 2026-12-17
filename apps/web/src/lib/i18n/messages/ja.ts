@@ -2796,6 +2796,7 @@ export const ja = {
 		muxingStage: "プログレッシブ多重化",
 		encoderPoll: "最終照会（Poll）",
 		noEncoderObservation: "エンコーダーの進捗待ち",
+		progressCoverage: "進捗通知の登録 {active}/{total} 件",
 		progressRegistered: "進捗通知 登録済み",
 		progressNotRegistered: "進捗通知 登録なし",
 		lastWebhook: "Webhook 最終受信",
@@ -6557,6 +6558,10 @@ export const ja = {
 		noteIngressChanged: "公開アクセス先が変わったため再登録",
 		noteIngressUnavailable: "公開アクセス先がないため待機中",
 		noteKeyRotated: "署名鍵が更新されたため再登録",
+		noteScopeChanged: "アカウントの接続先が変わったため操作を保留",
+		noteUnresolved: "登録結果を確認中。自動照合を継続します",
+		noteEncoderReplaced: "エンコーダーの変更に伴い旧登録を削除",
+		noteEncoderReplacedFailed: "旧エンコーダーの登録を削除できませんでした",
 		noteOrphan: "エンコーディングが削除されたため Webhook 登録を削除",
 		noteTerminal: "エンコーディングが終了したため Webhook 登録を削除",
 		perEncodingLead:

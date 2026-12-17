@@ -2331,6 +2331,16 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 						checkedSupplementStorage = true;
 						if (await checkCancel()) return await finalizeCancel();
 					}
+					// A preflight must not create evidence of an unsent START.
+					if (
+						(entry.kind === "START_ENCODING" ||
+							entry.kind.startsWith("START_MANIFEST_")) &&
+						deps.registerWebhooks
+					) {
+						await prepareWebhooks(deps.registerWebhooks, { encodingJobId });
+						await assertStopLease();
+						if (await checkCancel()) return await finalizeCancel();
+					}
 					// A resume can reconcile the exact payload if the reply is lost.
 					const dispatchEntry: StepLogEntry = {
 						...entry,
@@ -2352,15 +2362,6 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					} else {
 						Object.assign(entry, dispatchEntry);
 						await persist(encodingJobId, entries);
-					}
-					if (
-						(entry.kind === "START_ENCODING" ||
-							entry.kind.startsWith("START_MANIFEST_")) &&
-						deps.registerWebhooks
-					) {
-						await prepareWebhooks(deps.registerWebhooks, { encodingJobId });
-						await assertStopLease();
-						if (await checkCancel()) return await finalizeCancel();
 					}
 					activeEntry = entry;
 					stampStep = entry.step;

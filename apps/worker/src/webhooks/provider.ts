@@ -106,9 +106,11 @@ function isNotFound(err: unknown): boolean {
 
 export function createRegistrarProvider(deps: {
 	prisma: AppPrismaClient;
-	revealBitmovinAccount(
-		accountId: string,
-	): Promise<{ apiKey: string; tenantOrgId: string | null }>;
+	revealBitmovinAccount(accountId: string): Promise<{
+		apiKey: string;
+		tenantOrgId: string | null;
+		resourceScopeVersion: string;
+	}>;
 	/** Test seam: the SDK constructor. */
 	makeApi?: (args: ConstructorParameters<typeof BitmovinApi>[0]) => BitmovinApi;
 }): (bitmovinAccountId: string) => Promise<RegistrarProviderApi> {
@@ -167,6 +169,7 @@ export function createRegistrarProvider(deps: {
 			}
 		};
 		return {
+			resourceScopeVersion: account.resourceScopeVersion,
 			async getHeartbeatEncodingVersion(encodingId) {
 				return audited(
 					"GET",
@@ -309,6 +312,7 @@ export function createRegistrarProvider(deps: {
 							throw new Error("Notification ownership unknown");
 						if (item.url === receiver) ids.add(item.id);
 					}
+					if (page.totalCount === offset + page.items.length) return [...ids];
 					if (page.items.length < 100) {
 						if (
 							page.totalCount !== undefined &&
@@ -388,7 +392,7 @@ export function createRegistrarProvider(deps: {
 	};
 }
 
-/** A lost POST response is reconciled by exact receiver before reissuing a CREATE. */
+/** A lost POST response must be reconciled, never replayed on transport failure. */
 export function registrarFetch(fetchImpl: typeof fetch = fetch) {
 	const retrying = createRetryingFetch({
 		fetchImpl: (url, init) => fetchImpl(url, init as RequestInit),

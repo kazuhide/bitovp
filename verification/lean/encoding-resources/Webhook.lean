@@ -194,7 +194,34 @@ def signals : List Signal :=
     ["CREATED", "QUEUED", "RUNNING", "FINISHED", "ERROR", "CANCELED", "TRANSFER_ERROR", "UNKNOWN"].map
       fun word => ⟨api, word⟩
 
+/-- Only a recent provider observation and three terminal subscriptions
+    with the same signing key allow a longer status read interval. -/
+def covered (age : Int) (key : String) (keys : List String) : Bool :=
+  decide (0 ≤ age ∧ age ≤ 60000 ∧ key ≠ "" ∧ keys.length = 3) &&
+    keys.all fun k => k == key
+
+theorem coverageRequiresSameKey (age : Int) (key : String) (keys : List String) :
+    covered age key keys = true ↔
+    (0 ≤ age ∧ age ≤ 60000 ∧ key ≠ "" ∧ keys.length = 3) ∧
+    ∀ k ∈ keys, k = key := by
+  simp [covered]
+
+structure Coverage where
+  age : Int
+  key : String
+  keys : List String
+  accepted : Bool
+  deriving ToJson
+
+def coverage : List Coverage :=
+  let values := ["", "current", "previous"]
+  [-1, 0, 59999, 60000, 60001].flatMap fun age =>
+    values.flatMap fun key => values.flatMap fun a =>
+      values.flatMap fun b => values.map fun c =>
+        ⟨age, key, [a,b,c], covered age key [a,b,c]⟩
+
 def vectors : Json := Json.mkObj [
+  ("coverage", toJson coverage),
   ("versions", toJson versions),
   ("modes", toJson (versions.map fun a => versions.map (heartbeat a))),
   ("deliveries", toJson deliveries),

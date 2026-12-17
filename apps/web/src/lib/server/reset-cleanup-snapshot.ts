@@ -318,6 +318,7 @@ export async function snapshotResetCleanup(
 			id: true,
 			encryptedApiKey: true,
 			tenantOrgId: true,
+			resourceScopeVersion: true,
 			updatedAt: true,
 		},
 	});

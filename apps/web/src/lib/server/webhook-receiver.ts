@@ -1,4 +1,5 @@
 import "server-only";
+import { isDeepStrictEqual } from "node:util";
 import {
 	BITMOVIN_SIGNATURE_HEADER,
 	deliveryIdentity,
@@ -224,6 +225,39 @@ export async function resolveWebhookToken(
 	return job ? { binding: job, signatureKey } : null;
 }
 
+// Previous releases indexed the subscription first. Look up the legacy
+// row by its unique plain key but compare the delivery, not the subscription.
+async function isHistoricalReplay(
+	ctx: ServerContext,
+	binding: TokenBinding,
+	body: Record<string, unknown>,
+) {
+	if (binding.scope === "hb") return false;
+	const oldKey = [body.notificationId, body.eventId, body.id].find(
+		(x) => typeof x === "string",
+	);
+	if (typeof oldKey !== "string") return false;
+	const prior = await ctx.prisma.webhookEvent.findFirst({
+		where: {
+			source: "bitmovin",
+			signatureValid: true,
+			externalEventId: oldKey,
+			receiverTokenHash: binding.scope === "j" ? binding.tokenHash : null,
+			encodingJobId: binding.scope === "j" ? binding.encodingJobId : null,
+			liveChannelRunId: binding.scope === "j" ? binding.liveChannelRunId : null,
+		},
+		select: { raw: true },
+	});
+	const raw = prior?.raw;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+	for (const key of ["eventId", "id"]) {
+		const id = body[key];
+		if (typeof id === "string" && id.trim()) return id === raw[key];
+	}
+	// JSONB preserved the value, but no longer has the original byte order.
+	return isDeepStrictEqual(raw, body);
+}
+
 type ReceiveDeps = {
 	ctx?: () => ServerContext | Promise<ServerContext>;
 	now?: () => Date;
@@ -361,6 +395,8 @@ export async function receiveSignedWebhook(
 				binding.scope === "hb" && binding.legacy,
 			);
 		}
+		if (await isHistoricalReplay(ctx, binding, body))
+			return NextResponse.json({ accepted: true, duplicate: true, scope });
 		await ctx.prisma.webhookEvent.create({
 			data: {
 				source: "bitmovin",

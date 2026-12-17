@@ -13756,6 +13756,42 @@ describe("Live Heartbeat Push monitoring", () => {
 		expect(t.run.status).toBe("RUNNING");
 	});
 
+	it("retries an input change that races a status-only check without taking its epoch", async () => {
+		const t = pushHarness();
+		let entered = () => {},
+			release = () => {};
+		const reading = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.mocked(t.sdk.getEncodingStatus).mockImplementationOnce(async () => {
+			entered();
+			await held;
+			return { status: "RUNNING" };
+		});
+		const lifecycle = expect(
+			t.sweep.reconcileLifecycle(t.run.id, "push-encoding"),
+		).rejects.toThrow("awaiting provider confirmation");
+		await reading;
+		const epoch = t.run.heartbeatPollEpoch;
+		try {
+			await expect(
+				t.sweep.observeInputChange(t.run.id, "push-encoding"),
+			).rejects.toThrow("awaiting input confirmation");
+			expect(t.run.heartbeatPollEpoch).toBe(epoch);
+		} finally {
+			release();
+			await lifecycle;
+		}
+		vi.mocked(t.sdk.getLiveHeartbeat).mockRejectedValueOnce(new Error("busy"));
+		await expect(
+			t.sweep.observeInputChange(t.run.id, "push-encoding"),
+		).rejects.toThrow("awaiting input confirmation");
+		await t.sweep.observeInputChange(t.run.id, "push-encoding");
+		expect(t.sdk.getLiveHeartbeat).toHaveBeenCalledTimes(2);
+	});
 	it("checks a bound terminal notification sooner than its scheduled deadline", async () => {
 		const t = pushHarness();
 		await t.sweep();

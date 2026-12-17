@@ -43,8 +43,7 @@ function makeDeps() {
 	const findMany = vi.fn().mockResolvedValue([{ id: "event-1" }]);
 	const findJob = vi.fn().mockResolvedValue({ id: "job-1" });
 	const findRun = vi.fn().mockResolvedValue(null);
-	const findRegistration = vi.fn().mockResolvedValue({ id: "registration" });
-	const countRegistrations = vi.fn().mockResolvedValue(3);
+	const registrations = vi.fn().mockResolvedValue([]);
 	const updateMany = vi.fn().mockResolvedValue({ count: 1 });
 	const enqueue = vi.fn().mockResolvedValue(undefined);
 	const deliver = vi.fn().mockResolvedValue(undefined);
@@ -54,8 +53,7 @@ function makeDeps() {
 		encodingJob: { findFirst: findJob },
 		liveChannelRun: { findFirst: findRun },
 		webhookRegistration: {
-			findFirst: findRegistration,
-			count: countRegistrations,
+			findMany: registrations,
 		},
 	} as unknown as AppPrismaClient;
 	return {
@@ -64,8 +62,7 @@ function makeDeps() {
 		findMany,
 		findJob,
 		findRun,
-		findRegistration,
-		countRegistrations,
+		registrations,
 		updateMany,
 		enqueue,
 		deliver,
@@ -217,6 +214,7 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 	const confirmed = () =>
 		hasVodTerminalRegistrations(deps.prisma, "job-1", ENC, "account-1");
 	const stage = (age: number) => ({
+		keyId: "active-key",
 		configuration: {
 			stages: [
 				{
@@ -228,37 +226,56 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 			],
 		},
 	});
-	deps.findRegistration.mockResolvedValueOnce(stage(500));
+	const signed = ["finished", "error", "transferError"].map((kind) => ({
+		kind,
+		keyId: "active-key",
+	}));
+	const fresh = {
+		...stage(500),
+		kind: "encodingStatusChanged",
+		lastDeliveryAt: new Date(),
+	};
+	deps.registrations.mockResolvedValueOnce([fresh, ...signed]);
 	expect(await confirmed()).toBe(true);
-	expect(deps.findRegistration).toHaveBeenCalledWith({
-		where: expect.objectContaining({
-			scope: "j",
-			status: "ACTIVE",
-			kind: "encodingStatusChanged",
-			encodingId: ENC,
-			encodingJobId: "job-1",
-			bitmovinAccountId: "account-1",
-			lastDeliveryAt: { gte: expect.any(Date) },
-		}),
-		select: { configuration: true },
-	});
-	expect(deps.countRegistrations).toHaveBeenCalledExactlyOnceWith({
+	expect(deps.registrations).toHaveBeenCalledExactlyOnceWith({
 		where: {
 			scope: "j",
 			status: "ACTIVE",
-			kind: { in: ["finished", "error", "transferError"] },
-			encodingJobId: "job-1",
+			kind: {
+				in: ["finished", "error", "transferError", "encodingStatusChanged"],
+			},
 			encodingId: ENC,
+			encodingJobId: "job-1",
 			bitmovinAccountId: "account-1",
 			providerWebhookId: { not: null },
 			tokenHash: { not: null },
 			keyId: { not: null },
 		},
+		select: expect.objectContaining({
+			kind: true,
+			keyId: true,
+			configuration: true,
+			lastDeliveryAt: true,
+			encodingJob: expect.any(Object),
+		}),
 	});
-	for (const unverified of [null, {}, stage(61_000), stage(-90_000)]) {
-		deps.findRegistration.mockResolvedValueOnce(unverified);
+	for (const hooks of [
+		signed,
+		[...signed, { ...fresh, lastDeliveryAt: null }],
+		[...signed, { ...fresh, ...stage(61_000) }],
+		[...signed, { ...fresh, ...stage(-90_000) }],
+		[...signed.slice(1), fresh],
+		[...signed.slice(1), { kind: "finished", keyId: "previous-key" }, fresh],
+		[
+			...signed,
+			{
+				...fresh,
+				configuration: { ...fresh.configuration, resourceScopeVersion: "old" },
+				encodingJob: { bitmovinAccount: { resourceScopeVersion: "new" } },
+			},
+		],
+	]) {
+		deps.registrations.mockResolvedValueOnce(hooks);
 		expect(await confirmed()).toBe(false);
 	}
-	deps.countRegistrations.mockResolvedValueOnce(2);
-	expect(await confirmed()).toBe(false);
 });

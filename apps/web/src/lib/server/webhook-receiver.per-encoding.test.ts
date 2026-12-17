@@ -28,7 +28,7 @@ describe("per-encoding heartbeat receiver", () => {
 							where.providerWebhookId ? null : { id: "pending-intent" },
 						),
 				},
-				webhookEvent: { create },
+				webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
 			},
 			cipher: {},
 		} as unknown as ServerContext;
@@ -87,7 +87,7 @@ describe("per-encoding heartbeat receiver", () => {
 		const ctx = {
 			prisma: {
 				webhookRegistration: { findFirst: lookup },
-				webhookEvent: { create },
+				webhookEvent: { create, findFirst: vi.fn().mockResolvedValue(null) },
 			},
 			cipher: {},
 		} as unknown as ServerContext;

@@ -29,6 +29,7 @@ const RETIRE_NOTES = [
 	"orphan",
 	"ingressChanged",
 	"keyRotated",
+	"encoderReplaced",
 	"idle",
 	"intervalChanged",
 	"perEncodingOnly",
@@ -49,6 +50,8 @@ const SAFE_NOTES = new Set([
 	"pending",
 	"ingressUnavailable",
 	"provider: registration failed",
+	"provider: account scope changed",
+	"provider: registration unresolved",
 	...RETIRE_NOTES,
 	...RETIRE_NOTES.map((reason) => `delete failed (${reason})`),
 ]);

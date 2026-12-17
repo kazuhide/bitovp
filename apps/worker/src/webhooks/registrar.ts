@@ -175,6 +175,32 @@ function uniqueWebhookId(matches: string[]): string {
 	return id;
 }
 
+// Legacy TIMESTAMP defaults were written in the writer's session zone. The
+// rotation trigger writes UTC, but older account defaults may themselves be
+// local. Allow a full day either side, independent of the reader's session.
+const LEGACY_CLOCK_MARGIN_MS = 24 * 60 * 60_000;
+
+async function readHistoryEpoch(
+	prisma: AppPrismaClient,
+): Promise<string | null> {
+	try {
+		const reset = await prisma.appSetting.findUnique({
+			where: { key: "webhooks.historyResetAt" },
+			select: { value: true },
+		});
+		if (reset === null) return "initial";
+		const value = reset.value;
+		return typeof value === "string" &&
+			value.length === 24 &&
+			new Date(value).toISOString() === value
+			? value
+			: null;
+	} catch {
+		// Missing proof disables comparisons while registration continues.
+		return null;
+	}
+}
+
 const ownerSelect = {
 	bitmovinAccountId: true,
 	bitmovinAccount: { select: { resourceScopeVersion: true } },
@@ -638,6 +664,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 		// ---- 2. register -----------------------------------------------------
 		await register();
 		async function register() {
+			let historyEpoch: string | null | undefined;
 			const candidates = await liveEncodings(target);
 			if (!candidates.length) return;
 			const existing = await deps.prisma.webhookRegistration.findMany({
@@ -774,6 +801,11 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						stats.failed += blocked.count;
 						continue;
 					}
+					// Pin this tenant's history generation before fresh POSTs. Recovery
+					// belongs to the original attempt, even if a purge occurred meanwhile.
+					if (!uncertain && historyEpoch === undefined)
+						historyEpoch = await readHistoryEpoch(deps.prisma);
+					if (!canSend(claimUntil)) continue;
 					const claimed = await deps.prisma.webhookRegistration.updateMany({
 						where,
 						data: {
@@ -793,6 +825,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 								? {
 										configuration: {
 											createAttempted: true,
+											...(historyEpoch ? { historyEpoch } : {}),
 											resourceScopeVersion: candidate.resourceScopeVersion,
 										},
 									}
@@ -1071,6 +1104,7 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 			return await deps.prisma.webhookRegistration.upsert({
 				where,
 				create: {
+					createdAt: now(),
 					scope: "j",
 					encodingId: candidate.encodingId,
 					kind,
@@ -1214,13 +1248,17 @@ function matchesRegistrationScope(
 			origin.id === row.bitmovinAccountId &&
 			origin.version === api.resourceScopeVersion
 		);
+	// An old worker could stamp an attempted CREATE before a refusal.
+	// A fresh POST always requires independent proof for the resource.
+	if (operation === "existing" && intent) return true;
+	if (!api.resourceScopeSince) return false;
+	const earliest = Math.min(
+		+row.createdAt,
+		owner ? +owner.createdAt : +row.createdAt,
+	);
 	return (
-		// An old worker could stamp an attempted CREATE before a refusal.
-		// A fresh POST always requires independent proof for the resource.
-		(operation === "existing" && Boolean(intent)) ||
-		(!!api.resourceScopeSince &&
-			api.resourceScopeSince < row.createdAt &&
-			(!owner || api.resourceScopeSince < owner.createdAt))
+		+api.resourceScopeSince + LEGACY_CLOCK_MARGIN_MS <
+		earliest - LEGACY_CLOCK_MARGIN_MS
 	);
 }
 

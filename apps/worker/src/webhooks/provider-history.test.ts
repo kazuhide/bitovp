@@ -85,6 +85,7 @@ describe("resource-scoped notification history", () => {
 			muted: 2,
 			firstFiredAt: first.toISOString(),
 			lastFiredAt: last.toISOString(),
+			firedTimesMs: [+first, +last],
 		});
 		expect(auditRows).toHaveLength(1);
 		expect(JSON.stringify([history, auditRows])).not.toContain("PRIVATE_STATE");
@@ -182,6 +183,13 @@ describe("resource-scoped notification history", () => {
 						total: rows.length,
 						fired: rows.filter((r) => r.fired).length,
 						muted: rows.filter((r) => r.fired && r.muted).length,
+						...(times.length
+							? {
+									firedTimesMs: times
+										.map((t) => +first + t)
+										.sort((a, b) => a - b),
+								}
+							: {}),
 						firstFiredAt: times.length
 							? new Date(first.getTime() + Math.min(...times)).toISOString()
 							: null,
@@ -316,6 +324,149 @@ describe("history capture under the exact registration lease", () => {
 				await recordHistory(db, claim, snapshot);
 			expect(configuration.providerHistory).toMatchObject({ conflicted: true });
 		}
+	});
+	it("joins disjoint pages and fills undated bounds before testing a later complete retry", async () => {
+		const page = (items: NotificationStateEntry[]) => ({
+			...summarizeHistory(resourceId, notificationId, { items, totalCount: 2 }),
+			capturedAt: last.toISOString(),
+		});
+		const a = state("a"),
+			b = { ...state("b"), state: NotificationStates.RESOLVED };
+		const full = page([a, b]);
+		for (const reverse of [true, false]) {
+			let configuration: Record<string, unknown> = {};
+			const db = {
+				webhookRegistration: {
+					findMany: async () => [{ configuration }],
+					updateMany: async ({
+						data,
+					}: {
+						data: { configuration: Record<string, unknown> };
+					}) => {
+						configuration = data.configuration;
+						return { count: 1 };
+					},
+				},
+			} as unknown as AppPrismaClient;
+			const pages = [page([a]), page([b])];
+			if (reverse) pages.reverse();
+			for (const snapshot of pages) await recordHistory(db, claim, snapshot);
+			expect(configuration.providerHistory).toMatchObject({
+				status: "partial",
+				fired: 1,
+				resolvedOnPage: 1,
+			});
+			await recordHistory(db, claim, full);
+			expect(configuration.providerHistory).toEqual(full);
+			configuration = {};
+			await recordHistory(
+				db,
+				claim,
+				page([{ ...a, triggeredAt: undefined }, b]),
+			);
+			await recordHistory(db, claim, page([a]));
+			expect(configuration.providerHistory).toEqual(full);
+			await recordHistory(db, claim, page([state("a", last), b]));
+			expect(configuration.providerHistory).toEqual({
+				...full,
+				conflicted: true,
+			});
+		}
+	});
+	it("does not let a malformed stored interval prevent a valid retry and cleanup", async () => {
+		const full = {
+			...summarizeHistory(resourceId, notificationId, {
+				items: [state("a")],
+				totalCount: 1,
+			}),
+			capturedAt: last.toISOString(),
+		};
+		for (const row of [
+			{ muted: 2 },
+			{ firedTimesMs: [1e22] },
+			{ firedTimesMs: undefined, firstFiredAt: "invalid" },
+		]) {
+			const config = {
+				providerHistory: { ...full, firedTimesMs: undefined, ...row },
+			};
+			const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+			const db = {
+				webhookRegistration: {
+					findMany: async () => [{ configuration: config }],
+					updateMany,
+				},
+			} as unknown as AppPrismaClient;
+			await recordHistory(db, claim, full);
+			expect(updateMany).toHaveBeenCalledWith(
+				expect.objectContaining({
+					data: { configuration: { providerHistory: full } },
+				}),
+			);
+		}
+	});
+	it("never discards a known date or its multiplicity across differently sized pages", async () => {
+		const page = (times: (number | null)[], totalCount: number) => ({
+			...summarizeHistory(resourceId, notificationId, {
+				items: times.map((t, i) => ({
+					...state(String(i)),
+					triggeredAt: t === null ? undefined : new Date(t),
+				})),
+				totalCount,
+			}),
+			capturedAt: last.toISOString(),
+		});
+		await fc.assert(
+			fc.asyncProperty(
+				fc.integer({ min: 1, max: 20 }),
+				fc.boolean(),
+				async (n, reverse) => {
+					const before = +first;
+					const after = +last;
+					const later = Array<number>(n).fill(after);
+					for (const [a, b, c] of [
+						[[...later, null], [before], [...later, after, after]],
+						[
+							[...later, null],
+							[...later, before],
+							[...later, after, after],
+						],
+						[
+							[before, before, ...later],
+							[before, ...later],
+							[before, ...later, after, after],
+						],
+						[
+							[...later, before, null],
+							[...later],
+							[...later, after, after, after],
+						],
+					] as const) {
+						const pages = [page([...a], c.length), page([...b], c.length)];
+						if (reverse) pages.reverse();
+						const complete = page([...c], c.length);
+						let configuration: Record<string, unknown> = {};
+						const db = {
+							webhookRegistration: {
+								findMany: async () => [{ configuration }],
+								updateMany: async ({
+									data,
+								}: {
+									data: { configuration: Record<string, unknown> };
+								}) => {
+									configuration = data.configuration;
+									return { count: 1 };
+								},
+							},
+						} as unknown as AppPrismaClient;
+						for (const snapshot of [...pages, complete, complete])
+							await recordHistory(db, claim, snapshot);
+						expect(configuration.providerHistory).toMatchObject({
+							conflicted: true,
+						});
+					}
+				},
+			),
+		);
 	});
 	it("only advances a complete snapshot on compatible evidence and keeps conflicts sticky", async () => {
 		await fc.assert(

@@ -75,6 +75,21 @@ export function coversCompletion(
 	);
 }
 
+// A retired or legacy subscription can have an unobserved DELETE.
+// An attempted removal is an exclusive bound, even when it times out.
+export function coversRemoval(
+	tracked: boolean,
+	retired: boolean,
+	finish: number | null,
+	firstAttempt: number | null,
+): boolean {
+	return (
+		tracked &&
+		finish !== null &&
+		(firstAttempt === null ? !retired : finish < firstAttempt)
+	);
+}
+
 // Completion is always decided by a provider read. This flag identifies
 // successful waits with no matching receipt at that time, never causality.
 export function pollWithoutReceipt(

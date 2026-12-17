@@ -1,10 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { AesGcmCipher } from "@bitovp/core";
-import { createPrismaClient, createTenantPrismaClient } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	createPrismaClient,
+	createTenantPrismaClient,
+} from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { BitmovinApi } from "../bitmovin/sdk-ctor";
 import { createRegistrarProvider } from "./provider";
-import { createWebhookRegistrar } from "./registrar";
+import { createWebhookRegistrar, type RegistrarProviderApi } from "./registrar";
 
 const adminUrl = process.env.BITOVP_TENANT_TEST_ADMIN_URL;
 const appUrl = process.env.BITOVP_TENANT_TEST_APP_URL;
@@ -131,9 +135,10 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 							},
 						}),
 				});
+				const cipher = new AesGcmCipher(randomBytes(32));
 				const registrar = createWebhookRegistrar({
 					prisma: db,
-					cipher: new AesGcmCipher(randomBytes(32)),
+					cipher,
 					envSecret: "history-fixture",
 					providerFor,
 				});
@@ -198,10 +203,19 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 						},
 					},
 				});
+				await checkLegacyTimeZone(
+					admin,
+					db,
+					org,
+					account.id,
+					await providerFor(account.id),
+					cipher,
+				);
 			} finally {
 				try {
 					await db.auditLog.deleteMany();
 					await db.webhookRegistration.deleteMany();
+					await db.encodingJob.deleteMany();
 					await db.liveChannelRun.deleteMany();
 					await db.liveChannel.deleteMany();
 					await db.appSetting.deleteMany();
@@ -217,3 +231,142 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 		});
 	},
 );
+
+async function checkLegacyTimeZone(
+	admin: AppPrismaClient,
+	db: AppPrismaClient,
+	org: string,
+	accountId: string,
+	api: RegistrarProviderApi,
+	cipher: AesGcmCipher,
+) {
+	const encodingId = randomUUID();
+	const { jobId, registrationId } = await admin.$transaction(async (tx) => {
+		await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Tokyo'`;
+		const job = await tx.encodingJob.create({
+			data: {
+				organizationId: org,
+				name: "Legacy owner",
+				plan: {},
+				bitmovinAccountId: accountId,
+				status: "RUNNING",
+				bitmovinEncodingId: encodingId,
+			},
+		});
+		const registration = await tx.webhookRegistration.create({
+			data: {
+				organizationId: org,
+				encodingJobId: job.id,
+				kind: "finished",
+				encodingId,
+				bitmovinAccountId: accountId,
+				status: "SKIPPED",
+				note: "ingressUnavailable",
+			},
+		});
+		// Exercise SQL defaults even if Prisma supplied its own UTC timestamp.
+		await tx.$executeRaw`UPDATE "EncodingJob" SET "createdAt"=DEFAULT WHERE id=${job.id}::uuid`;
+		await tx.$executeRaw`UPDATE "WebhookRegistration" SET "createdAt"=DEFAULT WHERE id=${registration.id}::uuid`;
+		return { jobId: job.id, registrationId: registration.id };
+	});
+	// The original writer's session is gone. Rotating this same account stamps
+	// UTC, which can appear earlier than both legacy timestamps.
+	const rotated = await db.bitmovinAccount.update({
+		where: { id: accountId },
+		data: { tenantOrgId: randomUUID() },
+	});
+	const since = rotated.resourceScopeSince;
+	if (!since) throw new Error("Expected the scope rotation trigger");
+	const owner = await db.encodingJob.findUniqueOrThrow({
+		where: { id: jobId },
+	});
+	const pending = await db.webhookRegistration.findUniqueOrThrow({
+		where: { id: registrationId },
+	});
+	for (const created of [owner.createdAt, pending.createdAt])
+		expect(+created - +since).toBeGreaterThan(8 * 60 * 60_000);
+	const now = new Date(Date.now() + 2_000);
+	const epoch = since.toISOString();
+	await db.appSetting.create({
+		data: { key: "webhooks.historyResetAt", value: epoch },
+	});
+	// Keep the shared ingress setting isolated from other fixture files.
+	vi.stubGlobal("prisma", {
+		platformSetting: {
+			findUnique: async () => ({
+				value: {
+					v: 1,
+					mode: "quick-tunnel",
+					checkedAt: epoch,
+					current: {
+						baseUrl: "https://fixture.trycloudflare.com",
+						source: "cloudflared-quicktunnel",
+						observedAt: epoch,
+					},
+				},
+			}),
+		},
+	});
+	const create = vi.fn(async () => ({ id: randomUUID() }));
+	const registrar = createWebhookRegistrar({
+		prisma: db,
+		cipher,
+		envSecret: "history-fixture",
+		now: () => now,
+		providerFor: async () => ({
+			...api,
+			create,
+			resourceScopeVersion: rotated.resourceScopeVersion,
+			resourceScopeSince: since,
+		}),
+	});
+	await registrar.registerFor({ encodingJobId: jobId });
+	expect(create).not.toHaveBeenCalled();
+	expect(
+		await db.webhookRegistration.findUniqueOrThrow({
+			where: { id: registrationId },
+		}),
+	).toMatchObject({
+		status: "SKIPPED",
+		configuration: null,
+		url: null,
+	});
+	// A current, stamped resource remains eligible immediately after rotation.
+	const currentId = randomUUID();
+	const current = await db.encodingJob.create({
+		data: {
+			name: "Stamped owner",
+			plan: {},
+			bitmovinAccountId: accountId,
+			status: "RUNNING",
+			bitmovinEncodingId: currentId,
+			stepLog: [
+				{
+					kind: "CREATE_ENCODING",
+					status: "DONE",
+					resourceId: currentId,
+					resourceAccount: {
+						id: accountId,
+						version: rotated.resourceScopeVersion,
+					},
+				},
+			],
+		},
+	});
+	await registrar.registerFor({ encodingJobId: current.id });
+	expect(create).toHaveBeenCalledTimes(4);
+	const hooks = await db.webhookRegistration.findMany({
+		where: { encodingJobId: current.id },
+	});
+	expect(hooks).toHaveLength(4);
+	for (const hook of hooks)
+		expect(hook).toMatchObject({
+			status: "ACTIVE",
+			createdAt: now,
+			configuration: {
+				createAttempted: true,
+				resourceScopeVersion: rotated.resourceScopeVersion,
+				historyEpoch: epoch,
+			},
+		});
+}

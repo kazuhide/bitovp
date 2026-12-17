@@ -616,8 +616,13 @@ contains no HTTP delivery receipt. Check Live heartbeat samples separately on
 the run. A successful VOD wait without a matching receipt at completion is
 flagged only when the current subscription covered the completion time.
 Clearing webhook history while retaining registrations records a per-organization
-cutoff. Comparisons spanning that cutoff are withheld. All job outcomes still
-use provider reads.
+cutoff. New subscriptions record that cutoff before contacting the provider.
+Comparisons spanning a reset or involving an older, untracked registration
+are withheld. A completion at or after the first attempted removal cannot
+prove API-first detection, even when a later retry confirms removal.
+The worker retains at most 100 unmuted occurrence times per registration to
+compare overlapping history pages without duplicating provider identifiers.
+All job outcomes still use provider reads.
 
 The signed inbox is durable. Per-organization attempt counts in Redis are
 best effort, reset on the UTC hour and expire after two hours. Processing

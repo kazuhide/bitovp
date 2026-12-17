@@ -384,6 +384,32 @@ theorem replacementUnknown (c p r f t : Nat) (h : f < r) :
     coversCompletion c p r f t = false := by
   simp [coversCompletion, Nat.not_le.mpr h]
 
+/-- Absence of a DELETE marker is informative only for a current
+subscription that was tracked since before the initial POST. -/
+def coversRemoval (tracked retired : Bool) (finish attempt : Option Nat) : Bool :=
+  tracked && match finish, attempt with
+  | some f, some t => decide (f < t)
+  | some _, none => !retired
+  | none, _ => false
+
+theorem untrackedRemoval (retired : Bool) (finish attempt : Option Nat) :
+    coversRemoval false retired finish attempt = false := by simp [coversRemoval]
+
+theorem noCompletionAfterAttempt (tracked retired : Bool) (f t : Nat) (h : t ≤ f) :
+    coversRemoval tracked retired f t = false := by
+  simp [coversRemoval, Nat.not_lt.mpr h]
+
+theorem unboundedRetirement (tracked : Bool) (finish : Option Nat) :
+    coversRemoval tracked true finish none = false := by
+  cases finish <;> simp [coversRemoval]
+
+def removalCases : List Json :=
+  let bs := [false,true]
+  let opts : List (Option Nat) := [none, some 0, some 1, some 2, some 3]
+  bs.flatMap fun tracked => bs.flatMap fun retired => opts.flatMap fun f =>
+    opts.map fun t => Json.arr #[toJson tracked, toJson retired, toJson f, toJson t,
+      toJson (coversRemoval tracked retired f t)]
+
 def subscriptionCases : List Json :=
   let ns := [0,1,2,3]
   let opts := none :: ns.map some
@@ -397,6 +423,7 @@ def deliveryCases : List Json :=
     Json.arr #[toJson b, toJson f, toJson m, toJson r, toJson (gap b f m r), toJson (apiFirst b f r)]
 
 def vectors : Json := Json.mkObj [
+  ("removalCases", toJson removalCases),
   ("subscriptionCases", toJson subscriptionCases),
   ("deliveryCases", toJson deliveryCases),
   ("coverage", toJson coverage),

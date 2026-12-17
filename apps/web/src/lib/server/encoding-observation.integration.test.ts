@@ -469,6 +469,7 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 					registeredAt: new Date(+at - 4000),
 					updatedAt: at,
 					configuration: {
+						historyEpoch: "initial",
 						providerHistory: {
 							status: "complete",
 							fired: 2,
@@ -541,12 +542,46 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				where: { id: reg.id },
 				data: { createdAt: past, registeredAt: past, updatedAt: past },
 			});
+			// Legacy registrations rely on PostgreSQL's timezone-less column
+			// default. The apparent creation time must not defeat a purge.
+			const tokyo = await admin.$transaction(async (tx) => {
+				await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Tokyo'`;
+				const entry = await tx.webhookRegistration.create({
+					data: {
+						organizationId: org,
+						encodingJobId: job.id,
+						kind: "error",
+						encodingId: id,
+						scope: "j",
+						status: "ACTIVE",
+						bitmovinAccountId: account,
+						providerWebhookId: randomUUID(),
+						tokenHash: hashWebhookToken(newWebhookToken()),
+						keyId: "test",
+						registeredAt: past,
+						configuration: {
+							createAttempted: true,
+							resourceScopeVersion: version,
+						},
+					},
+				});
+				// Prisma supplies its own clock on create. Explicit DEFAULT
+				// exercises the database default used by legacy writers.
+				await tx.$executeRaw`UPDATE "WebhookRegistration" SET "createdAt" = DEFAULT WHERE id = ${entry.id}::uuid`;
+				return tx.webhookRegistration.findUniqueOrThrow({
+					where: { id: entry.id },
+				});
+			});
+			expect(+tokyo.createdAt).toBeGreaterThan(Date.now() + 8 * 3600_000);
 			await deleteSelectedData(db, ["webhookHistory"], cipher);
 			expect(await db.webhookEvent.count()).toBe(0);
 			const retained = await readDeliveryOverview(db, Date.now() + 1000);
 			expect(retained.registrations.find((h) => h.id === reg.id)).toMatchObject(
 				{ verified: null, pollOnly: null, fired: 2 },
 			);
+			expect(
+				retained.registrations.find((h) => h.id === tokyo.id),
+			).toMatchObject({ verified: null, pollOnly: null });
 			const key = "webhooks.historyResetAt";
 			expect(await db.appSetting.findUnique({ where: { key } })).not.toBeNull();
 			expect(

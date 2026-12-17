@@ -14,6 +14,9 @@ export type HistorySummary = {
 	muted: number | null;
 	firstFiredAt: string | null;
 	lastFiredAt: string | null;
+	/** Known unmuted timestamps, including duplicates and dates from
+	 * partially dated pages. Bounded by HISTORY_LIMIT, no provider IDs. */
+	firedTimesMs?: number[];
 };
 
 export const HISTORY_LIMIT = 100;
@@ -92,6 +95,7 @@ export function summarizeHistory(
 		total: total ?? null,
 		fired,
 		muted,
+		...(times.length ? { firedTimesMs: times.sort((a, b) => a - b) } : {}),
 		firstFiredAt: dated ? new Date(Math.min(...times)).toISOString() : null,
 		lastFiredAt: dated ? new Date(Math.max(...times)).toISOString() : null,
 	};
@@ -100,15 +104,32 @@ export function summarizeHistory(
 type Snapshot = HistorySummary & { capturedAt: string; conflicted?: true };
 type Observation = Snapshot & { fired: number; muted: number };
 
+const validCount = (x: unknown): x is number =>
+	typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+
 function observed(value: unknown): value is Observation {
 	if (!value || typeof value !== "object") return false;
 	const row = value as Partial<Snapshot>;
 	return (
 		(row.status === "complete" || row.status === "partial") &&
-		typeof row.fired === "number" &&
-		typeof row.muted === "number" &&
-		(typeof row.total === "number" ||
-			(row.status === "partial" && row.total === null))
+		validCount(row.fired) &&
+		validCount(row.muted) &&
+		row.muted <= row.fired &&
+		validCount(row.resolvedOnPage ?? 0) &&
+		((validCount(row.total) &&
+			row.total >= row.fired + (row.resolvedOnPage ?? 0)) ||
+			(row.status === "partial" && row.total === null)) &&
+		(row.firedTimesMs === undefined ||
+			(Array.isArray(row.firedTimesMs) &&
+				row.firedTimesMs.length <=
+					Math.min(row.fired - row.muted, HISTORY_LIMIT) &&
+				row.firedTimesMs.every(
+					(t) => Number.isSafeInteger(t) && Number.isFinite(+new Date(t)),
+				))) &&
+		[row.firstFiredAt, row.lastFiredAt].every(
+			(t) =>
+				t == null || (typeof t === "string" && Number.isFinite(Date.parse(t))),
+		)
 	);
 }
 
@@ -118,64 +139,81 @@ function resolvedFloor(page: Observation) {
 		: (page.resolvedOnPage ?? 0);
 }
 
-// A complete retry can add states. It cannot lose muted, unmuted or resolved
-// states, or remove a known timestamp from the eligible FIRED interval.
-function contains(all: Observation, part: Observation): boolean {
-	const extra = all.fired - all.muted - (part.fired - part.muted);
-	if (
-		(part.total !== null && (all.total === null || all.total < part.total)) ||
-		all.muted < part.muted ||
-		extra < 0 ||
-		resolvedFloor(all) < resolvedFloor(part)
-	)
-		return false;
-	if (
-		!all.firstFiredAt ||
-		!all.lastFiredAt ||
-		!part.firstFiredAt ||
-		!part.lastFiredAt
-	)
-		return true;
-	if (
-		all.firstFiredAt > part.firstFiredAt ||
-		all.lastFiredAt < part.lastFiredAt
-	)
-		return false;
-	const expanded =
-		Number(all.firstFiredAt < part.firstFiredAt) +
-		Number(all.lastFiredAt > part.lastFiredAt);
-	return expanded <= extra;
+// Use the maximum observed multiplicity of each time, not the sum:
+// two partially overlapping pages can contain the very same events.
+function knownTimes(page: Observation): number[] {
+	if (Array.isArray(page.firedTimesMs)) return page.firedTimesMs;
+	if (!page.firstFiredAt || !page.lastFiredAt) return [];
+	const first = Date.parse(page.firstFiredAt),
+		last = Date.parse(page.lastFiredAt);
+	if (first !== last) return [first, last];
+	// An older snapshot with equal endpoints had every event dated.
+	return Array<number>(Math.min(HISTORY_LIMIT, page.fired - page.muted)).fill(
+		first,
+	);
 }
 
-// A lost DELETE may leave no history on retry. Retain our evidence and
-// permanently withhold comparisons on conflict until the hook ID changes.
+function mergeTimes(a: number[], b: number[]) {
+	const remaining = [...a];
+	const merged = [...a];
+	for (const t of b) {
+		const i = remaining.indexOf(t);
+		if (i < 0) merged.push(t);
+		else remaining.splice(i, 1);
+	}
+	return merged.sort((x, y) => x - y);
+}
+
+// A lost DELETE may leave no history on retry. A complete page must
+// contain every prior lower bound. Complementary partial pages can add
+// evidence without ever establishing completeness by themselves.
 function reconcileHistory(previous: unknown, next: Snapshot): Snapshot {
 	if (!observed(previous)) return next;
 	if (previous.conflicted || !observed(next)) return previous;
-	if (next.status === "partial" && previous.status === "complete") {
-		return (next.total === null || next.total === previous.total) &&
-			contains(previous, next)
-			? previous
-			: { ...previous, conflicted: true };
-	}
-	// A partial page may be an unrelated subset. Only advance a known
-	// bound when the new observation is at least as informative.
-	if (!contains(next, previous)) {
-		if (next.status === "partial" && contains(previous, next)) return previous;
-		return { ...previous, conflicted: true };
-	}
-	if (previous.firstFiredAt && !next.firstFiredAt) {
-		// The old interval remains exact only if the number of eligible
-		// states is unchanged. Never erase a bound on an undated retry.
-		if (previous.fired - previous.muted !== next.fired - next.muted)
-			return { ...previous, conflicted: true };
-		return {
-			...next,
-			firstFiredAt: previous.firstFiredAt,
-			lastFiredAt: previous.lastFiredAt,
-		};
-	}
-	return next;
+	const conflict = { ...previous, conflicted: true } as const;
+	if (
+		previous.total !== null &&
+		next.total !== null &&
+		next.total < previous.total
+	)
+		return conflict;
+	const total = next.total ?? previous.total;
+	const times = mergeTimes(knownTimes(previous), knownTimes(next));
+	const eligible = Math.max(
+		times.length,
+		previous.fired - previous.muted,
+		next.fired - next.muted,
+	);
+	const muted = Math.max(previous.muted, next.muted);
+	const resolved = Math.max(resolvedFloor(previous), resolvedFloor(next));
+	const fired = eligible + muted;
+	// No page large enough to settle this comparison can be read.
+	if (
+		times.length > HISTORY_LIMIT ||
+		(total !== null && fired + resolved > total)
+	)
+		return conflict;
+	const complete =
+		next.status === "complete"
+			? next
+			: previous.status === "complete" && total === previous.total
+				? previous
+				: null;
+	// A complete page already accounts for its entire total. A lower
+	// bound larger in any category would have failed the sum above.
+	const dated = times.length > 0 && times.length === eligible;
+	return {
+		...(complete ?? next),
+		total,
+		fired,
+		muted,
+		...(!complete ? { resolvedOnPage: resolved } : {}),
+		...(times.length && (previous.firedTimesMs || next.firedTimesMs)
+			? { firedTimesMs: times }
+			: {}),
+		firstFiredAt: dated ? new Date(Math.min(...times)).toISOString() : null,
+		lastFiredAt: dated ? new Date(Math.max(...times)).toISOString() : null,
+	};
 }
 
 /** Receipts can update the observation while a GET is in flight. Compare

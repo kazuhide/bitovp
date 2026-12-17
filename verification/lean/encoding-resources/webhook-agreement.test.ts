@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import {
  coversCompletion,
+ coversRemoval,
  deliveryDifference,
  pollWithoutReceipt,
 } from "../../../apps/web/src/lib/webhook-delivery.ts";
@@ -26,6 +27,7 @@ type StageFixture = {
 };
 
 type Cases = {
+	removalCases: [boolean, boolean, number | null, number | null, boolean][];
 	subscriptionCases: [number, number, number | null, number | null, number, boolean][];
 	deliveryCases: [boolean, number | null, number | null, number | null, number | null, boolean | null][];
 	coverage: { age: number; key: string; keys: string[]; accepted: boolean }[];
@@ -179,6 +181,13 @@ test("only provider readbacks supply status words to the lifecycle classifier", 
 		),
 		confirmed,
 	);
+});
+
+test("the first uncertain removal closes coverage even if confirmation comes later", () => {
+	assert.equal(checks.removalCases.length, 100);
+	for (const [tracked, retired, finish, attempt, valid] of checks.removalCases) {
+		assert.equal(coversRemoval(tracked, retired, finish, attempt), valid);
+	}
 });
 
 test("a retained or replaced subscription cannot establish API order across a reset or a late registration", () => {

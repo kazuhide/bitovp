@@ -32,6 +32,7 @@ const hook = {
 	encodingJobId: "job",
 	liveChannelRunId: null,
 	configuration: {
+		historyEpoch: "initial",
 		providerHistory: {
 			status: "complete",
 			capturedAt: new Date(at).toISOString(),
@@ -82,9 +83,54 @@ it("PBT discards cross-reset comparisons even after more receipts arrive", () =>
 		}),
 	);
 	expect(
-		projectDeliveries(at, [receipt], [hook], [wait], +hook.createdAt - 1)
-			.registrations[0]?.verified,
+		projectDeliveries(
+			at,
+			[receipt],
+			[
+				{
+					...hook,
+					configuration: {
+						...hook.configuration,
+						historyEpoch: new Date(+hook.createdAt - 1).toISOString(),
+					},
+				},
+			],
+			[wait],
+			+hook.createdAt - 1,
+		).registrations[0]?.verified,
 	).toBe(1);
+});
+it("withholds API-first for an untracked pre-upgrade removal, including after a retry succeeds", () => {
+	for (const marker of [
+		{},
+		{ firstRemovalAttemptAt: new Date(at - 2).toISOString() },
+	]) {
+		const legacy = {
+			...hook,
+			note: "delete failed (ingressChanged)",
+			configuration: marker,
+		};
+		expect(
+			projectDeliveries(at, [], [legacy], [wait]).registrations[0],
+		).toMatchObject({ verified: null, pollOnly: null });
+	}
+});
+it("requires the matching history epoch even if the registration clock is ahead", () => {
+	const cutoff = +hook.createdAt - 2;
+	for (const historyEpoch of [
+		undefined,
+		"initial",
+		"invalid",
+		new Date(cutoff - 1).toISOString(),
+	]) {
+		const retained = {
+			...hook,
+			configuration: { ...hook.configuration, historyEpoch },
+		};
+		expect(
+			projectDeliveries(at, [], [retained], [wait], cutoff).registrations[0],
+		).toMatchObject({ verified: null, pollOnly: null });
+	}
 });
 it("bounds completion coverage at the first attempted removal even after a successful retry", () => {
 	const inspect = (
@@ -183,7 +229,12 @@ it("shows a partial page even when the provider omits totalCount", () => {
 		projectDeliveries(
 			at,
 			[receipt],
-			[{ ...hook, configuration: { providerHistory } }],
+			[
+				{
+					...hook,
+					configuration: { historyEpoch: "initial", providerHistory },
+				},
+			],
 			[wait],
 		).registrations[0],
 	).toMatchObject({ history: "partial", verified: 1, fired: 1 });
@@ -193,7 +244,10 @@ it("withholds contradictory provider counts on a lost deletion response", () => 
 		...hook.configuration.providerHistory,
 		conflicted: true,
 	};
-	const row = { ...hook, configuration: { providerHistory } };
+	const row = {
+		...hook,
+		configuration: { historyEpoch: "initial", providerHistory },
+	};
 	expect(
 		projectDeliveries(at, [receipt], [row], [wait]).registrations[0],
 	).toMatchObject({

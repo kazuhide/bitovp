@@ -7,6 +7,7 @@ import {
 import { type AppPrismaClient, tenantOrganizationId } from "@bitovp/db";
 import {
 	coversCompletion,
+	coversRemoval,
 	type DeliveryOverview,
 	latencySummary,
 	pollWithoutReceipt,
@@ -129,13 +130,26 @@ export function projectDeliveries(
 		list.push(r);
 		groups.set(r.receiverTokenHash, list);
 	}
+	// Join to the reset generation read before the registration POST.
+	// A pre-upgrade timestamp can use a different database time zone.
+	const expectedEpoch =
+		purgedAt === 0
+			? "initial"
+			: Number.isFinite(purgedAt)
+				? new Date(purgedAt).toISOString()
+				: null;
 	const registrations: Comparison[] = [];
 	for (const h of hooks) {
 		if (!isManagedWebhookKind(h.kind) || !providerId.test(h.encodingId))
 			continue;
 		const receipts = h.tokenHash ? (groups.get(h.tokenHash) ?? []) : [];
+		const configuration = object(h.configuration);
+		const tracked =
+			expectedEpoch !== null && configuration.historyEpoch === expectedEpoch;
 		let complete = Boolean(
-			h.tokenHash &&
+			tracked &&
+				+h.createdAt <= at &&
+				h.tokenHash &&
 				h.providerWebhookId &&
 				+h.createdAt >= since &&
 				+h.createdAt > purgedAt &&
@@ -174,17 +188,19 @@ export function projectDeliveries(
 		const finished = finish ? Date.parse(finish) : null;
 		// A DELETE may have succeeded even if its response was lost.
 		// Only a completion strictly before that attempt is covered.
-		const marker = object(h.configuration).firstRemovalAttemptAt;
-		const removal =
-			marker === undefined ? at : Date.parse(iso(marker) ?? "") - 1;
+		// Legacy subscriptions may have already attempted DELETE without
+		// a recorded boundary. Later success cannot recover this evidence.
+		const marker = configuration.firstRemovalAttemptAt;
+		const removal = marker === undefined ? null : Date.parse(iso(marker) ?? "");
 		const pollOnly = pollWithoutReceipt(
 			complete &&
+				coversRemoval(tracked, h.deletedAt !== null, finished, removal) &&
 				coversCompletion(
 					+h.createdAt,
 					purgedAt,
 					h.registeredAt?.getTime() ?? null,
 					finished,
-					Math.min(at, h.deletedAt?.getTime() ?? at, removal),
+					Math.min(at, h.deletedAt?.getTime() ?? at),
 				),
 			finished,
 			first,

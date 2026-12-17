@@ -50,6 +50,8 @@ const VOD_KINDS = [
 
 const T0 = new Date("2026-09-02T09:00:00.000Z");
 const MASTER = "registrar-test-master";
+const RESET_KEY = "webhooks.historyResetAt";
+const AMBIGUOUS_ZONE_WINDOW = 48 * 60 * 60_000;
 const ACCOUNT = "00000000-0000-4000-8000-0000000000a1";
 const ACCOUNT_B = "00000000-0000-4000-8000-0000000000b2";
 
@@ -199,8 +201,120 @@ function job(
 	});
 }
 
+describe("tenant history epoch at subscription creation", () => {
+	it.each([
+		{ reason: "unset", value: undefined, expected: "initial" },
+		{ reason: "reset", value: T0.toISOString(), expected: T0.toISOString() },
+		{ reason: "reserved", value: "initial", expected: undefined },
+		{ reason: "null", value: null, expected: undefined },
+		{
+			reason: "timezone-less",
+			value: "2026-09-02T09:00:00",
+			expected: undefined,
+		},
+		{
+			reason: "invalid date",
+			value: "2026-02-30T09:00:00.000Z",
+			expected: undefined,
+		},
+		{ reason: "error", value: undefined, expected: undefined },
+	])("reads once per fresh sweep and never blocks registration ($reason)", async ({
+		reason,
+		value,
+		expected,
+	}) => {
+		const h = harness(null);
+		job(h.db, "job", "enc", "RUNNING");
+		if (value !== undefined) h.db.settings.set(RESET_KEY, value);
+		const settings = h.db.prisma.appSetting as unknown as {
+			findUnique(args: { where: { key: string } }): Promise<unknown>;
+		};
+		const find = settings.findUnique;
+		let reads = 0;
+		settings.findUnique = async (args) => {
+			if (args.where.key === RESET_KEY) {
+				reads++;
+				if (reason === "error") throw new Error("fixture unavailable");
+			}
+			return find(args);
+		};
+		await h.registrar.tick();
+		expect(reads).toBe(0);
+		h.setIngress("https://a.trycloudflare.com");
+		const create = h.provider.api.create;
+		const before: unknown[] = [];
+		h.provider.api.create = async (...args) => {
+			const row = h.db.registrations.find((r) => r.kind === args[1]);
+			before.push((row?.configuration as Row).historyEpoch);
+			h.db.settings.set(RESET_KEY, new Date(+T0 + 3_000).toISOString());
+			return create(...args);
+		};
+		await h.registrar.registerFor({ encodingJobId: "job" });
+		expect(before).toEqual(VOD_KINDS.map(() => expected));
+		expect(h.provider.created).toHaveLength(4);
+		expect(reads).toBe(1);
+		await h.registrar.tick();
+		expect(reads).toBe(1);
+		for (const row of h.db.registrations) {
+			expect(row.createdAt).toEqual(T0);
+			expect((row.configuration as Row).historyEpoch).toBe(expected);
+			if (expected === undefined)
+				expect(row.configuration).not.toHaveProperty("historyEpoch");
+		}
+	});
+	it.each([
+		true,
+		false,
+	])("retains the original epoch through recovery and never stamps a legacy intent (terminal=%s)", async (terminal) => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		h.provider.lostCreate.add("enc/finished");
+		h.provider.lostCreate.add("enc/error");
+		h.db.settings.set(RESET_KEY, T0.toISOString());
+		await h.registrar.tick();
+		const legacy = h.db.registrations.find((r) => r.kind === "error") as Row;
+		const pending = h.db.registrations.find(
+			(r) => r.kind === "finished",
+		) as Row;
+		legacy.configuration = {
+			createAttempted: true,
+			resourceScopeVersion: "one",
+		};
+		h.advance(61_000);
+		h.db.settings.set(RESET_KEY, new Date(+T0 + 50_000).toISOString());
+		if (terminal) (h.db.jobs[0] as Row).status = "FINISHED";
+		vi.mocked(h.provider.api.findOwned).mockImplementation(
+			async (_id, kind) => [`restored-${kind}`],
+		);
+		await h.registrar.tick();
+		expect(legacy.providerWebhookId).toBe("restored-error");
+		expect(legacy.configuration).not.toHaveProperty("historyEpoch");
+		expect(pending).toMatchObject({
+			providerWebhookId: "restored-finished",
+			configuration: { historyEpoch: T0.toISOString() },
+		});
+	});
+	it("reads the current epoch again only for a new POST after a refusal", async () => {
+		const h = harness();
+		job(h.db, "job", "enc", "RUNNING");
+		h.provider.failCreate.add("enc/error");
+		await h.registrar.tick();
+		h.provider.failCreate.clear();
+		h.db.settings.set(RESET_KEY, T0.toISOString());
+		h.advance(61_000);
+		await h.registrar.tick();
+		for (const row of h.db.registrations)
+			expect(row.configuration).toMatchObject({
+				historyEpoch: row.kind === "error" ? T0.toISOString() : "initial",
+			});
+	});
+});
+
 describe("webhook registrar — register on start", () => {
 	it.each([
+		-AMBIGUOUS_ZONE_WINDOW - 1,
+		-AMBIGUOUS_ZONE_WINDOW,
+		-9 * 60 * 60_000,
 		-1,
 		0,
 		1,
@@ -219,12 +333,16 @@ describe("webhook registrar — register on start", () => {
 		h.provider.api.resourceScopeSince =
 			delta === null ? undefined : new Date(T0.getTime() + delta);
 		await h.registrar.tick();
-		expect(h.provider.removed).toHaveLength(delta === -1 ? 4 : 0);
+		expect(h.provider.removed).toHaveLength(
+			delta === -AMBIGUOUS_ZONE_WINDOW - 1 ? 4 : 0,
+		);
 		expect(
 			h.db.registrations.every(
 				(r) =>
 					r.note ===
-					(delta === -1 ? "orphan" : "provider: account scope changed"),
+					(delta === -AMBIGUOUS_ZONE_WINDOW - 1
+						? "orphan"
+						: "provider: account scope changed"),
 			),
 		).toBe(true);
 	});
@@ -237,7 +355,7 @@ describe("webhook registrar — register on start", () => {
 		])("does not create or stamp a %s hook for an unstamped resource under a replacement tenant", async (state) => {
 			const h = harness(null);
 			const live = type === "Live";
-			const origin = new Date(1_000);
+			const origin = T0;
 			if (live) {
 				h.db.channels.push({ id: "channel", bitmovinAccountId: ACCOUNT });
 				h.db.runs.push({
@@ -254,7 +372,7 @@ describe("webhook registrar — register on start", () => {
 			if (state !== "new") {
 				await h.registrar.tick();
 				for (const r of h.db.registrations) {
-					r.createdAt = new Date(2_000);
+					r.createdAt = new Date(+origin + 2_000);
 					if (state === "refused" || state === "deleted") {
 						r.status = state === "refused" ? "FAILED" : "DELETED";
 						r.configuration = {
@@ -271,7 +389,7 @@ describe("webhook registrar — register on start", () => {
 			// Scope predates the registration row, but not the job/run. A conflicting
 			// prior intent is authoritative even if the fallback time would fit.
 			h.provider.api.resourceScopeSince = new Date(
-				state === "refused" || state === "deleted" ? 0 : 1_500,
+				state === "refused" || state === "deleted" ? 0 : +origin + 1_500,
 			);
 			await h.registrar.registerFor(
 				live ? { liveChannelRunId: "run" } : { encodingJobId: "job" },
@@ -318,6 +436,9 @@ describe("webhook registrar — register on start", () => {
 			return { ...h, owner, account, terminal: live ? "STOPPED" : "FINISHED" };
 		}
 		it.each([
+			-AMBIGUOUS_ZONE_WINDOW - 1,
+			-AMBIGUOUS_ZONE_WINDOW,
+			-9 * 60 * 60_000,
 			-1,
 			0,
 			1,
@@ -328,12 +449,12 @@ describe("webhook registrar — register on start", () => {
 			const api = h.provider.api;
 			api.resourceScopeSince =
 				delta === null ? undefined : new Date(T0.getTime() + delta);
-			if (delta !== -1) {
+			if (delta !== -AMBIGUOUS_ZONE_WINDOW - 1) {
 				h.account.bitmovinAccount = { resourceScopeVersion: "replacement" };
 				api.resourceScopeVersion = "replacement";
 			}
 			await h.registrar.tick();
-			const allowed = delta === -1;
+			const allowed = delta === -AMBIGUOUS_ZONE_WINDOW - 1;
 			const count = allowed ? h.db.registrations.length : 0;
 			expect(api.findOwned).toHaveBeenCalledTimes(allowed ? 1 : 0);
 			expect(api.readNotificationHistory).toHaveBeenCalledTimes(count);
@@ -2320,6 +2441,7 @@ describe("targeted pre-start registration and recovery", () => {
 		expect(intent?.url).not.toBe(oldUrl);
 		expect(intent?.configuration).toEqual({
 			createAttempted: true,
+			historyEpoch: "initial",
 			resourceScopeVersion: "one",
 		});
 		// Simulate a crash between POST and the successful DB update.

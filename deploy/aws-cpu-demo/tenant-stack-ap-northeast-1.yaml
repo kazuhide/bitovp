@@ -224,6 +224,8 @@ Resources:
     Type: AWS::EC2::Instance
     Condition: UseNatInstance
     DependsOn: [PublicRoute, PublicBinding]
+    CreationPolicy:
+      ResourceSignal: { Count: 1, Timeout: PT15M }
     Properties:
       InstanceType: t4g.nano
       ImageId: !Ref NatAmi
@@ -236,10 +238,29 @@ Resources:
         - DeviceName: /dev/xvda
           Ebs: { VolumeType: gp3, Encrypted: true, VolumeSize: 8, DeleteOnTermination: true }
       UserData:
-        Fn::Base64: |
+        Fn::Base64: !Sub |
           #!/bin/bash
           set -euo pipefail
-          dnf -y install nftables
+          # AL2023 package metadata can exhaust the 512 MiB NAT during first boot.
+          # Use its encrypted root disk only for the install. Never persist swap.
+          swap=
+          active=false
+          finish() {
+            local rc=$?
+            if $active; then
+              if swapoff "$swap"; then active=false; else rc=1; fi
+            fi
+            if ! $active && [[ -n "$swap" ]]; then rm -f "$swap" || rc=1; fi
+            /opt/aws/bin/cfn-signal -e "$rc" --stack ${AWS::StackName} --resource Nat --region ${AWS::Region}
+            exit "$rc"
+          }
+          trap finish EXIT
+          swap=$(mktemp /var/tmp/bitovp-swap.XXXXXXXX)
+          dd if=/dev/zero of="$swap" bs=1M count=1024 status=none
+          mkswap "$swap"
+          swapon "$swap"
+          active=true
+          dnf -y install nftables aws-cfn-bootstrap
           echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-nat.conf
           sysctl -p /etc/sysctl.d/99-nat.conf
           cat >/etc/sysconfig/nftables.conf <<'EOF'
@@ -251,6 +272,9 @@ Resources:
           }
           EOF
           systemctl enable --now nftables
+          systemctl is-active --quiet nftables
+          [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
+          nft list chain ip bitovp postrouting | grep -F 'ip saddr 10.72.1.0/24 masquerade'
   Alerts:
     Type: AWS::SNS::Topic
     Properties:

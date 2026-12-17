@@ -977,6 +977,13 @@ shutdown. When shutdown takes longer than expected, look for the phase and
 queue name in the worker's ten-second pending messages. A service manager
 timeout alone does not identify the outstanding operation.
 
+Native deployment holds an exclusive lock on `StorageInspection` during
+service shutdown. Even an empty age-based delete needs a conflicting lock.
+The inspection retention sweep sets a transaction-local lock timeout of
+250 ms and a statement timeout of 4.5 seconds. A timeout rolls back that
+attempt. The next sweep recalculates the cutoff. Investigate repeated
+retention failures outside deployments, since expired rows then accumulate.
+
 Stop feeders, channels, jobs, and cloud quality compute before stopping their
 monitoring services. Confirm provider terminal state and cleanup. Revoke temporary
 tokens and remove temporary input/output resources only when their purpose ends.

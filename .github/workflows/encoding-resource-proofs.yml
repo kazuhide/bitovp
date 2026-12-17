@@ -12,6 +12,8 @@ on:
       - apps/worker/src/notify/registered-observation.ts
       - apps/worker/src/notify/dispatcher*.ts
       - apps/worker/src/webhooks/**
+      - apps/worker/src/inspect/prune*.ts
+      - apps/worker/src/history-retention.integration.test.ts
       - packages/core/src/webhooks/**
       - apps/web/src/lib/server/confirmed-resource-ids.ts
       - apps/web/src/app/api/live/dns-mappings/**
@@ -63,6 +65,8 @@ on:
       - apps/worker/src/notify/registered-observation.ts
       - apps/worker/src/notify/dispatcher*.ts
       - apps/worker/src/webhooks/**
+      - apps/worker/src/inspect/prune*.ts
+      - apps/worker/src/history-retention.integration.test.ts
       - packages/core/src/webhooks/**
       - apps/web/src/lib/server/confirmed-resource-ids.ts
       - apps/web/src/app/api/live/dns-mappings/**

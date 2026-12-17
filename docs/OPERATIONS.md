@@ -606,6 +606,13 @@ percentile sample. The
 display estimate includes refresh and rendering time for new events in
 the foreground history list. Clock skew can affect cross-host estimates.
 
+New Live input subscriptions request a
+[connection state change](https://community.bitmovin.com/t/sending-alerts-from-your-bitmovin-live-encodings/1779)
+with `connection_status_just_changed == true`. Check for a signed
+`LIVE_INPUT_STREAM_CHANGED` receipt after connecting and disconnecting the
+input. A connection event inside a heartbeat does not confirm delivery of
+the separate notification. Existing subscriptions keep their original conditions.
+
 The worker requests up to 100 state entries before removing an owned
 notification at the end of an encoding or broadcast. Bitmovin may advertise a
 next page even when the first page contains the reported total. If the cleanup

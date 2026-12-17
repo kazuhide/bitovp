@@ -1161,7 +1161,10 @@ describe("terminal provider history", () => {
 		expect(confirmations).toEqual(budget === 3 ? [] : [budget === 5]);
 		expect(allowed).toEqual([true, true]);
 	});
-	it("stops optional history reads at the elapsed time budget while retiring all hooks", async () => {
+	it.each([
+		false,
+		true,
+	])("charges optional history time even on failure (first claim lost=%s)", async (lost) => {
 		const h = harness();
 		job(h.db, "job", "enc", "RUNNING");
 		await h.registrar.tick();
@@ -1174,12 +1177,20 @@ describe("terminal provider history", () => {
 		try {
 			vi.mocked(h.provider.api.readNotificationHistory).mockImplementation(
 				async (_id, _notificationId, confirm) => {
-					elapsed += 2_500;
+					elapsed += elapsed === 0 ? 4_000 : 1_500;
 					confirmations.push(confirm?.());
+					if (lost && confirmations.length === 1) {
+						(h.db.registrations[0] as Row).claimedUntil = new Date(
+							T0.getTime() + 120_000,
+						);
+					}
 					return history;
 				},
 			);
-			expect(await h.registrar.tick()).toMatchObject({ retired: 4, failed: 0 });
+			expect(await h.registrar.tick()).toMatchObject({
+				retired: lost ? 3 : 4,
+				failed: lost ? 1 : 0,
+			});
 			expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(2);
 			expect(confirmations).toEqual([true, false]);
 		} finally {

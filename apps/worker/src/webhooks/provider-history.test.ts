@@ -181,7 +181,10 @@ describe("resource-scoped notification history", () => {
 			{ totalCount: 1, items: [], offset: null },
 			{ totalCount: 1, items: [], limit: 0 },
 			{ totalCount: 1, items: [state("PRIVATE_STATE_TWO")] },
-			{ totalCount: 2, items: [] },
+			{ totalCount: 2.5, items: [] },
+			{ totalCount: 2, items: [], offset: 0 },
+			{ totalCount: 2, items: [], limit: 0 },
+			{ totalCount: Number.MAX_SAFE_INTEGER + 1, items: [] },
 			{ items: [] },
 			new Error("PRIVATE_STATE_RESPONSE_LOST"),
 		]) {
@@ -347,6 +350,68 @@ const claim = {
 };
 
 describe("history capture under the exact registration lease", () => {
+	it("invalidates a complete count when a retry observes growth on the confirmation page", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				fc.integer({ min: 0, max: 99 }),
+				fc.integer({ min: 1, max: 5 }),
+				async (total, extra) => {
+					const page = {
+						totalCount: total,
+						items: Array.from({ length: total }, (_, i) => state("first-" + i)),
+					};
+					const offset = Math.max(1, total);
+					const tail = {
+						totalCount: total + extra,
+						offset,
+						items: Array.from({ length: total + extra - offset }, (_, i) =>
+							state("later-" + i),
+						),
+					};
+					const previous = {
+						...summarizeHistory(resourceId, notificationId, page),
+						capturedAt: first.toISOString(),
+					};
+					const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+					const db = {
+						webhookRegistration: {
+							findMany: async () => [
+								{ configuration: { providerHistory: previous } },
+							],
+							updateMany,
+						},
+					} as unknown as AppPrismaClient;
+					const retry = await readPages(
+						{ ...page, ...links },
+						() => true,
+						tail,
+					);
+					await recordHistory(db, claim, {
+						...retry,
+						capturedAt: last.toISOString(),
+					});
+					expect(updateMany).toHaveBeenCalledTimes(1);
+					expect(
+						updateMany.mock.calls[0]?.[0].data.configuration.providerHistory,
+					).toMatchObject({
+						status: "partial",
+						total: total + extra,
+						fired: total,
+						muted: 0,
+					});
+				},
+			),
+			{
+				numRuns: 20,
+				examples: [
+					[0, 1],
+					[0, 2],
+					[17, 1],
+					[99, 5],
+				],
+			},
+		);
+	});
 	it("retries a lost SQL NULL CAS against the concurrent receiver update", async () => {
 		const received = { deliveredKind: "finished" };
 		const findMany = vi

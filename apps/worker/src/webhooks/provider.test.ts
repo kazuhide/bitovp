@@ -396,11 +396,22 @@ describe("per-resource subscription wires with the real SDK", () => {
 			...(manifest ? [[`/v1/notifications${removal}`, "GET"]] : []),
 			[`/v1/notifications${removal}`, "DELETE"],
 		]);
-		expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
+		const body = JSON.parse(requests[0]?.init.body as string);
+		expect(body).toMatchObject({
 			...payload,
 			method: "POST",
 			insecureSsl: false,
 		});
+		if (kind === "liveInputStreamChanged") {
+			expect(body.conditions).toStrictEqual({
+				type: "CONDITION",
+				attribute: "connection_status_just_changed",
+				operator: "==",
+				value: "true",
+			});
+		} else {
+			expect(body).not.toHaveProperty("conditions");
+		}
 		expect(f.entries).toMatchObject(
 			requests.map(({ url, init }) => ({
 				method: init.method,

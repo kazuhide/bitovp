@@ -591,24 +591,27 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 							spend()
 						) {
 							const started = performance.now();
-							const summary = await api
-								.readNotificationHistory(
-									row.encodingId,
-									providerWebhookId,
-									() =>
-										budget > (manifest ? 2 : 0) &&
-										performance.now() - started < historyMs &&
-										now().getTime() + 20_000 < claimUntil.getTime() &&
-										spend(),
-								)
-								.catch(() => unavailableHistory);
-							if (!canSend(claimUntil))
-								throw new Error("Deletion claim expired");
-							await recordHistory(deps.prisma, hook, {
-								...summary,
-								capturedAt: now().toISOString(),
-							});
-							historyMs -= performance.now() - started;
+							try {
+								const summary = await api
+									.readNotificationHistory(
+										row.encodingId,
+										providerWebhookId,
+										() =>
+											budget > (manifest ? 2 : 0) &&
+											performance.now() - started < historyMs &&
+											now().getTime() + 20_000 < claimUntil.getTime() &&
+											spend(),
+									)
+									.catch(() => unavailableHistory);
+								if (!canSend(claimUntil))
+									throw new Error("Deletion claim expired");
+								await recordHistory(deps.prisma, hook, {
+									...summary,
+									capturedAt: now().toISOString(),
+								});
+							} finally {
+								historyMs -= performance.now() - started;
+							}
 						}
 						if (!canSend(claimUntil)) throw new Error("Deletion claim expired");
 						await markRemovalAttempt(deps.prisma, hook, now());

@@ -374,8 +374,9 @@ export function createRegistrarProvider(deps: {
 					!allowConfirmation?.()
 				)
 					return summary;
+				const firstTotal = summary.total;
 				const probe = {
-					offset: Math.max(1, summary.total),
+					offset: Math.max(1, firstTotal),
 					limit: HISTORY_LIMIT,
 				};
 				return audited(
@@ -388,16 +389,26 @@ export function createRegistrarProvider(deps: {
 							resourceId,
 							probe,
 						);
+						const total = tail.totalCount;
 						if (
-							tail.totalCount !== summary.total ||
+							typeof total !== "number" ||
+							!Number.isSafeInteger(total) ||
 							(tail.offset !== undefined && tail.offset !== probe.offset) ||
-							(tail.limit !== undefined &&
-								(!Number.isSafeInteger(tail.limit) || tail.limit <= 0)) ||
 							!Array.isArray(tail.items) ||
-							tail.items.length !== 0
+							tail.items.length > HISTORY_LIMIT ||
+							(tail.limit !== undefined &&
+								(!Number.isSafeInteger(tail.limit) ||
+									tail.limit < Math.max(1, tail.items.length)))
 						)
 							return summary;
-						return summarize({ ...page, next: undefined });
+						// A state may arrive between reads. Keep the new lower bound
+						// so a retry cannot restore a stale complete denominator.
+						// The second page is never added to the first page's counts.
+						if (total > firstTotal && total >= probe.offset + tail.items.length)
+							return { ...summary, total };
+						return total === firstTotal && tail.items.length === 0
+							? summarize({ ...page, next: undefined })
+							: summary;
 					},
 					(result) => result,
 				).catch(() => summary);

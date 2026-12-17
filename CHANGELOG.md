@@ -41,6 +41,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Keep signed Live Heartbeat samples on the monitoring timeline when PostgreSQL runs in a time zone other than UTC.
 
+- Request both connection and disconnection events explicitly for new Live input subscriptions.
+
 - Reconcile Webhook histories when Bitmovin returns a next-page link on the final page. Preserve partial results if the bounded confirmation is inconclusive.
 
 - Bound the storage inspection retention sweep’s database lock wait so the Worker can stop while native deployment holds its admission lock. A later sweep retries expired rows.

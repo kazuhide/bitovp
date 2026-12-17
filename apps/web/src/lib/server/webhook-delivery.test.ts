@@ -1,6 +1,10 @@
 import fc from "fast-check";
 import { expect, it } from "vitest";
-import { latencySummary, pollWithoutReceipt } from "@/lib/webhook-delivery";
+import {
+	deliveryDifference,
+	latencySummary,
+	pollWithoutReceipt,
+} from "@/lib/webhook-delivery";
 import { projectDeliveries } from "./webhook-delivery";
 
 const at = Date.UTC(2026, 11, 17, 8, 0, 0);
@@ -48,6 +52,88 @@ const wait = {
 	resource: resourceId,
 	at: new Date(at - 20).toISOString(),
 };
+it("compares the three Live input alerts without dropping the two signed resolutions", () => {
+	const run = { encodingJobId: null, liveChannelRunId: "run" };
+	const input = {
+		...hook,
+		...run,
+		kind: "liveInputStreamChanged",
+		configuration: {
+			...hook.configuration,
+			providerHistory: {
+				...hook.configuration.providerHistory,
+				total: 5,
+				fired: 3,
+			},
+		},
+	};
+	const rows = ["FIRED", "RESOLVED", "FIRED", "RESOLVED", "FIRED"].map(
+		(state, i) => ({
+			...receipt,
+			...run,
+			id: String(i),
+			eventType: "LIVE_INPUT_STREAM_CHANGED",
+			fields: {
+				...fields,
+				state,
+				notificationId: fields.webhookId,
+				encoding: { id: resourceId },
+			},
+		}),
+	);
+	const result = projectDeliveries(at, rows, [input], []);
+	expect(result).toMatchObject({
+		verified: 5,
+		processed: 5,
+		delivery: { n: 5 },
+	});
+	expect(result.recent).toHaveLength(5);
+	const [comparison] = result.registrations;
+	expect(comparison).toMatchObject({
+		fired: 3,
+		verified: 3,
+		pollOnly: null,
+	});
+	expect(comparison && deliveryDifference(comparison)).toBe(0);
+});
+it("PBT keeps valid resolutions out of fired counts and the earliest completion receipt", () => {
+	fc.assert(
+		fc.property(
+			fc.array(fc.constantFrom("FIRED", "RESOLVED"), { maxLength: 60 }),
+			(states) => {
+				const rows = states
+					.map((state, i) => ({
+						...receipt,
+						id: String(i),
+						fields: { ...fields, state },
+						receivedAt: new Date(at - (state === "RESOLVED" ? 100 : 15)),
+					}))
+					.sort((a, b) => +b.receivedAt - +a.receivedAt);
+				const r = projectDeliveries(at, rows, [hook], [wait]);
+				expect(r.verified).toBe(states.length);
+				expect(r.registrations[0]).toMatchObject({
+					verified: states.filter((s) => s === "FIRED").length,
+					pollOnly: true,
+				});
+			},
+		),
+		{ seed: 381004, numRuns: 250 },
+	);
+});
+it("withholds conclusions for ambiguous resolutions or unknown states", () => {
+	for (const patch of [
+		{ state: "RESOLVED", encodingId: "contradictory" },
+		{ state: "RESOLVED", notificationId: "contradictory" },
+		{ state: "RESOLVED", webhookId: undefined },
+		{ state: "UNRECOGNIZED" },
+		{ state: null },
+	]) {
+		const row = { ...receipt, fields: { ...fields, ...patch } };
+		expect(
+			projectDeliveries(at, [receipt, row], [hook], [wait]).registrations[0],
+		).toMatchObject({ verified: null, pollOnly: null });
+	}
+});
 it("never counts a different resource, token, owner, event or provider hook on this subscription", () => {
 	const foreign = [
 		{ ...receipt, receiverTokenHash: "other" },

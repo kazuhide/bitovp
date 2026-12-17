@@ -43,6 +43,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Webhook settings now compare fired alerts even when the same subscription also reports resolutions. All signed receipts remain in the delivery history.
+
 - Keep signed Live Heartbeat samples on the monitoring timeline when PostgreSQL runs in a time zone other than UTC.
 
 - Request both connection and disconnection events explicitly for new Live input subscriptions.

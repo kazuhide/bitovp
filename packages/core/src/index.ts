@@ -1923,6 +1923,7 @@ export {
 	deliveryIdentity,
 	type EncodingObservation,
 	type EncodingStage,
+	historyReceiptDisposition,
 	mergeEncodingStages,
 	mergeStageEvidence,
 	notificationResource,

@@ -131,8 +131,9 @@ export function historyReceiptDisposition(
 		return "unknown";
 	const receipt = notificationIdentity(body, eventType);
 	if (
-		!receipt?.webhookId ||
-		!webhookId ||
+		!receipt?.webhookId?.trim() ||
+		!receipt.id.trim() ||
+		!webhookId?.trim() ||
 		(body.notificationId != null && body.notificationId !== receipt.webhookId)
 	)
 		return "unknown";

@@ -383,6 +383,7 @@ def receiptCases : List Json :=
     (.same, "MANIFEST_FINISHED", [("manifest", Json.mkObj [("id", .str "r")])]),
     (.other, live, [("resourceId", .str "other")]),
     (.malformed, live, []),
+    (.malformed, live, [("resourceId", .str " ")]),
     (.malformed, live, [("encodingId", .str "r"), ("triggeredForResourceId", .str "other")])]
   let hooks : List (ReceiptIdentity × Option String × List (String × Json)) := [
     (.same, "h", [("webhookId", .str "h"), ("notificationId", .str "h")]),
@@ -391,6 +392,8 @@ def receiptCases : List Json :=
     (.other, "h", [("webhookId", .str "other")]),
     (.malformed, "h", []),
     (.malformed, "h", [("webhookId", .str "")]),
+    (.malformed, "h", [("webhookId", .str " ")]),
+    (.malformed, " ", [("webhookId", .str "h")]),
     (.malformed, "h", [("webhookId", .str "h"), ("notificationId", .str "other")]),
     (.malformed, none, [("webhookId", .str "h")])]
   states.flatMap fun state => resources.flatMap fun (resource, event, ids) =>

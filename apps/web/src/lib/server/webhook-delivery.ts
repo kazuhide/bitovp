@@ -153,7 +153,7 @@ export function projectDeliveries(
 				started <= at &&
 				(h.registeredAt === null || started <= +h.registeredAt) &&
 				h.tokenHash &&
-				h.providerWebhookId &&
+				h.providerWebhookId?.trim() &&
 				started >= since &&
 				started > purgedAt &&
 				!!h.encodingJobId !== !!h.liveChannelRunId,

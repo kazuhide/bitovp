@@ -125,6 +125,9 @@ it("withholds conclusions for ambiguous resolutions or unknown states", () => {
 		{ state: "RESOLVED", encodingId: "contradictory" },
 		{ state: "RESOLVED", notificationId: "contradictory" },
 		{ state: "RESOLVED", webhookId: undefined },
+		{ state: "RESOLVED", webhookId: " " },
+		{ state: "RESOLVED", resourceId: "\t" },
+		{ state: "FIRED", webhookId: "\t " },
 		{ state: "UNRECOGNIZED" },
 		{ state: null },
 	]) {
@@ -133,6 +136,10 @@ it("withholds conclusions for ambiguous resolutions or unknown states", () => {
 			projectDeliveries(at, [receipt, row], [hook], [wait]).registrations[0],
 		).toMatchObject({ verified: null, pollOnly: null });
 	}
+	expect(
+		projectDeliveries(at, [], [{ ...hook, providerWebhookId: " " }], [wait])
+			.registrations[0],
+	).toMatchObject({ verified: null, pollOnly: null });
 });
 it("never counts a different resource, token, owner, event or provider hook on this subscription", () => {
 	const foreign = [

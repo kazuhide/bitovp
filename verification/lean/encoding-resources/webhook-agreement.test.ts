@@ -219,7 +219,7 @@ test("only a matching empty probe confirms first-page totals", () => {
 });
 
 test("only matching triggers count against FIRED history and resolutions have no execution target", () => {
-	assert.equal(checks.receiptCases.length, 200);
+	assert.equal(checks.receiptCases.length, 300);
 	for (const [body, event, hook, expected] of checks.receiptCases) {
 		const context = JSON.stringify({ body, event, hook });
 		assert.equal(

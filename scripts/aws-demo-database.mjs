@@ -48,7 +48,7 @@ async function run({ env, directory }) {
 		await db.rule({ ruleId: id, organizationId: org }, true, async (row) =>
 			assert.equal(row, undefined),
 		);
-		await previewSweepFixture(admin, app);
+		await previewSweepFixture(admin, app, env.BITOVP_TENANT_TEST_APP_URL);
 		await watchFixture({ admin, app, db, org, directory });
 		await liveArchiveFixture(admin, app, other, env.BITOVP_TENANT_TEST_APP_URL);
 		await admin.query(
@@ -168,13 +168,61 @@ VALUES ($1,$2,$3,$4,'check-s3-output',repeat('a',64),'PENDING',now())`,
 	}
 }
 
+// Capture the statements before taking the fence so changes in the pinned
+// Prisma query engine are caught without depending on its error translation.
+async function previewSweepQueries(datasourceUrl) {
+	const { PrismaClient } = await import(
+		"../packages/db/generated/client/index.js"
+	);
+	const db = new PrismaClient({
+		datasourceUrl,
+		log: [{ emit: "event", level: "query" }],
+	});
+	const queries = [];
+	db.$on("query", ({ query, params }) => {
+		if (query.startsWith("UPDATE "))
+			queries.push({ text: query, values: JSON.parse(params) });
+	});
+	try {
+		const now = new Date();
+		await db.vodInputPreviewTask.updateMany({
+			where: {
+				status: { in: ["PENDING", "RUNNING"] },
+				expiresAt: { lte: now },
+			},
+			data: {
+				status: "CANCELED",
+				stage: "EXPIRED",
+				cancelRequestedAt: now,
+				finishedAt: now,
+			},
+		});
+		await db.vodInputPreviewTask.updateMany({
+			where: {
+				status: "RUNNING",
+				leaseUntil: { lt: now },
+				attempts: { gte: 3 },
+			},
+			data: {
+				status: "FAILED",
+				stage: "FAILED",
+				leaseToken: null,
+				leaseUntil: null,
+				finishedAt: now,
+				error: { code: "WORKER_INTERRUPTED", message: "fixture" },
+			},
+		});
+		assert.equal(queries.length, 2);
+		return queries;
+	} finally {
+		await db.$disconnect();
+	}
+}
+
 // Place real writers behind the stop fence. A cancelled PostgreSQL statement
 // aborts its transaction, but the same Worker session must survive a rollback.
-async function previewSweepFixture(admin, app) {
-	const expiry = `UPDATE "public"."VodInputPreviewTask" SET "status"='CANCELED', "stage"='EXPIRED', "cancelRequestedAt"=now(), "finishedAt"=now()
-WHERE ("public"."VodInputPreviewTask"."status" IN ('PENDING','RUNNING') AND "public"."VodInputPreviewTask"."expiresAt" <= now())`;
-	const exhausted = `UPDATE "public"."VodInputPreviewTask" SET "status"='FAILED', "leaseToken"=NULL, "leaseUntil"=NULL, "finishedAt"=now()
-WHERE ("public"."VodInputPreviewTask"."status"='RUNNING' AND "public"."VodInputPreviewTask"."leaseUntil" < now() AND "public"."VodInputPreviewTask"."attempts" >= 3)`;
+async function previewSweepFixture(admin, app, datasourceUrl) {
+	const [expiry, exhausted] = await previewSweepQueries(datasourceUrl);
 	const held = await fence(app);
 	const clients = [],
 		pending = [],
@@ -236,12 +284,25 @@ WHERE pid=ANY($1::int[]) AND NOT granted AND locktype='relation'
 			),
 			await update(
 				await connect(app),
-				`UPDATE "public"."VodInputPreviewTask" SET "expiresAt"=now() WHERE "leaseUntil" < now()`,
+				`UPDATE "public"."VodInputPreviewTask" SET "expiresAt"=now() WHERE "status"='SUCCEEDED' AND "expiresAt" <= now()`,
 			),
 			await update(
 				await connect(app),
 				`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=NULL WHERE "attempts" >= 3`,
 			),
+			await update(
+				await connect(app),
+				`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=now()
+WHERE "id" = gen_random_uuid() AND "status"='RUNNING' AND "expiresAt" > now()`,
+			),
+			await update(await connect(app), {
+				...expiry,
+				text: `${expiry.text} AND "id" = gen_random_uuid()`,
+			}),
+			await update(await connect(app), {
+				...expiry,
+				text: expiry.text.replace("<=", ">"),
+			}),
 		);
 		for (const sql of [expiry, exhausted]) {
 			const sweep = await update(worker, sql);

@@ -145,6 +145,14 @@ export async function databaseBlockers(pool, details, inspectLive) {
 	}
 }
 
+// Exact prepared statements emitted by Prisma for the two periodic updates
+// in vod-input-preview/cleanup.ts. A different or truncated query must never
+// authorize cancellation. The PostgreSQL fixture captures both via Prisma.
+const previewSweeps = [
+	'UPDATE "public"."VodInputPreviewTask" SET "status" = $1, "stage" = $2, "cancelRequestedAt" = $3, "finishedAt" = $4, "updatedAt" = $5 WHERE ("public"."VodInputPreviewTask"."status" IN ($6,$7) AND "public"."VodInputPreviewTask"."expiresAt" <= $8)',
+	'UPDATE "public"."VodInputPreviewTask" SET "status" = $1, "stage" = $2, "leaseToken" = $3, "leaseUntil" = $4, "finishedAt" = $5, "error" = $6, "updatedAt" = $7 WHERE ("public"."VodInputPreviewTask"."status" = $8 AND "public"."VodInputPreviewTask"."leaseUntil" < $9 AND "public"."VodInputPreviewTask"."attempts" >= $10)',
+];
+
 // Dedicated connection. A reconnect must never silently replace a lost lock.
 export async function fence(pool) {
 	const tables = Object.keys(conditions).sort();
@@ -190,11 +198,9 @@ export async function fence(pool) {
                 AND a.datname = current_database() AND a.usename = current_user
                 AND a.backend_type = 'client backend' AND a.client_addr = $2::inet
                 AND a.state = 'active' AND a.wait_event_type = 'Lock'
-                AND a.query LIKE 'UPDATE "public"."VodInputPreviewTask" SET %'
-                AND (a.query LIKE '%WHERE %"expiresAt"%' OR
-                    (a.query LIKE '%WHERE %"leaseUntil"%' AND a.query LIKE '%WHERE %"attempts"%'))
+                AND a.query = ANY($3::text[])
                 AND f.pid = ANY(pg_blocking_pids(a.pid))`,
-			[client.processID, address],
+			[client.processID, address, previewSweeps],
 		);
 		await verify();
 		if (rows.some((row) => !row.sent))

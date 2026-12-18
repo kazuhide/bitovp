@@ -131,6 +131,25 @@ it("renders distinct sample windows and the two measured intervals without inven
 	);
 	expect(apiFetch).not.toHaveBeenCalledWith("/api/audit-logs");
 });
+it.each([
+	["ja", "Bitmovin と照合", "署名確認済み", "受信した発報"],
+	["en", "Compare with Bitmovin", "Signed receipts", "Signed triggers"],
+] as const)("labels signed triggers separately from all receipts in %s", async (locale, title, total, triggers) => {
+	const user = userEvent.setup();
+	mount(async () => report, locale);
+	const button = await screen.findByRole("button", {
+		name: new RegExp(`^${title}.*(?:Comparable|比較可能)`),
+	});
+	await user.click(button);
+	const table = within(screen.getByRole("table", { name: title }));
+	expect(screen.getByText(total, { selector: "dt" })).toBeVisible();
+	expect(
+		table.getByRole("columnheader", { name: triggers }),
+	).toBeInTheDocument();
+	expect(table.getAllByText(triggers)).toHaveLength(
+		1 + report.registrations.length,
+	);
+});
 it("shows a signed count difference only for comparable history, and keeps API-first evidence separate", async () => {
 	const user = userEvent.setup();
 	mount(async () => report, "ja");

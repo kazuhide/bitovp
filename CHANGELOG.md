@@ -53,6 +53,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Reconcile Webhook histories when Bitmovin returns a next-page link on the final page. Preserve partial results if the bounded confirmation is inconclusive.
 
+- Webhook settings now compare fired alerts even when the same subscription also reports resolutions. All signed receipts remain in the delivery history.
+
 - Bound the storage inspection retention sweep’s database lock wait so the Worker can stop while native deployment holds its admission lock. A later sweep retries expired rows.
 
 - Show analysis separately from input file analysis. Keep a reported stage completion visible when a later progress sample says it is running at 100%. Verify the manifest and event before removing each manifest notification.

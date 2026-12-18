@@ -269,7 +269,8 @@ describe("catalogue parity", () => {
 		// Distinct processing-unconfirmed label for provisional heartbeats.
 		// Includes the measured compact chart, split controls and observation labels.
 		// Includes the CPU-only and AWS Watch Folder labels.
-		pinWithDriftAid(short.size, 4641, "short");
+		// Includes the separate signed trigger count in webhook comparisons.
+		pinWithDriftAid(short.size, 4642, "short");
 	});
 
 	/**

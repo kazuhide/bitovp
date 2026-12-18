@@ -339,6 +339,68 @@ def coverage : List Coverage :=
       values.flatMap fun b => values.map fun c =>
         ⟨age, key, [a,b,c], covered age key [a,b,c]⟩
 
+/-- For one signed owner, kind and token, classify the resource and subscription
+    independently. Missing, invalid and conflicting identifiers are malformed. -/
+inductive ReceiptIdentity where
+  | same | other | malformed
+  deriving DecidableEq
+
+inductive ReceiptDisposition where
+  | count | ignore | unknown
+  deriving DecidableEq, ToJson
+
+def receiptDecision (state : Option Json) (resource hook : ReceiptIdentity) : ReceiptDisposition :=
+  if resource = .malformed ∨ hook = .malformed then .unknown else
+  match state with
+  | some (.str "RESOLVED") => .ignore
+  | none | some (.str "FIRED") =>
+    if resource = .same ∧ hook = .same then .count else .ignore
+  | _ => .unknown
+
+theorem onlyMatchingFireCounts (state : Option Json) (resource hook : ReceiptIdentity)
+    (h : receiptDecision state resource hook = .count) :
+    (state = none ∨ state = some (.str "FIRED")) ∧ resource = .same ∧ hook = .same := by
+  unfold receiptDecision at h
+  split at h
+  · contradiction
+  split at h <;> first | contradiction | split at h <;> simp_all
+
+theorem malformedReceiptUnknown (state : Option Json) (resource hook : ReceiptIdentity)
+    (h : resource = .malformed ∨ hook = .malformed) :
+    receiptDecision state resource hook = .unknown := by simp [receiptDecision, h]
+
+theorem resolutionPreservesCount (resource hook : ReceiptIdentity) (rest : List ReceiptDisposition) :
+    (receiptDecision (some (.str "RESOLVED")) resource hook :: rest).count .count =
+      rest.count .count := by
+  cases resource <;> cases hook <;> simp [receiptDecision]
+
+def receiptCases : List Json :=
+  let live := "LIVE_INPUT_STREAM_CHANGED"
+  let states : List (Option Json) := [none, some (.str "FIRED"), some (.str "RESOLVED"),
+    some (.str "OTHER"), some .null]
+  let resources : List (ReceiptIdentity × String × List (String × Json)) := [
+    (.same, live, [("encodingId", .str "r")]),
+    (.same, "MANIFEST_FINISHED", [("manifest", Json.mkObj [("id", .str "r")])]),
+    (.other, live, [("resourceId", .str "other")]),
+    (.malformed, live, []),
+    (.malformed, live, [("resourceId", .str " ")]),
+    (.malformed, live, [("encodingId", .str "r"), ("triggeredForResourceId", .str "other")])]
+  let hooks : List (ReceiptIdentity × Option String × List (String × Json)) := [
+    (.same, "h", [("webhookId", .str "h"), ("notificationId", .str "h")]),
+    (.same, "h", [("webhookId", .str "h")]),
+    (.same, "h", [("notificationId", .str "h")]),
+    (.other, "h", [("webhookId", .str "other")]),
+    (.malformed, "h", []),
+    (.malformed, "h", [("webhookId", .str "")]),
+    (.malformed, "h", [("webhookId", .str " ")]),
+    (.malformed, " ", [("webhookId", .str "h")]),
+    (.malformed, "h", [("webhookId", .str "h"), ("notificationId", .str "other")]),
+    (.malformed, none, [("webhookId", .str "h")])]
+  states.flatMap fun state => resources.flatMap fun (resource, event, ids) =>
+    hooks.map fun (hook, expected, subscription) =>
+      let body := Json.mkObj (state.toList.map (fun s => ("state", s)) ++ ids ++ subscription)
+      Json.arr #[body, toJson event, toJson expected, toJson (receiptDecision state resource hook)]
+
 /-- Missing evidence (including a truncated receiver window) is distinct
 from measuring zero requests. FIRED is a provider state, not an HTTP receipt. -/
 def gap (complete : Bool) (fired muted received : Option Nat) : Option Int := do
@@ -487,6 +549,7 @@ def vectors : Json := Json.mkObj [
   ("probeCases", toJson probeCases),
   ("removalCases", toJson removalCases),
   ("subscriptionCases", toJson subscriptionCases),
+  ("receiptCases", toJson receiptCases),
   ("deliveryCases", toJson deliveryCases),
   ("coverage", toJson coverage),
   ("versions", toJson versions),

@@ -81,7 +81,7 @@ function ComparisonRow({ row }: { row: Capture }) {
 					aria-hidden="true"
 					className="mb-1 block text-zinc-400 @2xl:hidden"
 				>
-					{t("settingsForms.signatureVerified")}
+					{t("webhookReg.delivery.signedTriggers")}
 				</span>
 				{row.verified ?? "—"}
 			</td>
@@ -180,7 +180,7 @@ export function DeliveryComparison({ rows }: { rows: Capture[] }) {
 									{t("webhookReg.delivery.muted")}
 								</th>
 								<th scope="col" className="px-3 py-2 font-medium">
-									{t("webhookReg.delivery.verified")}
+									{t("webhookReg.delivery.signedTriggers")}
 								</th>
 								<th scope="col" className="px-3 py-2 font-medium">
 									{t("webhookReg.delivery.difference")}

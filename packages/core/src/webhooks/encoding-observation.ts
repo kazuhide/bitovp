@@ -83,14 +83,13 @@ export function verifiedWebhookDelivery(
 		: null;
 }
 
-/** Reject contradictory identities. Only registration rows establish the owner. */
-export function notificationResource(
+/** Reject contradictory resource IDs. Only registration rows establish the owner. */
+function notificationIdentity(
 	body: Record<string, unknown>,
 	eventType: string | null | undefined,
 ) {
 	const kind = webhookKindForEvent(eventType ?? "");
-	if (!kind || (body.state !== undefined && body.state !== "FIRED"))
-		return null;
+	if (!kind) return null;
 	const ids = isManifestWebhookKind(kind)
 		? [body.manifestId, record(body.manifest).id]
 		: [body.encodingId, record(body.encoding).id];
@@ -108,6 +107,43 @@ export function notificationResource(
 	if (hook != null && (typeof hook !== "string" || !hook || hook.length > 128))
 		return null;
 	return { kind, id, webhookId: typeof hook === "string" ? hook : undefined };
+}
+
+/** Only triggers can wake a worker or stamp the last delivery. */
+export function notificationResource(
+	body: Record<string, unknown>,
+	eventType: string | null | undefined,
+) {
+	if (body.state !== undefined && body.state !== "FIRED") return null;
+	return notificationIdentity(body, eventType);
+}
+
+/** Compare an owner-, token- and kind-matched receipt with the provider's
+ * FIRED history. A resolution is a signed receipt but never a new trigger. */
+export function historyReceiptDisposition(
+	body: Record<string, unknown>,
+	eventType: string | null,
+	resourceId: string,
+	webhookId: string | null,
+): "count" | "ignore" | "unknown" {
+	const { state } = body;
+	if (state !== undefined && state !== "FIRED" && state !== "RESOLVED")
+		return "unknown";
+	const receipt = notificationIdentity(body, eventType);
+	if (
+		!receipt?.webhookId?.trim() ||
+		!receipt.id.trim() ||
+		!webhookId?.trim() ||
+		(body.notificationId != null && body.notificationId !== receipt.webhookId)
+	)
+		return "unknown";
+	if (
+		state === "RESOLVED" ||
+		receipt.id !== resourceId ||
+		receipt.webhookId !== webhookId
+	)
+		return "ignore";
+	return "count";
 }
 
 /** A failed DELETE can leave an old ingress active with the same key.

@@ -1,7 +1,7 @@
 import "server-only";
 import {
+	historyReceiptDisposition,
 	isManagedWebhookKind,
-	notificationResource,
 	webhookKindForEvent,
 } from "@bitovp/core";
 import { type AppPrismaClient, tenantOrganizationId } from "@bitovp/db";
@@ -153,7 +153,7 @@ export function projectDeliveries(
 				started <= at &&
 				(h.registeredAt === null || started <= +h.registeredAt) &&
 				h.tokenHash &&
-				h.providerWebhookId &&
+				h.providerWebhookId?.trim() &&
 				started >= since &&
 				started > purgedAt &&
 				!!h.encodingJobId !== !!h.liveChannelRunId,
@@ -167,16 +167,14 @@ export function projectDeliveries(
 				webhookKindForEvent(e.eventType ?? "") !== h.kind
 			)
 				continue;
-			const resource = notificationResource(e.fields, e.eventType);
-			if (!resource?.webhookId) {
-				complete = false;
-				continue;
-			}
-			if (
-				resource.id !== h.encodingId ||
-				resource.webhookId !== h.providerWebhookId
-			)
-				continue;
+			const disposition = historyReceiptDisposition(
+				e.fields,
+				e.eventType,
+				h.encodingId,
+				h.providerWebhookId,
+			);
+			if (disposition === "unknown") complete = false;
+			if (disposition !== "count") continue;
 			verified++;
 			first = first === null ? +e.receivedAt : Math.min(first, +e.receivedAt);
 		}
@@ -243,11 +241,13 @@ export async function readDeliveryOverview(
 				const rows = await tx.$queryRaw<Receipt[]>`
  SELECT id,"eventType","receivedAt","processedAt","encodingJobId","liveChannelRunId","receiverTokenHash",
  jsonb_strip_nulls(jsonb_build_object(
- 'triggeredAt',raw->'triggeredAt','state',raw->'state',
+ 'triggeredAt',raw->'triggeredAt',
  'encodingId',raw->'encodingId','encoding',jsonb_build_object('id',raw#>'{encoding,id}'),
  'manifestId',raw->'manifestId','manifest',jsonb_build_object('id',raw#>'{manifest,id}'),
  'triggeredForResourceId',raw->'triggeredForResourceId','resourceId',raw->'resourceId',
- 'notificationId',raw->'notificationId','webhookId',raw->'webhookId')) AS fields
+ 'notificationId',raw->'notificationId','webhookId',raw->'webhookId'))
+ -- Legacy notifications can omit state. An explicit null is inconclusive.
+ || CASE WHEN raw ? 'state' THEN jsonb_build_object('state', raw->'state') ELSE '{}'::jsonb END AS fields
  FROM "WebhookEvent" WHERE source='bitmovin' AND "signatureValid" AND "receivedAt" BETWEEN ${from} AND ${until}
  ORDER BY "receivedAt" DESC,id DESC LIMIT ${SAMPLE_SIZE + 1}`;
 				const hooks = await tx.webhookRegistration.findMany({

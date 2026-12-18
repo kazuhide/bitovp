@@ -14,8 +14,10 @@ import {
 	canWaitForVodWebhooks,
 	compareStage,
 	deliveryIdentity,
+	historyReceiptDisposition,
 	mergeEncodingStages,
 	mergeStageEvidence,
+	notificationResource,
 	readEncodingStage,
 	webhookRouteIdentity,
 } from "../../../packages/core/src/webhooks/encoding-observation.ts";
@@ -33,6 +35,7 @@ type Cases = {
 	probeCases: [number, number, number, string][];
 	removalCases: [boolean, boolean, number | null, number | null, boolean][];
 	subscriptionCases: [number, number, number | null, number | null, number, boolean][];
+	receiptCases: [Record<string, unknown>, string, string | null, string][];
 	deliveryCases: [boolean, number | null, number | null, number | null, number | null, boolean | null][];
 	coverage: { age: number; key: string; keys: string[]; accepted: boolean }[];
 	versions: (string | null)[];
@@ -212,6 +215,20 @@ test("only a matching empty probe confirms first-page totals", () => {
 	assert.equal(checks.probeCases.length, 324);
 	for (const [first, total, rows, expected] of checks.probeCases) {
 		assert.equal(classifyHistoryProbe(first, total, rows), expected);
+	}
+});
+
+test("only matching triggers count against FIRED history and resolutions have no execution target", () => {
+	assert.equal(checks.receiptCases.length, 300);
+	for (const [body, event, hook, expected] of checks.receiptCases) {
+		const context = JSON.stringify({ body, event, hook });
+		assert.equal(
+			historyReceiptDisposition(body, event, "r", hook),
+			expected,
+			context,
+		);
+		if (body.state !== undefined && body.state !== "FIRED")
+			assert.equal(notificationResource(body, event), null, context);
 	}
 });
 

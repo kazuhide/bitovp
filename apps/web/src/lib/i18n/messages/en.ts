@@ -6722,7 +6722,8 @@ export const en = {
 			pollCount: "API first {count}",
 			emptyComparison: "No recent registrations",
 			comparisonHint:
-				"Up to 50 recent job and run registrations. The difference equals FIRED minus muted entries and signed receipts. A snapshot can precede late deliveries. A difference alone cannot establish loss. API first marks a VOD step that finished before a matching signed receipt was recorded.",
+				"Up to 50 recent registrations. The difference equals FIRED minus muted entries and signed triggers. The overall receipt total also includes RESOLVED notifications. Late arrivals can cause a difference. API first marks a VOD step that finished before a matching signed receipt was recorded.",
+			signedTriggers: "Signed triggers",
 			snapshot: "History captured",
 			muted: "Muted",
 			difference: "Difference",

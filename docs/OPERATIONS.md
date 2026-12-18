@@ -621,8 +621,10 @@ same resource. Only an empty page with the same total confirms the snapshot.
 A missing history or partial page cannot establish a count difference.
 The comparison uses the
 50 most recently updated job registrations in the window. Complete histories
-show FIRED less muted entries alongside receipts for the same notification,
-resource and owner. A difference is a diagnostic signal. The state history
+compare FIRED less muted entries with signed triggers for the same notification,
+resource and owner. Signed RESOLVED notifications remain in the receipt totals
+and latency samples. They do not count as triggers or establish completion.
+A difference is a diagnostic signal. The state history
 contains no HTTP delivery receipt. Check Live heartbeat samples separately on
 the run. A successful VOD wait without a matching receipt at completion is
 flagged only when the current subscription covered the completion time.

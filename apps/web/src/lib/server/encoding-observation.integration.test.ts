@@ -455,6 +455,36 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				lastPollAt: now,
 			});
 		});
+		it("keeps resolved receipts in the inbox without treating them as triggers or losing explicit null states", async () => {
+			const job = await vod();
+			const { reg, send } = await subscribe(
+				"finished",
+				job.bitmovinEncodingId as string,
+				{
+					encodingJobId: job.id,
+				},
+			);
+			await send("ENCODING_FINISHED", { state: "RESOLVED" });
+			const event = await db.webhookEvent.findFirstOrThrow({
+				where: { encodingJobId: job.id },
+			});
+			expect(await readInboundEncodingWake(db, event)).toBeNull();
+			const at = Date.parse(now);
+			await db.webhookRegistration.update({
+				where: { id: reg.id },
+				data: {
+					updatedAt: new Date(at),
+					configuration: { historyEpoch: "initial", historyStartedAt: now },
+				},
+			});
+			const verified = async () =>
+				(await readDeliveryOverview(db, at + 100)).registrations.find(
+					(r) => r.id === reg.id,
+				)?.verified;
+			expect.soft(await verified()).toBe(0);
+			await send("ENCODING_FINISHED", { state: null });
+			expect(await verified()).toBeNull();
+		});
 		it("compares the signed inbox with the right job and snapshot, without exposing the token or another organization", async () => {
 			const job = await vod(),
 				id = job.bitmovinEncodingId as string;

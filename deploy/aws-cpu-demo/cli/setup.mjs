@@ -1,5 +1,10 @@
-import { isIPv4 } from "node:net";
 import { commitFor } from "../artifacts.mjs";
+import {
+	publicUrl,
+	resolveDomainConfig,
+	stableShared,
+	validateCidrs,
+} from "./domain.mjs";
 import { preflight } from "./preflight.mjs";
 
 const region = "ap-northeast-1",
@@ -64,12 +69,25 @@ export async function setup({
 	run,
 	head = () => commitFor("HEAD"),
 }) {
+	const index = options.indexOf("--domain-mode");
+	const selected = index < 0 ? undefined : options[index + 1];
+	if (index >= 0) {
+		check(
+			selected && options.lastIndexOf("--domain-mode") === index,
+			"Specify --domain-mode once",
+		);
+		options = options.toSpliced(index, 2);
+	}
+	check(
+		env.USE_SHARED_WAF === undefined && env.WEB_ACL_ARN === undefined,
+		"setup では USE_SHARED_WAF と WEB_ACL_ARN を解除してください。WAF を使う場合は ALLOWED_UI_CIDRS を指定してください。",
+	);
 	const resume = options[0] === "--resume" && options.length === 4;
 	check(
 		!options.length ||
 			(options.length === 1 && options[0] === "--apply") ||
 			resume,
-		`scripts/aws-demo.sh setup ${tenant} [--apply | --resume STACK_ARN APP_INSTANCE COMMIT]`,
+		`scripts/aws-demo.sh setup ${tenant} [--domain-mode cloudfront|custom] [--apply | --resume STACK_ARN APP_INSTANCE COMMIT]`,
 	);
 	const apply = options.length === 1;
 	// Keep this guided path consistent with the displayed topology and price
@@ -94,31 +112,36 @@ export async function setup({
 			required("EXPECTED_AWS_ACCOUNT_ID") === account,
 			"AWS アカウントが異なります。AWS_PROFILE を確認してください。",
 		);
-	const hostedZoneId = required("HOSTED_ZONE_ID").replace(
-		/^\/hostedzone\//,
-		"",
+	const { mode, hostedZoneId, evalBaseDomain } = resolveDomainConfig(
+		env,
+		tenant,
+		selected,
 	);
-	check(
-		/^Z[A-Z0-9]+$/.test(hostedZoneId),
-		"HOSTED_ZONE_ID を確認してください。",
-	);
-	const evalBaseDomain = required("EVAL_BASE_DOMAIN");
-	check(
-		/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(
-			evalBaseDomain,
-		) && `${tenant}.${evalBaseDomain}`.length <= 253,
-		"EVAL_BASE_DOMAIN には小文字のドメイン名を指定してください。",
-	);
+	validateCidrs(env.ALLOWED_UI_CIDRS);
+	const standard = mode === "cloudfront";
+	const needsShared = !standard || Boolean(env.ALLOWED_UI_CIDRS);
+	const resolved = {
+		...env,
+		DOMAIN_MODE: mode,
+		HOSTED_ZONE_ID: hostedZoneId,
+		EVAL_BASE_DOMAIN: evalBaseDomain,
+	};
+	const invocation = `scripts/aws-demo.sh setup ${tenant} --domain-mode ${mode}`;
 	const artifactBucket = bucketName(required("ARTIFACT_BUCKET"));
 	// Both paths bind SSM and the release to the same reviewed identity.
 	// Recovery must never create or update CloudFormation resources.
-	async function install(context, stackId, app, revision) {
+	async function install(context, stackId, app, revision, snapshot) {
+		const url = standard
+			? publicUrl(tenant, snapshot)
+			: `https://${tenant}.${evalBaseDomain}`;
 		await run(["deploy", tenant, "--branch", revision], {
 			...context,
 			BITOVP_SETUP_STACK_ID: stackId,
+			BITOVP_SETUP_DOMAIN_MODE: mode,
+			BITOVP_SETUP_APP_URL: url,
 			BITOVP_SETUP_INSTANCE: app,
 		});
-		const url = `https://${tenant}.${evalBaseDomain}`;
+
 		print(`初期管理者の登録  ${url}/setup`);
 		print(
 			`登録画面を開いてから scripts/aws-demo.sh setup-code ${tenant} を実行してください。`,
@@ -139,27 +162,23 @@ export async function setup({
 			/^[a-f0-9]{40}$/.test(revision) && commitFor(revision) === revision,
 			"Specify the original 40-character commit ID.",
 		);
-		return install(env, stackId, app, revision);
-	}
-	if (env.ALLOWED_UI_CIDRS)
-		check(
-			env.ALLOWED_UI_CIDRS.split(",").every((value) => {
-				const parts = value.split("/");
-				return (
-					parts.length === 2 &&
-					isIPv4(parts[0]) &&
-					/^([1-9]|[12][0-9]|3[0-2])$/.test(parts[1])
-				);
-			}),
-			"ALLOWED_UI_CIDRS には IPv4 の範囲を空白なしで指定してください（例 192.0.2.1/32）。",
+		return install(
+			resolved,
+			stackId,
+			app,
+			revision,
+			standard ? stack(name, region) : undefined,
 		);
+	}
 	check(
 		/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(required("ALERT_EMAIL")),
 		"通知メールの宛先を確認してください。",
 	);
-	const shared = stack(sharedName, edge, true);
+	const shared = needsShared ? stack(sharedName, edge, true) : undefined;
 	const current = stack(name, region, true);
 	const report = preflight({
+		mode,
+		allowedUiCidrs: env.ALLOWED_UI_CIDRS,
 		aws,
 		account,
 		tenant,
@@ -173,6 +192,11 @@ export async function setup({
 	});
 	print(
 		`AWS ${account} / ${region} / ${report.target.url} / s3://${artifactBucket}`,
+	);
+	print(
+		standard
+			? "CloudFront 標準ドメインを使用します。独自ドメインと Route 53 は不要です。TLS 1.2 以上に限定できません。削除して作り直すと URL が変わります。"
+			: "独自ドメインを使用します。最低 TLS バージョンは 1.2 です（TLSv1.2_2021）。",
 	);
 	for (const item of report.checks)
 		print(`[${item.status}] ${item.name}  ${item.message}`);
@@ -188,19 +212,15 @@ export async function setup({
 	);
 	if (shared) {
 		check(
-			shared.id &&
-				[
-					"CREATE_COMPLETE",
-					"UPDATE_COMPLETE",
-					"UPDATE_ROLLBACK_COMPLETE",
-				].includes(shared.status),
+			stableShared(shared),
 			"共有スタックの作成または更新が完了してから再実行してください。",
 		);
-		check(
-			shared.output.HostedZoneId === hostedZoneId &&
-				shared.output.EvalBaseDomain === evalBaseDomain,
-			"共有スタックの DNS 設定を確認してください。",
-		);
+		if (!standard)
+			check(
+				shared.output.HostedZoneId === hostedZoneId &&
+					shared.output.EvalBaseDomain === evalBaseDomain,
+				"共有スタックの DNS 設定を確認してください。",
+			);
 		if (env.ALLOWED_UI_CIDRS !== undefined)
 			check(
 				env.ALLOWED_UI_CIDRS === (shared.params.AllowedUiCidrs ?? ""),
@@ -221,34 +241,44 @@ export async function setup({
 	);
 	if (!apply) {
 		print(
-			`作成する場合は配備先を確認し、EXPECTED_AWS_ACCOUNT_ID=${account} scripts/aws-demo.sh setup ${tenant} --apply を実行してください。料金が発生します。`,
+			`作成する場合は配備先を確認し、EXPECTED_AWS_ACCOUNT_ID=${account} ${invocation} --apply を実行してください。料金が発生します。`,
 		);
 		return;
 	}
 	const context = {
-		...env,
-		HOSTED_ZONE_ID: hostedZoneId,
+		...resolved,
 		AVAILABILITY_ZONE: report.zone,
 		ALLOWED_UI_CIDRS:
 			(shared ? shared.params.AllowedUiCidrs : env.ALLOWED_UI_CIDRS) ?? "",
 		BITOVP_SETUP_SHARED_ID: shared?.id,
 		BITOVP_SETUP_REVISION: revision,
 	};
-	if (!shared) {
+	if (needsShared && !shared) {
 		print(
-			`1/3 共有証明書と DNS を作成します。CloudFormation  ${sharedName} (${edge})`,
+			`1/3 ${standard ? "共有 WAF" : "共有証明書と DNS"}を作成します。CloudFormation  ${sharedName} (${edge})`,
 		);
 		context.BITOVP_SETUP_SHARED_ID = await run(["stack-shared"], context);
-	} else print("1/3 既存の共有証明書を使用します。");
+	} else if (shared)
+		print(
+			standard
+				? "1/3 既存の共有 WAF を使用します。"
+				: "1/3 既存の共有証明書を使用します。",
+		);
 	print(
-		`2/3 評価用のネットワーク、EC2、CloudFront を作成します。CloudFormation  ${name} (${region})`,
+		`${needsShared ? "2/3" : "1/2"} 評価用のネットワーク、EC2、CloudFront を作成します。CloudFormation  ${name} (${region})`,
 	);
 	const created = await run(["stack-deploy", tenant], context);
 	print(
-		`初回配備の復旧用  ${created.id}  ${created.output.AppInstanceId}  ${revision}`,
+		`初回配備の復旧用  ${invocation} --resume ${created.id}  ${created.output.AppInstanceId}  ${revision}`,
 	);
 	print(
-		"3/3 Git の HEAD からアプリをビルドして起動します。初回は時間がかかります。",
+		`${needsShared ? "3/3" : "2/2"} Git の HEAD からアプリをビルドして起動します。初回は時間がかかります。`,
 	);
-	return install(context, created.id, created.output.AppInstanceId, revision);
+	return install(
+		context,
+		created.id,
+		created.output.AppInstanceId,
+		revision,
+		created,
+	);
 }

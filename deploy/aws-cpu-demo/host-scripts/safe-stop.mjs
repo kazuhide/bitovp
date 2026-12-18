@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { isIPv4 } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -130,7 +131,7 @@ export async function safeStop(io, mode) {
 			await held.verify();
 			stopping = true;
 			stage = "SERVICE_STOP_FAILED";
-			const state = await io.stop(service, held.verify);
+			const state = await io.stop(service, held);
 			if (!cleanExit(service, state)) {
 				blockers = [service];
 				throw new Error(stage);
@@ -211,6 +212,51 @@ export async function supervisedStop(stop, verify, period = 400) {
 	}
 	if (failed || lost) throw new Error(lost ? "LOCK_LOST" : "STOP_FAILED");
 }
+// A zero-row preview cleanup UPDATE can start after admission was closed.
+// Only the stopping Worker's own disconnect stall permits a targeted cancel.
+// The fence and both workload scans remain mandatory, even after cancellation.
+export function monitorStop(service, id, held, execute = run, now = Date.now) {
+	if (service !== "worker") return held.verify;
+	const started = now();
+	let nextProbe = started + 10000;
+	return async () => {
+		await held.verify();
+		if (now() < nextProbe) return;
+		nextProbe = now() + 2000;
+		const logs = await execute(
+			"docker",
+			["logs", "--since", new Date(started).toISOString(), "--tail", "200", id],
+			3000,
+		);
+		const signal = logs.lastIndexOf(
+			"[worker] SIGTERM received, closing workers",
+		);
+		if (
+			signal < 0 ||
+			!/^\[worker\] shutdown pending disconnect after \d+ms$/m.test(
+				logs.slice(signal),
+			)
+		)
+			return;
+		const identity = await execute(
+			"docker",
+			[
+				"inspect",
+				"--format",
+				'{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}',
+				id,
+			],
+			3000,
+		);
+		const worker =
+			/^([a-f0-9]{64}) bitovp worker running (172\.30\.0\.\d{1,3})$/.exec(
+				identity,
+			);
+		if (!worker?.[1].startsWith(id) || !isIPv4(worker[2])) return;
+		await held.cancelPreviewSweep(worker[2]);
+	};
+}
+
 export async function runtime() {
 	const { Pool } = await import("pg");
 	const { Redis } = await import("ioredis");
@@ -256,16 +302,16 @@ export async function runtime() {
 				);
 		},
 		fence: () => fence(pool),
-		async stop(service, verify, candidateId) {
+		async stop(service, held, candidateId) {
 			// During a failed deployment, Compose ps may omit restarting
 			// containers. Stop the exact ID from the checked project inventory.
 			const id = candidateId ?? (await compose("ps", "-q", service));
 			if (!/^[0-9a-f]{12,64}$/.test(id)) throw new Error("CONTAINER_MISSING");
-			await verify();
+			await held.verify();
 			await supervisedStop(
 				() =>
 					candidateId ? run("docker", ["stop", id]) : compose("stop", service),
-				verify,
+				monitorStop(service, id, held),
 			);
 			return JSON.parse(
 				await run("docker", ["inspect", "--format", "{{json .State}}", id]),

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { expectedAppUrl } from "../deploy/aws-cpu-demo/cli/domain.mjs";
 import { watchRetirement } from "../deploy/aws-cpu-demo/cli/watch-retirement.mjs";
 import { cliAws } from "../deploy/aws-cpu-demo/cli.mjs";
 
@@ -349,6 +350,13 @@ async function main([command, tenant, ...args]) {
 			process.env.BITOVP_STACK_NAME === `bitovp-${tenant}`,
 		"Run through scripts/aws-demo.sh",
 	);
+	const expected = process.env.EXPECTED_AWS_ACCOUNT_ID;
+	if (expected !== undefined)
+		demand(
+			/^\d{12}$/.test(expected) &&
+				aws("sts", "get-caller-identity", {}).Account === expected,
+			"Unexpected AWS account. Check AWS_PROFILE and EXPECTED_AWS_ACCOUNT_ID.",
+		);
 	const display = (data) => console.log(JSON.stringify(data, null, 2));
 	if (command === "watch-routes") {
 		demand(!args.length, "Unexpected arguments");
@@ -362,6 +370,13 @@ async function main([command, tenant, ...args]) {
 	);
 	const arn = out.WatchForwarderLambdaArn;
 	demand(arn && out.TenantCode === tenant, "Missing tenant Forwarder");
+	if (expected !== undefined)
+		demand(
+			stack.StackId?.startsWith(
+				`arn:aws:cloudformation:${region}:${expected}:stack/bitovp-${tenant}/`,
+			) && arn.startsWith(`arn:aws:lambda:${region}:${expected}:function:`),
+			"Unexpected AWS account in Watch stack or Forwarder.",
+		);
 	if (["watch-attach-bucket", "watch-detach-bucket"].includes(command)) {
 		demand(
 			args.length === 1 ||
@@ -396,16 +411,29 @@ async function main([command, tenant, ...args]) {
 			args.every((a) => ["--allow-current-config", "--dry-run"].includes(a)),
 		"Expected watch-replay [--dry-run] [--allow-current-config]",
 	);
+	// Even without approval, a 409 invokes the authenticated revisions API.
+	// Validate the destination before receiving a message or calling the Forwarder.
+	const params = Object.fromEntries(
+		(stack.Parameters ?? []).map(({ ParameterKey, ParameterValue }) => [
+			ParameterKey,
+			ParameterValue,
+		]),
+	);
+	const appUrl = expectedAppUrl(tenant, params, out);
+	demand(
+		out.AppUrl === appUrl && new URL(appUrl).protocol === "https:",
+		"Unexpected Watch replay AppUrl. Message retained.",
+	);
 	const allow = args.includes("--allow-current-config"),
 		dry = args.includes("--dry-run");
 	const QueueUrl = out.WatchFailureQueueUrl;
 	const api = async (path, body) => {
 		const token = process.env.BITOVP_API_TOKEN;
 		demand(
-			token && new URL(out.AppUrl).protocol === "https:",
+			token,
 			"Set BITOVP_API_TOKEN for revision review. Message retained.",
 		);
-		const response = await fetch(out.AppUrl + path, {
+		const response = await fetch(appUrl + path, {
 			redirect: "error",
 			signal: AbortSignal.timeout(15000),
 			headers: {
@@ -429,6 +457,9 @@ async function main([command, tenant, ...args]) {
 			WaitTimeSeconds: 2,
 		}).Messages ?? [];
 	if (!messages.length) display({ messages: 0 });
+	// With zero visibility SQS can return the same ID multiple times in one
+	// response, each time with a different receipt. Keep the queue available.
+	const displayed = new Set();
 	for (const message of messages) {
 		const receipt = { QueueUrl, ReceiptHandle: message.ReceiptHandle };
 		try {
@@ -440,6 +471,10 @@ async function main([command, tenant, ...args]) {
 					.join(":") === arn,
 				"Unexpected event source",
 			);
+			if (dry && message.MessageId) {
+				if (displayed.has(message.MessageId)) continue;
+				displayed.add(message.MessageId);
+			}
 			display({
 				message: message.MessageId,
 				records: envelope.requestPayload.Records.map((r) => ({

@@ -1,20 +1,46 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Shared evaluation certificate and optional edge filtering (us-east-1).
+Description: Shared evaluation certificate and/or edge filtering (us-east-1).
 Parameters:
+  DomainMode:
+    Type: String
+    Default: custom
+    AllowedValues: [custom, cloudfront]
   HostedZoneId:
-    Type: AWS::Route53::HostedZone::Id
+    Type: String
+    Default: ''
+    AllowedPattern: '^(Z[A-Z0-9]+)?$'
   EvalBaseDomain:
     Type: String
-    AllowedPattern: '^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$'
+    Default: ''
+    AllowedPattern: '^([a-z0-9][a-z0-9.-]*\.[a-z]{2,})?$'
   AllowedUiCidrs:
     Description: Comma-separated IPv4 CIDRs without spaces. Leave empty to skip WAF.
     Type: String
     Default: ''
     AllowedPattern: '^([0-9./]+(,[0-9./]+)*)?$'
+Rules:
+  CustomDomainRequiresDns:
+    RuleCondition: !Equals [!Ref DomainMode, custom]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref HostedZoneId, '']]
+        AssertDescription: HostedZoneId must be set in custom mode.
+      - Assert: !Not [!Equals [!Ref EvalBaseDomain, '']]
+        AssertDescription: EvalBaseDomain must be set in custom mode.
+  CloudFrontModeRequiresWafAndNoDns:
+    RuleCondition: !Equals [!Ref DomainMode, cloudfront]
+    Assertions:
+      - Assert: !Equals [!Ref HostedZoneId, '']
+        AssertDescription: HostedZoneId must be empty in cloudfront mode.
+      - Assert: !Equals [!Ref EvalBaseDomain, '']
+        AssertDescription: EvalBaseDomain must be empty in cloudfront mode.
+      - Assert: !Not [!Equals [!Ref AllowedUiCidrs, '']]
+        AssertDescription: AllowedUiCidrs must be set in cloudfront mode.
 Conditions:
+  UseCustomDomain: !Equals [!Ref DomainMode, custom]
   FilterUI: !Not [!Equals [!Ref AllowedUiCidrs, '']]
 Resources:
   Issuers:
+    Condition: UseCustomDomain
     Type: AWS::Route53::RecordSet
     Properties:
       HostedZoneId: !Ref HostedZoneId
@@ -25,6 +51,7 @@ Resources:
         - '0 issue "amazon.com"'
         - '0 issuewild "amazon.com"'
   Wildcard:
+    Condition: UseCustomDomain
     Type: AWS::CertificateManager::Certificate
     DependsOn: Issuers
     Properties:
@@ -109,12 +136,17 @@ Resources:
               Name: AWSManagedRulesKnownBadInputsRuleSet
           VisibilityConfig: { CloudWatchMetricsEnabled: true, MetricName: KnownBad, SampledRequestsEnabled: false }
 Outputs:
+  DomainMode:
+    Value: !Ref DomainMode
   WildcardCertificateArn:
+    Condition: UseCustomDomain
     Value: !Ref Wildcard
   WebAclArn:
     Condition: FilterUI
     Value: !GetAtt EdgeFilter.Arn
   HostedZoneId:
+    Condition: UseCustomDomain
     Value: !Ref HostedZoneId
   EvalBaseDomain:
+    Condition: UseCustomDomain
     Value: !Ref EvalBaseDomain

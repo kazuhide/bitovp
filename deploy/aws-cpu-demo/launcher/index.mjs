@@ -5,7 +5,12 @@ import {
 	timingSafeEqual,
 } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { ec2, sns, ssm } from "../lambda-client.mjs";
+import {
+	createPublicBaseUrlResolver,
+	ec2,
+	sns,
+	ssm,
+} from "../lambda-client.mjs";
 
 const ui = readFileSync(new URL("./launcher.html", import.meta.url), "utf8");
 const base = "/_launcher";
@@ -127,6 +132,9 @@ export function createHandler({
 } = {}) {
 	const app = env.APP_INSTANCE_ID,
 		nat = env.NAT_INSTANCE_ID;
+	const resolvePublicBaseUrl = createPublicBaseUrlResolver(env, (input) =>
+		control("GetParameter", input),
+	);
 	async function secret(name) {
 		const { Parameter } = await control("GetParameter", {
 			Name: `/bitovp/${env.TENANT_CODE}/launcher/${name}`,
@@ -200,7 +208,7 @@ export function createHandler({
 			return page();
 		if (
 			method === "POST" &&
-			(event.headers?.origin !== env.PUBLIC_BASE_URL ||
+			(event.headers?.origin !== (await resolvePublicBaseUrl()) ||
 				!/^application\/json(;|$)/i.test(
 					event.headers?.["content-type"] ?? "",
 				) ||
@@ -284,8 +292,10 @@ export function createHandler({
 			}
 		}
 		if (appState === "running") {
+			// Endpoint configuration errors are HTTP 503, not a negative health probe.
+			const origin = await resolvePublicBaseUrl();
 			try {
-				const result = await health(`${env.PUBLIC_BASE_URL}/api/health`, {
+				const result = await health(`${origin}/api/health`, {
 					headers: { "x-bitovp-launcher-probe": "1" },
 					signal: AbortSignal.timeout(3500),
 					redirect: "error",

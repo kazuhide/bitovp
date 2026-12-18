@@ -56,7 +56,7 @@ function fixture(fail) {
 				release: async () => step("unlock"),
 			};
 		},
-		stop: async (name, verify, id) => {
+		stop: async (name, { verify }, id) => {
 			assert.equal(id, containers[name].id);
 			await verify();
 			step(name);
@@ -274,11 +274,21 @@ test("the old release and image pins survive the CLI EXIT trap until five-servic
 			});
 	}
 	await release(root, "old");
+	const sync = (
+		await readFile(new URL("./sync-public-url.sh", import.meta.url), "utf8")
+	).replace("cd /opt/bitovp", 'cd "$HOST/opt/bitovp"');
+	await writeFile(
+		join(host, "aws"),
+		`#!/bin/sh
+echo '"https://d123.cloudfront.net"'
+`,
+		{ mode: 0o755 },
+	);
 	for (const file of [".env.migrate", ".env.gateway"])
 		await writeFile(join(root, file), "untouched");
 	await writeFile(
 		join(root, ".env"),
-		"BITOVP_WEB_IMAGE=old\nBITOVP_WORKER_IMAGE=old\n",
+		"BITOVP_WEB_IMAGE=old\nBITOVP_WORKER_IMAGE=old\nTENANT_CODE=dev01\nDOMAIN_MODE=cloudfront",
 	);
 	const install = (
 		await readFile(new URL("./install.sh", import.meta.url), "utf8")
@@ -296,6 +306,10 @@ test("the old release and image pins survive the CLI EXIT trap until five-servic
 		'  shift 2; cp "$@"',
 		"}",
 		"systemctl() {",
+		"  if [[ $* == 'enable --now bitovp-watch-route-sync.socket' ]]; then",
+		"    grep -Fxq PUBLIC_HOST=d123.cloudfront.net .env || exit 59",
+		"    grep -Fxq PUBLIC_BASE_URL=https://d123.cloudfront.net .env || exit 60",
+		"  fi",
 		"  if [[ $1 == show ]]; then echo failed; fi",
 		"  if [[ $1 == start ]]; then",
 		'    [[ -f "$HOST/run/bitovp-install-start" && -f "$STAGE/recorded" ]] || exit 51',
@@ -322,12 +336,21 @@ test("the old release and image pins survive the CLI EXIT trap until five-servic
 	for (const failure of ["start", "health", "none"]) {
 		const stage = join(host, "opt", `bitovp-incoming.${failure}`);
 		await release(stage, failure);
+		await writeFile(join(stage, scripts, "sync-public-url.sh"), sync, {
+			mode: 0o755,
+		});
 		const result = spawnSync(
 			"/bin/bash",
 			["-c", [mocks, install].join("\n"), "install.sh", "unknown"],
 			{
 				cwd: stage,
-				env: { PATH: "/usr/bin:/bin", HOST: host, STAGE: stage, FAIL: failure },
+				env: {
+					PATH: `${host}:/usr/bin:/bin`,
+					HOST: host,
+					STAGE: stage,
+					FAIL: failure,
+					EXPECTED_PUBLIC_BASE_URL: "https://d123.cloudfront.net",
+				},
 				encoding: "utf8",
 			},
 		);
@@ -666,7 +689,7 @@ test("a running pre-journal host replaces its older socket server under drain be
 		scans++;
 	};
 	const stop = io.stop;
-	io.stop = (service, verify) => stop(service, verify, service);
+	io.stop = (service, held) => stop(service, held, service);
 	io.close = async () => {};
 	io.stopStack = async () => {};
 	await transition(io, "upgrade", path);

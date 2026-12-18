@@ -233,7 +233,31 @@ test("S3 title-cases Prefix on readback, including a repeated attach and partial
 	assert.equal(writes, 4);
 });
 
-test("watch-replay supplies the required Lambda CLI arguments and deletes only after a valid synchronous receipt", (t) => {
+const custom = {
+	params: { EvalBaseDomain: "eval.example.org" },
+	output: { AppUrl: "https://dev01.eval.example.org" },
+};
+const cloudfront = {
+	params: {
+		DomainMode: "cloudfront",
+		HostedZoneId: "",
+		EvalBaseDomain: "",
+		WildcardCertificateArn: "",
+	},
+	output: {
+		DomainMode: "cloudfront",
+		DistributionDomainName: "d123abc.cloudfront.net",
+		AppUrl: "https://d123abc.cloudfront.net",
+	},
+};
+
+function runReplay(
+	t,
+	{ params, output },
+	flags = [],
+	conflict = false,
+	expectedAccount,
+) {
 	const dir = mkdtempSync(join(tmpdir(), "bitovp-replay-cli-"));
 	t.after(() => rmSync(dir, { force: true, recursive: true }));
 	writeFileSync(
@@ -245,30 +269,61 @@ const args=process.argv.slice(2);
 const arg=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;
 const arn=${JSON.stringify(arn)};
 function emit(value){console.log(JSON.stringify(value))}
-switch(args.slice(0,2).join(" ")){
+const command=args.slice(0,2).join(" ");
+fs.appendFileSync(process.env.CALLS,command+"\\n");
+switch(command){
+ case "sts get-caller-identity": emit({ Account: "000000000000" }); break;
  case "cloudformation describe-stacks":
-  emit({Stacks:[{Outputs:[{OutputKey:"TenantCode", OutputValue:"dev01"},{OutputKey:"WatchForwarderLambdaArn", OutputValue:arn},{OutputKey:"WatchFailureQueueUrl", OutputValue:"q"}]}]});break;
- case "sqs receive-message":
-  emit({Messages:[{MessageId:"one",ReceiptHandle:"r", Body: JSON.stringify({requestContext:{functionArn:arn},requestPayload:{ Records:[{s3:{bucket:{name:"src"},object:{key:"file"}}}] }})}]});break;
+  emit({Stacks:[JSON.parse(process.env.STACK)]});break;
+ case "sqs receive-message": {
+  const input=JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json"))));
+  const item={MessageId:"one",ReceiptHandle:"r", Body: JSON.stringify({requestContext:{functionArn:arn},requestPayload:{ Records:[{eventTime:"2026-01-01T00:00:00.000Z",s3:{bucket:{name:"src"},object:{key:"file"}}}] }})};
+  if (input.VisibilityTimeout===0) {
+    assert.equal(input.MaxNumberOfMessages,10);
+    emit({Messages:[item,{...item, ReceiptHandle:"r2"},{...item, MessageId:"two", ReceiptHandle:"r3"}]});
+  } else emit({Messages:[item]});
+  break;
+ }
  case "lambda invoke":
   assert.equal(arg("--function-name"),arn);
   assert.equal(arg("--invocation-type"),"RequestResponse");
   assert.match(arg("--payload"),/^fileb:/);
   assert.equal(JSON.parse(fs.readFileSync(arg("--payload").slice(8))).replay,"bitovp-cli-v1");
-  fs.writeFileSync(args.at(-1),JSON.stringify({accepted:1,forwarded:1,complete:true}));
+  fs.writeFileSync(args.at(-1),JSON.stringify(process.env.CONFLICT ? {accepted:0,forwarded:0,complete:false,conflicts:[{index:0,id:${JSON.stringify(id)}}]} : {accepted:1,forwarded:1,complete:true}));
   emit({StatusCode:200});break;
  case "sqs delete-message":
   assert.deepEqual(JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json")))),{QueueUrl:"q",ReceiptHandle:"r"});
-  fs.writeFileSync(process.env.RETIRED,"yes");emit({});break;
+  emit({});break;
+ case "sqs change-message-visibility":
+  assert.deepEqual(JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json")))),{QueueUrl:"q",ReceiptHandle:"r",VisibilityTimeout:0});
+  emit({});break;
  default: process.exit(2);
 }
 `,
 		{ mode: 0o700 },
 	);
-	const retired = join(dir, "retired");
+	const calls = join(dir, "calls");
+	const mockApi = join(dir, "api.cjs");
+	writeFileSync(
+		mockApi,
+		`
+globalThis.fetch = async (url, options) => {
+	require("node:fs").appendFileSync(process.env.CALLS, options.method+" "+url+"\\n");
+	require("node:assert/strict").equal(options.headers.Authorization, "Bearer mock");
+	return Response.json({enabled:true,from:{revision:1},to:{revision:2}});
+};
+`,
+	);
 	const result = spawnSync(
 		process.execPath,
-		["scripts/aws-demo-watch.mjs", "watch-replay", tenant],
+		[
+			"--require",
+			mockApi,
+			"scripts/aws-demo-watch.mjs",
+			"watch-replay",
+			tenant,
+			...flags,
+		],
 		{
 			encoding: "utf8",
 			env: {
@@ -277,10 +332,105 @@ switch(args.slice(0,2).join(" ")){
 					process.execPath.slice(0, process.execPath.lastIndexOf("/")),
 				].join(":"),
 				BITOVP_STACK_NAME: "bitovp-dev01",
-				RETIRED: retired,
+				BITOVP_API_TOKEN: "mock",
+				EXPECTED_AWS_ACCOUNT_ID: expectedAccount,
+				CALLS: calls,
+				CONFLICT: conflict ? "yes" : "",
+				STACK: JSON.stringify({
+					StackId:
+						"arn:aws:cloudformation:ap-northeast-1:000000000000:stack/bitovp-dev01/id",
+					Parameters: Object.entries(params).map(
+						([ParameterKey, ParameterValue]) => ({
+							ParameterKey,
+							ParameterValue,
+						}),
+					),
+					Outputs: Object.entries({
+						TenantCode: tenant,
+						WatchForwarderLambdaArn: arn,
+						WatchFailureQueueUrl: "q",
+						...output,
+					}).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })),
+				}),
 			},
 		},
 	);
-	assert.equal(result.status, 0, result.stderr);
-	assert.equal(readFileSync(retired, "utf8"), "yes");
+	return { ...result, calls: readFileSync(calls, "utf8").trim().split("\n") };
+}
+test("watch-replay supplies the required Lambda CLI arguments and deletes only after a valid synchronous receipt", (t) => {
+	for (const stack of [custom, cloudfront]) {
+		const result = runReplay(t, stack);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(result.calls, [
+			"cloudformation describe-stacks",
+			"sqs receive-message",
+			"lambda invoke",
+			"sqs delete-message",
+		]);
+	}
+});
+test("dry run shows each SQS message once even with zero visibility, while preserving distinct messages for the same key", (t) => {
+	for (const stack of [custom, cloudfront]) {
+		const result = runReplay(t, stack, ["--dry-run"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(result.calls, [
+			"cloudformation describe-stacks",
+			"sqs receive-message",
+		]);
+		assert.deepEqual(
+			Array.from(
+				result.stdout.matchAll(/"message": "(one|two)"/g),
+				([, id]) => id,
+			),
+			["one", "two"],
+		);
+	}
+});
+test("CloudFront conflict review uses the matched origin even without approval and retains the message", (t) => {
+	const result = runReplay(t, cloudfront, [], true);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /--allow-current-config/);
+	assert.deepEqual(result.calls, [
+		"cloudformation describe-stacks",
+		"sqs receive-message",
+		"lambda invoke",
+		`GET ${cloudfront.output.AppUrl}/api/watch-rules/${id}/revisions?eventTime=2026-01-01T00%3A00%3A00.000Z`,
+		"sqs change-message-visibility",
+	]);
+});
+test("replay rejects mismatched stack URLs before receipt, invocation, or API access, with or without approval", (t) => {
+	for (const stack of [
+		{ ...custom, output: { AppUrl: "https://dev02.eval.example.org" } },
+		{
+			...cloudfront,
+			output: { ...cloudfront.output, AppUrl: "https://other.cloudfront.net" },
+		},
+		{ ...cloudfront, output: { ...cloudfront.output, DomainMode: "custom" } },
+		{
+			...cloudfront,
+			output: { ...cloudfront.output, DistributionDomainName: "" },
+		},
+	]) {
+		for (const flags of [[], ["--allow-current-config"]]) {
+			const result = runReplay(t, stack, flags, true);
+			assert.equal(result.status, 1);
+			assert.deepEqual(result.calls, ["cloudformation describe-stacks"]);
+		}
+	}
+});
+
+test("Watch checks the pinned AWS account before receiving events for a same-name tenant", (t) => {
+	const mismatch = runReplay(
+		t,
+		cloudfront,
+		["--allow-current-config"],
+		true,
+		"111111111111",
+	);
+	assert.equal(mismatch.status, 1);
+	assert.match(mismatch.stderr, /Unexpected AWS account/);
+	assert.deepEqual(mismatch.calls, ["sts get-caller-identity"]);
+	const pinned = runReplay(t, cloudfront, [], false, "000000000000");
+	assert.equal(pinned.status, 0, pinned.stderr);
+	assert.equal(pinned.calls.at(-1), "sqs delete-message");
 });

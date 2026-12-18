@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { createForwarder, readAll, routeRecord } from "./index.mjs";
+import {
+	createForwarder,
+	createWatchHandler,
+	readAll,
+	routeRecord,
+} from "./index.mjs";
 
 const id = "00000000-0000-4000-a000-000000000001";
 const origin = "https://t01.eval.example";
@@ -126,4 +131,139 @@ test("SSM empty intermediate page, backoff, no cross-invocation cache", async ()
 			throw new Error("SSM unavailable");
 		}),
 	);
+});
+
+const cloudOrigin = "https://d123abc.cloudfront.net";
+const endpoint = "/bitovp/t01/endpoint/public-base-url";
+const event = { Records: [record(56, "mov")] };
+function runtime(readEndpoint, custom = "") {
+	const calls = [];
+	const urls = [];
+	const binding = `${custom || cloudOrigin}/api/webhooks/watch-folders/${id}/${id}`;
+	const meta = { ...route, webhookUrl: binding };
+	const handle = createWatchHandler({
+		env: {
+			TENANT_CODE: "t01",
+			PUBLIC_BASE_URL: custom,
+			PUBLIC_BASE_URL_PARAMETER: endpoint,
+		},
+		control: async (op, input) => {
+			calls.push(input.Name || input.Path);
+			if (op === "GetParametersByPath") {
+				assert.equal(input.Path, "/bitovp/t01/watch-routes/meta");
+				return {
+					Parameters: [
+						{ Name: `${input.Path}/${id}`, Value: JSON.stringify(meta) },
+					],
+				};
+			}
+			assert.equal(op, "GetParameter");
+			if (input.Name === endpoint) {
+				assert.equal(input.WithDecryption, false);
+				return { Parameter: { Value: readEndpoint() } };
+			}
+			assert.equal(input.Name, `/bitovp/t01/watch-routes/token/${id}`);
+			assert.equal(input.WithDecryption, true);
+			return { Parameter: { Value: JSON.stringify(token) } };
+		},
+		sleep: async () => calls.push("backoff"),
+		fetch: async (url, options) => {
+			assert.equal(options.headers.Authorization, `Bearer ${old}`);
+			urls.push(String(url));
+			return Response.json({ accepted: 1 }, { status: 202 });
+		},
+	});
+	return { handle, calls, urls, meta, binding };
+}
+
+test("CloudFront endpoint retries throttling and is cached independently of routes and tokens", async () => {
+	let reads = 0;
+	const { handle, calls, urls, meta, binding } = runtime(() => {
+		if (!reads++)
+			throw Object.assign(new Error(), { name: "ThrottlingException" });
+		return cloudOrigin;
+	});
+	for (let i = 0; i < 2; i++) assert.equal((await handle(event)).accepted, 1);
+	assert.deepEqual(urls, [binding, binding]);
+	assert.deepEqual(calls, [
+		"/bitovp/t01/watch-routes/meta",
+		endpoint,
+		"backoff",
+		endpoint,
+		`/bitovp/t01/watch-routes/token/${id}`,
+		"/bitovp/t01/watch-routes/meta",
+		`/bitovp/t01/watch-routes/token/${id}`,
+	]);
+	meta.webhookUrl = binding.replace(
+		cloudOrigin,
+		"https://other.cloudfront.net",
+	);
+	await assert.rejects(handle(event), /Invalid receiver binding/);
+	assert.equal(calls.at(-1), "/bitovp/t01/watch-routes/meta");
+	meta.windows = [];
+	assert.equal((await handle(event)).forwarded, 0);
+	assert.equal(urls.length, 2);
+	assert.equal(reads, 2);
+});
+
+test("S3 probes and ignored events do not need the public endpoint on a cold start", async () => {
+	const { handle, calls, urls, meta } = runtime(() => {
+		throw new Error("endpoint unavailable");
+	});
+	assert.deepEqual(await handle({ Event: "s3:TestEvent" }), {
+		forwarded: 0,
+		accepted: 0,
+	});
+	assert.deepEqual(calls, []);
+	meta.windows = [];
+	assert.deepEqual(await handle(event), {
+		forwarded: 0,
+		accepted: 0,
+		complete: true,
+	});
+	assert.deepEqual(calls, ["/bitovp/t01/watch-routes/meta"]);
+	assert.deepEqual(urls, []);
+});
+
+test("SSM outage and malformed origins fail delivery without reading Watch tokens, then recover", async () => {
+	let endpointValue;
+	let failed = false;
+	const { handle, calls, urls } = runtime(() => {
+		if (!failed) {
+			failed = true;
+			throw new Error("SSM down");
+		}
+		return endpointValue;
+	});
+	await assert.rejects(handle(event), /SSM down/);
+	const invalid = [
+		undefined,
+		"https://-bad.cloudfront.net",
+		"https://bad-.cloudfront.net",
+		`https://${"a".repeat(64)}.cloudfront.net`,
+		origin,
+		`${cloudOrigin}/`,
+		`${cloudOrigin}:443`,
+	];
+	for (const value of invalid) {
+		endpointValue = value;
+		await assert.rejects(handle(event), /Invalid CloudFront endpoint/);
+	}
+	assert.deepEqual(
+		calls,
+		Array(invalid.length + 1)
+			.fill(["/bitovp/t01/watch-routes/meta", endpoint])
+			.flat(),
+	);
+	endpointValue = cloudOrigin;
+	assert.deepEqual(urls, []);
+	assert.equal((await handle(event)).accepted, 1);
+});
+test("legacy custom origin takes precedence without an SSM endpoint request", async () => {
+	const { handle, calls, binding, urls } = runtime(() => {
+		throw new Error("unexpected read");
+	}, origin);
+	assert.equal((await handle(event)).accepted, 1);
+	assert.deepEqual(urls, [binding]);
+	assert.ok(!calls.includes(endpoint));
 });

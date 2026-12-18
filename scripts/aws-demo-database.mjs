@@ -4,7 +4,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createConnection } from "node:net";
+import { createConnection, isIPv4 } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import fc from "fast-check";
 import {
 	createSocket,
@@ -18,7 +19,7 @@ import {
 	databaseBlockers,
 	fence,
 } from "../deploy/aws-cpu-demo/host-scripts/workload.mjs";
-import { runFixture } from "./postgres-integration.mjs";
+import { command, runFixture } from "./postgres-integration.mjs";
 
 const { Pool } = createRequire(
 	new URL("../deploy/aws-cpu-demo/host-scripts/package.json", import.meta.url),
@@ -47,6 +48,7 @@ async function run({ env, directory }) {
 		await db.rule({ ruleId: id, organizationId: org }, true, async (row) =>
 			assert.equal(row, undefined),
 		);
+		await previewSweepFixture(admin, app, env.BITOVP_TENANT_TEST_APP_URL);
 		await watchFixture({ admin, app, db, org, directory });
 		await liveArchiveFixture(admin, app, other, env.BITOVP_TENANT_TEST_APP_URL);
 		await admin.query(
@@ -165,6 +167,192 @@ VALUES ($1,$2,$3,$4,'check-s3-output',repeat('a',64),'PENDING',now())`,
 		await Promise.all([app.end(), admin.end()]);
 	}
 }
+
+// Capture the statements before taking the fence so changes in the pinned
+// Prisma query engine are caught without depending on its error translation.
+async function previewSweepQueries(datasourceUrl) {
+	const { PrismaClient } = await import(
+		"../packages/db/generated/client/index.js"
+	);
+	const db = new PrismaClient({
+		datasourceUrl,
+		log: [{ emit: "event", level: "query" }],
+	});
+	const queries = [];
+	db.$on("query", ({ query, params }) => {
+		if (query.startsWith("UPDATE "))
+			queries.push({ text: query, values: JSON.parse(params) });
+	});
+	try {
+		const now = new Date();
+		await db.vodInputPreviewTask.updateMany({
+			where: {
+				status: { in: ["PENDING", "RUNNING"] },
+				expiresAt: { lte: now },
+			},
+			data: {
+				status: "CANCELED",
+				stage: "EXPIRED",
+				cancelRequestedAt: now,
+				finishedAt: now,
+			},
+		});
+		await db.vodInputPreviewTask.updateMany({
+			where: {
+				status: "RUNNING",
+				leaseUntil: { lt: now },
+				attempts: { gte: 3 },
+			},
+			data: {
+				status: "FAILED",
+				stage: "FAILED",
+				leaseToken: null,
+				leaseUntil: null,
+				finishedAt: now,
+				error: { code: "WORKER_INTERRUPTED", message: "fixture" },
+			},
+		});
+		assert.equal(queries.length, 2);
+		return queries;
+	} finally {
+		await db.$disconnect();
+	}
+}
+
+// Place real writers behind the stop fence. A cancelled PostgreSQL statement
+// aborts its transaction, but the same Worker session must survive a rollback.
+async function previewSweepFixture(
+	admin,
+	app,
+	datasourceUrl,
+	truncated = false,
+) {
+	const [expiry, exhausted] = await previewSweepQueries(datasourceUrl);
+	const held = await fence(app);
+	const clients = [],
+		pending = [],
+		controls = [];
+	async function connect(pool) {
+		const client = await pool.connect();
+		clients.push(client);
+		return client;
+	}
+	async function update(client, sql) {
+		// statement_timeout would also yield 57014. Bound waits with 55P03 instead.
+		await client.query(
+			"BEGIN; SET LOCAL statement_timeout=0; SET LOCAL lock_timeout='10s'",
+		);
+		const done = client.query(sql).then(
+			() => "OK",
+			(error) => error.code,
+		);
+		pending.push(done);
+		return { pid: client.processID, done };
+	}
+	const lock = async () =>
+		(
+			await admin.query(
+				`SELECT pid, virtualtransaction FROM pg_locks
+WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
+  AND locktype='relation' AND relation='public."VodInputPreviewTask"'::regclass
+  AND mode='ExclusiveLock' AND granted`,
+			)
+		).rows;
+	async function waiting(holder, writers) {
+		const pids = writers.map((w) => w.pid);
+		for (let attempt = 0; attempt < 100; attempt++) {
+			const { rowCount } = await admin.query(
+				`SELECT DISTINCT pid FROM pg_locks
+WHERE pid=ANY($1::int[]) AND NOT granted AND locktype='relation'
+  AND mode='RowExclusiveLock' AND $2::int=ANY(pg_blocking_pids(pid))`,
+				[pids, holder],
+			);
+			if (rowCount === pids.length) return;
+			await delay(20);
+		}
+		assert.fail("expected all fixture writers to wait on the same fence");
+	}
+	try {
+		const original = await lock();
+		assert.equal(original.length, 1);
+		const worker = await connect(app);
+		const {
+			rows: [{ address }],
+		} = await worker.query("SELECT host(inet_client_addr()) AS address");
+		assert.equal(isIPv4(address), true);
+		const wrong = address === "192.0.2.1" ? "192.0.2.2" : "192.0.2.1";
+		controls.push(
+			await update(await connect(admin), expiry),
+			await update(
+				await connect(app),
+				`UPDATE "public"."EncodingJob" SET "updatedAt"=now() WHERE false`,
+			),
+			await update(
+				await connect(app),
+				`UPDATE "public"."VodInputPreviewTask" SET "expiresAt"=now() WHERE "status"='SUCCEEDED' AND "expiresAt" <= now()`,
+			),
+			await update(
+				await connect(app),
+				`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=NULL WHERE "attempts" >= 3`,
+			),
+			await update(
+				await connect(app),
+				`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=now()
+WHERE "id" = gen_random_uuid() AND "status"='RUNNING' AND "expiresAt" > now()`,
+			),
+			await update(await connect(app), {
+				...expiry,
+				text: expiry.text.replace("<=", ">"),
+			}),
+		);
+		const perId = await update(await connect(app), {
+			...expiry,
+			text: `${expiry.text} AND "id" = gen_random_uuid()`,
+		});
+		controls.push(perId);
+		if (truncated) {
+			await waiting(original[0].pid, controls);
+			// The per-ID update looks identical to the allowed maintenance query.
+			const { rows } = await admin.query(
+				"SELECT query FROM pg_stat_activity WHERE pid=$1",
+				[perId.pid],
+			);
+			assert.equal(rows[0].query, expiry.text);
+			assert.equal(await held.cancelPreviewSweep(address), 0);
+			await held.verify();
+			await waiting(original[0].pid, controls);
+		} else {
+			for (const sql of [expiry, exhausted]) {
+				const sweep = await update(worker, sql);
+				await waiting(original[0].pid, [...controls, sweep]);
+				assert.equal(await held.cancelPreviewSweep(wrong), 0);
+				assert.equal(await held.cancelPreviewSweep(address), 1);
+				assert.equal(await sweep.done, "57014");
+				await assert.rejects(worker.query("SELECT 1"), { code: "25P02" });
+				await worker.query("ROLLBACK");
+				assert.equal(
+					(await worker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid,
+					sweep.pid,
+				);
+				assert.equal(await held.cancelPreviewSweep(address), 0);
+				await held.verify();
+				assert.deepEqual(await lock(), original);
+				await waiting(original[0].pid, controls);
+			}
+		}
+	} finally {
+		await held.release();
+		await Promise.all(pending);
+		for (const client of clients) client.release(true);
+	}
+	for (const control of controls) assert.equal(await control.done, "OK");
+	console.log(
+		truncated
+			? "Truncated preview task update left alone"
+			: "Only the two Worker preview sweeps cancelled, session and stop fence retained",
+	);
+}
+
 async function aisaFixture() {
 	const id = randomUUID(),
 		analysisId = randomUUID(),
@@ -286,6 +474,39 @@ test "$rc" = 1
 }
 concurrentStopFixture();
 await runFixture({ run });
+// PostgreSQL reserves one byte for the terminator. Force a longer UPDATE to
+// end at the exact boundary of the 244-byte expiry query in pg_stat_activity.
+await runFixture(
+	{
+		run: async ({ env }) => {
+			const admin = new Pool({
+				connectionString: env.BITOVP_TENANT_TEST_ADMIN_URL,
+			});
+			const app = new Pool({
+				connectionString: env.BITOVP_TENANT_TEST_APP_URL,
+				statement_timeout: 3000,
+			});
+			try {
+				await previewSweepFixture(
+					admin,
+					app,
+					env.BITOVP_TENANT_TEST_APP_URL,
+					true,
+				);
+			} finally {
+				await Promise.all([app.end(), admin.end()]);
+			}
+		},
+	},
+	(executable, args, options) =>
+		command(
+			executable,
+			executable === "docker" && args.includes("run")
+				? [...args, "-c", "track_activity_query_size=245"]
+				: args,
+			options,
+		),
+);
 async function watchFixture({ admin, app, db, org, directory }) {
 	const preset = randomUUID(),
 		credential = randomUUID(),

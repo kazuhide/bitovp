@@ -1,7 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createHandler } from "../../../tools/s3-watch-folder/index.mjs";
+import { awsClient, createPublicBaseUrlResolver } from "../lambda-client.mjs";
 
-// No cross-invocation cache. A committed OFF is a delivery decision, not a hint.
+// No route cache. A committed OFF is a delivery decision, not a hint.
 export async function withBackoff(send, sleep = delay) {
 	for (let i = 0; ; i++) {
 		try {
@@ -63,6 +64,7 @@ export function routeRecord(route, record) {
 
 export function createForwarder({
 	origin,
+	resolveOrigin = () => origin,
 	load,
 	token,
 	fetch = globalThis.fetch,
@@ -78,8 +80,9 @@ export function createForwarder({
 		for (const [index, record] of event.Records.entries()) {
 			for (const { id, route } of routes) {
 				if (!routeRecord(route, record)) continue;
+				// S3 probes and OFF events must not depend on endpoint availability.
 				const url =
-					origin +
+					(await resolveOrigin()) +
 					"/api/webhooks/watch-folders/" +
 					route.organizationId +
 					"/" +
@@ -122,23 +125,29 @@ export function createForwarder({
 	};
 }
 
-export async function handler(event, context) {
-	const { GetParameterCommand, GetParametersByPathCommand, SSMClient } =
-		await import("@aws-sdk/client-ssm");
-	const ssm = new SSMClient({ maxAttempts: 1 });
-	const base = `/bitovp/${process.env.TENANT_CODE}/watch-routes/`;
+export function createWatchHandler({
+	env = process.env,
+	control = awsClient(() => import("@aws-sdk/client-ssm"), "SSMClient", 1),
+	fetch = globalThis.fetch,
+	sleep,
+} = {}) {
+	const parameter = (input) =>
+		withBackoff(() => control("GetParameter", input), sleep);
+	const resolvePublicBaseUrl = createPublicBaseUrlResolver(env, parameter);
+	const base = `/bitovp/${env.TENANT_CODE}/watch-routes/`;
 	const path = `${base}meta`;
 	return createForwarder({
-		origin: process.env.PUBLIC_BASE_URL,
+		resolveOrigin: resolvePublicBaseUrl,
+		fetch,
 		load: async () => {
-			const meta = await readAll((NextToken) =>
-				ssm.send(
-					new GetParametersByPathCommand({
+			const meta = await readAll(
+				(NextToken) =>
+					control("GetParametersByPath", {
 						Path: path,
 						Recursive: false,
 						NextToken,
 					}),
-				),
+				sleep,
 			);
 			return meta.map(({ Name, Value }) => ({
 				id: Name.slice(path.length + 1),
@@ -146,15 +155,13 @@ export async function handler(event, context) {
 			}));
 		},
 		token: async (id) => {
-			const response = await withBackoff(() =>
-				ssm.send(
-					new GetParameterCommand({
-						Name: `${base}token/${id}`,
-						WithDecryption: true,
-					}),
-				),
-			);
+			const response = await parameter({
+				Name: `${base}token/${id}`,
+				WithDecryption: true,
+			});
 			return JSON.parse(response.Parameter.Value);
 		},
-	})(event, context);
+	});
 }
+
+export const handler = createWatchHandler();

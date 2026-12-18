@@ -238,9 +238,9 @@ test("a plain run may skip the tests that another job runs", () => {
 		// two VOD start and two clip export recovery cases. Cloud watch-folder
 		// events, managed replay and history reset add eight PostgreSQL cases and VOD evidence retention adds one. File QC adds three round trips and three proxy fixtures.
 		// The retired output and audio families still require deletion guards.
-		// Seven signed webhook round trips run against the PostgreSQL fixture.
+		// Eight signed webhook round trips run against the PostgreSQL fixture.
 		// Five Live monitoring tests exercise real PostgreSQL receipts and isolation.
-		["@bitovp/web", 459],
+		["@bitovp/web", 460],
 	])
 		assert.deepEqual(skipProblems(plainRun(workspace), workspace, root), {
 			problems: [],

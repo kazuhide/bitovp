@@ -1,8 +1,5 @@
-import {
-	isGpuRemediationRecipe,
-	isLocalGpuEnabled,
-	remediationRecipeSchema,
-} from "@bitovp/core";
+import { isLocalGpuEnabled, remediationRecipeSchema } from "@bitovp/core";
+import { localGpuAllowsRemediation } from "@bitovp/core/local-gpu";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import {
 	type AppPrismaClient,
@@ -214,9 +211,11 @@ export function createRemediationWorker(options: RemediationWorkerOptions) {
 				}
 
 				const recipes = recipesSchema.parse(job.recipes);
+				const gpuEnabled = isLocalGpuEnabled();
 				if (
-					!isLocalGpuEnabled() &&
-					recipes.some((recipe) => isGpuRemediationRecipe(recipe.kind))
+					recipes.some(
+						(recipe) => !localGpuAllowsRemediation(recipe.kind, gpuEnabled),
+					)
 				)
 					throw new FileQcMediaError("LOCAL_GPU_DISABLED", false);
 				const identity = parseFileQcSourceIdentity(

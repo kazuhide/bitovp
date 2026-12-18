@@ -5,7 +5,7 @@ import {
 	type VodInputTimelineV2Document,
 } from "@bitovp/core/vod-input-timeline";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useLocalGpuAllows } from "@/lib/feature-flags/context";
 import { baseName } from "@/lib/format";
 import { taskErrorText, useTimelineLabels } from "./labels";
 import {
@@ -42,7 +42,7 @@ export function useInputTimelineWorkbench({
 		() => normalizeTimeline(wireDocument),
 		[wireDocument],
 	);
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canRenderPreview = useLocalGpuAllows("PREVIEW");
 	const l = useTimelineLabels();
 	const editor = useTimelineEditor(document, onChange, disabled);
 	const [linked, setLinked] = useState(true);
@@ -70,7 +70,7 @@ export function useInputTimelineWorkbench({
 		anchorMs: mode === "source" ? sourceAnchor : sequenceAnchor,
 		whole,
 		disabled,
-		renderPreview: localGpuEnabled && previewNotice === undefined,
+		renderPreview: canRenderPreview && previewNotice === undefined,
 	});
 	const names = Object.fromEntries(
 		sources.map((source) => [

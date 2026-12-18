@@ -1,5 +1,6 @@
 import type { VmafExecution } from "@bitovp/core";
 import { isLocalGpuEnabled } from "@bitovp/core";
+import { localGpuAllowsMeasurement } from "@bitovp/core/local-gpu";
 import { NATIVE_MODEL_SHA256 } from "./native-contract";
 
 type CpuReason =
@@ -150,7 +151,7 @@ export async function resolveLocalSelection(
 	signal.throwIfAborted();
 	const requested =
 		execution.backend === "LOCAL" ? execution.localMode : undefined;
-	if (requested === "AUTO" && !isLocalGpuEnabled())
+	if (!localGpuAllowsMeasurement(execution, isLocalGpuEnabled()))
 		throw new Error("LOCAL_GPU_DISABLED");
 	if (!requested) {
 		if (request.stored !== undefined)
@@ -222,7 +223,7 @@ export async function resolveBandingSelection(
 	if (execution.backend !== "LOCAL")
 		throw new Error("BANDING_CLOUD_UNSUPPORTED");
 	const requested = execution.localMode ?? "CPU";
-	if (requested === "AUTO" && !isLocalGpuEnabled())
+	if (!localGpuAllowsMeasurement(execution, isLocalGpuEnabled()))
 		throw new Error("LOCAL_GPU_DISABLED");
 	const base = { version: 1 as const, model: "CAMBI", requested };
 	const stored =

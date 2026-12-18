@@ -6,6 +6,7 @@ import {
 	QUEUE_NAMES,
 	vmafJobSchema,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { AppPrismaClient } from "@bitovp/db";
 import { DelayedError, type Job } from "bullmq";
 import ts from "typescript";
@@ -141,6 +142,7 @@ it("skips native preflight and refuses saved Live work when the local GPU is dis
 			"dispatchVmaf",
 		],
 		{
+			localGpuAllows,
 			isLocalGpuEnabled,
 			env,
 			mode: "worker",
@@ -699,6 +701,7 @@ it.each([
 		live = vi.fn(async () => hold.wait);
 	const gate = vi.fn(createLocalExecutionGate);
 	const loaded = load(["localVmafExecution", "dispatchVmaf"], {
+		localGpuAllows,
 		isLocalGpuEnabled,
 		env: {},
 		automaticVmafRuntime: automatic ? {} : undefined,

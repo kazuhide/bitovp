@@ -33,6 +33,7 @@ import {
 	vmafSizeLimitMessage,
 	vmafSourceFor,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import { type DigestedTransfer, pipeWithDigest } from "@bitovp/storage";
 import {
@@ -584,7 +585,8 @@ export function createLiveVmafProcessor(deps: LiveVmafProcessorDeps) {
 		refuseGpuDisabled,
 		async process(jobData: unknown): Promise<LiveVmafResult> {
 			const { vmafJobId } = vmafJobSchema.parse(jobData);
-			if (!isLocalGpuEnabled()) return refuseGpuDisabled(vmafJobId);
+			if (!localGpuAllows("LIVE_CAPTURE_VMAF", isLocalGpuEnabled()))
+				return refuseGpuDisabled(vmafJobId);
 			try {
 				return await whileRowExists(
 					async () =>

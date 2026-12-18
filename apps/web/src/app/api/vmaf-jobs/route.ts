@@ -15,6 +15,7 @@ import {
 	vmafExecutionSchema,
 	vmafModelNameSchema,
 } from "@bitovp/core";
+import { localGpuAllowsMeasurement } from "@bitovp/core/local-gpu";
 import type { Prisma } from "@bitovp/db";
 import {
 	autoTriggerKey,
@@ -243,11 +244,7 @@ export async function POST(req: Request) {
 		if (!parsed.success) {
 			return validationError(parsed.error);
 		}
-		if (
-			parsed.data.execution?.backend === "LOCAL" &&
-			parsed.data.execution.localMode === "AUTO" &&
-			!isLocalGpuEnabled()
-		)
+		if (!localGpuAllowsMeasurement(parsed.data.execution, isLocalGpuEnabled()))
 			return localGpuDisabledResponse();
 		const { encodingJobId } = parsed.data;
 		const bandingOnly = parsed.data.kind === "BANDING";

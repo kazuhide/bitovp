@@ -2,7 +2,6 @@ import { extname } from "node:path";
 import {
 	avcDeviceArgs,
 	remediationStreamIndexSchema as indexSchema,
-	isGpuRemediationRecipe,
 	isLocalGpuEnabled,
 	type RemediationLoudnessRecipe as LoudnessRecipe,
 	remediationLoudnessRecipeSchema as loudnessRecipeSchema,
@@ -11,6 +10,7 @@ import {
 	resolveAvcHardware,
 	remediationTimecodePattern as timecodePattern,
 } from "@bitovp/core";
+import { localGpuAllowsRemediation } from "@bitovp/core/local-gpu";
 import { z } from "zod";
 import {
 	FILE_QC_SINGLE_FILE_DEMUXERS,
@@ -523,7 +523,7 @@ export function buildRemediationCommand(options: {
 		threads = 2,
 	} = options;
 	const recipe = remediationRecipeSchema.parse(options.recipe);
-	if (!isLocalGpuEnabled() && isGpuRemediationRecipe(recipe.kind))
+	if (!localGpuAllowsRemediation(recipe.kind, isLocalGpuEnabled()))
 		throw new Error("LOCAL_GPU_DISABLED");
 	const path = requireAbsoluteFileQcPath(input.path);
 	const output = requireAbsoluteFileQcPath(options.outputPath);

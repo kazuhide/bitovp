@@ -128,6 +128,24 @@ async function setup() {
 	return { request, browser, objects, raw, execute, controller, input };
 }
 
+it("CPU-only refuses direct image preparation before any storage or encoder call", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "0");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const f = await setup();
+	const browserFor = vi.fn(f.input.browserFor);
+	await expect(
+		prepareVodInputImage({ ...f.input, browserFor }),
+	).rejects.toMatchObject({
+		code: "LOCAL_GPU_DISABLED",
+	});
+	expect(browserFor).not.toHaveBeenCalled();
+	expect(f.execute).not.toHaveBeenCalled();
+});
+
 it("uploads a distinct owned MP4, verifies remote bytes/probe and returns a normal reusable source", async () => {
 	const f = await setup(),
 		prepared = await prepareVodInputImage(f.input);

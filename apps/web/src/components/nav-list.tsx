@@ -6,7 +6,7 @@ import { canAccess } from "@/lib/auth/audience";
 import { useRoleView } from "@/lib/auth/use-session";
 import {
 	useEncodingExperimentsEnabled,
-	useLocalGpuEnabled,
+	useLocalGpuAllows,
 	useQcVmafEnabled,
 } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
@@ -61,7 +61,7 @@ function activeDestination(
 export function NavList() {
 	const pathname = usePathname();
 	const { t } = useT();
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canStartFeeder = useLocalGpuAllows("FEEDER_START");
 	const qcVmaf = useQcVmafEnabled();
 	const encodingExperiments = useEncodingExperimentsEnabled();
 	const { view } = useRoleView();
@@ -71,7 +71,7 @@ export function NavList() {
 			(item) =>
 				// Both QC pages share the deployment flag.
 				(section.labelKey !== "nav.sectionQuality" || qcVmaf) &&
-				(item.href !== "/live/feeders" || localGpuEnabled) &&
+				(item.href !== "/live/feeders" || canStartFeeder) &&
 				(item.href !== "/encoding-experiments" || encodingExperiments) &&
 				canAccess(item, view),
 		),

@@ -5,7 +5,12 @@ import {
 	HDR_VMAF_MODELS,
 	type HdrReferenceColor,
 	isHdrVmafModel,
+	type VmafExecution,
 } from "@bitovp/core";
+import {
+	localGpuAllows,
+	localGpuAllowsMeasurement,
+} from "@bitovp/core/local-gpu";
 import {
 	useInfiniteQuery,
 	useMutation,
@@ -578,6 +583,11 @@ function MeasureExistingSection() {
 	);
 	const missingJob = encodingJobId !== "" && !selectedJobExists;
 	const missingProfile = profileId !== "" && !cloudProfile;
+	const execution: VmafExecution = hdr
+		? { backend: "LOCAL", localMode: "CPU" }
+		: profileId === ""
+			? { backend: "LOCAL", localMode }
+			: { backend: "CLOUD", profileId, budgetUsd: cloudBudget };
 	const measure = useMutation({
 		mutationFn: () =>
 			apiFetch<{ id: string }>("/api/vmaf-jobs", {
@@ -601,11 +611,7 @@ function MeasureExistingSection() {
 					...(frameIndexAvailable && measurementMethod
 						? { measurementMethod }
 						: {}),
-					execution: hdr
-						? { backend: "LOCAL", localMode: "CPU" }
-						: profileId === ""
-							? { backend: "LOCAL", localMode }
-							: { backend: "CLOUD", profileId, budgetUsd: cloudBudget },
+					execution,
 				}),
 			}),
 		onSuccess: () => {
@@ -809,7 +815,7 @@ function MeasureExistingSection() {
 								}}
 							>
 								<option value="">{t("qc.executionLocalCpu")}</option>
-								{localGpuEnabled && (
+								{localGpuAllows("VMAF_LOCAL_AUTO", localGpuEnabled) && (
 									<option value=":auto">{t("qc.executionLocalAuto")}</option>
 								)}
 								{missingProfile ? (
@@ -894,7 +900,7 @@ function MeasureExistingSection() {
 								measure.isPending ||
 								invalidCloud ||
 								invalidBandingCloud ||
-								(!localGpuEnabled && localMode === "AUTO" && !profileId)
+								!localGpuAllowsMeasurement(execution, localGpuEnabled)
 							}
 							onClick={() => measure.mutate()}
 						>

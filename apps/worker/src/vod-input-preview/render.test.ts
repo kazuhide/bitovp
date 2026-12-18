@@ -321,6 +321,30 @@ describe("independent preview resource and identity guards", () => {
 	});
 });
 
+it("CPU-only refuses direct preview rendering before opening input media", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const browserFor = vi.fn(),
+		execute = vi.fn();
+	await expect(
+		renderVodInputPreview({
+			request: request(),
+			sources: [source],
+			facts: [facts],
+			directory,
+			browserFor,
+			signal: new AbortController().signal,
+			execute,
+		}),
+	).rejects.toMatchObject({ code: "LOCAL_GPU_DISABLED" });
+	expect(browserFor).not.toHaveBeenCalled();
+	expect(execute).not.toHaveBeenCalled();
+});
+
 it.for([
 	"av1",
 	"h264",

@@ -15,7 +15,7 @@ import {
 	localizedCustomerError,
 	slateDifferencesOf,
 } from "@/lib/customer-error";
-import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useLocalGpuAllows } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 import {
@@ -151,13 +151,13 @@ export function SlateRegisterForm({
 		refetchInterval: (query) =>
 			query.state.data?.status === "PENDING" ? POLL_MS : false,
 	});
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canNormalize = useLocalGpuAllows("NORMALIZE");
 	const verdict = armed ? preflight.data : undefined;
 	// : for a PICKED file the server converts what does not match (or
 	// waits for the input), so only a refusal keeps the button off. The raw
 	// input-id shape has no credential to write with and keeps the C36 gate.
 	const canRegister =
-		(localGpuEnabled || verdict?.preparation?.action !== "NORMALIZE") &&
+		(canNormalize || verdict?.preparation?.action !== "NORMALIZE") &&
 		verdict?.status === "DONE" &&
 		(draft?.kind === "source" && verdict.preparation
 			? verdict.preparation.action !== "REFUSE"
@@ -461,7 +461,7 @@ function PreflightVerdict({
 	picked: boolean;
 }) {
 	const { t } = useT();
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canNormalize = useLocalGpuAllows("NORMALIZE");
 	if (errorMessage !== null) {
 		return (
 			<p role="alert" className="mt-3 text-red-400 text-sm">
@@ -490,7 +490,7 @@ function PreflightVerdict({
 			: dto.verdict === "INCOMPATIBLE"
 				? "error"
 				: "neutral";
-	const gpuRequired = !localGpuEnabled && preparation?.action === "NORMALIZE";
+	const gpuRequired = !canNormalize && preparation?.action === "NORMALIZE";
 	const headline = gpuRequired
 		? t("localGpu.slate")
 		: preparation
@@ -508,7 +508,7 @@ function PreflightVerdict({
 						})
 					: preparation.action === "WAIT_FOR_INPUT"
 						? t(
-								localGpuEnabled
+								canNormalize
 									? "contentInsertion.prepWait"
 									: "localGpu.slateWait",
 							)

@@ -9,6 +9,7 @@ import {
 	vmafModelNameSchema,
 	vmafSourceFor,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -92,7 +93,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 	if (!parsed.success) {
 		return validationError(parsed.error);
 	}
-	if (!isLocalGpuEnabled()) return localGpuDisabledResponse();
+	if (!localGpuAllows("LIVE_CAPTURE_VMAF", isLocalGpuEnabled()))
+		return localGpuDisabledResponse();
 	const { windowSeconds, model } = parsed.data;
 	try {
 		// Fail fast: the worker must decrypt the output + source credentials to

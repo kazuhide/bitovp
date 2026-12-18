@@ -5,6 +5,7 @@ import {
 	vmafJobSchema,
 	vmafModelNeedsFile,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { AppPrismaClient } from "@bitovp/db";
 import {
 	createVmafComputeCredentialStore,
@@ -212,7 +213,7 @@ export async function createVmafWorkerServices({
 			select: { mode: true, params: true },
 		});
 		if (job?.mode === "LIVE") {
-			if (!isLocalGpuEnabled(env))
+			if (!localGpuAllows("LIVE_CAPTURE_VMAF", isLocalGpuEnabled(env)))
 				return liveVmafProcessor.refuseGpuDisabled(vmafJobId);
 			return localVmafExecution(() => liveVmafProcessor.process(jobData));
 		}

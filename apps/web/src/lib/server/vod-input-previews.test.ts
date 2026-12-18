@@ -460,6 +460,35 @@ describe("manual VOD preview service", () => {
 	});
 });
 
+it("CPU-only queues a timeline file with linked video and audio after probing", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const { probe } = longSourceAudition();
+	db.vodInputPreviewTask.findUnique.mockResolvedValue(probe);
+	const request = {
+		kind: "TIMELINE_PREPARE",
+		probeId: id,
+		document: {
+			schemaVersion: 1,
+			id,
+			audioEnabled: true,
+			clips: [{ id, sourceKey: "a", inMs: 0, outMs: 3000 }],
+		},
+		output: { credentialId: id, bucket: "output", prefix: "prepared/" },
+	};
+	const task = await createVodInputPreviewTask(request);
+	expect(task).toMatchObject({ kind: "TIMELINE_PREPARE", status: "PENDING" });
+	expect(db.vodInputPreviewTask.create.mock.calls[0]?.[0].data).toMatchObject({
+		request,
+		probeId: id,
+	});
+	expect(add).toHaveBeenCalledOnce();
+});
+
 it("CPU-only denies preview but submits source probing", async ({
 	onTestFinished,
 }) => {

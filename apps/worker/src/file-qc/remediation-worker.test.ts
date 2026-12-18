@@ -222,6 +222,31 @@ function fixture(
 	};
 }
 
+it("CPU-only refuses a mixed remediation before downloading the source or starting work", async ({
+	onTestFinished,
+}) => {
+	vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const { prisma, worker, resolveCredential, reserveQuality } = fixture();
+	mocks.claimRemediationJob.mockResolvedValueOnce({
+		...job,
+		dstSha256: null,
+		recipes: [...job.recipes, { kind: "HARD_TELECINE" }],
+	});
+	await worker.tick();
+	expect(mocks.failRemediationJob).toHaveBeenCalledExactlyOnceWith(
+		prisma,
+		lease,
+		{ error: "LOCAL_GPU_DISABLED", retry: false },
+	);
+	expect(resolveCredential).not.toHaveBeenCalledWith(job.srcCredentialId);
+	expect(reserveQuality).not.toHaveBeenCalled();
+	expect(mocks.withSpooledFileQcObject).not.toHaveBeenCalled();
+	expect(mocks.executeRemediation).not.toHaveBeenCalled();
+});
+
 it("links a committed output on retry even after the input version changes", async () => {
 	const { browser, prisma, resolveCredential, worker } = fixture();
 	await worker.tick();

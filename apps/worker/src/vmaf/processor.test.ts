@@ -5689,6 +5689,41 @@ describe("per-job local execution", () => {
 			deviceUuid: "GPU-fixture",
 		},
 	};
+	it("CPU-only refuses persisted AUTO even with an earlier CPU fallback before media access", async ({
+		onTestFinished,
+	}) => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const selectLocalNative = vi.fn(async () => chosen);
+		const t = setup({
+			selectLocalNative,
+			job: {
+				model,
+				scoringVersion: VMAF_SCORING_VERSION,
+				params: {
+					execution: { backend: "LOCAL", localMode: "AUTO" },
+					localSelection: {
+						version: 1,
+						requested: "AUTO",
+						model,
+						backend: "cpu",
+						reason: "GPU_NOT_AVAILABLE",
+					},
+				},
+			},
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow("LOCAL_GPU_DISABLED");
+		expect(t.job.status).toBe("ERROR");
+		expect(selectLocalNative).not.toHaveBeenCalled();
+		expect(t.downloaded).toHaveLength(0);
+		expect(t.runner.run).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
+
 	it("forces CPU scoring and decoding while retaining a valid supervised runner", async () => {
 		const selectLocalNative = vi.fn(async () => chosen);
 		const localRunner: ProcessRunner = { spawn: vi.fn(), run: vi.fn() };

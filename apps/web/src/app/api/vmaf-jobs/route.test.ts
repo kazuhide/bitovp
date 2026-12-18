@@ -905,6 +905,32 @@ describe("POST /api/vmaf-jobs (ledger #122)", () => {
 		expect(vmafCreate).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
+	it.each([
+		{ backend: "LOCAL" },
+		{ backend: "LOCAL", localMode: "CPU" },
+		{ backend: "CLOUD", profileId: cloudProfile.id, budgetUsd: 10 },
+	])("CPU-only submits %j without changing the selected VMAF execution", async (execution) => {
+		vi.stubEnv("BITOVP_LOCAL_GPU_ENABLED", "false");
+		vi.stubEnv("VMAF_COMPUTE_PROFILES", JSON.stringify([cloudProfile]));
+		jobFindUnique.mockResolvedValueOnce({
+			id: JOB,
+			status: "FINISHED",
+			plan: qcPlan,
+		});
+		vmafCount.mockResolvedValueOnce(0);
+		vmafCreate.mockResolvedValueOnce({ id: "report" });
+		const response = await post({
+			encodingJobId: JOB,
+			source: "QC_MIRROR",
+			execution,
+		});
+		expect(response.status).toBe(201);
+		expect(vmafCreate.mock.calls[0]?.[0].data.params.execution).toEqual(
+			execution,
+		);
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+
 	it("CPU-only refuses a new local automatic measurement", async ({
 		onTestFinished,
 	}) => {

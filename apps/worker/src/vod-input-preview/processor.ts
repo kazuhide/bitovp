@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { isLocalGpuEnabled, vodInputPreviewJobSchema } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import {
 	getCloudTimelineRequirements,
 	getVodInputTimelineTrack,
@@ -264,10 +265,7 @@ export function createVodInputPreviewProcessor(deps: {
 		try {
 			if (!intent.success) throw intent.error;
 			const request = intent.data;
-			if (
-				!isLocalGpuEnabled() &&
-				(request.kind === "PREVIEW" || request.kind === "IMAGE_PREPARE")
-			)
+			if (!cloud && !localGpuAllows(request.kind, isLocalGpuEnabled()))
 				throw new MediaOperationError("LOCAL_GPU_DISABLED");
 			if (
 				request.kind !== row.kind ||

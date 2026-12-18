@@ -1,6 +1,10 @@
 "use client";
 
 import type { VmafExecution } from "@bitovp/core";
+import {
+	localGpuAllows,
+	localGpuAllowsMeasurement,
+} from "@bitovp/core/local-gpu";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { VmafComputeProfileSummary } from "@/app/qc/vmaf-shared";
@@ -16,10 +20,10 @@ export function useVmafExecutionValidation(
 	enabled: boolean,
 ) {
 	const localGpuEnabled = useLocalGpuEnabled();
-	const unavailableAuto =
-		!localGpuEnabled &&
-		execution?.backend === "LOCAL" &&
-		execution.localMode === "AUTO";
+	const unavailableAuto = !localGpuAllowsMeasurement(
+		execution,
+		localGpuEnabled,
+	);
 	const profiles = useQuery({
 		queryKey: ["vmaf-compute-profiles"],
 		queryFn: () =>
@@ -40,7 +44,7 @@ export function useVmafExecutionValidation(
 				cloud.budgetUsd > 100000),
 	);
 	return {
-		localGpuEnabled,
+		autoAllowed: localGpuAllows("VMAF_LOCAL_AUTO", localGpuEnabled),
 		unavailableAuto,
 		profiles,
 		missingProfile,
@@ -71,7 +75,7 @@ export function VmafExecutionSettings({
 }) {
 	const { t } = useT();
 	const {
-		localGpuEnabled,
+		autoAllowed,
 		unavailableAuto,
 		profiles,
 		missingProfile,
@@ -110,7 +114,7 @@ export function VmafExecutionSettings({
 					{t("banding.cloudUnsupported")}
 				</p>
 			) : null}
-			{localGpuEnabled && banding && target === ":auto" ? (
+			{autoAllowed && banding && target === ":auto" ? (
 				<p className="text-xs text-zinc-500">{t("banding.autoHint")}</p>
 			) : null}
 			<div className="grid gap-3 sm:grid-cols-2">
@@ -142,7 +146,7 @@ export function VmafExecutionSettings({
 						}}
 					>
 						<option value="">{t("qc.executionLocalCpu")}</option>
-						{localGpuEnabled || unavailableAuto ? (
+						{autoAllowed || unavailableAuto ? (
 							<option disabled={unavailableAuto} value=":auto">
 								{t("qc.executionLocalAuto")}
 							</option>

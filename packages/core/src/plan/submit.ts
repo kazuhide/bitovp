@@ -3,6 +3,7 @@ import {
 	type FileQcPublicationAdmission,
 	fileQcPublicationAdmissionSchema,
 } from "../file-qc/publication-fence";
+import { localGpuAllowsMeasurement } from "../local-gpu";
 import { applyAccountDefaultsToPlan } from "./account-defaults";
 import { compilePlan } from "./compiler";
 import {
@@ -136,10 +137,8 @@ export function planLocalGpuDisabledIssue(
 	localGpuEnabled = true,
 ) {
 	if (
-		!localGpuEnabled &&
 		(qc?.vmaf || qc?.psnr || qc?.banding) &&
-		qc.execution?.backend === "LOCAL" &&
-		qc.execution.localMode === "AUTO"
+		!localGpuAllowsMeasurement(qc.execution, localGpuEnabled)
 	) {
 		return {
 			ok: false,

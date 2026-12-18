@@ -152,17 +152,5 @@ theorem noPrematureDelete (code : Nat) (error receipt : Bool) (approvals : List 
   simp [retire] at gone
   exact ⟨gone.1.1.1, gone.1.1.2, gone.1.2, gone.2⟩
 
-inductive Work where
- | local | auto | cloud | timeline | image | preview | normalize | cleanup
- deriving DecidableEq
-
-def permits (gpu : Option Bool) (w : Work) : Bool :=
-  gpu.getD true || [Work.cloud,.timeline,.cleanup].contains w
-
-theorem legacyUnchanged (w : Work) :
-    permits none w = true ∧ permits (some true) w = true := by simp [permits]
-theorem cpuBoundary (w : Work) :
-    permits (some false) w = true ↔ w = .cloud ∨ w = .timeline ∨ w = .cleanup := by
-  cases w <;> decide
-
+-- The local GPU admission proofs and executable cases are in LocalGpu.lean.
 end bitovp.AwsEvaluation

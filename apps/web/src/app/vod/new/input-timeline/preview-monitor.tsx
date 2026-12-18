@@ -4,7 +4,7 @@ import type { VodInputPreviewTask } from "@bitovp/core/vod-input-timeline";
 import { useEffect, useRef } from "react";
 import { useDocumentOrganization } from "@/components/providers";
 import { Button } from "@/components/ui/button";
-import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useLocalGpuAllows } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 import { bindPassiveRequestUrl } from "@/lib/passive-request";
 import { useTimelineLabels } from "./labels";
@@ -39,14 +39,14 @@ export function PreviewMonitor({
 	onWhole: (whole: boolean) => void;
 	onError: () => void;
 }) {
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canRenderPreview = useLocalGpuAllows("PREVIEW");
 	const l = useTimelineLabels();
 	const video = useRef<HTMLVideoElement>(null);
 	const { t } = useT();
-	const range = localGpuEnabled ? task?.result?.preview : undefined;
+	const range = canRenderPreview ? task?.result?.preview : undefined;
 	const organizationId = useDocumentOrganization();
 	const contentUrl =
-		localGpuEnabled &&
+		canRenderPreview &&
 		task?.kind === "PREVIEW" &&
 		task.status === "SUCCEEDED" &&
 		organizationId
@@ -102,7 +102,7 @@ export function PreviewMonitor({
 					</Button>
 				</div>
 				<span role="status" className="text-xs text-zinc-400">
-					{!localGpuEnabled
+					{!canRenderPreview
 						? ""
 						: pending
 							? l.updating
@@ -131,7 +131,7 @@ export function PreviewMonitor({
 							);
 					}}
 				/>
-				{!localGpuEnabled ? (
+				{!canRenderPreview ? (
 					<p className="absolute max-w-sm px-4 text-center text-sm text-zinc-300">
 						{t("localGpu.preview")}
 					</p>
@@ -142,7 +142,7 @@ export function PreviewMonitor({
 						</span>
 					)
 				)}
-				{localGpuEnabled && stale && (
+				{canRenderPreview && stale && (
 					<span className="pointer-events-none absolute top-2 left-2 rounded bg-zinc-950/90 px-2 py-1 text-xs text-amber-300">
 						{l.stale}
 					</span>
@@ -158,7 +158,7 @@ export function PreviewMonitor({
 						max={Math.max(0, durationMs - 1)}
 						step={1}
 						value={Math.min(positionMs, Math.max(0, durationMs - 1))}
-						disabled={!localGpuEnabled || !durationMs}
+						disabled={!canRenderPreview || !durationMs}
 						className="mt-1 block w-full accent-emerald-400"
 						onChange={(event) => onSeek(Number(event.target.value))}
 					/>
@@ -177,7 +177,7 @@ export function PreviewMonitor({
 					<input
 						type="checkbox"
 						checked={whole && fullAllowed}
-						disabled={!localGpuEnabled || !fullAllowed}
+						disabled={!canRenderPreview || !fullAllowed}
 						onChange={(event) => onWhole(event.target.checked)}
 						className="accent-emerald-500"
 					/>

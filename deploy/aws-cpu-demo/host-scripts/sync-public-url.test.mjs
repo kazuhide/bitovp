@@ -190,6 +190,9 @@ test("strict endpoint syntax rejects path, query, credentials, port, suffix and 
 		url.toUpperCase(),
 		`http://${hostname}`,
 		`https://test@${hostname}`,
+		"https://-bad.cloudfront.net",
+		"https://bad-.cloudfront.net",
+		`https://${"a".repeat(64)}.cloudfront.net`,
 		`https://x.${hostname}`,
 	]) {
 		const result = run("--preflight", { RESPONSE: JSON.stringify(invalid) });

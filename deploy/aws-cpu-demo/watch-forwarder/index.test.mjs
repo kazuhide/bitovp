@@ -186,10 +186,10 @@ test("CloudFront endpoint retries throttling and is cached independently of rout
 	for (let i = 0; i < 2; i++) assert.equal((await handle(event)).accepted, 1);
 	assert.deepEqual(urls, [binding, binding]);
 	assert.deepEqual(calls, [
+		"/bitovp/t01/watch-routes/meta",
 		endpoint,
 		"backoff",
 		endpoint,
-		"/bitovp/t01/watch-routes/meta",
 		`/bitovp/t01/watch-routes/token/${id}`,
 		"/bitovp/t01/watch-routes/meta",
 		`/bitovp/t01/watch-routes/token/${id}`,
@@ -206,6 +206,25 @@ test("CloudFront endpoint retries throttling and is cached independently of rout
 	assert.equal(reads, 2);
 });
 
+test("S3 probes and ignored events do not need the public endpoint on a cold start", async () => {
+	const { handle, calls, urls, meta } = runtime(() => {
+		throw new Error("endpoint unavailable");
+	});
+	assert.deepEqual(await handle({ Event: "s3:TestEvent" }), {
+		forwarded: 0,
+		accepted: 0,
+	});
+	assert.deepEqual(calls, []);
+	meta.windows = [];
+	assert.deepEqual(await handle(event), {
+		forwarded: 0,
+		accepted: 0,
+		complete: true,
+	});
+	assert.deepEqual(calls, ["/bitovp/t01/watch-routes/meta"]);
+	assert.deepEqual(urls, []);
+});
+
 test("SSM outage and malformed origins fail delivery without reading Watch tokens, then recover", async () => {
 	let endpointValue;
 	let failed = false;
@@ -217,12 +236,25 @@ test("SSM outage and malformed origins fail delivery without reading Watch token
 		return endpointValue;
 	});
 	await assert.rejects(handle(event), /SSM down/);
-	const invalid = [undefined, origin, `${cloudOrigin}/`, `${cloudOrigin}:443`];
+	const invalid = [
+		undefined,
+		"https://-bad.cloudfront.net",
+		"https://bad-.cloudfront.net",
+		`https://${"a".repeat(64)}.cloudfront.net`,
+		origin,
+		`${cloudOrigin}/`,
+		`${cloudOrigin}:443`,
+	];
 	for (const value of invalid) {
 		endpointValue = value;
 		await assert.rejects(handle(event), /Invalid CloudFront endpoint/);
 	}
-	assert.deepEqual(calls, Array(invalid.length + 1).fill(endpoint));
+	assert.deepEqual(
+		calls,
+		Array(invalid.length + 1)
+			.fill(["/bitovp/t01/watch-routes/meta", endpoint])
+			.flat(),
+	);
 	endpointValue = cloudOrigin;
 	assert.deepEqual(urls, []);
 	assert.equal((await handle(event)).accepted, 1);

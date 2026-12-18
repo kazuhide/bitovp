@@ -350,6 +350,13 @@ async function main([command, tenant, ...args]) {
 			process.env.BITOVP_STACK_NAME === `bitovp-${tenant}`,
 		"Run through scripts/aws-demo.sh",
 	);
+	const expected = process.env.EXPECTED_AWS_ACCOUNT_ID;
+	if (expected !== undefined)
+		demand(
+			/^\d{12}$/.test(expected) &&
+				aws("sts", "get-caller-identity", {}).Account === expected,
+			"Unexpected AWS account. Check AWS_PROFILE and EXPECTED_AWS_ACCOUNT_ID.",
+		);
 	const display = (data) => console.log(JSON.stringify(data, null, 2));
 	if (command === "watch-routes") {
 		demand(!args.length, "Unexpected arguments");
@@ -363,6 +370,13 @@ async function main([command, tenant, ...args]) {
 	);
 	const arn = out.WatchForwarderLambdaArn;
 	demand(arn && out.TenantCode === tenant, "Missing tenant Forwarder");
+	if (expected !== undefined)
+		demand(
+			stack.StackId?.startsWith(
+				`arn:aws:cloudformation:${region}:${expected}:stack/bitovp-${tenant}/`,
+			) && arn.startsWith(`arn:aws:lambda:${region}:${expected}:function:`),
+			"Unexpected AWS account in Watch stack or Forwarder.",
+		);
 	if (["watch-attach-bucket", "watch-detach-bucket"].includes(command)) {
 		demand(
 			args.length === 1 ||

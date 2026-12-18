@@ -251,7 +251,13 @@ const cloudfront = {
 	},
 };
 
-function runReplay(t, { params, output }, flags = [], conflict = false) {
+function runReplay(
+	t,
+	{ params, output },
+	flags = [],
+	conflict = false,
+	expectedAccount,
+) {
 	const dir = mkdtempSync(join(tmpdir(), "bitovp-replay-cli-"));
 	t.after(() => rmSync(dir, { force: true, recursive: true }));
 	writeFileSync(
@@ -266,6 +272,7 @@ function emit(value){console.log(JSON.stringify(value))}
 const command=args.slice(0,2).join(" ");
 fs.appendFileSync(process.env.CALLS,command+"\\n");
 switch(command){
+ case "sts get-caller-identity": emit({ Account: "000000000000" }); break;
  case "cloudformation describe-stacks":
   emit({Stacks:[JSON.parse(process.env.STACK)]});break;
  case "sqs receive-message":
@@ -319,9 +326,12 @@ globalThis.fetch = async (url, options) => {
 				].join(":"),
 				BITOVP_STACK_NAME: "bitovp-dev01",
 				BITOVP_API_TOKEN: "mock",
+				EXPECTED_AWS_ACCOUNT_ID: expectedAccount,
 				CALLS: calls,
 				CONFLICT: conflict ? "yes" : "",
 				STACK: JSON.stringify({
+					StackId:
+						"arn:aws:cloudformation:ap-northeast-1:000000000000:stack/bitovp-dev01/id",
 					Parameters: Object.entries(params).map(
 						([ParameterKey, ParameterValue]) => ({
 							ParameterKey,
@@ -383,4 +393,20 @@ test("replay rejects mismatched stack URLs before receipt, invocation, or API ac
 			assert.deepEqual(result.calls, ["cloudformation describe-stacks"]);
 		}
 	}
+});
+
+test("Watch checks the pinned AWS account before receiving events for a same-name tenant", (t) => {
+	const mismatch = runReplay(
+		t,
+		cloudfront,
+		["--allow-current-config"],
+		true,
+		"111111111111",
+	);
+	assert.equal(mismatch.status, 1);
+	assert.match(mismatch.stderr, /Unexpected AWS account/);
+	assert.deepEqual(mismatch.calls, ["sts get-caller-identity"]);
+	const pinned = runReplay(t, cloudfront, [], false, "000000000000");
+	assert.equal(pinned.status, 0, pinned.stderr);
+	assert.equal(pinned.calls.at(-1), "sqs delete-message");
 });

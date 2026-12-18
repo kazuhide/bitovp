@@ -62,7 +62,7 @@ else
   [[ $(wc -c < "$receipt") -eq $((${#resolved} + 1)) ]] || fail 'invalid preflight result'
 fi
 
-[[ $resolved =~ ^https://([a-z0-9-]+\.cloudfront\.net)$ ]] || fail 'invalid CloudFront URL'
+[[ $resolved =~ ^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.cloudfront\.net)$ ]] || fail 'invalid CloudFront URL'
 resolved_host=${BASH_REMATCH[1]}
 [[ $resolved == "${EXPECTED_PUBLIC_BASE_URL-$resolved}" ]] || fail 'URL differs from stack output'
 [[ -z $url || ( $url == "$resolved" && $host == "$resolved_host" ) ]] || fail 'URL or host differs from deployment'

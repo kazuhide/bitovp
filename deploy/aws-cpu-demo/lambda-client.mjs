@@ -24,7 +24,9 @@ export function createPublicBaseUrlResolver(env, read) {
 		const value = Parameter?.Value;
 		if (
 			typeof value !== "string" ||
-			!/^https:\/\/[a-z0-9-]+\.cloudfront\.net$/.test(value)
+			!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudfront\.net$/.test(
+				value,
+			)
 		)
 			throw new Error("Invalid CloudFront endpoint");
 		origin = value;

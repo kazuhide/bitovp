@@ -64,6 +64,7 @@ export function routeRecord(route, record) {
 
 export function createForwarder({
 	origin,
+	resolveOrigin = () => origin,
 	load,
 	token,
 	fetch = globalThis.fetch,
@@ -79,8 +80,9 @@ export function createForwarder({
 		for (const [index, record] of event.Records.entries()) {
 			for (const { id, route } of routes) {
 				if (!routeRecord(route, record)) continue;
+				// S3 probes and OFF events must not depend on endpoint availability.
 				const url =
-					origin +
+					(await resolveOrigin()) +
 					"/api/webhooks/watch-folders/" +
 					route.organizationId +
 					"/" +
@@ -134,33 +136,32 @@ export function createWatchHandler({
 	const resolvePublicBaseUrl = createPublicBaseUrlResolver(env, parameter);
 	const base = `/bitovp/${env.TENANT_CODE}/watch-routes/`;
 	const path = `${base}meta`;
-	return async (event, context) =>
-		createForwarder({
-			origin: await resolvePublicBaseUrl(),
-			fetch,
-			load: async () => {
-				const meta = await readAll(
-					(NextToken) =>
-						control("GetParametersByPath", {
-							Path: path,
-							Recursive: false,
-							NextToken,
-						}),
-					sleep,
-				);
-				return meta.map(({ Name, Value }) => ({
-					id: Name.slice(path.length + 1),
-					route: JSON.parse(Value),
-				}));
-			},
-			token: async (id) => {
-				const response = await parameter({
-					Name: `${base}token/${id}`,
-					WithDecryption: true,
-				});
-				return JSON.parse(response.Parameter.Value);
-			},
-		})(event, context);
+	return createForwarder({
+		resolveOrigin: resolvePublicBaseUrl,
+		fetch,
+		load: async () => {
+			const meta = await readAll(
+				(NextToken) =>
+					control("GetParametersByPath", {
+						Path: path,
+						Recursive: false,
+						NextToken,
+					}),
+				sleep,
+			);
+			return meta.map(({ Name, Value }) => ({
+				id: Name.slice(path.length + 1),
+				route: JSON.parse(Value),
+			}));
+		},
+		token: async (id) => {
+			const response = await parameter({
+				Name: `${base}token/${id}`,
+				WithDecryption: true,
+			});
+			return JSON.parse(response.Parameter.Value);
+		},
+	});
 }
 
 export const handler = createWatchHandler();

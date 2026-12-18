@@ -827,6 +827,26 @@ ${scripts}wait-healthy.sh`);
 					publicUrl(tenant, snapshot) === env.BITOVP_SETUP_APP_URL,
 				"Deployment target changed during setup.",
 			);
+			// A resume must not publish the registration page with a different
+			// access policy. Recheck the shared CIDRs immediately before SSM.
+			const actual = snapshot.params.WebAclArn ?? "";
+			check(
+				actual === (current.params.WebAclArn ?? ""),
+				"WAF changed during setup.",
+			);
+			if (env.ALLOWED_UI_CIDRS !== undefined) {
+				const expected = env.ALLOWED_UI_CIDRS
+					? tenantDomain({
+							env,
+							tenant,
+							current: snapshot,
+							createOnly: !!env.BITOVP_SETUP_SHARED_ID,
+							loadShared: () => stack(sharedName, edge),
+							account: () => env.EXPECTED_AWS_ACCOUNT_ID,
+						}).WebAclArn
+					: "";
+				check(actual === expected, "WAF does not match ALLOWED_UI_CIDRS.");
+			}
 		}
 		if (createOnly) verifyTarget(current);
 		const endpoint = publicUrl(tenant, current);

@@ -1213,3 +1213,59 @@ test("adding the shared WAF to an existing standard domain updates WebAclArn and
 		assert.equal(calls.filter((c) => c.command === "deploy").length, 1);
 	}
 });
+
+test("resume binds explicit UI ranges and the selected WAF until the command is sent", async () => {
+	const revision = spawnSync("git", ["rev-parse", "HEAD"], {
+		encoding: "utf8",
+	}).stdout.trim();
+	for (const scenario of [
+		"valid",
+		"unprotected",
+		"cleared",
+		"invalid",
+		"other",
+		"changed",
+		"midway",
+	]) {
+		const edge = sharedWaf("cloudfront");
+		let reads = 0;
+		const { env, stack, invoke, calls } = fixture({
+			"get-caller-identity": () => ({ Account: account }),
+			"describe-stacks": ([, name]) => {
+				if (name !== sharedName) return stack;
+				if (++reads === 2 && scenario === "midway")
+					edge.Stacks[0].Parameters[1].ParameterValue = "192.0.2.1/32";
+				return edge;
+			},
+		});
+		describeTenant(
+			stack,
+			scenario === "unprotected"
+				? ""
+				: scenario === "other"
+					? aclArn.replace("/shared/", "/another/")
+					: aclArn,
+		);
+		Object.assign(env, {
+			DOMAIN_MODE: "cloudfront",
+			ARTIFACT_BUCKET: "private-artifacts",
+			EXPECTED_AWS_ACCOUNT_ID: account,
+			ALLOWED_UI_CIDRS:
+				{ invalid: "oops", cleared: "", changed: "192.0.2.0/25" }[scenario] ??
+				ranges,
+		});
+		const result = invoke("setup", "--resume", stackId, app, revision);
+		if (scenario === "valid") await result;
+		else await assert.rejects(result, /WAF|ALLOWED_UI_CIDRS/);
+		const count = (command) =>
+			calls.filter((c) => c.command === command).length;
+		assert.equal(count("send-command"), scenario === "valid" ? 1 : 0, scenario);
+		assert.equal(
+			count("put-object"),
+			["valid", "midway"].includes(scenario) ? 1 : 0,
+			scenario,
+		);
+		assert.equal(count("delete-object"), count("put-object"));
+		assert.equal(count("create-stack"), 0);
+	}
+});

@@ -117,6 +117,7 @@ export async function setup({
 		tenant,
 		selected,
 	);
+	validateCidrs(env.ALLOWED_UI_CIDRS);
 	const standard = mode === "cloudfront";
 	const needsShared = !standard || Boolean(env.ALLOWED_UI_CIDRS);
 	const resolved = {
@@ -169,7 +170,6 @@ export async function setup({
 			standard ? stack(name, region) : undefined,
 		);
 	}
-	validateCidrs(env.ALLOWED_UI_CIDRS);
 	check(
 		/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(required("ALERT_EMAIL")),
 		"通知メールの宛先を確認してください。",

@@ -141,7 +141,7 @@ export function releaseCommand(bucket, { key, sha, installArgs }, expectedUrl) {
 	);
 	return `#!/bin/bash
 set -euo pipefail
-${expectedUrl ? `export EXPECTED_PUBLIC_BASE_URL=${expectedUrl}\n` : ""}export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+${expectedUrl ? `export EXPECTED_DOMAIN_MODE=cloudfront\nexport EXPECTED_PUBLIC_BASE_URL=${expectedUrl}\n` : ""}export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 for _ in {1..180}; do
   if [[ -f /var/lib/bitovp-bootstrap-ready ]]; then break; fi
   sleep 5
@@ -158,7 +158,15 @@ rm source.tgz
 # created under umask 077. Keep the private stage itself and host env intact.
 find . -mindepth 1 -type d -exec chmod 0755 {} +
 find . -type f -exec chmod a+rX,go-w {} +
-./deploy/aws-cpu-demo/host-scripts/install.sh ${installArgs.join(" ")}`;
+${
+	expectedUrl
+		? `if [[ ! -x ./deploy/aws-cpu-demo/host-scripts/sync-public-url.sh ]]; then
+  echo 'This release predates CloudFront default domain support. Select a compatible revision.' >&2
+  exit 1
+fi
+`
+		: ""
+}./deploy/aws-cpu-demo/host-scripts/install.sh ${installArgs.join(" ")}`;
 }
 
 export async function run(

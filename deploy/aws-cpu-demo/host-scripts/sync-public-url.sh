@@ -33,7 +33,9 @@ done < .env
 
 [[ $tenant =~ ^(dev|t)[0-9]{2,6}$ ]] || fail 'invalid tenant'
 [[ ( -z $url && -z $host ) || ( -n $url && -n $host ) ]] || fail 'incomplete URL and host pair'
-case ${mode:-custom} in
+mode=${mode:-custom}
+[[ $mode == "${EXPECTED_DOMAIN_MODE-$mode}" ]] || fail 'domain mode differs from stack'
+case $mode in
   custom)
     [[ -n $url && $url == "https://$host" ]] || fail 'invalid custom endpoint'
     [[ $url == "${EXPECTED_PUBLIC_BASE_URL-$url}" ]] || fail 'unexpected custom endpoint'

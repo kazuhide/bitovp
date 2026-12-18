@@ -271,3 +271,21 @@ test("custom and legacy installations keep their exact file and never contact SS
 	}
 	assert.equal(read(trace), "");
 });
+
+test("a CloudFront deployment cannot fall back to the legacy custom mode when the host mode drifts", (t) => {
+	const { run, file, trace } = fixture(t);
+	for (const mode of ["", "DOMAIN_MODE=custom\n"]) {
+		const existing = `TENANT_CODE=dev01\n${mode}${pair}`;
+		writeFileSync(file, existing);
+		for (const phase of ["--preflight", "--apply"]) {
+			const result = run(phase, {
+				EXPECTED_DOMAIN_MODE: "cloudfront",
+				EXPECTED_PUBLIC_BASE_URL: url,
+			});
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /domain mode differs/);
+			assert.equal(read(file), existing);
+		}
+	}
+	assert.equal(read(trace), "");
+});

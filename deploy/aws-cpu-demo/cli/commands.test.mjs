@@ -1269,3 +1269,41 @@ test("resume binds explicit UI ranges and the selected WAF until the command is 
 		assert.equal(count("create-stack"), 0);
 	}
 });
+
+test("the release command rejects pre-CloudFront archives before installation only on standard domains", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "bitovp-release-mode-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const scripts = join(root, "deploy/aws-cpu-demo/host-scripts");
+	mkdirSync(scripts, { recursive: true });
+	writeFileSync(
+		join(scripts, "install.sh"),
+		'#!/bin/bash\necho "install $EXPECTED_DOMAIN_MODE $EXPECTED_PUBLIC_BASE_URL"\n',
+		{ mode: 0o755 },
+	);
+	const start = (origin) => {
+		const script = releaseCommand("private-artifacts", payload, origin);
+		const body = script.replace(
+			/export PATH=[\s\S]*?find \. -type f [^\n]*\n/,
+			"",
+		);
+		assert.ok(!body.includes("aws s3api"));
+		return spawnSync("bash", ["-c", body], {
+			cwd: root,
+			encoding: "utf8",
+			env: { PATH: process.env.PATH },
+		});
+	};
+	const legacy = start(undefined);
+	assert.equal(legacy.status, 0, legacy.stderr);
+	assert.match(legacy.stdout, /install/);
+	const invalid = start(cfUrl);
+	assert.equal(invalid.status, 1);
+	assert.match(invalid.stderr, /CloudFront/);
+	assert.equal(invalid.stdout, "");
+	writeFileSync(join(scripts, "sync-public-url.sh"), "#!/bin/bash\n", {
+		mode: 0o755,
+	});
+	const current = start(cfUrl);
+	assert.equal(current.status, 0, current.stderr);
+	assert.equal(current.stdout.trim(), `install cloudfront ${cfUrl}`);
+});

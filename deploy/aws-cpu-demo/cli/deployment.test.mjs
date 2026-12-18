@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
 import { withArtifact } from "../artifacts.mjs";
@@ -188,6 +195,19 @@ test("regional stack isolates networking, token paths and the only public entry 
 		JSON.stringify(statements("WatchRole")),
 		/StartInstances|StopInstances|ssm:PutParameter/,
 	);
+	const watchReads = statements("WatchRole").filter((s) =>
+		String(s.Action).includes("ssm:Get"),
+	);
+	assert.deepEqual(
+		watchReads.map((s) => s.Action),
+		["ssm:GetParametersByPath", "ssm:GetParameter"],
+	);
+	assert.ok(
+		watchReads[0].Resource.every((r) => r.includes("/watch-routes/meta")),
+	);
+	assert.ok(
+		watchReads[1].Resource.every((r) => r.endsWith("/watch-routes/token/*")),
+	);
 	assert.doesNotMatch(
 		JSON.stringify(statements("AppRole")),
 		/ec2messages|ec2:StopInstances/,
@@ -309,6 +329,7 @@ test("NAT signals readiness only after low-memory installation and verified forw
 		"oom",
 		"inactive",
 		"forwarding-off",
+		"ssh-active",
 		"missing-rule",
 	]) {
 		const dir = mkdtempSync(join(tmpdir(), "bitovp-nat-"));
@@ -334,7 +355,10 @@ dnf() {
 sysctl() {
   if [[ "$1" == "-n" && "$scenario" == forwarding-off ]]; then echo 0; else echo 1; fi
 }
-systemctl() { [[ "$1" != is-active || "$scenario" != inactive ]]; }
+systemctl() {
+  [[ "$1" != mask || ( "$*" == "mask --now sshd.service" && "$scenario" != ssh-active ) ]] || return 1
+  [[ "$1" != is-active || "$scenario" != inactive ]]
+}
 nft() { if [[ "$scenario" != missing-rule ]]; then cat nft.conf; fi; }
 ${boot}`,
 				],
@@ -382,5 +406,72 @@ test("both source releases include the Web option catalog and its license", asyn
 			}
 			assert.ok(!files.includes(`${catalog}/sdk-probe.cpp`));
 		});
+	}
+});
+
+test("SSM administration leaves no SSH service or Ubuntu socket enabled", () => {
+	assert.match(
+		script,
+		/snap start --enable amazon-ssm-agent\s+(?:#.*\s+)?systemctl mask --now ssh\.socket ssh\.service/,
+	);
+	assert.match(
+		resources.Nat.Properties.UserData["Fn::Base64"],
+		/systemctl mask --now sshd\.service/,
+	);
+});
+
+test("pinned setup Lambda ZIP ignores a different checkout, including uncommitted code", async () => {
+	const temp = mkdtempSync(join(tmpdir(), "bitovp-source-"));
+	try {
+		const original = process.cwd();
+		const git = (...args) =>
+			execFileSync("git", args, { cwd: temp, encoding: "utf8" }).trim();
+		git("init", "-q");
+		const files = [
+			...[
+				"launcher/index.mjs",
+				"launcher/launcher.html",
+				"watch-forwarder/index.mjs",
+				"bootstrap/index.mjs",
+				"lambda-client.mjs",
+			].map((file) => `${base}/${file}`),
+			"tools/s3-watch-folder/index.mjs",
+		];
+		for (const file of files) {
+			mkdirSync(dirname(join(temp, file)), { recursive: true });
+			writeFileSync(join(temp, file), "first");
+		}
+		git("add", ".");
+		git(
+			"-c",
+			"user.name=fixture",
+			"-c",
+			"user.email=fixture@example.org",
+			"-c",
+			"commit.gpgsign=false",
+			"commit",
+			"-qm",
+			"fixture",
+		);
+		const ref = git("rev-parse", "HEAD");
+		writeFileSync(join(temp, files[0]), "uncommitted");
+		try {
+			process.chdir(temp);
+			await withArtifact(
+				"dev01",
+				null,
+				({ file }) => {
+					assert.equal(
+						execFileSync("unzip", ["-p", file, files[0]], { encoding: "utf8" }),
+						"first",
+					);
+				},
+				ref,
+			);
+		} finally {
+			process.chdir(original);
+		}
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
 	}
 });

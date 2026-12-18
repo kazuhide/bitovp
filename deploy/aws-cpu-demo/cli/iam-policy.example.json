@@ -19,12 +19,21 @@
         "cloudformation:ValidateTemplate",
         "cloudformation:GetTemplateSummary",
         "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeInternetGateways",
+        "servicequotas:GetServiceQuota",
         "ec2:DescribeInstances",
         "ssm:GetCommandInvocation",
         "ssm:DescribeSessions",
         "ssm:DescribeInstanceInformation"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "CheckPublicZone",
+      "Effect": "Allow",
+      "Action": ["route53:GetHostedZone", "route53:ListResourceRecordSets"],
+      "Resource": "arn:aws:route53:::hostedzone/Z0123456789"
     },
     {
       "Sid": "UseDedicatedExecutionRoles",
@@ -56,6 +65,7 @@
       "Action": ["ssm:StartSession", "ssm:SendCommand"],
       "Resource": [
         "arn:aws:ssm:ap-northeast-1::document/AWS-RunShellScript",
+        "arn:aws:ssm:ap-northeast-1::document/AWS-StartInteractiveCommand",
         "arn:aws:ssm:ap-northeast-1:000000000000:document/SSM-SessionManagerRunShell"
       ]
     },

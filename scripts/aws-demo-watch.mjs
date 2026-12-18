@@ -30,17 +30,22 @@ function aws(service, command, input, invoke) {
 			"--output",
 			"json",
 			"--no-cli-pager",
-			"--cli-input-json",
-			`file://${put("input", input)}`,
 		];
+		// AWS CLI v2 validates the required function name before it reads
+		// --cli-input-json for the streaming Lambda invoke command.
 		if (invoke)
 			args.push(
+				"--function-name",
+				input.FunctionName,
+				"--invocation-type",
+				input.InvocationType,
 				"--payload",
 				`fileb://${put("event", invoke)}`,
 				"--cli-read-timeout",
 				"910",
 				`${dir}/receipt`,
 			);
+		else args.push("--cli-input-json", `file://${put("input", input)}`);
 		const result = spawnSync("aws", args, {
 			encoding: "utf8",
 			maxBuffer: 16 * 1024 * 1024,

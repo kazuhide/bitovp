@@ -457,6 +457,9 @@ async function main([command, tenant, ...args]) {
 			WaitTimeSeconds: 2,
 		}).Messages ?? [];
 	if (!messages.length) display({ messages: 0 });
+	// With zero visibility SQS can return the same ID multiple times in one
+	// response, each time with a different receipt. Keep the queue available.
+	const displayed = new Set();
 	for (const message of messages) {
 		const receipt = { QueueUrl, ReceiptHandle: message.ReceiptHandle };
 		try {
@@ -468,6 +471,10 @@ async function main([command, tenant, ...args]) {
 					.join(":") === arn,
 				"Unexpected event source",
 			);
+			if (dry && message.MessageId) {
+				if (displayed.has(message.MessageId)) continue;
+				displayed.add(message.MessageId);
+			}
 			display({
 				message: message.MessageId,
 				records: envelope.requestPayload.Records.map((r) => ({

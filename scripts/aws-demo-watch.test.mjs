@@ -275,8 +275,15 @@ switch(command){
  case "sts get-caller-identity": emit({ Account: "000000000000" }); break;
  case "cloudformation describe-stacks":
   emit({Stacks:[JSON.parse(process.env.STACK)]});break;
- case "sqs receive-message":
-  emit({Messages:[{MessageId:"one",ReceiptHandle:"r", Body: JSON.stringify({requestContext:{functionArn:arn},requestPayload:{ Records:[{eventTime:"2026-01-01T00:00:00.000Z",s3:{bucket:{name:"src"},object:{key:"file"}}}] }})}]});break;
+ case "sqs receive-message": {
+  const input=JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json"))));
+  const item={MessageId:"one",ReceiptHandle:"r", Body: JSON.stringify({requestContext:{functionArn:arn},requestPayload:{ Records:[{eventTime:"2026-01-01T00:00:00.000Z",s3:{bucket:{name:"src"},object:{key:"file"}}}] }})};
+  if (input.VisibilityTimeout===0) {
+    assert.equal(input.MaxNumberOfMessages,10);
+    emit({Messages:[item,{...item, ReceiptHandle:"r2"},{...item, MessageId:"two", ReceiptHandle:"r3"}]});
+  } else emit({Messages:[item]});
+  break;
+ }
  case "lambda invoke":
   assert.equal(arg("--function-name"),arn);
   assert.equal(arg("--invocation-type"),"RequestResponse");
@@ -360,6 +367,23 @@ test("watch-replay supplies the required Lambda CLI arguments and deletes only a
 			"lambda invoke",
 			"sqs delete-message",
 		]);
+	}
+});
+test("dry run shows each SQS message once even with zero visibility, while preserving distinct messages for the same key", (t) => {
+	for (const stack of [custom, cloudfront]) {
+		const result = runReplay(t, stack, ["--dry-run"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(result.calls, [
+			"cloudformation describe-stacks",
+			"sqs receive-message",
+		]);
+		assert.deepEqual(
+			Array.from(
+				result.stdout.matchAll(/"message": "(one|two)"/g),
+				([, id]) => id,
+			),
+			["one", "two"],
+		);
 	}
 });
 test("CloudFront conflict review uses the matched origin even without approval and retains the message", (t) => {

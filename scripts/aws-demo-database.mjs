@@ -19,7 +19,7 @@ import {
 	databaseBlockers,
 	fence,
 } from "../deploy/aws-cpu-demo/host-scripts/workload.mjs";
-import { runFixture } from "./postgres-integration.mjs";
+import { command, runFixture } from "./postgres-integration.mjs";
 
 const { Pool } = createRequire(
 	new URL("../deploy/aws-cpu-demo/host-scripts/package.json", import.meta.url),
@@ -221,7 +221,12 @@ async function previewSweepQueries(datasourceUrl) {
 
 // Place real writers behind the stop fence. A cancelled PostgreSQL statement
 // aborts its transaction, but the same Worker session must survive a rollback.
-async function previewSweepFixture(admin, app, datasourceUrl) {
+async function previewSweepFixture(
+	admin,
+	app,
+	datasourceUrl,
+	truncated = false,
+) {
 	const [expiry, exhausted] = await previewSweepQueries(datasourceUrl);
 	const held = await fence(app);
 	const clients = [],
@@ -297,29 +302,43 @@ WHERE "id" = gen_random_uuid() AND "status"='RUNNING' AND "expiresAt" > now()`,
 			),
 			await update(await connect(app), {
 				...expiry,
-				text: `${expiry.text} AND "id" = gen_random_uuid()`,
-			}),
-			await update(await connect(app), {
-				...expiry,
 				text: expiry.text.replace("<=", ">"),
 			}),
 		);
-		for (const sql of [expiry, exhausted]) {
-			const sweep = await update(worker, sql);
-			await waiting(original[0].pid, [...controls, sweep]);
-			assert.equal(await held.cancelPreviewSweep(wrong), 0);
-			assert.equal(await held.cancelPreviewSweep(address), 1);
-			assert.equal(await sweep.done, "57014");
-			await assert.rejects(worker.query("SELECT 1"), { code: "25P02" });
-			await worker.query("ROLLBACK");
-			assert.equal(
-				(await worker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid,
-				sweep.pid,
+		const perId = await update(await connect(app), {
+			...expiry,
+			text: `${expiry.text} AND "id" = gen_random_uuid()`,
+		});
+		controls.push(perId);
+		if (truncated) {
+			await waiting(original[0].pid, controls);
+			// The per-ID update looks identical to the allowed maintenance query.
+			const { rows } = await admin.query(
+				"SELECT query FROM pg_stat_activity WHERE pid=$1",
+				[perId.pid],
 			);
+			assert.equal(rows[0].query, expiry.text);
 			assert.equal(await held.cancelPreviewSweep(address), 0);
 			await held.verify();
-			assert.deepEqual(await lock(), original);
 			await waiting(original[0].pid, controls);
+		} else {
+			for (const sql of [expiry, exhausted]) {
+				const sweep = await update(worker, sql);
+				await waiting(original[0].pid, [...controls, sweep]);
+				assert.equal(await held.cancelPreviewSweep(wrong), 0);
+				assert.equal(await held.cancelPreviewSweep(address), 1);
+				assert.equal(await sweep.done, "57014");
+				await assert.rejects(worker.query("SELECT 1"), { code: "25P02" });
+				await worker.query("ROLLBACK");
+				assert.equal(
+					(await worker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid,
+					sweep.pid,
+				);
+				assert.equal(await held.cancelPreviewSweep(address), 0);
+				await held.verify();
+				assert.deepEqual(await lock(), original);
+				await waiting(original[0].pid, controls);
+			}
 		}
 	} finally {
 		await held.release();
@@ -328,7 +347,9 @@ WHERE "id" = gen_random_uuid() AND "status"='RUNNING' AND "expiresAt" > now()`,
 	}
 	for (const control of controls) assert.equal(await control.done, "OK");
 	console.log(
-		"Only the two Worker preview sweeps cancelled, session and stop fence retained",
+		truncated
+			? "Truncated preview task update left alone"
+			: "Only the two Worker preview sweeps cancelled, session and stop fence retained",
 	);
 }
 
@@ -453,6 +474,39 @@ test "$rc" = 1
 }
 concurrentStopFixture();
 await runFixture({ run });
+// PostgreSQL reserves one byte for the terminator. Force a longer UPDATE to
+// end at the exact boundary of the 244-byte expiry query in pg_stat_activity.
+await runFixture(
+	{
+		run: async ({ env }) => {
+			const admin = new Pool({
+				connectionString: env.BITOVP_TENANT_TEST_ADMIN_URL,
+			});
+			const app = new Pool({
+				connectionString: env.BITOVP_TENANT_TEST_APP_URL,
+				statement_timeout: 3000,
+			});
+			try {
+				await previewSweepFixture(
+					admin,
+					app,
+					env.BITOVP_TENANT_TEST_APP_URL,
+					true,
+				);
+			} finally {
+				await Promise.all([app.end(), admin.end()]);
+			}
+		},
+	},
+	(executable, args, options) =>
+		command(
+			executable,
+			executable === "docker" && args.includes("run")
+				? [...args, "-c", "track_activity_query_size=245"]
+				: args,
+			options,
+		),
+);
 async function watchFixture({ admin, app, db, org, directory }) {
 	const preset = randomUUID(),
 		credential = randomUUID(),

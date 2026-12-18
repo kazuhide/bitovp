@@ -198,6 +198,8 @@ export async function fence(pool) {
                 AND a.datname = current_database() AND a.usename = current_user
                 AND a.backend_type = 'client backend' AND a.client_addr = $2::inet
                 AND a.state = 'active' AND a.wait_event_type = 'Lock'
+                -- A truncated per-task UPDATE can appear equal to a shorter sweep.
+                AND pg_size_bytes(current_setting('track_activity_query_size')) >= 1024
                 AND a.query = ANY($3::text[])
                 AND f.pid = ANY(pg_blocking_pids(a.pid))`,
 			[client.processID, address, previewSweeps],

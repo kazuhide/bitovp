@@ -1281,7 +1281,10 @@ test("the release command rejects pre-CloudFront archives before installation on
 		{ mode: 0o755 },
 	);
 	const start = (origin) => {
-		const script = releaseCommand("private-artifacts", payload, origin);
+		const script = releaseCommand("private-artifacts", payload, origin).replace(
+			"/opt/bitovp/.env",
+			"./host.env",
+		);
 		const body = script.replace(
 			/export PATH=[\s\S]*?find \. -type f [^\n]*\n/,
 			"",
@@ -1303,6 +1306,19 @@ test("the release command rejects pre-CloudFront archives before installation on
 	writeFileSync(join(scripts, "sync-public-url.sh"), "#!/bin/bash\n", {
 		mode: 0o755,
 	});
+	// Earlier executable helpers ignored the expected mode. The release wrapper
+	// must enforce it even if the archived installer never checks the host.
+	for (const mode of ["", "DOMAIN_MODE=custom\n"]) {
+		writeFileSync(
+			join(root, "host.env"),
+			`${mode}PUBLIC_BASE_URL=${cfUrl}\nPUBLIC_HOST=${cfHost}\n`,
+		);
+		const drift = start(cfUrl);
+		assert.equal(drift.status, 1);
+		assert.match(drift.stderr, /domain mode/);
+		assert.equal(drift.stdout, "");
+	}
+	writeFileSync(join(root, "host.env"), "DOMAIN_MODE=cloudfront\n");
 	const current = start(cfUrl);
 	assert.equal(current.status, 0, current.stderr);
 	assert.equal(current.stdout.trim(), `install cloudfront ${cfUrl}`);

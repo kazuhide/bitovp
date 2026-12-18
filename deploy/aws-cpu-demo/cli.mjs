@@ -164,6 +164,11 @@ ${
   echo 'This release predates CloudFront default domain support. Select a compatible revision.' >&2
   exit 1
 fi
+# Older installers do not enforce EXPECTED_DOMAIN_MODE.
+if ! grep -Fxq 'DOMAIN_MODE=cloudfront' /opt/bitovp/.env; then
+  echo 'The host domain mode differs from the CloudFront stack.' >&2
+  exit 1
+fi
 `
 		: ""
 }./deploy/aws-cpu-demo/host-scripts/install.sh ${installArgs.join(" ")}`;

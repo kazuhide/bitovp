@@ -42,6 +42,8 @@ else
   exit 2
 fi
 
+"$stage/$scripts/sync-public-url.sh" --preflight "$stage/.resolved-public-url"
+
 cd "$root"
 pending=.deploy-pending
 permit=/run/bitovp-install-start
@@ -145,8 +147,10 @@ done
 install -d -m 0750 -o 1000 -g 1000 verify-runs
 envfile=$(mktemp .env.XXXXXXXX)
 sed -E '/^BITOVP_(WEB|WORKER)_IMAGE=/d' .env > "$envfile"
+if [[ -n $(tail -c 1 "$envfile") ]]; then printf '\n' >> "$envfile"; fi
 printf 'BITOVP_WEB_IMAGE=%s\nBITOVP_WORKER_IMAGE=%s\n' "$web" "$worker" >> "$envfile"
 mv -f "$envfile" .env
+"$root/$scripts/sync-public-url.sh" --apply "$stage/.resolved-public-url"
 install -m 0644 "$scripts"/*.service "$scripts"/*.socket "$scripts"/*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now bitovp-watch-route-sync.socket

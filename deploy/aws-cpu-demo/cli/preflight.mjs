@@ -1,6 +1,13 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
+import {
+	publicUrl,
+	stableShared,
+	stackMode,
+	validateWebAcl,
+} from "./domain.mjs";
+
 const region = "ap-northeast-1";
 const edge = "us-east-1";
 const dnsName = (name) => name.toLowerCase().replace(/\.$/, "");
@@ -27,8 +34,29 @@ function installed(name) {
 	});
 }
 
-// The CLI has already validated the target, verified STS and looked up both
-// stacks. Only an explicitly absent tenant needs additional network capacity.
+export function publicZone(aws, hostedZoneId, evalBaseDomain) {
+	const id = zoneId(hostedZoneId);
+	const { HostedZone: zone } = aws(
+		"route53",
+		"get-hosted-zone",
+		["--id", id],
+		edge,
+	);
+	if (zoneId(zone.Id) !== id || zone.Config?.PrivateZone !== false) {
+		return [
+			zone.Config?.PrivateZone === true ? "error" : "unknown",
+			"指定した Route 53 公開ホストゾーンを確認してください。",
+		];
+	}
+	const base = dnsName(zone.Name);
+	if (!within(evalBaseDomain, base))
+		return [
+			"error",
+			`${evalBaseDomain} を管理する公開ホストゾーンを指定してください。`,
+		];
+	return ["ok", base];
+}
+// The CLI has already verified STS and looked up the applicable stacks. Only an explicitly absent tenant needs additional network capacity.
 export function preflight({
 	aws,
 	account,
@@ -40,8 +68,11 @@ export function preflight({
 	shared,
 	selectZone,
 	preferredZone,
+	mode = "custom",
+	allowedUiCidrs,
 	hasCommand = installed,
 }) {
+	const standard = mode === "cloudfront";
 	const host = `${tenant}.${evalBaseDomain}`;
 	const target = {
 		account,
@@ -51,7 +82,9 @@ export function preflight({
 		hostedZoneId,
 		evalBaseDomain,
 		artifactBucket,
-		url: `https://${host}`,
+		url: standard
+			? (current?.output.AppUrl ?? "https://<自動発行>.cloudfront.net")
+			: `https://${host}`,
 	};
 	const checks = [];
 	const add = (name, status, message) => checks.push({ name, status, message });
@@ -88,8 +121,18 @@ export function preflight({
 		["shared-stack", shared],
 		["tenant-stack", current],
 	]) {
+		if (standard && name === "shared-stack" && !allowedUiCidrs) {
+			add(name, "skip", "WAF を使わないため、共有スタックは不要です。");
+			continue;
+		}
 		if (!stack) {
-			add(name, "ok", "新規作成");
+			add(
+				name,
+				"ok",
+				standard && name === "shared-stack"
+					? "新規作成（WAF 専用共有スタック）"
+					: "新規作成",
+			);
 			continue;
 		}
 		inspect(
@@ -97,9 +140,31 @@ export function preflight({
 			"CloudFormation のパラメータと出力を確認してください。",
 			() => {
 				const { params, output } = stack;
+				const actual = stackMode(params, output);
+				if (standard && name === "shared-stack") {
+					if (
+						!stableShared(stack) ||
+						params.AllowedUiCidrs !== allowedUiCidrs ||
+						!output.WebAclArn
+					)
+						return [
+							"error",
+							"共有スタックの状態と WAF の許可 IP を確認してください。",
+						];
+					validateWebAcl(output.WebAclArn, account);
+					return ["ok", "既存の共有 WAF を使用します。"];
+				}
+				if (!standard && actual === "cloudfront" && name === "shared-stack")
+					return [
+						"error",
+						"共有スタックには WAF のみがあります。stack-shared で独自ドメインの証明書を追加してください。",
+					];
+				if (standard && actual === mode) publicUrl(tenant, stack);
 				if (
-					zoneId(params.HostedZoneId) !== zoneId(hostedZoneId) ||
-					dnsName(params.EvalBaseDomain) !== evalBaseDomain ||
+					actual !== mode ||
+					(!standard &&
+						(zoneId(params.HostedZoneId) !== zoneId(hostedZoneId) ||
+							dnsName(params.EvalBaseDomain) !== evalBaseDomain)) ||
 					(name === "tenant-stack" &&
 						(output.TenantCode !== tenant ||
 							(output.WatchForwarderLambdaArn &&
@@ -123,76 +188,69 @@ export function preflight({
 		);
 	}
 
-	inspect(
-		"dns",
-		"Route 53 のゾーン ID とレコード参照権限を確認してください。",
-		() => {
-			const id = zoneId(hostedZoneId);
-			const { HostedZone: zone } = aws(
-				"route53",
-				"get-hosted-zone",
-				["--id", id],
-				edge,
-			);
-			if (zoneId(zone.Id) !== id || zone.Config?.PrivateZone !== false) {
-				return [
-					zone.Config?.PrivateZone === true ? "error" : "unknown",
-					"指定した Route 53 公開ホストゾーンを確認してください。",
-				];
-			}
-			const base = dnsName(zone.Name);
-			if (!within(evalBaseDomain, base))
-				return [
-					"error",
-					`${evalBaseDomain} を管理する公開ホストゾーンを指定してください。`,
-				];
-			// Let the CLI paginate. Avoid returning unrelated DNS values.
-			const records = aws(
-				"route53",
-				"list-resource-record-sets",
-				[
-					"--hosted-zone-id",
-					id,
-					"--query",
-					"{ResourceRecordSets:ResourceRecordSets[].{Name:Name,Type:Type},NextToken:NextToken}",
-				],
-				edge,
-			);
-			if (
-				records.NextToken ||
-				records.IsTruncated ||
-				!Array.isArray(records.ResourceRecordSets)
-			)
-				return [
-					"unknown",
-					"Route 53 のレコードを最後まで取得できませんでした。",
-				];
-			const conflicts = [];
-			for (const record of records.ResourceRecordSets) {
-				const name = dnsName(record.Name);
-				const type = record.Type.toUpperCase();
-				if (!name || !type)
+	if (standard)
+		add(
+			"dns",
+			"skip",
+			"CloudFront 標準ドメインのため Route 53 の確認を省略します。",
+		);
+	else
+		inspect(
+			"dns",
+			"Route 53 のゾーン ID とレコード参照権限を確認してください。",
+			() => {
+				const [status, base] = publicZone(aws, hostedZoneId, evalBaseDomain);
+				if (status !== "ok") return [status, base];
+				const id = zoneId(hostedZoneId);
+				// Let the CLI paginate. Avoid returning unrelated DNS values.
+				const records = aws(
+					"route53",
+					"list-resource-record-sets",
+					[
+						"--hosted-zone-id",
+						id,
+						"--query",
+						"{ResourceRecordSets:ResourceRecordSets[].{Name:Name,Type:Type},NextToken:NextToken}",
+					],
+					edge,
+				);
+				if (
+					records.NextToken ||
+					records.IsTruncated ||
+					!Array.isArray(records.ResourceRecordSets)
+				)
 					return [
 						"unknown",
-						"Route 53 のレコードの名前と種類を確認できません。",
+						"Route 53 のレコードを最後まで取得できませんでした。",
 					];
-				if (
-					(type === "NS" && name !== base && within(host, name)) ||
-					(name === evalBaseDomain &&
-						(type === "CNAME" || (!shared && type === "CAA"))) ||
-					(name === host &&
-						(type === "CNAME" || type === "AAAA" || (!current && type === "A")))
-				)
-					conflicts.push(`${name} (${type})`);
-			}
-			return conflicts.length
-				? [
-						"error",
-						`既存の DNS 設定があります。委任先のゾーンまたは別の名前を選んでください。 ${conflicts.join(", ")}`,
-					]
-				: ["ok", `公開ゾーン ${base} 内に明らかな競合はありません。`];
-		},
-	);
+				const conflicts = [];
+				for (const record of records.ResourceRecordSets) {
+					const name = dnsName(record.Name);
+					const type = record.Type.toUpperCase();
+					if (!name || !type)
+						return [
+							"unknown",
+							"Route 53 のレコードの名前と種類を確認できません。",
+						];
+					if (
+						(type === "NS" && name !== base && within(host, name)) ||
+						(name === evalBaseDomain &&
+							(type === "CNAME" || (!shared && type === "CAA"))) ||
+						(name === host &&
+							(type === "CNAME" ||
+								type === "AAAA" ||
+								(!current && type === "A")))
+					)
+						conflicts.push(`${name} (${type})`);
+				}
+				return conflicts.length
+					? [
+							"error",
+							`既存の DNS 設定があります。委任先のゾーンまたは別の名前を選んでください。 ${conflicts.join(", ")}`,
+						]
+					: ["ok", `公開ゾーン ${base} 内に明らかな競合はありません。`];
+			},
+		);
 
 	inspect(
 		"s3",

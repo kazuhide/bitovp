@@ -4,14 +4,22 @@ Parameters:
   TenantCode:
     Type: String
     AllowedPattern: '^(dev|t)[0-9]{2,6}$'
+  DomainMode:
+    Type: String
+    Default: custom
+    AllowedValues: [custom, cloudfront]
   HostedZoneId:
-    Type: AWS::Route53::HostedZone::Id
+    Type: String
+    Default: ''
+    AllowedPattern: '^(Z[A-Z0-9]+)?$'
   EvalBaseDomain:
     Type: String
-    AllowedPattern: '^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$'
+    Default: ''
+    AllowedPattern: '^([a-z0-9][a-z0-9.-]*\.[a-z]{2,})?$'
   WildcardCertificateArn:
     Type: String
-    AllowedPattern: '^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[a-f0-9-]+$'
+    Default: ''
+    AllowedPattern: '^(arn:aws:acm:us-east-1:[0-9]{12}:certificate/[a-f0-9-]+)?$'
   WebAclArn:
     Type: String
     Default: ''
@@ -56,7 +64,28 @@ Parameters:
   NatAmi:
     Type: AWS::EC2::Image::Id
     Description: Amazon Linux 2023 arm64.
+Rules:
+  CustomDomainParams:
+    RuleCondition: !Equals [!Ref DomainMode, custom]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref HostedZoneId, '']]
+        AssertDescription: HostedZoneId must be set in custom mode.
+      - Assert: !Not [!Equals [!Ref EvalBaseDomain, '']]
+        AssertDescription: EvalBaseDomain must be set in custom mode.
+      - Assert: !Not [!Equals [!Ref WildcardCertificateArn, '']]
+        AssertDescription: WildcardCertificateArn must be set in custom mode.
+  CloudFrontDefaultParams:
+    RuleCondition: !Equals [!Ref DomainMode, cloudfront]
+    Assertions:
+      - Assert: !Equals [!Ref HostedZoneId, '']
+        AssertDescription: HostedZoneId must be empty in cloudfront mode.
+      - Assert: !Equals [!Ref EvalBaseDomain, '']
+        AssertDescription: EvalBaseDomain must be empty in cloudfront mode.
+      - Assert: !Equals [!Ref WildcardCertificateArn, '']
+        AssertDescription: WildcardCertificateArn must be empty in cloudfront mode.
 Conditions:
+  UseCustomDomain: !Equals [!Ref DomainMode, custom]
+  UseCloudFrontDefault: !Equals [!Ref DomainMode, cloudfront]
   FilterUI: !Not [!Equals [!Ref WebAclArn, '']]
   UseNatInstance: !Equals [!Ref EgressMode, nat-instance]
   UseNatGateway: !Equals [!Ref EgressMode, nat-gateway]
@@ -316,6 +345,12 @@ Resources:
                   - ssm:UpdateAssociationStatus
                   - ssm:UpdateInstanceAssociationStatus
                 Resource: '*'
+              - !If
+                - UseCloudFrontDefault
+                - Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/endpoint/public-base-url'
+                - !Ref AWS::NoValue
               - Effect: Allow
                 Action: ssm:GetParameter
                 Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/bootstrap/origin-verify'
@@ -388,6 +423,12 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/meta'
                   - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/watch-routes/meta/*'
+              - !If
+                - UseCloudFrontDefault
+                - Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/endpoint/public-base-url'
+                - !Ref AWS::NoValue
               - Effect: Allow
                 Action: ssm:GetParameter
                 Resource:
@@ -419,7 +460,8 @@ Resources:
       Environment:
         Variables:
           TENANT_CODE: !Ref TenantCode
-          PUBLIC_BASE_URL: !Sub 'https://${TenantCode}.${EvalBaseDomain}'
+          PUBLIC_BASE_URL: !If [UseCustomDomain, !Sub 'https://${TenantCode}.${EvalBaseDomain}', '']
+          PUBLIC_BASE_URL_PARAMETER: !If [UseCloudFrontDefault, !Sub '/bitovp/${TenantCode}/endpoint/public-base-url', '']
   WatchFailureRouting:
     Type: AWS::Lambda::EventInvokeConfig
     Condition: WatchEnabled
@@ -523,8 +565,7 @@ Resources:
             REDIS_URL=redis://127.0.0.1:6379
             AWS_REGION=ap-northeast-1
             TENANT_CODE=${TenantCode}
-            PUBLIC_BASE_URL=https://${TenantCode}.${EvalBaseDomain}
-            PUBLIC_HOST=${TenantCode}.${EvalBaseDomain}
+            ${EndpointEnv}
             INGRESS_MODE=static
             BITOVP_LOCAL_GPU_ENABLED=false
             BITOVP_AWS_WATCH_LAMBDA_ARN=${WatchArn}
@@ -539,7 +580,13 @@ Resources:
             printf 'ORIGIN_VERIFY=%s\n' "$secret" > .env.gateway
             chmod 0600 .env .env.migrate .env.gateway
             touch /var/lib/bitovp-bootstrap-ready
-          - WatchArn: !If [WatchEnabled, !GetAtt WatchForwarder.Arn, '']
+          - EndpointEnv: !If
+              - UseCustomDomain
+              - !Sub |-
+                  PUBLIC_BASE_URL=https://${TenantCode}.${EvalBaseDomain}
+                  PUBLIC_HOST=${TenantCode}.${EvalBaseDomain}
+              - DOMAIN_MODE=cloudfront
+            WatchArn: !If [WatchEnabled, !GetAtt WatchForwarder.Arn, '']
             Socket: !If [WatchEnabled, /run/bitovp-watch-route-sync/sync.sock, '']
   LauncherLogs:
     Type: AWS::Logs::LogGroup
@@ -582,6 +629,12 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript'
                   - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${AppEc2}'
+              - !If
+                - UseCloudFrontDefault
+                - Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bitovp/${TenantCode}/endpoint/public-base-url'
+                - !Ref AWS::NoValue
               - Effect: Allow
                 Action: ssm:GetParameter
                 Resource:
@@ -612,7 +665,8 @@ Resources:
       Environment:
         Variables:
           TENANT_CODE: !Ref TenantCode
-          PUBLIC_BASE_URL: !Sub 'https://${TenantCode}.${EvalBaseDomain}'
+          PUBLIC_BASE_URL: !If [UseCustomDomain, !Sub 'https://${TenantCode}.${EvalBaseDomain}', '']
+          PUBLIC_BASE_URL_PARAMETER: !If [UseCloudFrontDefault, !Sub '/bitovp/${TenantCode}/endpoint/public-base-url', '']
           APP_INSTANCE_ID: !Ref AppEc2
           NAT_INSTANCE_ID: !If [UseNatInstance, !Ref Nat, '']
           TOPIC_ARN: !Ref Alerts
@@ -672,17 +726,25 @@ Resources:
       ToPort: 80
   Distribution:
     Type: AWS::CloudFront::Distribution
+    Metadata:
+      cfn-lint:
+        config:
+          # The linter tries the empty default in the custom branch. CustomDomainParams
+          # and the ARN pattern require a nonempty us-east-1 certificate in this branch.
+          ignore_checks: [W1030]
     DependsOn: CloudFrontIngress
     Properties:
       DistributionConfig:
         Enabled: true
         HttpVersion: http2and3
-        Aliases: [!Sub '${TenantCode}.${EvalBaseDomain}']
+        Aliases: !If [UseCustomDomain, [!Sub '${TenantCode}.${EvalBaseDomain}'], !Ref 'AWS::NoValue']
         WebACLId: !If [FilterUI, !Ref WebAclArn, !Ref 'AWS::NoValue']
-        ViewerCertificate:
-          AcmCertificateArn: !Ref WildcardCertificateArn
-          MinimumProtocolVersion: TLSv1.2_2021
-          SslSupportMethod: sni-only
+        ViewerCertificate: !If
+          - UseCustomDomain
+          - AcmCertificateArn: !Ref WildcardCertificateArn
+            MinimumProtocolVersion: TLSv1.2_2021
+            SslSupportMethod: sni-only
+          - CloudFrontDefaultCertificate: true
         Origins:
           - Id: App
             DomainName: !GetAtt AppEc2.PrivateDnsName
@@ -725,7 +787,19 @@ Resources:
           - { ErrorCode: 502, ErrorCachingMinTTL: 0 }
           - { ErrorCode: 503, ErrorCachingMinTTL: 0 }
           - { ErrorCode: 504, ErrorCachingMinTTL: 0 }
+  # The distribution depends on its origins. They read this path at runtime only.
+  PublicBaseUrlParam:
+    Type: AWS::SSM::Parameter
+    Condition: UseCloudFrontDefault
+    Properties:
+      Name: !Sub '/bitovp/${TenantCode}/endpoint/public-base-url'
+      Type: String
+      Value: !Sub 'https://${Distribution.DomainName}'
+      Tags:
+        Project: bitovp
+        Tenant: !Ref TenantCode
   Alias:
+    Condition: UseCustomDomain
     Type: AWS::Route53::RecordSet
     Properties:
       HostedZoneId: !Ref HostedZoneId
@@ -812,17 +886,21 @@ Resources:
         - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: ABSOLUTE_VALUE }
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
 Outputs:
+  DomainMode:
+    Value: !Ref DomainMode
   HostBootstrapVersion:
-    Value: ssm-only-v1
+    Value: !If [UseCustomDomain, ssm-only-v1, ssm-only-v2-cloudfront]
+  DistributionDomainName:
+    Value: !GetAtt Distribution.DomainName
   AppInstanceId:
     Value: !Ref AppEc2
   NatInstanceId:
     Condition: UseNatInstance
     Value: !Ref Nat
   AppUrl:
-    Value: !Sub 'https://${TenantCode}.${EvalBaseDomain}'
+    Value: !If [UseCustomDomain, !Sub 'https://${TenantCode}.${EvalBaseDomain}', !Sub 'https://${Distribution.DomainName}']
   LauncherUrl:
-    Value: !Sub 'https://${TenantCode}.${EvalBaseDomain}/_launcher'
+    Value: !If [UseCustomDomain, !Sub 'https://${TenantCode}.${EvalBaseDomain}/_launcher', !Sub 'https://${Distribution.DomainName}/_launcher']
   LauncherCodeParameter:
     Value: !Sub '/bitovp/${TenantCode}/launcher/initial-access-code'
   WatchForwarderLambdaArn:

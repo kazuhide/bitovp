@@ -24,7 +24,14 @@ function request(action, cookie, body) {
 		body: JSON.stringify(body),
 	};
 }
-function system(overrides = {}) {
+const endpoint = "/bitovp/dev01/endpoint/public-base-url";
+const domain = "https://d123abc.cloudfront.net";
+const cloudEnv = {
+	...env,
+	PUBLIC_BASE_URL: "",
+	PUBLIC_BASE_URL_PARAMETER: endpoint,
+};
+function system(overrides = {}, readEndpoint) {
 	const calls = [];
 	const state = { app: "stopped", nat: "stopped" };
 	const now = { value: 123400 };
@@ -42,6 +49,10 @@ function system(overrides = {}) {
 	const control = async (method, args) => {
 		calls.push([method, args]);
 		if (method === "GetParameter") {
+			if (args.Name === endpoint) {
+				assert.equal(args.WithDecryption, false);
+				return { Parameter: { Value: await readEndpoint() } };
+			}
 			const field = args.Name.slice("/bitovp/dev01/launcher/".length);
 			assert.equal(args.WithDecryption, true);
 			assert.ok(["access-code-hash", "cookie-signing-key"].includes(field));
@@ -294,5 +305,130 @@ test("pending event starts NAT; nightly stop uses the same safe path even for a 
 	assert.deepEqual(
 		calls.map(([m]) => m),
 		["DescribeInstances", "SendCommand"],
+	);
+});
+
+test("CloudFront binds login and start to the resolved origin and probes the same host", async () => {
+	const probes = [];
+	let reads = 0;
+	const { handle, state } = system(
+		{
+			env: cloudEnv,
+			health: async (url, options) => {
+				probes.push([url, options.redirect]);
+				return new Response(null, {
+					headers: { "x-bitovp-launcher-ready": "1" },
+				});
+			},
+		},
+		() => {
+			reads++;
+			return domain;
+		},
+	);
+	assert.equal((await handle(request(""))).statusCode, 200);
+	assert.equal(reads, 0);
+	const login = request("/login", null, { code: "good" });
+	assert.equal((await handle(login)).statusCode, 403);
+	login.headers.origin = domain;
+	const response = await handle(login);
+	assert.equal(response.statusCode, 200);
+	assert.doesNotMatch(response.cookies[0], /domain=/i);
+	const cookie = response.cookies[0].split(";")[0];
+	const start = request("/start", cookie, {});
+	assert.equal((await handle(start)).statusCode, 403);
+	assert.equal(state.app, "stopped");
+	start.headers.origin = domain;
+	assert.equal((await handle(start)).statusCode, 202);
+	state.app = "running";
+	const status = await handle(request("/status", cookie));
+	assert.equal(JSON.parse(status.body).healthy, true);
+	assert.deepEqual(probes, [[`${domain}/api/health`, "error"]]);
+	assert.equal(reads, 1);
+});
+
+test("a cold login or running health check fails closed until SSM returns a valid origin", async () => {
+	const cookie = await system().login();
+	const login = request("/login", null, { code: "good" });
+	login.headers.origin = domain;
+	const invalid = [
+		undefined,
+		"",
+		"http://d.cloudfront.net",
+		"https://D.cloudfront.net",
+		"https://x.y.cloudfront.net",
+		"https://user@d.cloudfront.net",
+		`${domain}/`,
+		`${domain}:443`,
+		`${domain}?q`,
+		`${domain}#x`,
+		`${domain}.invalid`,
+		`${domain}\n`,
+	];
+	let reads = 0;
+	let probes = 0;
+	let endpointValue;
+	const { handle, state } = system(
+		{
+			env: cloudEnv,
+			health: async () => {
+				probes++;
+				throw new Error("application down");
+			},
+		},
+		() => {
+			if (++reads <= 2) throw new Error("SSM unavailable");
+			return endpointValue;
+		},
+	);
+	assert.equal((await handle(request("/status", cookie))).statusCode, 200);
+	assert.equal(reads, 0);
+	state.app = "running";
+	assert.equal((await handle(request("/status", cookie))).statusCode, 503);
+	assert.equal((await handle(login)).statusCode, 503);
+	for (const value of invalid) {
+		endpointValue = value;
+		assert.equal((await handle(login)).statusCode, 503);
+	}
+	assert.equal(probes, 0);
+	endpointValue = domain;
+	assert.equal((await handle(login)).statusCode, 200);
+	const status = await handle(request("/status", cookie));
+	assert.equal(status.statusCode, 200);
+	assert.equal(JSON.parse(status.body).healthy, false);
+	assert.equal(probes, 1);
+});
+
+test("endpoint outage never gates nightly stop, NAT reconciliation or EC2 events", async () => {
+	const { handle, state, calls } = system({ env: cloudEnv }, () => {
+		throw new Error("SSM unavailable");
+	});
+	state.app = "running";
+	await handle({ action: "nightly-stop" });
+	await handle({ action: "reconcile" });
+	Object.assign(state, { app: "stopped", nat: "running" });
+	await handle({
+		source: "aws.ec2",
+		"detail-type": "EC2 Instance State-change Notification",
+		detail: { state: "stopped", "instance-id": "app" },
+	});
+	assert.deepEqual(
+		calls
+			.map(([method]) => method)
+			.filter((method) => method !== "DescribeInstances"),
+		["SendCommand", "StartInstances", "StopInstances"],
+	);
+});
+
+test("a custom origin never reads the SSM endpoint, even with a parameter name", async () => {
+	const { handle, login, state, calls } = system({
+		env: { ...env, PUBLIC_BASE_URL_PARAMETER: endpoint },
+	});
+	state.app = "running";
+	const status = await handle(request("/status", await login()));
+	assert.equal(JSON.parse(status.body).healthy, true);
+	assert.equal(
+		calls.some(([, args]) => args.Name === endpoint),
+		false,
 	);
 });

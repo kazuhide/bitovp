@@ -2,6 +2,15 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { stackTemplate, withArtifact } from "./artifacts.mjs";
+import {
+	publicUrl,
+	resolveDomainConfig,
+	stableShared,
+	stackMode,
+	tenantDomain,
+	validateCidrs,
+} from "./cli/domain.mjs";
+import { publicZone } from "./cli/preflight.mjs";
 import { createStack, setup } from "./cli/setup.mjs";
 import { watchRetirement } from "./cli/watch-retirement.mjs";
 
@@ -11,11 +20,11 @@ const templates = "deploy/aws-cpu-demo";
 const scripts = `/opt/bitovp/${templates}/host-scripts/`;
 const stop = `${scripts}bitovp-aws-safe-stop.sh`;
 const help = `Usage: scripts/aws-demo.sh <command> [tenant] [options]
-  setup dev01 [--apply]                           Check prerequisites, optionally create a fresh deployment
-  setup dev01 --resume STACK_ARN APP_INSTANCE COMMIT  Retry an interrupted initial application deployment
+  setup dev01 [--domain-mode cloudfront|custom] [--apply]                           Check prerequisites, optionally create a fresh deployment
+  setup dev01 [--domain-mode cloudfront|custom] --resume STACK_ARN APP_INSTANCE COMMIT  Retry an interrupted initial application deployment
   setup-code dev01                                Read the registration code after opening /setup
-  stack-shared                                     HOSTED_ZONE_ID, EVAL_BASE_DOMAIN
-  stack-deploy dev01                               ARTIFACT_BUCKET, ALERT_EMAIL
+  stack-shared                                     custom: DNS + certificate; cloudfront: WAF only
+  stack-deploy dev01 [--no-execute-changeset]     ARTIFACT_BUCKET, ALERT_EMAIL
   deploy dev01 [--local | --branch ref | --prebuilt webDigest workerDigest]
   launcher-code dev01 [--burn]
   up dev01 | down dev01 [--force] | status dev01
@@ -25,6 +34,10 @@ const help = `Usage: scripts/aws-demo.sh <command> [tenant] [options]
   watch-routes dev01 | watch-replay dev01 [--dry-run | --allow-current-config]
   stack-delete dev01                               CONFIRM_STACK_DELETE=dev01
 See docs/AWS-CPU-EVAL-DEPLOYMENT.ja.md for prerequisites.`;
+
+function bootstrapVersion(mode) {
+	return mode === "cloudfront" ? "ssm-only-v2-cloudfront" : "ssm-only-v1";
+}
 
 function check(ok, message) {
 	if (!ok) throw new Error(message);
@@ -113,7 +126,11 @@ function bucketName(value) {
 	return value;
 }
 
-export function releaseCommand(bucket, { key, sha, installArgs }) {
+export function releaseCommand(bucket, { key, sha, installArgs }, expectedUrl) {
+	check(
+		expectedUrl === undefined || /^https:\/\/[a-z0-9.-]+$/.test(expectedUrl),
+		"Invalid expected public URL",
+	);
 	bucketName(bucket);
 	check(
 		/^[a-f0-9]{64}$/.test(sha) &&
@@ -124,7 +141,7 @@ export function releaseCommand(bucket, { key, sha, installArgs }) {
 	);
 	return `#!/bin/bash
 set -euo pipefail
-export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+${expectedUrl ? `export EXPECTED_PUBLIC_BASE_URL=${expectedUrl}\n` : ""}export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 for _ in {1..180}; do
   if [[ -f /var/lib/bitovp-bootstrap-ready ]]; then break; fi
   sleep 5
@@ -159,6 +176,10 @@ export async function run(
 	const [command, tenant, ...options] = argv;
 	if (!command || ["--help", "-h", "help"].includes(command))
 		return print(help);
+	const preview =
+		command === "stack-deploy" &&
+		options.length === 1 &&
+		options[0] === "--no-execute-changeset";
 	const sharedName = env.BITOVP_SHARED_STACK ?? "bitovp-eval-shared";
 	const name = `bitovp-${tenant}`;
 	function required(key) {
@@ -211,6 +232,7 @@ export async function run(
 				"--capabilities",
 				"CAPABILITY_IAM",
 				"--no-fail-on-empty-changeset",
+				...(preview ? ["--no-execute-changeset"] : []),
 				...(role ? ["--role-arn", role] : []),
 				"--tags",
 				"Project=bitovp",
@@ -224,13 +246,55 @@ export async function run(
 	}
 	if (command === "stack-shared") {
 		check(argv.length === 1, "stack-shared does not take a tenant");
+		const { mode, hostedZoneId, evalBaseDomain } = resolveDomainConfig(
+			env,
+			"dev01",
+		);
+		const cidrs = env.ALLOWED_UI_CIDRS;
+		validateCidrs(cidrs);
+		check(
+			env.WEB_ACL_ARN === undefined && env.USE_SHARED_WAF === undefined,
+			"stack-shared only accepts ALLOWED_UI_CIDRS for WAF configuration",
+		);
+		if (env.EXPECTED_AWS_ACCOUNT_ID !== undefined)
+			check(
+				aws("sts", "get-caller-identity").Account ===
+					env.EXPECTED_AWS_ACCOUNT_ID,
+				"Unexpected AWS account",
+			);
+		const previous = createOnly ? undefined : stack(sharedName, edge, true);
+		if (previous)
+			check(stableShared(previous), "Shared stack update in progress");
+		const before = previous && stackMode(previous.params, previous.output);
+		if (mode === "cloudfront") {
+			check(cidrs, "ALLOWED_UI_CIDRS is required for a WAF-only stack");
+			check(
+				before !== "custom" && !previous?.output.WildcardCertificateArn,
+				"Cannot downgrade a custom shared stack",
+			);
+		} else {
+			const [state, details] = publicZone(aws, hostedZoneId, evalBaseDomain);
+			check(state === "ok", details);
+			if (before === "cloudfront")
+				check(
+					previous.output.WebAclArn &&
+						previous.params.AllowedUiCidrs &&
+						(cidrs === undefined || cidrs === previous.params.AllowedUiCidrs),
+					"Preserve the shared WAF IP ranges when adding a certificate",
+				);
+			if (before === "custom")
+				check(
+					previous.output.HostedZoneId === hostedZoneId &&
+						previous.output.EvalBaseDomain === evalBaseDomain,
+					"Use a separate shared stack for a different domain",
+				);
+		}
 		const params = {
-			HostedZoneId: required("HOSTED_ZONE_ID"),
-			EvalBaseDomain: required("EVAL_BASE_DOMAIN"),
+			DomainMode: mode,
+			HostedZoneId: hostedZoneId,
+			EvalBaseDomain: evalBaseDomain,
 		};
-		// Preserve WAF on subsequent updates unless an operator explicitly clears the allow-list.
-		if (env.ALLOWED_UI_CIDRS !== undefined)
-			params.AllowedUiCidrs = env.ALLOWED_UI_CIDRS;
+		if (cidrs !== undefined) params.AllowedUiCidrs = cidrs;
 		return deploy(sharedName, edge, "shared-cert-us-east-1.yaml", params);
 	}
 	validateTenant(tenant);
@@ -313,11 +377,8 @@ export async function run(
 		}
 		throw new Error(message);
 	}
-	async function publicHealth(url) {
-		check(
-			url === `https://${tenant}.${params.EvalBaseDomain}`,
-			"Unexpected public application URL",
-		);
+	async function publicHealth(snapshot) {
+		const url = publicUrl(tenant, snapshot);
 		await until(
 			async () => {
 				try {
@@ -451,26 +512,17 @@ export async function run(
 	if (command === "stack-deploy") {
 		if (createOnly)
 			check(!current, "A tenant stack was created during setup. Check status.");
-		check(options.length === 0, help);
+		check(options.length === 0 || (preview && current && !createOnly), help);
+		const domain = tenantDomain({
+			env,
+			tenant,
+			current,
+			createOnly,
+			loadShared: () => stack(sharedName, edge),
+			account: () => aws("sts", "get-caller-identity").Account,
+		});
 		const bucket = bucketName(env.ARTIFACT_BUCKET ?? output.ArtifactBucket);
 		verifyBucket(bucket);
-		const sharedStack = stack(sharedName, edge);
-		const shared = sharedStack.output;
-		if (createOnly)
-			check(
-				sharedStack.id &&
-					sharedStack.id === env.BITOVP_SETUP_SHARED_ID &&
-					[
-						"CREATE_COMPLETE",
-						"UPDATE_COMPLETE",
-						"UPDATE_ROLLBACK_COMPLETE",
-					].includes(sharedStack.status) &&
-					(sharedStack.params.AllowedUiCidrs ?? "") === env.ALLOWED_UI_CIDRS &&
-					Boolean(shared.WebAclArn) === Boolean(env.ALLOWED_UI_CIDRS) &&
-					shared.HostedZoneId === env.HOSTED_ZONE_ID &&
-					shared.EvalBaseDomain === env.EVAL_BASE_DOMAIN,
-				"Shared stack identity changed during setup.",
-			);
 		const zones = aws("ec2", "describe-availability-zones").AvailabilityZones;
 		const zone = selectZone(
 			zones,
@@ -481,10 +533,7 @@ export async function run(
 			aws("ssm", "get-parameter", ["--name", param]).Parameter.Value;
 		const values = {
 			TenantCode: tenant,
-			HostedZoneId: shared.HostedZoneId,
-			EvalBaseDomain: shared.EvalBaseDomain,
-			WildcardCertificateArn: shared.WildcardCertificateArn,
-			WebAclArn: shared.WebAclArn ?? "",
+			...domain,
 			ArtifactBucket: bucket,
 			AvailabilityZone: zone,
 			AppAmi: ami(
@@ -515,7 +564,7 @@ export async function run(
 		// Never silently replace the app disk, mutate a running host, or detach an existing watch.
 		if (current) {
 			check(
-				output.HostBootstrapVersion === "ssm-only-v1",
+				output.HostBootstrapVersion === bootstrapVersion(domain.DomainMode),
 				"Host bootstrap changed. Use the CLI from the original deployment for stack updates until you migrate to a new tenant.",
 			);
 			check(
@@ -532,7 +581,7 @@ export async function run(
 				"IdleShutdownMinutes",
 			]) {
 				check(
-					values[key] === undefined || params[key] === values[key],
+					values[key] === undefined || (params[key] ?? "") === values[key],
 					`${key} changes require a separate tenant or a planned migration`,
 				);
 			}
@@ -550,16 +599,31 @@ export async function run(
 			},
 			createOnly ? env.BITOVP_SETUP_REVISION : undefined,
 		);
+		if (preview) return;
 		const final = stack();
 		if (createOnly) {
 			check(
 				final.status === "CREATE_COMPLETE" &&
 					final.id === created &&
+					final.output.DomainMode === domain.DomainMode &&
+					final.params.DomainMode === domain.DomainMode &&
+					final.params.WebAclArn === domain.WebAclArn &&
+					publicUrl(tenant, final) === final.output.AppUrl &&
 					final.output.TenantCode === tenant &&
 					/^i-[a-f0-9]+$/.test(final.output.AppInstanceId ?? ""),
 				"Tenant changed during setup.",
 			);
 			return final;
+		}
+		if (domain.DomainMode === "cloudfront" || domain.WebAclArn) {
+			check(
+				final.params.WebAclArn === domain.WebAclArn &&
+					stackMode(final.params, final.output) === domain.DomainMode &&
+					final.output.TenantCode === tenant &&
+					(!current || current.id === final.id),
+				"Unexpected stack identity or WAF after deployment",
+			);
+			publicUrl(tenant, final);
 		}
 		// A previous deployment may have committed the CloudFormation update but
 		// lost its Run Command. Explicit retries must also refresh the live gateway.
@@ -594,7 +658,7 @@ test ! -e .deploy-pending/journal.json
 ${scripts}refresh-origin.sh
 docker compose -f docker-compose.yml -f ${templates}/docker-compose.aws.yml up --no-deps --force-recreate -d gateway
 ${scripts}wait-healthy.sh`);
-				await publicHealth(final.output.AppUrl);
+				await publicHealth(final);
 			}
 		}
 		print(final.output.LauncherUrl);
@@ -744,18 +808,28 @@ ${scripts}wait-healthy.sh`);
 	}
 	if (command === "deploy") {
 		function verifyTarget(snapshot) {
+			const mode = env.BITOVP_SETUP_DOMAIN_MODE;
 			check(
 				snapshot?.id === env.BITOVP_SETUP_STACK_ID &&
-					snapshot?.status === "CREATE_COMPLETE" &&
+					snapshot?.id?.startsWith(
+						`arn:aws:cloudformation:${region}:${env.EXPECTED_AWS_ACCOUNT_ID}:stack/${name}/`,
+					) &&
+					snapshot.status === "CREATE_COMPLETE" &&
 					snapshot.output.TenantCode === tenant &&
 					snapshot.output.AppInstanceId === env.BITOVP_SETUP_INSTANCE &&
-					snapshot.output.AppUrl ===
-						`https://${tenant}.${env.EVAL_BASE_DOMAIN}` &&
-					snapshot.output.ArtifactBucket === env.ARTIFACT_BUCKET,
+					snapshot.output.ArtifactBucket === env.ARTIFACT_BUCKET &&
+					stackMode(snapshot.params, snapshot.output) === mode &&
+					snapshot.output.HostBootstrapVersion === bootstrapVersion(mode) &&
+					(mode === "cloudfront" ||
+						(snapshot.params.HostedZoneId === env.HOSTED_ZONE_ID &&
+							snapshot.params.EvalBaseDomain === env.EVAL_BASE_DOMAIN)) &&
+					snapshot.output.AppUrl === env.BITOVP_SETUP_APP_URL &&
+					publicUrl(tenant, snapshot) === env.BITOVP_SETUP_APP_URL,
 				"Deployment target changed during setup.",
 			);
 		}
 		if (createOnly) verifyTarget(current);
+		const endpoint = publicUrl(tenant, current);
 		check(
 			state(app) === "running",
 			"Start the application instance before deployment.",
@@ -767,7 +841,14 @@ ${scripts}wait-healthy.sh`);
 			await upload(bucket, payload);
 			try {
 				if (createOnly) verifyTarget(stack());
-				await send(releaseCommand(bucket, payload), 10800);
+				await send(
+					releaseCommand(
+						bucket,
+						payload,
+						params.DomainMode === "cloudfront" ? endpoint : undefined,
+					),
+					10800,
+				);
 			} finally {
 				aws("s3api", "delete-object", [
 					"--bucket",
@@ -777,7 +858,7 @@ ${scripts}wait-healthy.sh`);
 				]);
 			}
 			if (createOnly) {
-				await publicHealth(output.AppUrl);
+				await publicHealth(current);
 				verifyTarget(stack());
 			}
 			print(output.AppUrl);
@@ -809,11 +890,12 @@ ${scripts}wait-healthy.sh`);
 	}
 	check(options.length === 0, help);
 	if (command === "up") {
+		publicUrl(tenant, current);
 		await start(nat);
 		await start(app);
 		await online();
 		await send(`${scripts}wait-healthy.sh`);
-		await publicHealth(output.AppUrl);
+		await publicHealth(current);
 		print(output.AppUrl);
 		print(output.LauncherUrl);
 		return;

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { parse } from "yaml";
+import { isMap, isSeq, parse, parseDocument } from "yaml";
 import { withArtifact } from "../artifacts.mjs";
 
 const base = "deploy/aws-cpu-demo";
@@ -32,25 +33,353 @@ const envOf = (text) =>
 			}),
 	);
 
+// Keep YAML tags for the graph walk. Ref/GetAtt/Sub and DependsOn introduce
+// dependencies, but only through the selected branch of each If.
+const template = (file) => parseDocument(read(file), { logLevel: "error" });
+const tenant = template("tenant-stack-ap-northeast-1.yaml");
+const shared = template("shared-cert-us-east-1.yaml");
+const tenantValues = {
+	DomainMode: "custom",
+	TenantCode: "dev01",
+	HostedZoneId: "Z123",
+	EvalBaseDomain: "eval.example.org",
+	WildcardCertificateArn: "arn:aws:acm:us-east-1:000000000000:certificate/abcd",
+	WatchFolderLambdaEnabled: "true",
+	EgressMode: "nat-instance",
+	WebAclArn: "",
+	IdleShutdownMinutes: "60",
+};
+const endpoint = "/bitovp/dev01/endpoint/public-base-url";
+const endpointArn = `arn:aws:ssm:ap-northeast-1:000000000000:parameter${endpoint}`;
+function render(doc, parameters) {
+	const values = {
+		"AWS::Region": "ap-northeast-1",
+		"AWS::AccountId": "000000000000",
+		"AWS::NoValue": undefined,
+		"WatchForwarder.Arn": "arn:watch",
+		"Distribution.DomainName": "d123.cloudfront.net",
+		Alerts: "arn:sns",
+		...parameters,
+	};
+	const resources = {};
+	const visiting = new Set();
+	function reference(name) {
+		const id = name.split(".")[0];
+		if (doc.get("Resources").has(id)) visit(id);
+		else
+			assert.ok(
+				name.startsWith("AWS::") || doc.get("Parameters").has(name),
+				`unknown reference ${name}`,
+			);
+		return Object.hasOwn(values, name) ? values[name] : name;
+	}
+	function condition(name) {
+		const expression = doc.getIn(["Conditions", name]);
+		assert.ok(expression, `unknown condition ${name}`);
+		return evaluate(expression);
+	}
+	function evaluate(node) {
+		switch (node.tag) {
+			case "!Ref":
+			case "!GetAtt":
+				return reference(node.value);
+			case "!Equals":
+				return evaluate(node.items[0]) === evaluate(node.items[1]);
+			case "!Not":
+				return !evaluate(node.items[0]);
+			case "!If":
+				return evaluate(node.items[condition(node.items[0].value) ? 1 : 2]);
+			case "!Sub": {
+				const [text, overrides] = isSeq(node)
+					? node.items.map(evaluate)
+					: [node.value, {}];
+				return text.replace(
+					/\$\{([^}]+)\}/g,
+					(_, key) => overrides[key] ?? reference(key),
+				);
+			}
+			case "!Join":
+			case "!Split":
+			case "!Select":
+			case undefined:
+				break;
+			default:
+				assert.fail(`unhandled tag ${node.tag}`);
+		}
+		if (isMap(node))
+			return Object.fromEntries(
+				node.items
+					.map(({ key, value }) => [key.value, evaluate(value)])
+					.filter(([, value]) => value !== undefined),
+			);
+		if (isSeq(node))
+			return node.items.map(evaluate).filter((item) => item !== undefined);
+		return node.value;
+	}
+	function enabled(node) {
+		return !node.has("Condition") || condition(node.get("Condition"));
+	}
+	function visit(id) {
+		if (Object.hasOwn(resources, id)) return;
+		const node = doc.getIn(["Resources", id]);
+		assert.ok(node && enabled(node), `inactive resource ${id}`);
+		assert.ok(!visiting.has(id), [...visiting, id].join(" -> "));
+		visiting.add(id);
+		if (node.has("DependsOn"))
+			for (const dep of [evaluate(node.get("DependsOn", true))].flat())
+				visit(dep);
+		resources[id] = evaluate(node);
+		visiting.delete(id);
+	}
+	for (const { value: rule } of doc.get("Rules").items) {
+		if (
+			evaluate(rule.get("RuleCondition")) &&
+			!rule
+				.get("Assertions")
+				.items.every((entry) => evaluate(entry.get("Assert")))
+		)
+			return null;
+	}
+	for (const { key, value } of doc.get("Resources").items)
+		if (enabled(value)) visit(key.value);
+	const outputs = Object.fromEntries(
+		doc
+			.get("Outputs")
+			.items.filter(({ value }) => enabled(value))
+			.map(({ key, value }) => [key.value, evaluate(value.get("Value", true))]),
+	);
+	return { resources, outputs };
+}
+
+test("domain rules reject partial DNS parameters and an empty WAF-only stack", () => {
+	for (const doc of [tenant, shared]) {
+		assert.equal(doc.getIn(["Parameters", "DomainMode", "Default"]), "custom");
+		assert.deepEqual(
+			doc.getIn(["Parameters", "DomainMode", "AllowedValues"]).toJSON(),
+			["custom", "cloudfront"],
+		);
+		for (const key of [
+			"HostedZoneId",
+			"EvalBaseDomain",
+			...(doc === tenant ? ["WildcardCertificateArn"] : []),
+		]) {
+			const spec = doc.getIn(["Parameters", key]).toJSON();
+			assert.equal(spec.Type, "String");
+			assert.equal(spec.Default, "");
+			const pattern = new RegExp(spec.AllowedPattern);
+			assert.match("", pattern);
+			assert.match(tenantValues[key], pattern);
+			assert.doesNotMatch("invalid", pattern);
+		}
+		for (let bits = 0; bits < 16; bits++) {
+			const custom = !!(bits & 1),
+				zone = !!(bits & 2),
+				domain = !!(bits & 4),
+				third = !!(bits & 8);
+			const params = {
+				...tenantValues,
+				DomainMode: custom ? "custom" : "cloudfront",
+				HostedZoneId: zone ? tenantValues.HostedZoneId : "",
+				EvalBaseDomain: domain ? tenantValues.EvalBaseDomain : "",
+				WildcardCertificateArn: third
+					? tenantValues.WildcardCertificateArn
+					: "",
+				AllowedUiCidrs: third ? "192.0.2.0/24" : "",
+			};
+			const result = render(doc, params);
+			const valid =
+				zone === custom &&
+				domain === custom &&
+				(doc === tenant ? third === custom : custom || third);
+			assert.equal(!!result, valid, JSON.stringify(params));
+			if (doc === shared && valid) {
+				for (const id of ["Issuers", "Wildcard"])
+					assert.equal(id in result.resources, custom);
+				for (const id of [
+					"HostedZoneId",
+					"EvalBaseDomain",
+					"WildcardCertificateArn",
+				])
+					assert.equal(id in result.outputs, custom);
+				for (const id of ["AllowedAddresses", "EdgeFilter"])
+					assert.equal(id in result.resources, third);
+				assert.equal("WebAclArn" in result.outputs, third);
+				assert.equal(result.outputs.DomainMode, params.DomainMode);
+			}
+		}
+	}
+});
+
+test("all 16 domain, egress, watch and WAF graphs resolve without cycles or inactive edges", () => {
+	for (let bits = 0; bits < 16; bits++) {
+		const custom = !!(bits & 1),
+			nat = !!(bits & 2),
+			watch = !!(bits & 4),
+			waf = !!(bits & 8);
+		const params = {
+			...tenantValues,
+			...(!custom && {
+				DomainMode: "cloudfront",
+				HostedZoneId: "",
+				EvalBaseDomain: "",
+				WildcardCertificateArn: "",
+			}),
+			EgressMode: nat ? "nat-instance" : "nat-gateway",
+			WatchFolderLambdaEnabled: String(watch),
+			WebAclArn: waf ? "arn:waf" : "",
+		};
+		const { resources: r, outputs: o } = render(tenant, params);
+		const config = r.Distribution.Properties.DistributionConfig;
+		assert.equal("Nat" in r, nat);
+		assert.equal("ManagedNat" in r, !nat);
+		assert.equal("WatchForwarder" in r, watch);
+		assert.equal(config.WebACLId, waf ? "arn:waf" : undefined);
+		assert.equal("Alias" in r, custom);
+		assert.deepEqual(
+			config.Aliases,
+			custom ? ["dev01.eval.example.org"] : undefined,
+		);
+		assert.deepEqual(
+			config.ViewerCertificate,
+			custom
+				? {
+						AcmCertificateArn: params.WildcardCertificateArn,
+						MinimumProtocolVersion: "TLSv1.2_2021",
+						SslSupportMethod: "sni-only",
+					}
+				: { CloudFrontDefaultCertificate: true },
+		);
+		assert.equal(o.DomainMode, params.DomainMode);
+		assert.equal(o.DistributionDomainName, "d123.cloudfront.net");
+		assert.equal(
+			o.AppUrl,
+			custom ? "https://dev01.eval.example.org" : "https://d123.cloudfront.net",
+		);
+		assert.equal(o.LauncherUrl, `${o.AppUrl}/_launcher`);
+		assert.equal(
+			o.HostBootstrapVersion,
+			custom ? "ssm-only-v1" : "ssm-only-v2-cloudfront",
+		);
+		assert.equal("PublicBaseUrlParam" in r, !custom);
+		if (!custom) assert.equal(r.PublicBaseUrlParam.Type, "AWS::SSM::Parameter");
+		if (!custom)
+			assert.deepEqual(r.PublicBaseUrlParam.Properties, {
+				Name: endpoint,
+				Type: "String",
+				Value: o.AppUrl,
+				Tags: { Project: "bitovp", Tenant: "dev01" },
+			});
+		for (const key of watch ? ["Launcher", "WatchForwarder"] : ["Launcher"]) {
+			const env = r[key].Properties.Environment.Variables;
+			assert.equal(env.PUBLIC_BASE_URL, custom ? o.AppUrl : "");
+			assert.equal(env.PUBLIC_BASE_URL_PARAMETER, custom ? "" : endpoint);
+		}
+		for (const key of [
+			"AppRole",
+			"LauncherRole",
+			...(watch ? ["WatchRole"] : []),
+		]) {
+			const statements = r[key].Properties.Policies[0].PolicyDocument.Statement;
+			assert.deepEqual(
+				statements.filter((item) =>
+					String(item.Resource).includes("/endpoint/"),
+				),
+				custom
+					? []
+					: [
+							{
+								Effect: "Allow",
+								Action: "ssm:GetParameter",
+								Resource: endpointArn,
+							},
+						],
+			);
+		}
+		const data = r.AppEc2.Properties.UserData["Fn::Base64"];
+		if (custom) {
+			// SHA-256 of fully substituted UserData at a1e3790d1 with the same inputs.
+			assert.equal(
+				createHash("sha256").update(data).digest("hex"),
+				watch
+					? "af044431c338952d0c945b1f7dfbc600bc449e318f77e01c40909007f6935b94"
+					: "98fd41779484b94c17818bc5d88cf6c84c63acbc551b4e618461a1e7a713f829",
+			);
+		} else {
+			assert.match(data, /^DOMAIN_MODE=cloudfront$/m);
+			assert.doesNotMatch(data, /PUBLIC_BASE_URL=|PUBLIC_HOST=/);
+		}
+	}
+});
+
+test("a back-edge in a conditional Sub fails only in the selected branch", () => {
+	const broken = tenant.clone();
+	const url = broken.getIn([
+		"Resources",
+		"Launcher",
+		"Properties",
+		"Environment",
+		"Variables",
+		"PUBLIC_BASE_URL_PARAMETER",
+	]);
+	url.items[1] = broken.getIn(
+		["Resources", "PublicBaseUrlParam", "Properties", "Value"],
+		true,
+	);
+	assert.ok(render(broken, tenantValues));
+	assert.throws(
+		() =>
+			render(broken, {
+				...tenantValues,
+				DomainMode: "cloudfront",
+				HostedZoneId: "",
+				EvalBaseDomain: "",
+				WildcardCertificateArn: "",
+			}),
+		/Launcher -> Distribution -> LauncherUrl -> Launcher/,
+	);
+});
+
+test("standard-domain CLI omits shared permissions and leaves endpoint management to CloudFormation", () => {
+	const cli = read("cli/iam-policy.cloudfront.example.json");
+	assert.doesNotMatch(
+		cli,
+		/route53:|us-east-1|bitovp-eval-shared|\/endpoint\//,
+	);
+	const role = JSON.parse(cli).Statement.find(
+		(s) => s.Action === "iam:PassRole",
+	);
+	assert.deepEqual(role.Resource, [
+		"arn:aws:iam::000000000000:role/bitovp-dev01-cfn",
+	]);
+	const cfn = JSON.parse(
+		read("cli/iam-policy.cloudfront-endpoint-cfn.example.json"),
+	);
+	assert.deepEqual(cfn.Statement, [
+		{
+			Sid: "ManageCloudFrontPublicEndpoint",
+			Effect: "Allow",
+			Resource: endpointArn,
+			Action: [
+				"ssm:PutParameter",
+				"ssm:GetParameters",
+				"ssm:DeleteParameter",
+				"ssm:AddTagsToResource",
+				"ssm:RemoveTagsFromResource",
+				"ssm:ListTagsForResource",
+			],
+		},
+	]);
+});
+
 test("first boot produces separate private administrator, runtime and gateway files and preserves secrets", () => {
 	const dir = mkdtempSync(join(tmpdir(), "bitovp-first-boot-"));
 	try {
-		const values = {
-			TenantCode: "dev01",
-			EvalBaseDomain: "eval.example.org",
-			WatchArn: "arn:watch",
-			Socket: "/run/bitovp-watch-route-sync/sync.sock",
-			Alerts: "arn:sns",
-			IdleShutdownMinutes: "60",
-		};
 		// Run only the local credential-generation segment with an in-memory origin response.
-		const local = script
-			.split("cd /opt/bitovp\n")[1]
-			.split("touch /var/lib/")[0]
-			.replace(/\$\{(\w+)\}/g, (_, name) => {
-				assert.ok(values[name]);
-				return values[name];
-			});
+		const local = render(tenant, tenantValues)
+			.resources.AppEc2.Properties.UserData["Fn::Base64"].split(
+				"cd /opt/bitovp\n",
+			)[1]
+			.split("touch /var/lib/")[0];
 		const boot = () =>
 			execFileSync(
 				"bash",
@@ -77,7 +406,10 @@ ${local}`,
 		assert.equal(app.AUTH_MODE, "users");
 		assert.equal(app.INGRESS_MODE, "static");
 		assert.equal(app.BITOVP_LOCAL_GPU_ENABLED, "false");
-		assert.equal(app.BITOVP_AWS_WATCH_SYNC_SOCKET, values.Socket);
+		assert.equal(
+			app.BITOVP_AWS_WATCH_SYNC_SOCKET,
+			"/run/bitovp-watch-route-sync/sync.sock",
+		);
 		assert.equal(app.PUBLIC_BASE_URL, "https://dev01.eval.example.org");
 		assert.equal(new URL(app.DATABASE_URL).hostname, "127.0.0.1");
 		assert.equal(new URL(app.COMPOSE_DATABASE_URL).hostname, "postgres");

@@ -49,6 +49,8 @@ const mockStack = (StackName, values) => ({
 	Stacks: [
 		{
 			StackName,
+			StackId: `arn:aws:cloudformation:us-east-1:000000000000:stack/${StackName}/11111111-1111-1111-1111-111111111111`,
+			StackStatus: "CREATE_COMPLETE",
 			Outputs: Object.entries(values).map(([OutputKey, OutputValue]) => ({
 				OutputKey,
 				OutputValue,
@@ -758,6 +760,16 @@ async function startSetup(changeShared = (s) => s, changeTenant = () => {}) {
 			const result = shared
 				? mockStack(name, { ...p, WildcardCertificateArn: "arn:acm" })
 				: stack;
+			if (!shared) {
+				result.Stacks[0].Outputs.push({
+					OutputKey: "DomainMode",
+					OutputValue: p.DomainMode,
+				});
+				result.Stacks[0].Parameters.push(
+					{ ParameterKey: "DomainMode", ParameterValue: p.DomainMode },
+					{ ParameterKey: "WebAclArn", ParameterValue: p.WebAclArn },
+				);
+			}
 			result.Stacks[0].StackId = id;
 			result.Stacks[0].StackStatus = "CREATE_COMPLETE";
 			if (shared) changeShared(result.Stacks[0]);
@@ -974,5 +986,230 @@ test("setup recovery pins the verified stack, instance, URL, bucket and revision
 		);
 		assert.equal(count("delete-object"), count("put-object"));
 		assert.equal(count("create-stack"), 0);
+	}
+});
+
+const cfHost = "d123.cloudfront.net";
+const cfUrl = `https://${cfHost}`;
+const ranges = "192.0.2.0/24";
+const aclArn = `arn:aws:wafv2:us-east-1:${account}:global/webacl/shared/11111111-1111-1111-1111-111111111111`;
+const sharedName = "bitovp-eval-shared";
+function describeTenant(stack, webAcl = "") {
+	const s = stack.Stacks[0];
+	const parameters = {
+		...Object.fromEntries(
+			s.Parameters.map((p) => [p.ParameterKey, p.ParameterValue]),
+		),
+		DomainMode: "cloudfront",
+		HostedZoneId: "",
+		EvalBaseDomain: "",
+		WildcardCertificateArn: "",
+		WebAclArn: webAcl,
+	};
+	const outputs = {
+		...Object.fromEntries(s.Outputs.map((o) => [o.OutputKey, o.OutputValue])),
+		DomainMode: "cloudfront",
+		AppUrl: cfUrl,
+		LauncherUrl: `${cfUrl}/_launcher`,
+		DistributionDomainName: cfHost,
+		HostBootstrapVersion: "ssm-only-v2-cloudfront",
+	};
+	s.Outputs = mockStack(s.StackName, outputs).Stacks[0].Outputs;
+	s.Parameters = Object.entries(parameters).map(
+		([ParameterKey, ParameterValue]) => ({ ParameterKey, ParameterValue }),
+	);
+	s.StackStatus = "CREATE_COMPLETE";
+	return s;
+}
+
+function sharedWaf(mode) {
+	const shared = mockStack(sharedName, {
+		DomainMode: mode,
+		WebAclArn: aclArn,
+		...(mode === "custom"
+			? {
+					HostedZoneId: "Z123",
+					EvalBaseDomain: "eval.example.org",
+					WildcardCertificateArn: "arn:acm",
+				}
+			: {}),
+	});
+	shared.Stacks[0].Parameters = [
+		{ ParameterKey: "DomainMode", ParameterValue: mode },
+		{ ParameterKey: "AllowedUiCidrs", ParameterValue: ranges },
+	];
+	return shared;
+}
+
+test("setup propagates --domain-mode to both child stacks and installer, with no edge calls unless WAF is requested", async () => {
+	for (const initial of ["none", "create", "custom", "cloudfront"]) {
+		const waf = initial !== "none";
+		let edge = ["custom", "cloudfront"].includes(initial)
+			? sharedWaf(initial)
+			: undefined;
+		let appStack;
+		const missing = () => {
+			throw Object.assign(new Error("does not exist"), {
+				awsCode: "ValidationError",
+			});
+		};
+		const { calls, env, invoke, stack, printed, probes } = fixture({
+			"get-caller-identity": () => ({ Account: account }),
+			"describe-stacks": ([, name]) =>
+				(name === sharedName ? edge : appStack) ?? missing(),
+			"get-service-quota": (args) => ({
+				Quota: { QuotaCode: args.at(-1), Value: 5 },
+			}),
+			"describe-vpcs": () => ({ Vpcs: [] }),
+			"describe-internet-gateways": () => ({ InternetGateways: [] }),
+			"create-stack": (args) => {
+				const p = Object.fromEntries(
+					JSON.parse(args.at(-1)).map((i) => [
+						i.ParameterKey,
+						i.ParameterValue,
+					]),
+				);
+				assert.equal(p.DomainMode, "cloudfront");
+				assert.equal(p.HostedZoneId, "");
+				assert.equal(p.EvalBaseDomain, "");
+				if (args[1] === sharedName) {
+					assert.equal(initial, "create");
+					assert.equal(p.AllowedUiCidrs, ranges);
+					edge = sharedWaf("cloudfront");
+					return edge.Stacks[0];
+				}
+				assert.equal(p.WebAclArn, waf ? aclArn : "");
+				assert.equal(p.WildcardCertificateArn, "");
+				appStack = stack;
+				return describeTenant(stack, p.WebAclArn);
+			},
+		});
+		Object.assign(env, {
+			ARTIFACT_BUCKET: "private-artifacts",
+			EXPECTED_AWS_ACCOUNT_ID: account,
+			...(waf ? { ALLOWED_UI_CIDRS: ranges } : {}),
+		});
+		await invoke("setup", "--domain-mode", "cloudfront");
+		assert.match(printed.join("\n"), /--domain-mode cloudfront --apply/);
+		assert.ok(!calls.some((c) => c.command === "create-stack"));
+		await invoke("setup", "--apply", "--domain-mode", "cloudfront");
+		assert.equal(
+			calls.some((c) => c.target === "us-east-1"),
+			waf,
+		);
+		assert.ok(
+			!calls.some((c) => c.service === "route53" || c.command === "deploy"),
+		);
+		assert.equal(
+			calls.filter((c) => c.command === "create-stack").length,
+			initial === "create" ? 2 : 1,
+		);
+		assert.equal(probes[0].url, `${cfUrl}/api/health`);
+		assert.ok(printed.some((line) => line.includes(`${cfUrl}/setup`)));
+		assert.match(
+			JSON.parse(calls.find((c) => c.command === "send-command").args.at(-1))
+				.commands[0],
+			/export EXPECTED_PUBLIC_BASE_URL=https:\/\/d123\.cloudfront\.net\n/,
+		);
+	}
+});
+test("public CloudFront checks cover up, non-executing change set, committed rotation and pinned resume", async () => {
+	const { env, stack, calls, invoke, probes } = fixture({
+		"get-caller-identity": () => ({ Account: account }),
+	});
+	describeTenant(stack, aclArn);
+	env.ROTATE_SECRETS_VERSION = "2";
+	await invoke("stack-deploy", "--no-execute-changeset");
+	assert.ok(
+		calls
+			.find((c) => c.command === "deploy")
+			.args.includes("--no-execute-changeset"),
+	);
+	assert.ok(!calls.some((c) => c.command === "send-command"));
+	await invoke("stack-deploy");
+	await invoke("up");
+	Object.assign(env, {
+		ARTIFACT_BUCKET: "private-artifacts",
+		EXPECTED_AWS_ACCOUNT_ID: account,
+	});
+	delete env.ROTATE_SECRETS_VERSION;
+	const revision = spawnSync("git", ["rev-parse", "HEAD"], {
+		encoding: "utf8",
+	}).stdout.trim();
+	await invoke(
+		"setup",
+		"--domain-mode",
+		"cloudfront",
+		"--resume",
+		stackId,
+		app,
+		revision,
+	);
+	assert.equal(
+		calls.some((c) => c.target === "us-east-1" || c.service === "route53"),
+		false,
+	);
+	assert.ok(
+		calls
+			.filter((c) => c.command === "deploy")
+			.every((c) => c.args.includes(`WebAclArn=${aclArn}`)),
+	);
+	assert.deepEqual(
+		probes.map((p) => p.url),
+		Array(3).fill(`${cfUrl}/api/health`),
+	);
+});
+test("incorrect endpoint or mode never starts an instance or delivers a setup command", async () => {
+	const revision = spawnSync("git", ["rev-parse", "HEAD"], {
+		encoding: "utf8",
+	}).stdout.trim();
+	for (const [key, value] of [
+		["AppUrl", "https://d456.cloudfront.net"],
+		["DistributionDomainName", "d456.cloudfront.net"],
+		["DomainMode", "custom"],
+		["HostBootstrapVersion", "ssm-only-v1"],
+	]) {
+		const { env, stack, invoke, states, calls } = fixture({
+			"get-caller-identity": () => ({ Account: account }),
+		});
+		const s = describeTenant(stack);
+		s.Outputs.find((o) => o.OutputKey === key).OutputValue = value;
+		states[app] = states[nat] = "stopped";
+		if (key !== "HostBootstrapVersion")
+			await assert.rejects(invoke("up"), /URL|DomainMode/);
+		states[app] = "running";
+		Object.assign(env, {
+			DOMAIN_MODE: "cloudfront",
+			ARTIFACT_BUCKET: "private-artifacts",
+			EXPECTED_AWS_ACCOUNT_ID: account,
+		});
+		await assert.rejects(
+			invoke("setup", "--resume", stackId, app, revision),
+			/URL|DomainMode|Deployment target/,
+		);
+		assert.ok(
+			!calls.some((c) =>
+				["start-instances", "put-object", "send-command"].includes(c.command),
+			),
+		);
+	}
+});
+test("adding the shared WAF to an existing standard domain updates WebAclArn and verifies readback", async () => {
+	for (const apply of [false, true]) {
+		const { invoke, stack, env, calls } = fixture({
+			"get-caller-identity": () => ({ Account: account }),
+			"describe-stacks": ([, name]) =>
+				name === sharedName ? sharedWaf("custom") : stack,
+			deploy: (args) => {
+				assert.ok(args.includes(`WebAclArn=${aclArn}`));
+				if (apply) describeTenant(stack, aclArn);
+				return {};
+			},
+		});
+		describeTenant(stack);
+		env.ALLOWED_UI_CIDRS = ranges;
+		if (apply) await invoke("stack-deploy");
+		else await assert.rejects(invoke("stack-deploy"), /WAF/);
+		assert.equal(calls.filter((c) => c.command === "deploy").length, 1);
 	}
 });

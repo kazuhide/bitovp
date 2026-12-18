@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { expectedAppUrl } from "../deploy/aws-cpu-demo/cli/domain.mjs";
 import { watchRetirement } from "../deploy/aws-cpu-demo/cli/watch-retirement.mjs";
 import { cliAws } from "../deploy/aws-cpu-demo/cli.mjs";
 
@@ -396,16 +397,29 @@ async function main([command, tenant, ...args]) {
 			args.every((a) => ["--allow-current-config", "--dry-run"].includes(a)),
 		"Expected watch-replay [--dry-run] [--allow-current-config]",
 	);
+	// Even without approval, a 409 invokes the authenticated revisions API.
+	// Validate the destination before receiving a message or calling the Forwarder.
+	const params = Object.fromEntries(
+		(stack.Parameters ?? []).map(({ ParameterKey, ParameterValue }) => [
+			ParameterKey,
+			ParameterValue,
+		]),
+	);
+	const appUrl = expectedAppUrl(tenant, params, out);
+	demand(
+		out.AppUrl === appUrl && new URL(appUrl).protocol === "https:",
+		"Unexpected Watch replay AppUrl. Message retained.",
+	);
 	const allow = args.includes("--allow-current-config"),
 		dry = args.includes("--dry-run");
 	const QueueUrl = out.WatchFailureQueueUrl;
 	const api = async (path, body) => {
 		const token = process.env.BITOVP_API_TOKEN;
 		demand(
-			token && new URL(out.AppUrl).protocol === "https:",
+			token,
 			"Set BITOVP_API_TOKEN for revision review. Message retained.",
 		);
-		const response = await fetch(out.AppUrl + path, {
+		const response = await fetch(appUrl + path, {
 			redirect: "error",
 			signal: AbortSignal.timeout(15000),
 			headers: {

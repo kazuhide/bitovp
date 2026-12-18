@@ -203,7 +203,17 @@ scripts/aws-demo.sh stack-shared && scripts/aws-demo.sh stack-deploy dev01
 
 1. 対象の AWS アカウント、東京のスタック ID、`AppInstanceId` を控えます。稼働中のインスタンスで SSM のシェルから `cat /proc/sys/kernel/random/boot_id` を実行し、起動 ID を控えます。EC2 の `UserData` は内容をログに残さず、実際の値を Base64 デコードしたバイト列の SHA-256 だけを記録してください。取得には `ec2:DescribeInstanceAttribute` 権限が必要です。
 2. 通常更新では `ROTATE_SECRETS_VERSION` を解除し、`scripts/aws-demo.sh stack-deploy dev01 --no-execute-changeset` を実行します。ローテーション時は同じコマンドの前に `ROTATE_SECRETS_VERSION=2` のように次の世代を指定します。
-3. CloudFormation で今回の変更セットを開き、対象スタックと変更内容を照合します。`AppEc2` の変更や `PublicBaseUrlParam` の追加があれば実行せず、原因を確認します。反映する変更がない場合は手順 4 を省略します。
+3. CloudFormation で今回の変更セットを開き、対象スタックと変更内容を照合します。次の `CHANGE_SET_ARN` には同じ変更セットの ARN を指定します。プロパティの値を画面やログに出さないよう、`--query` は省略しないでください。
+
+   ```bash
+   aws cloudformation describe-change-set --region ap-northeast-1 --stack-name bitovp-dev01 --change-set-name CHANGE_SET_ARN --include-property-values --query 'Changes[].ResourceChange.[LogicalResourceId,Action,Replacement,Details[].Target.Path]' --output json
+   ```
+
+   実機検証では、通常のリソース表示に 23 件が並び、`AppEc2` の置換は `Conditional` でした。同じ ARN で上のコマンドを実行すると、表示は 3 件で、`AppEc2` と VPC は含まれていませんでした。
+
+   `Conditional` が付いた項目は上の結果に出なくても原因を調べます。`AppEc2` では、`SubnetId` が参照する `Private` と、`Private` が参照する `ValidateZone.Zone` に変更がないことを確認します。`UserData` の式も確認し、更新前と更新案のテンプレートからそれぞれ生成したバイト列の SHA-256 を手順 1 の値と照合します。
+
+   ローテーション時は手順 2 で指定した `Secrets` の世代変更と、`AppEc2` のプロパティ変更を区別します。`AppEc2` のプロパティ、参照するサブネットやゾーン、`AppEc2` に渡す値のいずれかが変わる場合は実行しないでください。`PublicBaseUrlParam` が追加される場合や、変更の有無を判断できない場合も実行しないでください。反映する変更がない場合は手順 4 を省略します。
 4. 反映する場合だけ、次の例の `CHANGE_SET_ARN` を確認した変更セットの ARN に置き換え、同じ端末で実行します。
 
 ```bash

@@ -102,6 +102,19 @@ for (const [flag, gpu] of [
 		checks++;
 	}
 	for (const op of localGpuOperations) check(op, localGpuAllows(op, enabled));
+	// The startup validator is an independent boundary for clip planning.
+	let startupAccepted = true;
+	try {
+		validateLocalGpuEnvironment({ ...env, BITOVP_LOCAL_SEMANTIC_ENABLED: "1" });
+	} catch (error) {
+		if (
+			!(error instanceof Error) ||
+			!error.message.includes("BITOVP_LOCAL_SEMANTIC_ENABLED")
+		)
+			throw error;
+		startupAccepted = false;
+	}
+	check("LOCAL_CLIP_PLANNING", startupAccepted);
 	// Read every recipe from the application's discriminated union. A newly
 	// added kind cannot silently inherit an unreviewed CPU classification.
 	for (const schema of remediationRecipeSchema.options) {

@@ -53,18 +53,27 @@ VMAF ラボでフレーム番号による比較を行う場合は、既存の MP
 
 ## 管理者向け設定と切り替え
 
-Web と Worker に同じ設定を適用します。VMAF 専用 Worker がある場合はそちらにも適用してください。標準の Compose では `.env` に以下を設定し、変更したサービスを再作成します。評価環境用の Compose では CPU モードが設定済みです。
+AWS 評価環境は CPU モードに設定済みです。標準の Compose で CPU モードに切り替える場合は、次の順に進めてください。
+
+1. 新しいジョブの投入を止め、実行中の処理が終わるのを待つか、安全に停止します。
+2. **VMAF 専用 Worker を使用している場合**は、その Worker を停止し、自動起動も解除します。専用 Worker は CPU モードでは起動できません。通常の Worker に VMAF とファイル QC の処理を戻します。[専用 Worker からの切り替え手順（英語）](OPERATIONS.md#dedicated-qc-worker) も参照してください。
+3. `.env` の `BITOVP_AVC_ENCODER` と `BITOVP_VAAPI_DEVICE` の指定を外し、Web と通常の Worker に以下の設定を適用します。
 
 ```dotenv
 BITOVP_LOCAL_GPU_ENABLED=false
+VMAF_QUEUE_OWNER=worker
 VMAF_DECODE_BACKEND=cpu
 VMAF_SCORING_BACKEND=cpu
 BITOVP_LOCAL_SEMANTIC_ENABLED=0
 ```
 
+4. 変更したサービスを再作成します。停止前の待機ジョブは引き継がれます。通常の Worker が正常になったら、短いテスト素材でローカル CPU の VMAF 測定とファイル QC が完了することを確認してから、通常の投入を再開します。
+
+### 設定上の注意
+
 - `BITOVP_LOCAL_GPU_ENABLED` は `false` または `0` で CPU モード、未設定・`true`・`1` で GPU モードです。GPU モードでは [Worker のハードウェア設定](LOCAL-AVC.md) も確認してください。
-- CPU モードでは `BITOVP_AVC_ENCODER` と `BITOVP_VAAPI_DEVICE` の指定を外します。上記の VMAF 設定は省略時も `cpu` です。どちらかに `cpu` 以外を指定した場合や、`BITOVP_LOCAL_SEMANTIC_ENABLED=1` の場合は起動時にエラーになります。
-- 切り替え前に、実行中の処理を完了または安全に停止してください。切り替え後も既に開始したクラウド処理の監視・停止・リソース解放と、既存 Feeder の停止 API は利用できます。Feeder の自動再開は行いません。
+- 上記の VMAF 設定は省略時も `cpu` です。どちらかに `cpu` 以外を指定した場合や、`BITOVP_LOCAL_SEMANTIC_ENABLED=1` の場合は起動時にエラーになります。
+- 切り替え後も既に開始したクラウド処理の監視・停止・リソース解放と、既存 Feeder の停止 API は利用できます。Feeder の自動再開は行いません。
 - CPU モードでは GPU が必要な操作を画面から隠すか無効にします。例えば、確認用 MP4 の生成を API に直接要求すると `409 LOCAL_GPU_DISABLED` が返ります。保存済みのテンプレートや監視フォルダーで画質測定に `LOCAL / AUTO` を指定している場合は、実行先を変更してから投入してください。再試行で設定を変更できないときは、対応する実行先を選んで新しく作成します。
 
 ## 開発者向けの検証

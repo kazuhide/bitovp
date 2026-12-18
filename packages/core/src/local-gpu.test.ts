@@ -40,6 +40,12 @@ describe("local GPU admission", () => {
 			}
 		}
 	});
+	it("disallows native quality execution and clip planning on CPU hosts", () => {
+		for (const op of ["NATIVE_QC_RUNTIME", "LOCAL_CLIP_PLANNING"] as const) {
+			expect(localGpuAllows(op, false)).toBe(false);
+			expect(localGpuAllows(op, true)).toBe(true);
+		}
+	});
 	it("keeps every audio and remux recipe available without a GPU", () => {
 		for (const option of remediationRecipeSchema.options) {
 			const kind = option.shape.kind.value;

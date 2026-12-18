@@ -9,6 +9,8 @@ import type {
 export type LocalGpuOperation =
 	| VodInputPreviewRequest["kind"]
 	| VodInputPreviewSubmission["kind"]
+	| "NATIVE_QC_RUNTIME"
+	| "LOCAL_CLIP_PLANNING"
 	| "NORMALIZE"
 	| "FEEDER_START"
 	| "FEEDER_TAKEOVER"
@@ -25,6 +27,8 @@ const requiresLocalGpu = {
 	TIMELINE_PREPARE: false,
 	PREVIEW: true,
 	IMAGE_PREPARE: true,
+	NATIVE_QC_RUNTIME: true,
+	LOCAL_CLIP_PLANNING: true,
 	NORMALIZE: true,
 	FEEDER_START: true,
 	FEEDER_TAKEOVER: true,

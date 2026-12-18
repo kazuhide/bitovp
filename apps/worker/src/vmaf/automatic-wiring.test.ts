@@ -63,6 +63,7 @@ it("awaits compatibility on native Linux and skips it when only producing QC job
 		const loaded = await loadAsync(
 			["automaticVmafSelectionState", "automaticVmafRuntime"],
 			{
+				localGpuAllows,
 				isLocalGpuEnabled,
 				process: { platform, env: { VMAF_GPU_DEVICE: rawDevice } },
 				mode,
@@ -108,11 +109,19 @@ it("awaits compatibility on native Linux and skips it when only producing QC job
 	}
 });
 
-it("refuses the dedicated process when it cannot activate shared host reservations", async () => {
+it.each([
+	undefined,
+	"false",
+	"0",
+])("refuses the dedicated process without host reservations (GPU flag %s)", async (gpu) => {
 	await expect(
 		createVmafWorkerServices({
 			mode: "dedicated",
-			env: loadEnv({ VMAF_QUEUE_OWNER: "dedicated" }),
+			env: loadEnv({
+				VMAF_QUEUE_OWNER: "dedicated",
+				BITOVP_LOCAL_GPU_ENABLED: gpu,
+				...(gpu ? { VMAF_NATIVE_PATH: "/unreachable/cpu-mode" } : {}),
+			}),
 			prisma: {} as never,
 			cipher: {} as never,
 			processorDeps: {} as never,
@@ -179,6 +188,7 @@ it("retains the legacy gate when optional compatibility preflight is unavailable
 			"localVmafExecution",
 		],
 		{
+			localGpuAllows,
 			isLocalGpuEnabled,
 			process: { platform: "linux", env: {} },
 			mode: "worker",
@@ -741,6 +751,7 @@ it("retains invalid native preflight separately for AUTO selection", async () =>
 	const loaded = await loadAsync(
 		["automaticVmafSelectionState", "automaticVmafRuntime"],
 		{
+			localGpuAllows,
 			isLocalGpuEnabled,
 			process: { platform: "linux", env: {} },
 			mode: "worker",

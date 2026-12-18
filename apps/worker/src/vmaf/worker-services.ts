@@ -63,7 +63,7 @@ export async function createVmafWorkerServices({
 	const automaticVmafSelectionState: { failure?: Error } = {};
 	// Read-only pair validation precedes replacing the legacy local execution path.
 	const automaticVmafRuntime =
-		isLocalGpuEnabled(env) &&
+		localGpuAllows("NATIVE_QC_RUNTIME", isLocalGpuEnabled(env)) &&
 		mode !== "producer" &&
 		process.platform === "linux" &&
 		env.VMAF_NATIVE_PATH

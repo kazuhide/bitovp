@@ -44,6 +44,8 @@
 
 ## 配備する管理者へ
 
+初めて環境を作る場合は、[専用 VPC の作成から初期登録まで](AWS-SETUP.ja.md)の手順でまとめて配備できます。以下は、各段階を個別に実行する場合と既存環境の運用手順です。
+
 ### 事前に用意するもの
 
 - Route 53 の公開ホストゾーン、評価用のサブドメイン（例 `eval.example.org`）、通知用メールアドレスを用意します。個別の環境名は `dev01`、`t01` のような抽象コードに限定します。共有 ACM 証明書はワイルドカード 1 枚です。DNS と CT ログに組織名を出さない運用にしてください。ベースドメインに既存の CAA がある場合は競合を先に確認します。
@@ -51,7 +53,7 @@
 - Node.js 24 以上、Git、`s3api put-object` の `--if-match` と `--if-none-match` に対応した AWS CLI v2、Session Manager plugin、`zip`、`tar` が必要です。署名済みイメージを使う場合は GitHub CLI、Docker Buildx、Linux ARM64 の Docker デーモンも用意します。
 - 標準構成はテナントごとに東京リージョンで VPC とインターネットゲートウェイを各 1 個作成します。両方の空き枠を確認してから配備します。既存の VPC やゲートウェイは削除しないでください。
 - 東京リージョンで VPC Origin、ARM64 EC2、Lambda の予約済み同時実行数 5、CloudFront、EventBridge Scheduler、AWS Budgets の利用枠と権限を確認します。コスト配分タグ `Tenant` を有効化します。タグが付かない料金や反映前の料金はテナント予算に含まれないため、請求全体も確認してください。
-- [CLI 実行者用 IAM ポリシー例](../deploy/aws-cpu-demo/cli/iam-policy.example.json) の `000000000000`、`dev01`、`private-artifact-bucket`、`existing-input-bucket` を置換します。環境を追加するときは ARN と条件をテナントごとに設定します。Watch の SSM 参照先は `watch-routes/meta` のみで、トークンの取得権限は付与しません。接続と削除の競合を防ぐため、配布用バケットの `bitovp/<tenant>/watch-retirement/*` に限り、管理記録の `s3:GetObject` と `s3:PutObject` を許可します。配備・SSM 実行権限は管理者専用です。評価者に AWS 権限を渡す必要はありません。
+- [CLI 実行者用 IAM ポリシー例](../deploy/aws-cpu-demo/cli/iam-policy.example.json) の `000000000000`、`Z0123456789`、`dev01`、`private-artifact-bucket`、`existing-input-bucket` を置換します。環境を追加するときは ARN と条件をテナントごとに設定します。Watch の SSM 参照先は `watch-routes/meta` のみで、トークンの取得権限は付与しません。接続と削除の競合を防ぐため、配布用バケットの `bitovp/<tenant>/watch-retirement/*` に限り、管理記録の `s3:GetObject` と `s3:PutObject` を許可します。配備・SSM 実行権限は管理者専用です。評価者に AWS 権限を渡す必要はありません。
 - IAM 例は別途用意した CloudFormation 実行ロールを渡す構成です。共有用は ACM、Route 53、WAFv2 の管理権限、テナント用は [テンプレート](../deploy/aws-cpu-demo/tenant-stack-ap-northeast-1.yaml) 内のリソースを管理する権限と配布用 `bitovp/dev01/*.zip` への `s3:GetObject` が必要です。初回のサービスリンクロール作成権限も確認します。テナント用実行ロールでの `iam:PassRole` は対象スタックが作るロールに限定し、`iam:PassedToService` は `ec2.amazonaws.com`、`lambda.amazonaws.com`、`scheduler.amazonaws.com` に限定します。CLI から実行ロールを渡す場合の対象サービスは `cloudformation.amazonaws.com` です。
 
 ### 初回配備
@@ -88,6 +90,8 @@ sudo sh -c 'cd /opt/bitovp && docker compose -f docker-compose.yml -f deploy/aws
 セットアップコードの有効期間は 60 分です。アクセスコードやセットアップコードを共有ログ、画面収録、シェル履歴に残さないでください。新規利用者には起動画面の URL と必要なログイン情報を安全な経路で渡します。
 
 ### 運用と再配備
+
+旧スタックの「出力」に `HostBootstrapVersion` がない場合、現在の CLI は `stack-deploy` による更新を止めます。EC2 の初期化スクリプトの変更で[インスタンスの再起動](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-instance.html#cfn-ec2-instance-userdata)が発生するためです。既存スタックの更新や秘密情報のローテーションには、初回に配備したコミットの CLI とテンプレートを使用してください。新しい初期化処理を適用する場合は、別の環境を作って必要なデータを移行し、動作を確認した後に旧環境を安全停止します。
 
 | 操作 | コマンド |
 | --- | --- |

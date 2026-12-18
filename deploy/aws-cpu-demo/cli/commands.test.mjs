@@ -62,6 +62,7 @@ function fixture(overrides = {}) {
 	const states = { [app]: "running", [nat]: "running" };
 	const stack = mockStack("bitovp-dev01", {
 		TenantCode: tenant,
+		HostBootstrapVersion: "ssm-only-v1",
 		AppInstanceId: app,
 		NatInstanceId: nat,
 		AppUrl: "https://dev01.eval.example.org",
@@ -237,6 +238,21 @@ test("CLI accepts only abstract tenant IDs and chooses a supported zone by ID, i
 		{ encoding: "utf8" },
 	);
 	assert.equal(check.status, 2);
+});
+test("never send changed user data to an existing tenant created before SSH masking", async () => {
+	const { calls, stack, env, invoke } = fixture();
+	stack.Stacks[0].Outputs = stack.Stacks[0].Outputs.filter(
+		(x) => x.OutputKey !== "HostBootstrapVersion",
+	);
+	env.ROTATE_SECRETS_VERSION = "3";
+	await assert.rejects(invoke("stack-deploy"), /bootstrap/i);
+	assert.ok(
+		!calls.some((c) =>
+			["put-object", "deploy", "send-command", "stop-instances"].includes(
+				c.command,
+			),
+		),
+	);
 });
 test("stack deployment uses shared outputs and a private, same-region artifact bucket", async () => {
 	const { invoke, calls } = fixture();
@@ -680,5 +696,283 @@ test("a restrictive local umask does not prevent non-root containers from readin
 		assert.equal(mode(".env"), 0o600);
 	} finally {
 		rmSync(parent, { recursive: true, force: true });
+	}
+});
+
+async function startSetup(changeShared = (s) => s, changeTenant = () => {}) {
+	let tenantReads = 0;
+	const zoneId = "Z123",
+		base = "eval.example.org",
+		sharedName = "bitovp-eval-shared";
+	const created = new Map();
+	const { calls, env, invoke, printed, probes, stack } = fixture({
+		"get-caller-identity": () => ({ Account: account }),
+		"describe-stacks": (args) => {
+			const found = created.get(args[1]);
+			if (!found)
+				throw Object.assign(new Error("does not exist"), {
+					awsCode: "ValidationError",
+				});
+			if (args[1] === "bitovp-dev01")
+				changeTenant(found.Stacks[0], ++tenantReads);
+			return found;
+		},
+		"get-hosted-zone": () => ({
+			HostedZone: {
+				Id: zoneId,
+				Name: "example.org.",
+				Config: { PrivateZone: false },
+			},
+		}),
+		"list-resource-record-sets": () => ({ ResourceRecordSets: [] }),
+		"get-service-quota": (args) => ({
+			Quota: { QuotaCode: args.at(-1), Value: 5 },
+		}),
+		"describe-vpcs": () => ({ Vpcs: [] }),
+		"describe-internet-gateways": () => ({ InternetGateways: [] }),
+		"create-stack": (args) => {
+			const name = args[1];
+			const shared = name === sharedName;
+			const id = shared
+				? stackId
+						.replace("ap-northeast-1", "us-east-1")
+						.replace("bitovp-dev01", name)
+				: stackId;
+			const template = shared
+				? "shared-cert-us-east-1"
+				: "tenant-stack-ap-northeast-1";
+			assert.equal(
+				args[args.indexOf("--template-body") + 1],
+				spawnSync(
+					"git",
+					["show", `HEAD:deploy/aws-cpu-demo/${template}.yaml`],
+					{ encoding: "utf8" },
+				).stdout,
+			);
+			const p = Object.fromEntries(
+				JSON.parse(args.at(-1)).map((x) => [x.ParameterKey, x.ParameterValue]),
+			);
+			assert.equal(p.HostedZoneId, zoneId);
+			assert.equal(p.EvalBaseDomain, base);
+			if (!shared) assert.equal(p.WildcardCertificateArn, "arn:acm");
+			const result = shared
+				? mockStack(name, { ...p, WildcardCertificateArn: "arn:acm" })
+				: stack;
+			result.Stacks[0].StackId = id;
+			result.Stacks[0].StackStatus = "CREATE_COMPLETE";
+			if (shared) changeShared(result.Stacks[0]);
+			created.set(name, result);
+			return { StackId: id };
+		},
+	});
+	Object.assign(env, {
+		HOSTED_ZONE_ID: zoneId,
+		EVAL_BASE_DOMAIN: base,
+		EXPECTED_AWS_ACCOUNT_ID: account,
+		ARTIFACT_BUCKET: "private-artifacts",
+	});
+	await invoke("setup", "--apply");
+	return { calls, created, printed, probes, sharedName };
+}
+test("setup refuses a replaced shared stack or a WAF change before creating the tenant", async () => {
+	await assert.rejects(
+		startSetup((s) => {
+			s.StackId += "-replaced";
+		}),
+		/Shared stack/,
+	);
+	await assert.rejects(
+		startSetup((s) => {
+			s.Parameters = [
+				{ ParameterKey: "AllowedUiCidrs", ParameterValue: "192.0.2.1/32" },
+			];
+		}),
+		/Shared stack/,
+	);
+});
+test("setup drives both create-only stacks through verified public readiness before handoff", async () => {
+	const { calls, created, printed, probes, sharedName } = await startSetup();
+	assert.deepEqual([...created.keys()], [sharedName, "bitovp-dev01"]);
+	assert.equal(calls.filter((c) => c.command === "wait").length, 2);
+	assert.equal(calls.filter((c) => c.command === "send-command").length, 1);
+	assert.equal(probes[0].url, "https://dev01.eval.example.org/api/health");
+	assert.ok(
+		!calls.some((c) =>
+			["deploy", "delete-parameter", "start-session"].includes(c.command),
+		),
+	);
+	assert.match(
+		printed.join("\n"),
+		/https:\/\/dev01\.eval\.example\.org\/setup/,
+	);
+});
+test("setup-code uses a separate interactive administrator session, never a logged Run Command", async () => {
+	const { invoke, calls, printed } = fixture({ "start-session": () => ({}) });
+	await invoke("setup-code");
+	const session = calls.at(-1);
+	assert.equal(session.command, "start-session");
+	assert.equal(session.mode, "session");
+	assert.deepEqual(session.args.slice(0, 4), [
+		"--target",
+		app,
+		"--document-name",
+		"AWS-StartInteractiveCommand",
+	]);
+	assert.match(
+		JSON.parse(session.args.at(-1)).command[0],
+		/logs --no-color --no-log-prefix --since 59m web .*setup-code:.*tail -1/,
+	);
+	assert.deepEqual(printed, []);
+});
+
+test("a replacement instance in the same stack is never given a setup command", async () => {
+	for (const trigger of [2, 3]) {
+		await assert.rejects(
+			startSetup(undefined, (stack, read) => {
+				if (read === trigger)
+					stack.Outputs.find(
+						(o) => o.OutputKey === "AppInstanceId",
+					).OutputValue = "i-abc";
+			}),
+			/Deployment target changed/,
+		);
+	}
+});
+
+test("the handoff never reads or burns codes after an account or stack ARN mismatch", async () => {
+	for (const args of [["setup-code"], ["launcher-code", "--burn"]]) {
+		for (const mismatch of ["caller", "stack"]) {
+			const other = "111111111111";
+			const { invoke, env, stack, calls } = fixture({
+				"get-caller-identity": () => ({
+					Account: mismatch === "caller" ? other : account,
+				}),
+				"start-session": () => ({}),
+			});
+			env.EXPECTED_AWS_ACCOUNT_ID = account;
+			if (mismatch === "stack")
+				stack.Stacks[0].StackId = stackId.replace(account, other);
+			await assert.rejects(invoke(...args), /AWS account/);
+			assert.ok(
+				!calls.some((c) =>
+					["start-session", "get-parameter", "delete-parameter"].includes(
+						c.command,
+					),
+				),
+			);
+		}
+	}
+});
+test("setup does not follow an update in progress", async () => {
+	await assert.rejects(
+		startSetup(undefined, (stack, read) => {
+			if (read === 2) stack.StackStatus = "UPDATE_IN_PROGRESS";
+		}),
+		/Deployment target changed/,
+	);
+});
+test("setup-code rejects missing or stale logs and shows only a recent setup line", async () => {
+	const { invoke, calls } = fixture({ "start-session": () => ({}) });
+	await invoke("setup-code");
+	const cmd = JSON.parse(calls.at(-1).args.at(-1)).command[0];
+	assert.match(cmd, /^sudo sh -c '.*'$/s);
+	const script = cmd
+		.slice("sudo sh -c '".length, -1)
+		.replace("cd /opt/bitovp", "cd .");
+	const sample =
+		"[auth] setup-code: example-code (valid 60 minutes; enter it at /setup)";
+	for (const age of ["none", "old", "fresh"]) {
+		const probe = spawnSync(
+			"sh",
+			[
+				"-c",
+				`docker(){
+ echo unrelated
+ if [ "$age" = old ];then
+   case " $* " in *" --since 59m "*) return;;esac
+ fi
+ if [ "$age" != none ];then echo "$sample";fi
+}
+${script}`,
+			],
+			{ encoding: "utf8", env: { age, sample, PATH: process.env.PATH } },
+		);
+		if (age === "fresh") {
+			assert.equal(probe.status, 0);
+			assert.equal(probe.stdout.trim(), sample);
+		} else {
+			assert.equal(probe.status, 1);
+			assert.match(probe.stderr, /60/);
+			assert.doesNotMatch(probe.stdout, /example-code/);
+		}
+	}
+});
+
+test("setup recovery pins the verified stack, instance, URL, bucket and revision without creating resources", async () => {
+	const revision = spawnSync("git", ["rev-parse", "HEAD"], {
+		encoding: "utf8",
+	}).stdout.trim();
+	for (const change of [
+		"none",
+		"stack",
+		"instance",
+		"late",
+		"status",
+		"bucket",
+		"origin",
+		"revision",
+		"unbound",
+	]) {
+		let reads = 0;
+		const setOutput = (name, value) =>
+			(stack.Stacks[0].Outputs.find((o) => o.OutputKey === name).OutputValue =
+				value);
+		const { invoke, env, stack, calls, printed } = fixture({
+			"get-caller-identity": () => ({ Account: account }),
+			"describe-stacks": () => {
+				reads++;
+				if (change === "late" && reads === 2)
+					setOutput("AppInstanceId", "i-abc");
+				return stack;
+			},
+		});
+		Object.assign(env, {
+			HOSTED_ZONE_ID: "Z123",
+			ARTIFACT_BUCKET: "private-artifacts",
+			EXPECTED_AWS_ACCOUNT_ID: account,
+			EVAL_BASE_DOMAIN: "eval.example.org",
+		});
+		stack.Stacks[0].StackStatus = "CREATE_COMPLETE";
+		if (change === "instance") setOutput("AppInstanceId", "i-abc");
+		if (change === "stack")
+			stack.Stacks[0].StackId = stackId.replace(/1$/, "2");
+		if (change === "status") stack.Stacks[0].StackStatus = "UPDATE_IN_PROGRESS";
+		if (change === "bucket") setOutput("ArtifactBucket", "different");
+		if (change === "origin")
+			setOutput("AppUrl", "https://different.example.org");
+		if (change === "unbound") delete env.EXPECTED_AWS_ACCOUNT_ID;
+		const attempt = invoke(
+			"setup",
+			"--resume",
+			stackId,
+			app,
+			change === "revision" ? "HEAD" : revision,
+		);
+		if (change === "none") {
+			await attempt;
+			assert.ok(printed.some((x) => x.includes("/setup")));
+		} else
+			await assert.rejects(
+				attempt,
+				/Deployment target|commit|EXPECTED_AWS_ACCOUNT_ID/,
+			);
+		const count = (cmd) => calls.filter((c) => c.command === cmd).length;
+		assert.equal(count("send-command"), change === "none" ? 1 : 0);
+		assert.equal(
+			count("put-object"),
+			["none", "late"].includes(change) ? 1 : 0,
+		);
+		assert.equal(count("delete-object"), count("put-object"));
+		assert.equal(count("create-stack"), 0);
 	}
 });

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { createForwarder } from "../deploy/aws-cpu-demo/watch-forwarder/index.mjs";
 import {
@@ -227,4 +231,56 @@ test("S3 title-cases Prefix on readback, including a repeated attach and partial
 	assert.deepEqual(config, other);
 	assert.equal(policy.length, 0);
 	assert.equal(writes, 4);
+});
+
+test("watch-replay supplies the required Lambda CLI arguments and deletes only after a valid synchronous receipt", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "bitovp-replay-cli-"));
+	t.after(() => rmSync(dir, { force: true, recursive: true }));
+	writeFileSync(
+		join(dir, "aws"),
+		`#!/usr/bin/env node
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const args=process.argv.slice(2);
+const arg=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;
+const arn=${JSON.stringify(arn)};
+function emit(value){console.log(JSON.stringify(value))}
+switch(args.slice(0,2).join(" ")){
+ case "cloudformation describe-stacks":
+  emit({Stacks:[{Outputs:[{OutputKey:"TenantCode", OutputValue:"dev01"},{OutputKey:"WatchForwarderLambdaArn", OutputValue:arn},{OutputKey:"WatchFailureQueueUrl", OutputValue:"q"}]}]});break;
+ case "sqs receive-message":
+  emit({Messages:[{MessageId:"one",ReceiptHandle:"r", Body: JSON.stringify({requestContext:{functionArn:arn},requestPayload:{ Records:[{s3:{bucket:{name:"src"},object:{key:"file"}}}] }})}]});break;
+ case "lambda invoke":
+  assert.equal(arg("--function-name"),arn);
+  assert.equal(arg("--invocation-type"),"RequestResponse");
+  assert.match(arg("--payload"),/^fileb:/);
+  assert.equal(JSON.parse(fs.readFileSync(arg("--payload").slice(8))).replay,"bitovp-cli-v1");
+  fs.writeFileSync(args.at(-1),JSON.stringify({accepted:1,forwarded:1,complete:true}));
+  emit({StatusCode:200});break;
+ case "sqs delete-message":
+  assert.deepEqual(JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json")))),{QueueUrl:"q",ReceiptHandle:"r"});
+  fs.writeFileSync(process.env.RETIRED,"yes");emit({});break;
+ default: process.exit(2);
+}
+`,
+		{ mode: 0o700 },
+	);
+	const retired = join(dir, "retired");
+	const result = spawnSync(
+		process.execPath,
+		["scripts/aws-demo-watch.mjs", "watch-replay", tenant],
+		{
+			encoding: "utf8",
+			env: {
+				PATH: [
+					dir,
+					process.execPath.slice(0, process.execPath.lastIndexOf("/")),
+				].join(":"),
+				BITOVP_STACK_NAME: "bitovp-dev01",
+				RETIRED: retired,
+			},
+		},
+	);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(readFileSync(retired, "utf8"), "yes");
 });

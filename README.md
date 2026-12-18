@@ -20,6 +20,7 @@ browser; it does not run cloud encodings.
 
 For a CPU-only host, set `BITOVP_LOCAL_GPU_ENABLED=false` on both Web and
 Worker. Leaving the variable unset keeps the existing GPU behavior.
+Create a private VPC and deploy with the [AWS setup guide (Japanese)](docs/AWS-SETUP.ja.md).
 See the [AWS evaluation guide (Japanese)](docs/AWS-CPU-EVAL-DEPLOYMENT.ja.md)
 for on-demand startup, safe shutdown and S3 Watch Folder configuration.
 

@@ -1,6 +1,7 @@
 import type { WakeWatch } from "../notify/wake-bus";
 
 export type VodStatusWait = {
+	beforeRead(): void;
 	waitAfter(status: string, deadline: number): Promise<void>;
 	close(): void;
 };
@@ -15,6 +16,11 @@ export function createVodStatusWait(deps: {
 	shouldCancel(): Promise<boolean>;
 }): VodStatusWait {
 	let readbackGraceUntil = 0;
+	function allowReadback() {
+		// The delivery can precede the status API's terminal readback.
+		readbackGraceUntil = Date.now() + 2 * deps.intervalMs;
+	}
+
 	// The metadata query itself is not cancellable. Allow only one in flight
 	// and never attach another waiter to a query that outlived its tick.
 	let checking = false;
@@ -30,6 +36,11 @@ export function createVodStatusWait(deps: {
 	}
 
 	return {
+		beforeRead() {
+			// A terminal event also wakes the ordinary poll or retry sleep.
+			// Consume its latched copy before the GET, never after it starts.
+			if (deps.watch.takePending()) allowReadback();
+		},
 		async waitAfter(status, deadline) {
 			if (status !== "RUNNING" || Date.now() < readbackGraceUntil) {
 				await deps.pollSleep(
@@ -72,8 +83,7 @@ export function createVodStatusWait(deps: {
 				const signaled = await wake;
 				await deps.renewLease();
 				if (signaled) {
-					// The delivery can precede the status API's terminal readback.
-					readbackGraceUntil = Date.now() + 2 * deps.intervalMs;
+					allowReadback();
 					return;
 				}
 				if (timedOut || typeof result !== "number") return;

@@ -5,6 +5,7 @@ import { vodCadenceMs } from "../../../apps/worker/src/orchestrator/vod-cadence.
 import { classifyHistoryProbe } from "../../../apps/worker/src/webhooks/history-counts.ts";
 import {
  coversCompletion,
+ coversLiveWindow,
  coversRemoval,
  deliveryDifference,
  pollWithoutReceipt,
@@ -34,6 +35,7 @@ type StageFixture = {
 type Cases = {
 	refreshCases: [boolean, string | null, number, boolean][];
 	probeCases: [number, number, number, string][];
+	liveWindowCases: [boolean, boolean, number, number, number, number, number | null, boolean][];
 	removalCases: [boolean, boolean, number | null, number | null, boolean][];
 	subscriptionCases: [number, number, number | null, number | null, number, boolean][];
 	receiptCases: [Record<string, unknown>, string, string | null, string][];
@@ -252,4 +254,12 @@ test("sender and receiver cadence agree with Lean across both age and spacing bo
 	assert.equal(checks.cadenceCases.length, 2048);
 	for (const [base, observed, received, sentGap, arrivalGap, interval] of checks.cadenceCases)
 		assert.equal(vodCadenceMs(base, observed, received, sentGap, arrivalGap), interval);
+});
+
+test("Live receipt coverage agrees with Lean at start, confirmation, snapshot and removal boundaries", () => {
+	assert.equal(checks.liveWindowCases.length, 3072);
+	for (const [dispatched, retired, start, confirmed, through, until, removal, expected] of checks.liveWindowCases) {
+		const window = { dispatched, retired, start, confirmed, through, until, removal };
+		assert.equal(coversLiveWindow(window), expected, JSON.stringify(window));
+	}
 });

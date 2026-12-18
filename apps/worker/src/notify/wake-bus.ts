@@ -11,6 +11,8 @@
 export const VOD_TERMINAL_WAKE_PREFIX = "vod-terminal:";
 
 export type WakeWatch = {
+	/** Consume signals already covered by an imminent provider read. */
+	takePending(): boolean;
 	/** One waiter at a time. Coalesces signals received between waits. */
 	wait(ms: number, cancel?: AbortSignal): Promise<boolean>;
 	close(): void;
@@ -75,6 +77,11 @@ export function createWakeBus(): WakeBus {
 		watch(identity) {
 			let pending = false;
 			let closed = false;
+			const takePending = () => {
+				if (closed || !pending) return false;
+				pending = false;
+				return true;
+			};
 			let finishWait: ((signaled: boolean) => void) | undefined;
 			const onSignal = () => {
 				if (finishWait) finishWait(true);
@@ -85,12 +92,10 @@ export function createWakeBus(): WakeBus {
 			watches.set(identity, group);
 
 			return {
+				takePending,
 				async wait(ms, cancel) {
 					if (closed || cancel?.aborted) return false;
-					if (pending) {
-						pending = false;
-						return true;
-					}
+					if (takePending()) return true;
 					if (finishWait) throw new Error("Encoding wake already waiting");
 					return new Promise<boolean>((resolve) => {
 						const stop = () => finishWait?.(false);

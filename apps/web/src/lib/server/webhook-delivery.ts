@@ -7,6 +7,7 @@ import {
 import { type AppPrismaClient, tenantOrganizationId } from "@bitovp/db";
 import {
 	coversCompletion,
+	coversLiveWindow,
 	coversRemoval,
 	type DeliveryOverview,
 	latencySummary,
@@ -192,23 +193,32 @@ export function projectDeliveries(
 		const removal = marker === undefined ? null : Date.parse(iso(marker) ?? "");
 		if (direct) {
 			if (!h.liveChannelRunId || h.encodingJobId) continue;
-			// A replacement subscription cannot speak for a previous token.
-			// Require the present registration to cover the resolved start.
+			// START spans preflight checks and the provider call. Recovery
+			// records the retry time even when no new request went out.
 			const steps = liveSteps.filter((s) => s.runId === h.liveChannelRunId);
-			// A recovered START records the retry time, not the original send.
 			const attempt = steps.find((s) => s.kind === "START_LIVE_ENCODING");
-			const start =
-				attempt?.dispatched === true ? iso(attempt.startedAt) : null;
-			const startTime = start ? Date.parse(start) : null;
-			const startCovered =
+			const start = Date.parse(iso(attempt?.startedAt) ?? "");
+			const confirmed = Date.parse(iso(attempt?.finishedAt) ?? "");
+			// Notifications may arrive after START returns. Require continuous
+			// coverage until a confirmed provider stop or this snapshot.
+			const through = attempt?.providerTerminalAt?.getTime() ?? at;
+			const runCovered =
 				complete &&
-				coversRemoval(tracked, h.deletedAt !== null, startTime, removal) &&
+				coversLiveWindow({
+					dispatched: attempt?.dispatched === true,
+					start,
+					confirmed,
+					through,
+					until: Math.min(at, h.deletedAt?.getTime() ?? at),
+					retired: h.deletedAt !== null,
+					removal,
+				}) &&
 				coversCompletion(
 					started,
 					purgedAt,
 					h.registeredAt?.getTime() ?? null,
-					startTime,
-					Math.min(at, h.deletedAt?.getTime() ?? at),
+					start,
+					through,
 				);
 			const observations = directDeliveries(
 				steps,
@@ -216,7 +226,7 @@ export function projectDeliveries(
 				h.bitmovinAccountId,
 				configuration.resourceScopeVersion,
 				matched,
-				startCovered,
+				runCovered,
 			);
 			registrations.push({
 				id: h.id,
@@ -325,8 +335,9 @@ export async function readDeliveryOverview(
 				// references for the same snapshot. Never fetch stream keys or URLs.
 				const liveSteps = runIds.length
 					? await tx.$queryRaw<LiveStep[]>`
- SELECT r.id AS "runId", r."bitmovinEncodingId" AS "currentEncoding",
- s->>'kind' AS kind, s->>'startedAt' AS "startedAt", s->>'resourceId' AS "resourceId",
+ SELECT r.id AS "runId", r."bitmovinEncodingId" AS "currentEncoding",r."providerTerminalAt",
+ s->>'kind' AS kind, s->>'resourceId' AS "resourceId",
+ s->>'startedAt' AS "startedAt", s->>'finishedAt' AS "finishedAt",
  (s#>'{response,started}' = 'true'::jsonb AND s#>'{response,resumed}' IS NULL) AS "dispatched",
  s#>>'{resourceAccount,id}' AS account, s#>>'{resourceAccount,version}' AS version,
  s#>>'{request,refs,encodingId}' AS encoding,

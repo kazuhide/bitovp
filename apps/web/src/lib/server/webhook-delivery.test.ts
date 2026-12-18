@@ -485,6 +485,7 @@ const liveSteps = [
 	{
 		kind: "START_LIVE_ENCODING",
 		startedAt: new Date(at - 1000).toISOString(),
+		finishedAt: new Date(at - 950).toISOString(),
 		dispatched: true,
 		encoding: resourceId,
 		hls: [hls],
@@ -713,22 +714,49 @@ it("never infers absence across a subscription rotation or an unknown Live start
 		const retry = liveSteps.map((s) => ({
 			...s,
 			startedAt: new Date(at - 400).toISOString(),
+			finishedAt: new Date(at - 350).toISOString(),
 			dispatched,
 		}));
 		expect(projected(current, retry)?.complete).toBe(false);
 	}
+	// The Worker records startedAt before it calls the SDK. A lost
+	// DELETE response can leave the old subscription in the database.
+	for (const deleted of [978, 950, 920, 10]) {
+		const removing = {
+			...liveHook,
+			configuration: {
+				...liveHook.configuration,
+				firstRemovalAttemptAt: new Date(at - deleted).toISOString(),
+			},
+		};
+		expect(projected(removing)?.complete).toBe(false);
+	}
+	for (const finishedAt of [
+		undefined,
+		"not-a-date",
+		new Date(at - 1100).toISOString(),
+		new Date(at + 1000).toISOString(),
+	]) {
+		expect(
+			projected(
+				liveHook,
+				liveSteps.map((s) => ({ ...s, finishedAt })),
+			)?.complete,
+		).toBe(false);
+	}
 	expect(projected(liveHook)?.complete).toBe(true);
 });
 
-it("PBT needs an original Live start inside the subscription window to infer a missing receipt", () => {
+it("PBT requires a continuously covered Live run including the actual START request", () => {
 	const age = fc.integer({ min: 40, max: 1950 });
 	fc.assert(
 		fc.property(
 			age,
 			age,
 			age,
+			age,
 			fc.boolean(),
-			(registration, start, removal, dispatched) => {
+			(registration, start, terminal, removal, dispatched) => {
 				const h = {
 					...liveHook,
 					registeredAt: new Date(at - registration),
@@ -740,18 +768,23 @@ it("PBT needs an original Live start inside the subscription window to infer a m
 				const plan = liveSteps.map((s) => ({
 					...s,
 					startedAt: new Date(at - start).toISOString(),
+					finishedAt: new Date(at - start + 20).toISOString(),
+					providerTerminalAt: new Date(at - terminal),
 					dispatched,
 				}));
 				const direct = projectDeliveries(at, [liveReceipt], [h], [], 0, plan)
 					.registrations[0]?.direct;
 				expect(direct?.complete).toBe(
-					dispatched && registration >= start && removal < start,
+					dispatched &&
+						registration >= start &&
+						start - 20 >= terminal &&
+						terminal > removal,
 				);
 				expect(direct?.manifests.find((m) => m.id === dash)?.receivedAt).toBe(
 					liveReceipt.receivedAt.toISOString(),
 				);
 			},
 		),
-		{ seed: 30215, numRuns: 300 },
+		{ seed: 30215, numRuns: 1000 },
 	);
 });

@@ -104,6 +104,26 @@ export function coversRemoval(
 	);
 }
 
+// The subscription must cover START and the subsequent readiness
+// window. Recovery only affirms an earlier start at an unknown time.
+export function coversLiveWindow(window: {
+	dispatched: boolean;
+	start: number;
+	confirmed: number;
+	through: number;
+	until: number;
+	retired: boolean;
+	removal: number | null;
+}): boolean {
+	return (
+		window.dispatched &&
+		window.start <= window.confirmed &&
+		window.confirmed <= window.through &&
+		window.through <= window.until &&
+		coversRemoval(true, window.retired, window.through, window.removal)
+	);
+}
+
 // Completion is always decided by a provider read. This flag identifies
 // successful waits with no matching receipt at that time, never causality.
 export function pollWithoutReceipt(

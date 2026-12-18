@@ -525,6 +525,33 @@ theorem unboundedRetirement (tracked : Bool) (finish : Option Nat) :
     coversRemoval tracked true finish none = false := by
   cases finish <;> simp [coversRemoval]
 
+/-- A recovered start does not identify the original dispatch time. A
+removal attempt must be strictly later than the observation window. -/
+def liveWindow (dispatched retired : Bool) (start confirmed through bound : Nat)
+    (removal : Option Nat) : Bool :=
+  dispatched && decide (start ≤ confirmed ∧ confirmed ≤ through ∧ through ≤ bound) &&
+    coversRemoval true retired (some through) removal
+
+theorem recoveredStartIsPartial (retired : Bool) (s c t u : Nat) (r : Option Nat) :
+    liveWindow false retired s c t u r = false := by simp [liveWindow]
+
+theorem removalWithinWindowIsPartial (d retired : Bool) (s c t u r : Nat) (h : r ≤ t) :
+    liveWindow d retired s c t u (some r) = false := by
+  simp [liveWindow, noCompletionAfterAttempt true retired t r h]
+
+theorem missingStartIntervalIsPartial (d retired : Bool) (s c t u : Nat) (r : Option Nat)
+    (h : c < s ∨ t < c ∨ u < t) : liveWindow d retired s c t u r = false := by
+  have impossible : ¬ (s ≤ c ∧ c ≤ t ∧ t ≤ u) := by omega
+  simp [liveWindow, impossible]
+
+def liveWindowCases : List Json :=
+  let times : List Nat := [0,1,2,3]
+  let removals : List (Option Nat) := [none, some 1, some 3]
+  [false,true].flatMap fun d => [false,true].flatMap fun retired =>
+    times.flatMap fun s => times.flatMap fun c => times.flatMap fun t => times.flatMap fun u =>
+      removals.map fun r => Json.arr #[toJson d, toJson retired, toJson s, toJson c,
+        toJson t, toJson u, toJson r, toJson (liveWindow d retired s c t u r)]
+
 def removalCases : List Json :=
   let bs := [false,true]
   let opts : List (Option Nat) := [none, some 0, some 1, some 2, some 3]
@@ -607,6 +634,7 @@ def refreshCases : List Json :=
 def vectors : Json := Json.mkObj [
   ("refreshCases", toJson refreshCases),
   ("probeCases", toJson probeCases),
+  ("liveWindowCases", toJson liveWindowCases),
   ("removalCases", toJson removalCases),
   ("subscriptionCases", toJson subscriptionCases),
   ("receiptCases", toJson receiptCases),

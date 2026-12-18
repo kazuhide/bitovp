@@ -428,6 +428,7 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 						{
 							kind: "START_LIVE_ENCODING",
 							startedAt: now,
+							finishedAt: new Date(Date.parse(now) + 5).toISOString(),
 							status: "DONE",
 							response: { started: true },
 							request: {
@@ -513,6 +514,19 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 							]),
 						},
 					});
+					// A removal attempt with no response cannot prove coverage
+					// while the stream may still need notifications.
+					await db.$executeRaw`UPDATE "WebhookRegistration" SET configuration=jsonb_set(configuration,'{firstRemovalAttemptAt}',to_jsonb(${new Date(Date.parse(now) + 50).toISOString()}::text)) WHERE id=${reg.id}::uuid`;
+					const covered = async () =>
+						(await readDeliveryOverview(db, at)).registrations.find(
+							(r) => r.id === reg.id,
+						)?.direct?.complete;
+					expect(await covered()).toBe(false);
+					await db.liveChannelRun.update({
+						where: { id: run.id },
+						data: { providerTerminalAt: new Date(Date.parse(now) + 30) },
+					});
+					expect(await covered()).toBe(true);
 					// A recovered START only verifies the existing encoder.
 					// Preserve both signed receipts but withhold negative claims.
 					await db.$executeRaw`UPDATE "LiveChannelRun" SET "stepLog"=jsonb_set("stepLog",'{3,response,resumed}','true'::jsonb) WHERE id=${run.id}::uuid`;

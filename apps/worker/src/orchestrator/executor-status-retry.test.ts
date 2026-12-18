@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWakeBus, VOD_TERMINAL_WAKE_PREFIX } from "../notify/wake-bus";
 import { runInOrganization } from "../tenant/scope";
-import { tenantVodEncodingWake } from "../tenant/wake";
+import { tenantVodEncodingWake, tenantWakeSleep } from "../tenant/wake";
 import { type ExecutorContext, executeStep } from "./executor";
 import { fakeSdk } from "./fake-sdk";
 import {
@@ -307,6 +307,84 @@ describe("VOD status read recovery", () => {
 	});
 });
 
+// The Redis subscriber wakes both the ordinary sleeper and the terminal watch.
+function terminalSignal(bus: ReturnType<typeof createWakeBus>, org: string) {
+	bus.signal(`${org}:enc`);
+	bus.signal(`${VOD_TERMINAL_WAKE_PREFIX}${org}:enc`);
+}
+
+it.each([
+	"fallback",
+	"queued",
+	"grace",
+	"retry",
+	"in-flight",
+])("consumes a terminal wake during %s polling exactly once", async (mode) => {
+	vi.useFakeTimers();
+	try {
+		const org = "00000000-0000-4000-8000-00000000000a";
+		const bus = createWakeBus();
+		const sleep = tenantWakeSleep(bus);
+		const watch = tenantVodEncodingWake(bus);
+		const renew = vi.fn(async () => {});
+		const initialReads = mode === "grace" ? 4 : 2;
+		let count = 0;
+		const get = vi.fn(async () => {
+			count++;
+			if (count === 1 && mode === "in-flight")
+				await new Promise((resolve) => setTimeout(resolve, 1_500));
+			if (count === 1 && mode === "retry") throw transient();
+			if (count === 1 && mode === "queued") return { status: "QUEUED" };
+			return { status: count >= initialReads + 3 ? "FINISHED" : "RUNNING" };
+		});
+		const ctx = context(get);
+		ctx.poll.timeoutMs = 120_000;
+		ctx.poll.intervalMs = 10_000;
+		ctx.poll.sleep = async (ms) => {
+			await sleep(ms, () => ["enc"]);
+			await renew();
+		};
+		ctx.watchVodEncoding = (id) =>
+			createVodStatusWait({
+				watch: watch(id),
+				intervalMs: ctx.poll.intervalMs,
+				readIntervalMs: async () =>
+					mode === "fallback" && count === 1 ? null : 30_000,
+				pollSleep: ctx.poll.sleep,
+				renewLease: renew,
+				shouldCancel: async () => false,
+			});
+		const pending = runInOrganization(org, () => executeStep(op, ctx));
+		await vi.advanceTimersByTimeAsync(1_000);
+		if (mode === "grace") {
+			terminalSignal(bus, org);
+			await vi.advanceTimersByTimeAsync(15_000);
+		}
+		expect(bus.size()).toBe(mode === "in-flight" ? 0 : 1);
+		terminalSignal(bus, org);
+		await vi.advanceTimersByTimeAsync(mode === "in-flight" ? 500 : 0);
+		expect(get).toHaveBeenCalledTimes(initialReads);
+		expect(renew).toHaveBeenCalledTimes(initialReads - 1);
+		// Two ordinary readbacks to settle the stale RUNNING result, then
+		// the original adaptive cadence with no lingering terminal wake.
+		for (let i = 1; i <= 2; i++) {
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(get).toHaveBeenCalledTimes(initialReads + i);
+		}
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(get).toHaveBeenCalledTimes(initialReads + 2);
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(pending).resolves.toMatchObject({
+			response: { status: "FINISHED" },
+		});
+		expect(get).toHaveBeenCalledTimes(initialReads + 3);
+		expect(bus.size()).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it("delivers a VOD terminal wake through the tenant bus and verifies completion with Bitmovin", async () => {
 	vi.useFakeTimers();
 	try {
@@ -342,12 +420,12 @@ it("delivers a VOD terminal wake through the tenant bus and verifies completion 
 		const pending = runInOrganization(org, () => executeStep(op, ctx));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(get).toHaveBeenCalledExactlyOnceWith("enc");
-		bus.signal(`${VOD_TERMINAL_WAKE_PREFIX}${otherOrg}:enc`);
+		terminalSignal(bus, otherOrg);
 		resolveInitial({ status: "RUNNING" });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(get).toHaveBeenCalledTimes(1);
 
-		bus.signal(`${VOD_TERMINAL_WAKE_PREFIX}${org}:enc`);
+		terminalSignal(bus, org);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(get).toHaveBeenCalledTimes(2);
 		// The signed event only caused an immediate read. A stale RUNNING

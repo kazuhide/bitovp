@@ -1,12 +1,12 @@
 "use client";
 
 import {
-	isGpuRemediationRecipe,
 	type RemediationLoudnessRecipe,
 	type RemediationRecipe,
 	remediationLoudnessRecipeSchema,
 	remediationRecipeSchema,
 } from "@bitovp/core";
+import { localGpuAllowsRemediation } from "@bitovp/core/local-gpu";
 import type { FileQcJob, RemediationStatus } from "@bitovp/db";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
@@ -321,8 +321,8 @@ function RemediationForm({
 					>
 						<option value="">{t("fileQc.remediation.select")}</option>
 						{kinds
-							.filter(
-								(kind) => localGpuEnabled || !isGpuRemediationRecipe(kind),
+							.filter((kind) =>
+								localGpuAllowsRemediation(kind, localGpuEnabled),
 							)
 							.map((kind) => (
 								<option key={kind} value={kind}>

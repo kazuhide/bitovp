@@ -3,7 +3,7 @@
 import type { VodInputFavoriteWire } from "@bitovp/core/vod-input-timeline";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useLocalGpuAllows } from "@/lib/feature-flags/context";
 import { ClipInspector } from "./clip-inspector";
 import { EditorToolbar } from "./editor-toolbar";
 import { ImagePlacementDialog } from "./image-placement-dialog";
@@ -29,7 +29,7 @@ export type {
 
 export function VodInputTimelineEditor(props: VodInputTimelineEditorProps) {
 	const { sources, onAddSource, disabled = false, previewNotice } = props;
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canPrepareImage = useLocalGpuAllows("IMAGE_PREPARE");
 	const w = useInputTimelineWorkbench(props);
 	const [image, setImage] = useState<{
 		favorite: VodInputFavoriteWire;
@@ -199,7 +199,7 @@ export function VodInputTimelineEditor(props: VodInputTimelineEditorProps) {
 					{w.l.preparing}
 				</p>
 			)}
-			{localGpuEnabled && image && props.onImportPreparedSource && (
+			{canPrepareImage && image && props.onImportPreparedSource && (
 				<ImagePlacementDialog
 					favorite={image.favorite}
 					initialOutput={props.imageOutput}

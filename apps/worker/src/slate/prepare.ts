@@ -17,6 +17,7 @@ import {
 	slateNormalizedKey,
 	slateProbeFacts,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { AppPrismaClient } from "@bitovp/db";
 import {
 	type BrowserCredential,
@@ -254,7 +255,7 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 				return { kind: "REFUSED", reason: decision.reason };
 			case "NORMALIZE":
 				// Shared by direct, promoted WAITING_FOR_INPUT and scheduled registration.
-				if (!isLocalGpuEnabled())
+				if (!localGpuAllows("NORMALIZE", isLocalGpuEnabled()))
 					return { kind: "REFUSED", reason: "LOCAL_GPU_DISABLED" };
 				break;
 		}

@@ -135,6 +135,8 @@ scripts/aws-demo.sh watch-replay dev01
 
 ### 配備前の確認
 
+操作別の利用条件は [CPU・GPU・クラウドの機能一覧](LOCAL-GPU.ja.md) で確認できます。
+
 通常の GPU 環境では `BITOVP_LOCAL_GPU_ENABLED` を未設定または `true` のまま使用します。GPU のないホストでは Web と Worker の両方に `false` を設定します。AWS 用の Compose はこれを自動設定します。既存の手動連携ルールは自動的には移行されません。
 
 開発用の検証には Docker、Node.js 24、pnpm、Elan と Lean 4.36.0 を使います。下記の検証ではクラウドの処理を開始しません。ホスト用の npm 依存関係は専用ディレクトリにインストールされます。

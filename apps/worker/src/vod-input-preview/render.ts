@@ -4,6 +4,7 @@ import { chmod, rm, stat, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isLocalGpuEnabled, planLocalAvc } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import {
 	MAX_VOD_INPUT_PREPARATION_BYTES,
 	resolveVodInputTimeline,
@@ -56,8 +57,10 @@ export async function renderVodInputPreview(
 	if (!isAbsolute(input.directory) || input.directory.includes("\0"))
 		throw new MediaOperationError("INVALID_LOCAL_PATH");
 	const preparing = input.request.kind === "TIMELINE_PREPARE";
-	const cpu = !isLocalGpuEnabled();
-	if (cpu && !preparing) throw new MediaOperationError("LOCAL_GPU_DISABLED");
+	const gpuEnabled = isLocalGpuEnabled();
+	if (!localGpuAllows(input.request.kind, gpuEnabled))
+		throw new MediaOperationError("LOCAL_GPU_DISABLED");
+	const cpu = !gpuEnabled;
 	const issues =
 		input.request.kind === "PREVIEW"
 			? validateVodInputPreview(input.request, input.facts)

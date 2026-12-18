@@ -15,6 +15,7 @@ import {
 	liveToVodOutputError,
 	stepLogSchema,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -188,6 +189,8 @@ function ChannelConsole({
 		return () => window.removeEventListener("hashchange", update);
 	}, []);
 	const localGpuEnabled = useLocalGpuEnabled();
+	const canStartFeeder = localGpuAllows("FEEDER_START", localGpuEnabled);
+	const canCaptureVmaf = localGpuAllows("LIVE_CAPTURE_VMAF", localGpuEnabled);
 	const qcVmafEnabled = useQcVmafEnabled();
 	const canReadMoqPlayback = useMutationAccess("live.channel.heartbeat-log");
 	// review-260 127-A7: freshness is a function of time, but nothing
@@ -285,7 +288,7 @@ function ChannelConsole({
 			apiFetch<LiveScheduleDto[]>(`/api/live-channels/${id}/schedules`),
 	});
 	const feeders = useQuery({
-		enabled: localGpuEnabled && channel.isSuccess,
+		enabled: canStartFeeder && channel.isSuccess,
 		queryKey: ["feeder-sessions", id],
 		// Mirror FeederPanel's own condition: observers each keep their own
 		// timer and the UNION wins, so an unconditional interval here would
@@ -949,8 +952,8 @@ function ChannelConsole({
 				"sec-advanced",
 			);
 	}
-	if (!localGpuEnabled) omittedSections.push("sec-feeders");
-	if (!qcVmafEnabled || !localGpuEnabled) {
+	if (!canStartFeeder) omittedSections.push("sec-feeders");
+	if (!qcVmafEnabled || !canCaptureVmaf) {
 		omittedSections.push("sec-vmaf");
 	}
 	if (!run) {

@@ -28,6 +28,7 @@ import {
 	resolveAvcHardware,
 	type SourceIdentity,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import {
 	type AppPrismaClient,
 	assertLiveEffectCurrent,
@@ -1899,7 +1900,8 @@ export function createFeederProcessor(deps: FeederDeps) {
 			}
 		}
 		try {
-			if (!isLocalGpuEnabled()) throw new Error("LOCAL_GPU_DISABLED");
+			if (!localGpuAllows("FEEDER_START", isLocalGpuEnabled()))
+				throw new Error("LOCAL_GPU_DISABLED");
 			const running = await waitForChannelRunning(
 				row.liveChannelId,
 				controller,
@@ -3002,7 +3004,8 @@ export function createFeederProcessor(deps: FeederDeps) {
 	 * sessions at once, on top of its own.
 	 */
 	async function takeOverStale(): Promise<string[]> {
-		if (!isLocalGpuEnabled() || stopping()) return [];
+		if (!localGpuAllows("FEEDER_TAKEOVER", isLocalGpuEnabled()) || stopping())
+			return [];
 		const nowMs = Date.parse(deps.now());
 		if (!Number.isFinite(nowMs)) {
 			return [];

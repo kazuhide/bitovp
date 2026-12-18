@@ -10,6 +10,7 @@ import {
 	VMAF_SCORING_VERSION,
 	vmafExecutionSchema,
 } from "@bitovp/core";
+import { localGpuAllowsMeasurement } from "@bitovp/core/local-gpu";
 import {
 	autoTriggerKey,
 	DB_NULL,
@@ -134,7 +135,7 @@ export async function POST(_req: Request, { params }: RouteParams) {
 					throw new RetryConflict(
 						"Retry cloud measurements from VMAF Lab with an explicit compute budget",
 					);
-				if (execution.data.localMode === "AUTO" && !isLocalGpuEnabled())
+				if (!localGpuAllowsMeasurement(execution.data, isLocalGpuEnabled()))
 					throw new RetryConflict("LOCAL_GPU_DISABLED", "LOCAL_GPU_DISABLED");
 				if (
 					execution.data.deadlineAt &&

@@ -1,9 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-	isGpuRemediationRecipe,
-	isLocalGpuEnabled,
-	remediationRecipeSchema,
-} from "@bitovp/core";
+import { isLocalGpuEnabled, remediationRecipeSchema } from "@bitovp/core";
+import { localGpuAllowsRemediation } from "@bitovp/core/local-gpu";
 import {
 	createRemediationJob,
 	FileQcInvalidRequest,
@@ -180,7 +177,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const { ctx, tenant } = auth;
 		const input = remediationRequestSchema.safeParse(await readJson(req));
 		if (!input.success) return validationError(input.error);
-		if (!isLocalGpuEnabled() && isGpuRemediationRecipe(input.data.recipe.kind))
+		if (!localGpuAllowsRemediation(input.data.recipe.kind, isLocalGpuEnabled()))
 			return localGpuDisabledResponse();
 		const source = await ctx.prisma.fileQcJob.findUnique({
 			where: { id },

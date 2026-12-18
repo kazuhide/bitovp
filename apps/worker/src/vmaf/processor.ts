@@ -65,6 +65,7 @@ import {
 	BANDING_JOB_SCORING_VERSION,
 	bandingPooledSchema,
 } from "@bitovp/core/banding";
+import { localGpuAllowsMeasurement } from "@bitovp/core/local-gpu";
 import {
 	type AppPrismaClient,
 	autoTriggerKey,
@@ -1857,11 +1858,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 			const execution = vmafExecutionSchema.parse(
 				paramsAcc.execution ?? { backend: "LOCAL" },
 			);
-			if (
-				execution.backend === "LOCAL" &&
-				execution.localMode === "AUTO" &&
-				!isLocalGpuEnabled()
-			)
+			if (!localGpuAllowsMeasurement(execution, isLocalGpuEnabled()))
 				throw new Error("LOCAL_GPU_DISABLED");
 			assertExecutionActive(signal, execution);
 			const hdr = isHdrVmafModel(row.model);

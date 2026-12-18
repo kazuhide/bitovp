@@ -1,3 +1,4 @@
+import { localGpuAllows } from "../local-gpu";
 /**
  * . The channel detail used to open with twelve equal sections and
  * let the operator work out what mattered; the owner's ask is the inverse —
@@ -190,7 +191,9 @@ export function liveNextAction(input: LiveNextActionInput): LiveNextAction {
 			return {
 				code: "CONNECT_INPUT",
 				tone: "act",
-				section: input.localGpuEnabled === false ? "sec-ingest" : "sec-feeders",
+				section: localGpuAllows("FEEDER_START", input.localGpuEnabled ?? true)
+					? "sec-feeders"
+					: "sec-ingest",
 			};
 		}
 		// Unread alerts take priority over delivery evidence. It is

@@ -1,9 +1,12 @@
 name = "bitovp-aws-evaluation"
 version = "0.1.0"
-defaultTargets = ["AwsEvaluation"]
+defaultTargets = ["AwsEvaluation", "LocalGpu"]
 
 [leanOptions]
 warningAsError = true
 
 [[lean_lib]]
 name = "AwsEvaluation"
+
+[[lean_lib]]
+name = "LocalGpu"

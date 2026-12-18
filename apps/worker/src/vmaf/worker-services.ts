@@ -5,6 +5,7 @@ import {
 	vmafJobSchema,
 	vmafModelNeedsFile,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { AppPrismaClient } from "@bitovp/db";
 import {
 	createVmafComputeCredentialStore,
@@ -62,7 +63,7 @@ export async function createVmafWorkerServices({
 	const automaticVmafSelectionState: { failure?: Error } = {};
 	// Read-only pair validation precedes replacing the legacy local execution path.
 	const automaticVmafRuntime =
-		isLocalGpuEnabled(env) &&
+		localGpuAllows("NATIVE_QC_RUNTIME", isLocalGpuEnabled(env)) &&
 		mode !== "producer" &&
 		process.platform === "linux" &&
 		env.VMAF_NATIVE_PATH
@@ -212,7 +213,7 @@ export async function createVmafWorkerServices({
 			select: { mode: true, params: true },
 		});
 		if (job?.mode === "LIVE") {
-			if (!isLocalGpuEnabled(env))
+			if (!localGpuAllows("LIVE_CAPTURE_VMAF", isLocalGpuEnabled(env)))
 				return liveVmafProcessor.refuseGpuDisabled(vmafJobId);
 			return localVmafExecution(() => liveVmafProcessor.process(jobData));
 		}

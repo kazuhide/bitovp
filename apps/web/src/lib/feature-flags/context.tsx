@@ -1,6 +1,7 @@
 "use client";
 
 import { DEFAULT_FEATURE_FLAGS, type FeatureFlags } from "@bitovp/core";
+import { type LocalGpuOperation, localGpuAllows } from "@bitovp/core/local-gpu";
 import { createContext, type ReactNode, useContext } from "react";
 
 /**
@@ -72,4 +73,8 @@ export function useVodClippingEnabled(): boolean {
 
 export function useLocalGpuEnabled(): boolean {
 	return useContext(FeatureFlagsContext).localGpuEnabled;
+}
+
+export function useLocalGpuAllows(operation: LocalGpuOperation): boolean {
+	return localGpuAllows(operation, useLocalGpuEnabled());
 }

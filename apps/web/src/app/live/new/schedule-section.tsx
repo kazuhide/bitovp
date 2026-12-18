@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input } from "@/components/ui/input";
-import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useLocalGpuAllows } from "@/lib/feature-flags/context";
 import { useT } from "@/lib/i18n/context";
 
 /**
@@ -191,7 +191,7 @@ export function ScheduleSection({
 	onPatch: (partial: Partial<ScheduleDraft>) => void;
 	autoShutdown?: ScheduleAutoShutdown | null;
 }) {
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canStartFeeder = useLocalGpuAllows("FEEDER_START");
 	const { t } = useT();
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const verdict = scheduleFromDraft(draft, autoShutdown);
@@ -222,9 +222,9 @@ export function ScheduleSection({
 				</label>
 				<HelpOverlay labelFor={t("schedule.enableAtCreation")}>
 					{!draft.enabled ? <p>{t("schedule.disabledHint")}</p> : null}
-					{localGpuEnabled && <p>{t("schedule.feederPointer")}</p>}
+					{canStartFeeder && <p>{t("schedule.feederPointer")}</p>}
 				</HelpOverlay>
-				{localGpuEnabled && (
+				{canStartFeeder && (
 					<Link
 						href="/live/feeders"
 						target="_blank"

@@ -17,7 +17,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { VodFlowPreference } from "@/components/vod-flow-preference";
 import { canAccess, pageAccess } from "@/lib/auth/audience";
 import { useRoleView } from "@/lib/auth/use-session";
-import { useLocalGpuEnabled } from "@/lib/feature-flags/context";
+import { useLocalGpuAllows } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
 
@@ -145,9 +145,9 @@ export function SettingsAreas() {
 	const { t } = useT();
 	const { view } = useRoleView();
 	// The same floors as direct URLs and navigation; unresolved sessions fail closed.
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canPlanClips = useLocalGpuAllows("LOCAL_CLIP_PLANNING");
 	const visible = (area: Area) =>
-		(localGpuEnabled || area.href !== "/settings/clip-editing") &&
+		(canPlanClips || area.href !== "/settings/clip-editing") &&
 		canAccess(pageAccess(area.href), view) &&
 		(!area.usersModeOnly || view.kind === "role");
 	return (

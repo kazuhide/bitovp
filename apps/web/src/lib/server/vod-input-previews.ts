@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { isLocalGpuEnabled, masterKeyFromEnv } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import {
 	getCloudTimelineRequirements,
 	getVodInputTimelineDurationMs,
@@ -257,10 +258,7 @@ export async function createVodInputPreviewTask(
 ): Promise<VodInputPreviewTask> {
 	const submission = vodInputPreviewSubmissionSchema.parse(value);
 	const ctx = await previewContext();
-	if (
-		(submission.kind === "PREVIEW" || submission.kind === "IMAGE_PREPARE") &&
-		!isLocalGpuEnabled()
-	)
+	if (!localGpuAllows(submission.kind, isLocalGpuEnabled()))
 		throw new VodInputPreviewError(409, "LOCAL_GPU_DISABLED");
 	masterKeyFromEnv();
 	const input: VodInputPreviewRequest =

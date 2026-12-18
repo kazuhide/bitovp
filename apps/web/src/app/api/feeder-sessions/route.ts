@@ -11,6 +11,7 @@ import {
 	masterKeyFromEnv,
 	redactSecrets,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { Prisma } from "@bitovp/db";
 import type { Queue } from "bullmq";
 import { NextResponse } from "next/server";
@@ -506,7 +507,8 @@ async function replaySinglePass(
 export async function POST(req: Request) {
 	const body = createFeederSessionSchema.safeParse(await readJson(req));
 	if (!body.success) return validationError(body.error);
-	if (!isLocalGpuEnabled()) return localGpuDisabledResponse();
+	if (!localGpuAllows("FEEDER_START", isLocalGpuEnabled()))
+		return localGpuDisabledResponse();
 	const data = body.data;
 	const singlePass = data.playbackMode === "ONCE";
 	let identity: CreateRequestIdentity | undefined;

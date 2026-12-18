@@ -29,6 +29,7 @@ import {
 	validateLiveChannel,
 	verificationRequestBodySha256,
 } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -600,7 +601,10 @@ export async function POST(req: Request) {
 	if (!parsedPlan.success) {
 		return validationError(parsedPlan.error);
 	}
-	if (body.data.schedule?.programFeed && !isLocalGpuEnabled())
+	if (
+		body.data.schedule?.programFeed &&
+		!localGpuAllows("FEEDER_START", isLocalGpuEnabled())
+	)
 		return localGpuDisabledResponse();
 	const plan = parsedPlan.data;
 	const aisaManaged = isAisaManagedLivePlan(plan);

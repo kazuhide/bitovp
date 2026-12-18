@@ -3,6 +3,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
 import { isLocalGpuEnabled, planLocalAvc } from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
 import {
 	MAX_VOD_INPUT_IMAGE_BYTES,
 	type VodInputImagePrepareRequest,
@@ -145,7 +146,8 @@ export async function prepareVodInputImage(
 		directory: string;
 	},
 ): Promise<NonNullable<VodInputPreviewResult["prepared"]>> {
-	if (!isLocalGpuEnabled()) return fail("LOCAL_GPU_DISABLED");
+	if (!localGpuAllows("IMAGE_PREPARE", isLocalGpuEnabled()))
+		return fail("LOCAL_GPU_DISABLED");
 	const request = vodInputImagePrepareRequestSchema.parse(input.request);
 	const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 	if (

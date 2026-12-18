@@ -248,6 +248,31 @@ it("shows the CPU gate exception only for automatic VOD processing with a gate",
 	).not.toBeInTheDocument();
 });
 
+it("CPU-only accepts a restored cloud profile and keeps the budget check", async () => {
+	apiFetch.mockResolvedValue({ items: profiles });
+	const execution = {
+		backend: "CLOUD",
+		profileId: "gcp-test",
+		budgetUsd: 3,
+	} as const;
+	renderWithQuery(
+		<FeatureFlagsProvider flags={{}} localGpuEnabled={false}>
+			<Harness initial={execution} />
+		</FeatureFlagsProvider>,
+	);
+	await screen.findByRole("option", { name: "GCP test · asia-northeast1" });
+	const start = screen.getByRole("button", { name: "Start" });
+	const target = screen.getByLabelText("Run on");
+	expect(start).toBeEnabled();
+	expect(target).toHaveValue(execution.profileId);
+	expect(target.querySelector('option[value=":auto"]')).toBeNull();
+	expect(saved()).toEqual(execution);
+	await userEvent.clear(screen.getByLabelText("Budget (USD)"));
+	expect(start).toBeDisabled();
+	await userEvent.selectOptions(target, "");
+	expect(saved()).toEqual({ backend: "LOCAL", localMode: "CPU" });
+	expect(start).toBeEnabled();
+});
 it("CPU-only retains saved AUTO visibly, blocks submission, then allows explicit CPU", async () => {
 	apiFetch.mockResolvedValue({ items: profiles });
 	renderWithQuery(

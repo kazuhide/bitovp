@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Check which operations need a local GPU in the [Japanese feature guide](docs/LOCAL-GPU.ja.md). Web and Worker now share the same GPU rules, checked against an executable Lean model.
+
 - Check AWS account, DNS, bucket and network capacity before creating a CPU-only evaluation environment. Follow the [Japanese setup guide](docs/AWS-SETUP.ja.md) to deploy a dedicated VPC and register the first administrator.
 
 - Open detailed charts alongside the Live delivery timeline, drag the divider to resize them and compare measurements at the same time. A separate window stays on the selected broadcast. Viewer metrics are available with a configured production Analytics gateway.

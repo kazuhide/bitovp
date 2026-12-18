@@ -43,7 +43,7 @@ import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
 import {
-	useLocalGpuEnabled,
+	useLocalGpuAllows,
 	useVodClippingEnabled,
 } from "@/lib/feature-flags/context";
 import type { MessageKey } from "@/lib/i18n";
@@ -419,7 +419,7 @@ export function VodWizard({
 	submitLabel?: string;
 	timelinePreviewNotice?: string;
 }) {
-	const localGpuEnabled = useLocalGpuEnabled();
+	const canRenderPreview = useLocalGpuAllows("PREVIEW");
 	const { t, locale } = useT();
 	const router = useRouter();
 	const [activeFlow, setActiveFlow] = useState(flow);
@@ -2033,7 +2033,7 @@ export function VodWizard({
 											<HelpOverlay label={t("vodTimeline.title")}>
 												<span className="whitespace-pre-line">
 													{t(
-														localGpuEnabled
+														canRenderPreview
 															? "vodTimeline.help"
 															: "localGpu.timelineHelp",
 													)}

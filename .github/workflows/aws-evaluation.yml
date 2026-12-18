@@ -11,6 +11,15 @@ on:
       - apps/worker/src/orchestrator/**
       - apps/worker/src/watch/**
       - apps/web/src/lib/watch/**
+      - packages/core/scripts/check-local-gpu.ts
+      - packages/core/src/local-gpu*.ts
+      - packages/core/src/local-avc.ts
+      - packages/core/src/env.ts
+      - packages/core/src/plan/submit.ts
+      - packages/core/src/plan/schema.ts
+      - packages/core/src/vmaf/cloud.ts
+      - packages/core/src/vod-input-timeline/contracts.ts
+      - packages/core/src/file-qc/remediation-recipes.ts
       - packages/core/src/queues.ts
       - packages/db/prisma/**
       - docker-compose.yml
@@ -41,6 +50,8 @@ jobs:
           lint: "false"
           use-github-cache: "false"
           use-mathlib-cache: "false"
+      - name: Compare GPU admission decisions with the Lean model
+        run: pnpm test:local-gpu
       - name: Check control plane, event forwarding and recovery
         run: |
           npm ci --prefix deploy/aws-cpu-demo/host-scripts --ignore-scripts --no-audit --no-fund

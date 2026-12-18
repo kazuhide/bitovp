@@ -578,6 +578,8 @@ export function createWebhookRegistrar(deps: RegistrarDeps) {
 						const manifest = isManifestWebhookKind(row.kind);
 						if (
 							reason === "terminal" &&
+							// Direct encoder deliveries have no comparable notification states.
+							row.kind !== "liveManifestReady" &&
 							historyMs > 0 &&
 							budget > (manifest ? 2 : 0) &&
 							now().getTime() + 20_000 < claimUntil.getTime() &&

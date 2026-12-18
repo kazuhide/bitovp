@@ -11,6 +11,8 @@ import {
 } from "@bitovp/db";
 import { notifyWebhookActivity } from "@bitovp/db/notifications";
 
+import { vodCadenceMs } from "../orchestrator/vod-cadence";
+import { progressArrivals } from "./progress-arrivals";
 import {
 	observeRegisteredDelivery,
 	type ProviderWake,
@@ -83,12 +85,13 @@ const terminalKinds = new Map([
  * are active and a recent stage reached this job through the public route.
  * A successful registration alone gives no evidence of reachability.
  */
-export async function hasVodTerminalRegistrations(
+export async function readVodStatusIntervalMs(
 	prisma: AppPrismaClient,
 	encodingJobId: string,
 	encodingId: string,
 	bitmovinAccountId: string,
-): Promise<boolean> {
+	intervalMs: number,
+): Promise<number | null> {
 	const kinds = [...terminalKinds.values()];
 	// Read the four registrations together. A partial rotation can leave
 	// a previously signed terminal hook ACTIVE until its DELETE succeeds.
@@ -97,6 +100,12 @@ export async function hasVodTerminalRegistrations(
 			scope: "j",
 			status: "ACTIVE",
 			encodingJobId,
+			encodingJob: { bitmovinAccountId, bitmovinEncodingId: encodingId },
+			liveChannelRunId: null,
+			deletedAt: null,
+			registeredAt: { not: null },
+			claimedUntil: null,
+			nextAttemptAt: null,
 			encodingId,
 			bitmovinAccountId,
 			providerWebhookId: { not: null },
@@ -106,6 +115,7 @@ export async function hasVodTerminalRegistrations(
 		},
 		select: {
 			kind: true,
+			providerWebhookId: true,
 			url: true,
 			keyId: true,
 			lastDeliveryAt: true,
@@ -117,10 +127,17 @@ export async function hasVodTerminalRegistrations(
 	});
 	const current = new Map<string, string | null>();
 	let sampleAt: number | undefined;
+	let receivedAt: number | undefined;
+	let pair: ReturnType<typeof progressArrivals> = [];
 	for (const hook of hooks) {
-		const expected = object(hook.configuration).resourceScopeVersion;
+		const configuration = object(hook.configuration);
+		const expected = configuration.resourceScopeVersion;
 		if (
-			expected != null &&
+			// An ambiguous DELETE can leave an ACTIVE row.
+			configuration.firstRemovalAttemptAt !== undefined ||
+			!hook.providerWebhookId?.trim() ||
+			!hook.keyId?.trim() ||
+			!expected ||
 			expected !== hook.encodingJob?.bitmovinAccount?.resourceScopeVersion
 		)
 			continue;
@@ -128,15 +145,41 @@ export async function hasVodTerminalRegistrations(
 		if (hook.kind === "encodingStatusChanged" && hook.lastDeliveryAt) {
 			const latest = storedEncodingStages(hook.configuration)[0];
 			if (latest) sampleAt = Date.parse(latest.observedAt);
+			receivedAt = +hook.lastDeliveryAt;
+			pair = progressArrivals(
+				configuration.progressArrivals,
+				hook.providerWebhookId,
+			);
 		}
 	}
-	return (
-		sampleAt !== undefined &&
-		canWaitForVodWebhooks(
-			Date.now() - sampleAt,
+	const now = Date.now();
+	if (
+		sampleAt === undefined ||
+		receivedAt === undefined ||
+		receivedAt > now ||
+		sampleAt > now ||
+		!canWaitForVodWebhooks(
+			now - Math.min(sampleAt, receivedAt),
 			current.get("encodingStatusChanged") ?? null,
 			kinds.map((k) => current.get(k) ?? null),
 		)
+	)
+		return null;
+	// Keep terminal wakeups for an isolated or batched observation, but
+	// wait longer only when these same receipts cover both watermarks.
+	const [latest, previous] = pair;
+	if (
+		!previous ||
+		latest?.observedMs !== sampleAt ||
+		latest.receivedMs !== receivedAt
+	)
+		return intervalMs;
+	return vodCadenceMs(
+		intervalMs,
+		now - sampleAt,
+		now - receivedAt,
+		sampleAt - previous.observedMs,
+		receivedAt - previous.receivedMs,
 	);
 }
 

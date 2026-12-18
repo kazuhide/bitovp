@@ -583,11 +583,22 @@ the periodic sweep. If a registration response is lost, the worker looks
 for its exact callback URL, resource and event kind. An empty or ambiguous
 result leaves it pending for reconciliation. A changed account scope pauses
 cleanup for that hook. Check the account and receiver in Webhook settings
-before taking manual action. VOD keeps the usual status polling until all three
-terminal registrations exist and a recent signed stage has been processed.
-During that period of coverage, a terminal event wakes the status check,
-with a scheduled readback within 60 seconds. A stage percentage never
-finishes a job. Manifest events wake the corresponding manifest wait.
+before taking manual action.
+
+A running single-encoding VOD normally checks status every 10 seconds.
+A terminal delivery can wake the check immediately. Longer waits require all
+three terminal subscriptions and the progress subscription on the same active
+receiver and signing key. The worker retains the last two signed progress
+arrivals for that subscription. It checks both provider trigger times and
+receiver timestamps. When both gaps are 1–5 seconds the window is 30 seconds.
+When both are 1–15 seconds and either exceeds 5 seconds the window is 20 seconds.
+The older timestamp of the latest pair member starts the window. The worker
+subtracts elapsed time and retains the configured polling interval as a floor.
+A burst, silence, a future timestamp or insufficient evidence restores ordinary
+polling. A later update cannot postpone an already scheduled read.
+Cancellation, lease renewal and the job deadline remain active during the wait.
+Only a provider read can finish the job. Manifest events wake the corresponding
+manifest wait.
 Manifest cleanup checks the notification ID, type, event and manifest ID
 before deleting the individual notification. An identity mismatch leaves the
 subscription pending for investigation. A missing entry on a manifest-specific
@@ -613,8 +624,19 @@ with `connection_status_just_changed == true`. Check for a signed
 input. A connection event inside a heartbeat does not confirm delivery of
 the separate notification. Existing subscriptions keep their original conditions.
 
-The worker requests up to 100 state entries before removing an owned
-notification at the end of an encoding or broadcast. Bitmovin may advertise a
+For `LIVE_MANIFEST_READY`, the encoder sends direct notifications. The
+panel matches signed receipts to the resolved HLS and DASH IDs in that
+run's start request and committed creation steps. Each manifest appears
+once with its receipt and processing times. Complete coverage requires a
+known original start request, a complete inbox and a subscription covering
+the entire request through the observed provider stop or the current snapshot.
+A recovered start or a removal attempt before this boundary limits coverage.
+The panel still shows receipts matched to the current subscription.
+Direct notifications are excluded from both sides of the state comparison.
+Cleanup removes the subscription without requesting state history.
+
+For other owned notifications the worker requests up to 100 state entries
+before removal at the end of an encoding or broadcast. Bitmovin may advertise a
 next page even when the first page contains the reported total. If the cleanup
 budget permits, the worker checks once for entries beyond that count on the
 same resource. Only an empty page with the same total confirms the snapshot.
@@ -624,8 +646,10 @@ The comparison uses the
 compare FIRED less muted entries with signed triggers for the same notification,
 resource and owner. Signed RESOLVED notifications remain in the receipt totals
 and latency samples. They do not count as triggers or establish completion.
-A difference is a diagnostic signal. The state history
-contains no HTTP delivery receipt. Check Live heartbeat samples separately on
+A count difference does not establish delivery failure. State history
+can include progress updates that never produced a webhook body. It provides
+no HTTP attempt count. Never estimate attempts by subtracting a fixed offset
+from FIRED. Use provider dispatch records to investigate a difference. Check Live heartbeat samples separately on
 the run. A successful VOD wait without a matching receipt at completion is
 flagged only when the current subscription covered the completion time.
 Clearing webhook history while retaining registrations records a per-organization

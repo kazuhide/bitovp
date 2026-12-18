@@ -464,3 +464,327 @@ it("PBT a prior receipt never counts as an API-first observation", () => {
 		),
 	);
 });
+
+const dash = "b0000000-0000-4000-8000-000000000001";
+const hls = "b0000000-0000-4000-8000-000000000002";
+const liveOwner = { encodingJobId: null, liveChannelRunId: "run" };
+const liveHook = {
+	...hook,
+	...liveOwner,
+	kind: "liveManifestReady",
+	bitmovinAccountId: "account",
+	configuration: { ...hook.configuration, resourceScopeVersion: "v1" },
+};
+const liveReceipt = {
+	...receipt,
+	...liveOwner,
+	eventType: "LIVE_MANIFEST_READY",
+	fields: { ...fields, state: "FIRED", manifest: { type: "DASH", id: dash } },
+};
+const liveSteps = [
+	{
+		kind: "START_LIVE_ENCODING",
+		startedAt: new Date(at - 1000).toISOString(),
+		finishedAt: new Date(at - 950).toISOString(),
+		dispatched: true,
+		encoding: resourceId,
+		hls: [hls],
+		dash: [dash],
+	},
+	{ kind: "CREATE_ENCODING", resourceId },
+	{ kind: "CREATE_MANIFEST_DASH", resourceId: dash },
+	{ kind: "CREATE_MANIFEST_HLS", resourceId: hls },
+].map((s) => ({
+	...s,
+	runId: "run",
+	account: "account",
+	version: "v1",
+	currentEncoding: resourceId,
+}));
+
+it("never compares direct Live receipts to state history, including old snapshots", () => {
+	expect(
+		deliveryDifference({
+			kind: "liveManifestReady",
+			history: "complete",
+			capturedAt: new Date(at).toISOString(),
+			fired: 0,
+			muted: 0,
+			verified: 2,
+		}),
+	).toBeNull();
+	const data = projectDeliveries(
+		at,
+		[liveReceipt],
+		[liveHook],
+		[],
+		0,
+		liveSteps,
+	);
+	expect(data.registrations[0]).toMatchObject({
+		history: "unavailable",
+		fired: null,
+		muted: null,
+		pollOnly: null,
+		verified: 1,
+		direct: {
+			complete: true,
+			manifests: expect.arrayContaining([
+				{
+					id: dash,
+					format: "DASH",
+					expected: true,
+					receivedAt: receipt.receivedAt.toISOString(),
+					processedAt: receipt.processedAt.toISOString(),
+				},
+				{
+					id: hls,
+					format: "HLS",
+					expected: true,
+					receivedAt: null,
+					processedAt: null,
+				},
+			]),
+		},
+	});
+	expect(JSON.stringify(data)).not.toMatch(/receiver|owned|account|version/);
+});
+it("does not attribute a direct delivery to another resource, run, subscription or format", () => {
+	for (const fieldsPatch of [
+		{ manifestId: hls },
+		{ manifest: { type: "HLS", id: dash } },
+		{ manifest: { id: "untrusted" } },
+		{ state: null },
+		{ notificationId: "foreign" },
+	]) {
+		const e = {
+			...liveReceipt,
+			fields: { ...liveReceipt.fields, ...fieldsPatch },
+		};
+		const result = projectDeliveries(at, [e], [liveHook], [], 0, liveSteps)
+			.registrations[0];
+		expect(result?.direct?.complete).toBe(false);
+		expect(result?.direct?.manifests.every((m) => !m.receivedAt)).toBe(true);
+	}
+	const rows = [
+		{ ...liveReceipt, receiverTokenHash: "foreign" },
+		{ ...liveReceipt, liveChannelRunId: "foreign" },
+		...[
+			{ resourceId: "foreign" },
+			{ webhookId: "foreign" },
+			{ state: "RESOLVED" },
+		].map((p) => ({ ...liveReceipt, fields: { ...liveReceipt.fields, ...p } })),
+	];
+	expect(
+		projectDeliveries(at, rows, [liveHook], [], 0, liveSteps).registrations[0],
+	).toMatchObject({ verified: 0, direct: { complete: true } });
+});
+it("keeps positive receipts without inferring missing manifests after truncation, reset or a mismatched run plan", () => {
+	for (const plan of [
+		[],
+		liveSteps.map((s) => ({ ...s, version: "other" })),
+		liveSteps.map((s) => ({ ...s, currentEncoding: "other" })),
+		liveSteps.map((s) => ({ ...s, account: "other" })),
+		liveSteps.map((s) => ({ ...s, encoding: "other" })),
+		liveSteps.map((s) => ({ ...s, hls: [dash] })),
+		[...liveSteps, ...liveSteps],
+	]) {
+		expect(
+			projectDeliveries(at, [liveReceipt], [liveHook], [], 0, plan)
+				.registrations[0]?.direct,
+		).toMatchObject({
+			complete: false,
+			manifests: [
+				{
+					id: dash,
+					expected: false,
+					receivedAt: receipt.receivedAt.toISOString(),
+				},
+			],
+		});
+	}
+	for (const r of [
+		projectDeliveries(at, [liveReceipt], [liveHook], [], at - 1500, liveSteps),
+		projectDeliveries(
+			at,
+			[liveReceipt, ...Array(500).fill(receipt)],
+			[liveHook],
+			[],
+			0,
+			liveSteps,
+		),
+	]) {
+		expect(r.registrations[0]).toMatchObject({
+			verified: null,
+			direct: {
+				complete: false,
+				manifests: expect.arrayContaining([
+					expect.objectContaining({
+						id: dash,
+						receivedAt: receipt.receivedAt.toISOString(),
+					}),
+				]),
+			},
+		});
+	}
+});
+it("PBT counts each direct manifest once independent of receipt order or multiplicity", () => {
+	fc.assert(
+		fc.property(
+			fc.array(fc.boolean(), { minLength: 1, maxLength: 32 }),
+			(kinds) => {
+				const rows = kinds.map((isHls, i) => ({
+					...liveReceipt,
+					id: String(i),
+					receivedAt: new Date(at - 40 + i),
+					processedAt: null,
+					fields: {
+						...fields,
+						manifest: { id: isHls ? hls : dash, type: isHls ? "HLS" : "DASH" },
+					},
+				}));
+				const project = () =>
+					projectDeliveries(at, rows, [liveHook], [], 0, liveSteps)
+						.registrations[0];
+				const first = project();
+				expect(first?.direct?.complete).toBe(true);
+				expect(first?.direct?.manifests).toHaveLength(2);
+				expect(
+					first?.direct?.manifests.filter((m) => m.receivedAt),
+				).toHaveLength(new Set(kinds).size);
+				rows.reverse();
+				expect(project()).toEqual(first);
+			},
+		),
+		{ seed: 30214, numRuns: 150 },
+	);
+});
+
+it("never infers absence across a subscription rotation or an unknown Live start", () => {
+	const previous = {
+		...liveReceipt,
+		receiverTokenHash: "retired",
+		fields: { ...liveReceipt.fields, webhookId: "prior" },
+	};
+	const current = {
+		...liveHook,
+		registeredAt: new Date(at - 800),
+		configuration: {
+			...liveHook.configuration,
+			historyStartedAt: new Date(at - 900).toISOString(),
+		},
+	};
+	const projected = (
+		h: Parameters<typeof projectDeliveries>[2][number],
+		plan: Parameters<typeof projectDeliveries>[5] = liveSteps,
+	) =>
+		projectDeliveries(at, [previous], [h], [], 0, plan).registrations[0]
+			?.direct;
+	expect(projected(current)).toMatchObject({
+		complete: false,
+		manifests: expect.arrayContaining([
+			expect.objectContaining({ id: dash, expected: true, receivedAt: null }),
+		]),
+	});
+	for (const startedAt of [
+		undefined,
+		"not-a-date",
+		new Date(at + 1).toISOString(),
+		new Date(at - 1900).toISOString(),
+	]) {
+		expect(
+			projected(
+				liveHook,
+				liveSteps.map((s) => ({ ...s, startedAt })),
+			)?.complete,
+		).toBe(false);
+	}
+	expect(
+		projected({
+			...liveHook,
+			configuration: {
+				...liveHook.configuration,
+				firstRemovalAttemptAt: new Date(at - 1200).toISOString(),
+			},
+		})?.complete,
+	).toBe(false);
+	// Recovery writes the later retry time even if the original START
+	// already succeeded under the retired subscription.
+	for (const dispatched of [null, false, undefined]) {
+		const retry = liveSteps.map((s) => ({
+			...s,
+			startedAt: new Date(at - 400).toISOString(),
+			finishedAt: new Date(at - 350).toISOString(),
+			dispatched,
+		}));
+		expect(projected(current, retry)?.complete).toBe(false);
+	}
+	// The Worker records startedAt before it calls the SDK. A lost
+	// DELETE response can leave the old subscription in the database.
+	for (const deleted of [978, 950, 920, 10]) {
+		const removing = {
+			...liveHook,
+			configuration: {
+				...liveHook.configuration,
+				firstRemovalAttemptAt: new Date(at - deleted).toISOString(),
+			},
+		};
+		expect(projected(removing)?.complete).toBe(false);
+	}
+	for (const finishedAt of [
+		undefined,
+		"not-a-date",
+		new Date(at - 1100).toISOString(),
+		new Date(at + 1000).toISOString(),
+	]) {
+		expect(
+			projected(
+				liveHook,
+				liveSteps.map((s) => ({ ...s, finishedAt })),
+			)?.complete,
+		).toBe(false);
+	}
+	expect(projected(liveHook)?.complete).toBe(true);
+});
+
+it("PBT requires a continuously covered Live run including the actual START request", () => {
+	const age = fc.integer({ min: 40, max: 1950 });
+	fc.assert(
+		fc.property(
+			age,
+			age,
+			age,
+			age,
+			fc.boolean(),
+			(registration, start, terminal, removal, dispatched) => {
+				const h = {
+					...liveHook,
+					registeredAt: new Date(at - registration),
+					configuration: {
+						...liveHook.configuration,
+						firstRemovalAttemptAt: new Date(at - removal).toISOString(),
+					},
+				};
+				const plan = liveSteps.map((s) => ({
+					...s,
+					startedAt: new Date(at - start).toISOString(),
+					finishedAt: new Date(at - start + 20).toISOString(),
+					providerTerminalAt: new Date(at - terminal),
+					dispatched,
+				}));
+				const direct = projectDeliveries(at, [liveReceipt], [h], [], 0, plan)
+					.registrations[0]?.direct;
+				expect(direct?.complete).toBe(
+					dispatched &&
+						registration >= start &&
+						start - 20 >= terminal &&
+						terminal > removal,
+				);
+				expect(direct?.manifests.find((m) => m.id === dash)?.receivedAt).toBe(
+					liveReceipt.receivedAt.toISOString(),
+				);
+			},
+		),
+		{ seed: 30215, numRuns: 1000 },
+	);
+});

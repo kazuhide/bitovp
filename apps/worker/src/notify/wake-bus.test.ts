@@ -30,6 +30,36 @@ describe("createWakeBus", () => {
 		}
 	});
 
+	it("cancels just the current timer and leaves the watcher subscribed", async () => {
+		vi.useFakeTimers();
+		try {
+			const bus = createWakeBus();
+			const watch = bus.watch("org:encoding");
+			const controller = new AbortController();
+			const pending = watch.wait(10_000, controller.signal);
+			expect(vi.getTimerCount()).toBe(1);
+			controller.abort();
+			expect(vi.getTimerCount()).toBe(0);
+			await expect(pending).resolves.toBe(false);
+			bus.signal("org:encoding");
+			await expect(watch.wait(10_000, controller.signal)).resolves.toBe(false);
+			await expect(watch.wait(10_000)).resolves.toBe(true);
+			const late = new AbortController();
+			const first = watch.wait(10_000, late.signal);
+			bus.signal("org:encoding");
+			await expect(first).resolves.toBe(true);
+			const next = watch.wait(10_000);
+			late.abort();
+			expect(vi.getTimerCount()).toBe(1);
+			bus.signal("org:encoding");
+			await expect(next).resolves.toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+			watch.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a matching signal wakes the sleeper early", async () => {
 		const bus = createWakeBus();
 		const started = Date.now();

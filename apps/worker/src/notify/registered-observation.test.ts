@@ -1,5 +1,7 @@
 import type { AppPrismaClient, WebhookEvent } from "@bitovp/db";
+import fc from "fast-check";
 import { expect, it, vi } from "vitest";
+import { recordProgressArrival } from "./progress-arrivals";
 import { observeRegisteredDelivery } from "./registered-observation";
 
 const receivedAt = new Date("2026-12-17T11:00:00Z");
@@ -250,4 +252,91 @@ it("keeps completion over a trailing 100% sample and restores it as progress on 
 		{ type: "Analysis", status: "FINISHED" },
 		{ type: "Encoding", status: "RUNNING", progress: 0 },
 	]);
+});
+
+it("keeps the two most recent signed arrivals even across a retry or reordered consumption", async () => {
+	const { act, reg, update } = setup();
+	reg.configuration = { resourceScopeVersion: "version" };
+	update.mockImplementation(({ data }) =>
+		Object.assign(reg, structuredClone(data)),
+	);
+	const event = (
+		id: string,
+		offset: number,
+		body: Record<string, unknown> = {},
+	) =>
+		act(
+			{
+				eventType: "ENCODING_STATUS_CHANGED",
+				encodingStatus: { type: "Encoding", status: "RUNNING", progress: 42 },
+				triggeredAt: new Date(+receivedAt + offset - 200).toISOString(),
+				state: "FIRED",
+				...body,
+			},
+			{ id, receivedAt: new Date(+receivedAt + offset) },
+		);
+
+	await event("newest", 5_000);
+	await event("oldest", 1_000);
+	await event("middle", 3_000);
+	expect(reg.configuration.progressArrivals).toEqual([
+		{
+			id: "newest",
+			observedMs: +receivedAt + 4_800,
+			receivedMs: +receivedAt + 5_000,
+			webhookId: "hook",
+		},
+		{
+			id: "middle",
+			observedMs: +receivedAt + 2_800,
+			receivedMs: +receivedAt + 3_000,
+			webhookId: "hook",
+		},
+	]);
+	update.mockClear();
+	await event("newest", 5_000);
+	await event("oldest", 1_000);
+	expect(update).not.toHaveBeenCalled();
+	const previous = reg.configuration.progressArrivals;
+	await event("wrong", 6_000, { webhookId: "other" });
+	await event("ambiguous", 7_000, { notificationId: "other" });
+	await event("unbound", 8_000, { webhookId: null });
+	expect(reg.configuration.progressArrivals).toEqual(previous);
+	reg.providerWebhookId = "replacement";
+	await event("next", 9_000, { webhookId: "replacement" });
+	expect(reg.configuration.progressArrivals).toEqual([
+		{
+			id: "next",
+			observedMs: +receivedAt + 8_800,
+			receivedMs: +receivedAt + 9_000,
+			webhookId: "replacement",
+		},
+	]);
+	await event("same-time", 9_000, { webhookId: "replacement" });
+	expect(reg.configuration.progressArrivals).toHaveLength(2);
+});
+
+it("keeps exactly the two latest receipts across reordering, ties and redelivery", () => {
+	fc.assert(
+		fc.property(
+			fc.array(fc.integer({ min: 0, max: 8 }), { minLength: 1, maxLength: 32 }),
+			(times) => {
+				const events = times.map((receivedMs, index) => ({
+					id: String(index).padStart(2, "0"),
+					webhookId: "hook",
+					observedMs: index,
+					receivedMs,
+				}));
+				let pair: unknown = null;
+				for (const arrival of [...events, ...events.toReversed()]) {
+					pair = recordProgressArrival(pair, arrival) ?? pair;
+				}
+				// Stable sorting retains the smallest IDs for equal timestamps.
+				expect(pair).toEqual(
+					events.toSorted((a, b) => b.receivedMs - a.receivedMs).slice(0, 2),
+				);
+			},
+		),
+		{ seed: 19987, numRuns: 400 },
+	);
 });

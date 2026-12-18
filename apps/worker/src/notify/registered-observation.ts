@@ -1,6 +1,7 @@
 import {
 	compareStage,
 	type EncodingStage,
+	historyReceiptDisposition,
 	isManifestWebhookKind,
 	isWebhookRegistrationKind,
 	mergeStageEvidence,
@@ -12,6 +13,7 @@ import type { AppPrismaClient, Prisma, WebhookEvent } from "@bitovp/db";
 
 import { legacyRotation } from "../webhooks/resource-notifications";
 import { vodWebhookResources } from "../webhooks/vod-resources";
+import { recordProgressArrival } from "./progress-arrivals";
 
 function sameStages(a: EncodingStage[], b: EncodingStage[]) {
 	return (
@@ -55,10 +57,9 @@ export async function observeRegisteredDelivery(
 	)
 		return null;
 	const body = row.raw;
-	const event = notificationResource(
-		body,
-		typeof body.eventType === "string" ? body.eventType : row.eventType,
-	);
+	const eventType =
+		typeof body.eventType === "string" ? body.eventType : row.eventType;
+	const event = notificationResource(body, eventType);
 	if (!event) return null;
 	const { kind, id, webhookId } = event;
 	const manifest = isManifestWebhookKind(kind);
@@ -189,6 +190,19 @@ export async function observeRegisteredDelivery(
 					evidence.stageAlternates,
 					storedEncodingStages({ stages: cfg.stageAlternates }),
 				));
+		const arrivals =
+			stage &&
+			reg.status === "ACTIVE" &&
+			body.state === "FIRED" &&
+			historyReceiptDisposition(body, eventType, id, reg.providerWebhookId) ===
+				"count"
+				? recordProgressArrival(cfg.progressArrivals, {
+						id: row.id,
+						webhookId: reg.providerWebhookId,
+						observedMs: Date.parse(stage.observedAt),
+						receivedMs: +receivedAt,
+					})
+				: null;
 		const mark = isWebhookRegistrationKind(kind) && cfg.deliveredKind !== kind;
 		// A legacy shared token stamped every sibling. Only use the previous
 		// timestamp for ordering after the first exact-kind receipt is confirmed.
@@ -196,15 +210,16 @@ export async function observeRegisteredDelivery(
 			!reg.lastDeliveryAt ||
 			reg.lastDeliveryAt < receivedAt ||
 			(mark && reg.lastDeliveryAt > receivedAt);
-		if (mark || saveEvidence || stamp)
+		if (mark || saveEvidence || stamp || arrivals)
 			await tx.webhookRegistration.update({
 				where: { id: reg.id },
 				data: {
 					...(stamp ? { lastDeliveryAt: receivedAt } : {}),
-					...(saveEvidence || mark
+					...(saveEvidence || mark || arrivals
 						? {
 								configuration: {
 									...cfg,
+									...(arrivals ? { progressArrivals: arrivals } : {}),
 									...(mark ? { deliveredKind: kind } : {}),
 									...(saveEvidence && evidence
 										? {

@@ -9,6 +9,7 @@ import { formatDateTime } from "@/lib/format";
 import { useT } from "@/lib/i18n/context";
 import {
 	type DeliveryOverview,
+	type DirectManifest,
 	deliveryDifference,
 } from "@/lib/webhook-delivery";
 import { kindLabel } from "./registration-panel";
@@ -63,7 +64,7 @@ function ComparisonRow({ row }: { row: Capture }) {
 					aria-hidden="true"
 					className="mb-1 block text-zinc-400 @2xl:hidden"
 				>
-					FIRED
+					{t("webhookReg.delivery.fired")}
 				</span>
 				{row.fired ?? "—"}
 			</td>
@@ -97,7 +98,7 @@ function ComparisonRow({ row }: { row: Capture }) {
 				) : difference === 0 ? (
 					0
 				) : (
-					<Badge tone="warn">
+					<Badge>
 						{difference > 0 ? "+" : ""}
 						{difference}
 					</Badge>
@@ -118,9 +119,11 @@ export function DeliveryComparison({ rows }: { rows: Capture[] }) {
 				{t("webhookReg.delivery.emptyComparison")}
 			</p>
 		);
-	const compared = rows.map(deliveryDifference).filter((d) => d !== null);
+	const history = rows.filter((row) => row.kind !== "liveManifestReady");
+	const direct = rows.filter((row) => row.kind === "liveManifestReady");
+	const compared = history.map(deliveryDifference).filter((d) => d !== null);
 	const differences = compared.filter((d) => d !== 0).length;
-	const polls = rows.filter((row) => row.pollOnly === true).length;
+	const polls = history.filter((row) => row.pollOnly === true).length;
 	const Icon = open ? ChevronDown : ChevronRight;
 	return (
 		<div className="border-zinc-800 border-t pt-2">
@@ -134,14 +137,21 @@ export function DeliveryComparison({ rows }: { rows: Capture[] }) {
 				>
 					<Icon className="size-4" aria-hidden="true" />
 					{title}
-					<span className="text-zinc-400 tabular-nums">
-						{t("webhookReg.delivery.coverage", {
-							compared: compared.length,
-							total: rows.length,
-						})}
-					</span>
+					{history.length ? (
+						<span className="text-zinc-400 tabular-nums">
+							{t("webhookReg.delivery.coverage", {
+								compared: compared.length,
+								total: history.length,
+							})}
+						</span>
+					) : null}
+					{direct.length ? (
+						<Badge>
+							{t("webhookReg.delivery.directCount", { count: direct.length })}
+						</Badge>
+					) : null}
 					{differences > 0 ? (
-						<Badge tone="warn">
+						<Badge>
 							{t("webhookReg.delivery.gapCount", { count: differences })}
 						</Badge>
 					) : null}
@@ -155,46 +165,159 @@ export function DeliveryComparison({ rows }: { rows: Capture[] }) {
 					{t("webhookReg.delivery.comparisonHint")}
 				</HelpOverlay>
 			</div>
-			<div
-				id={id}
-				hidden={!open}
-				className="mt-2 max-h-80 overflow-auto rounded-md border border-zinc-800"
-			>
-				{open ? (
-					<table
-						aria-label={title}
-						className="w-full table-fixed text-right text-xs text-zinc-300 tabular-nums @2xl:table-auto"
-					>
-						<thead className="sr-only z-10 bg-zinc-950 @2xl:not-sr-only @2xl:sticky @2xl:top-0">
-							<tr className="border-zinc-800 border-b text-zinc-400">
-								<th scope="col" className="px-3 py-2 text-left font-medium">
-									{t("webhookReg.colKind")}
-								</th>
-								<th scope="col" className="px-3 py-2 text-left font-medium">
-									{t("webhookReg.delivery.snapshot")}
-								</th>
-								<th scope="col" className="px-3 py-2 font-medium">
-									FIRED
-								</th>
-								<th scope="col" className="px-3 py-2 font-medium">
-									{t("webhookReg.delivery.muted")}
-								</th>
-								<th scope="col" className="px-3 py-2 font-medium">
-									{t("webhookReg.delivery.signedTriggers")}
-								</th>
-								<th scope="col" className="px-3 py-2 font-medium">
-									{t("webhookReg.delivery.difference")}
-								</th>
-							</tr>
-						</thead>
-						<tbody className="block divide-y divide-zinc-800/70 @2xl:table-row-group">
-							{rows.map((row) => (
-								<ComparisonRow key={row.id} row={row} />
-							))}
-						</tbody>
-					</table>
+			<div id={id} hidden={!open} className="mt-2 space-y-3">
+				{open && history.length ? (
+					<HistoryTable rows={history} title={title} />
 				) : null}
+				{open && direct.length ? <DirectManifests rows={direct} /> : null}
 			</div>
 		</div>
+	);
+}
+
+function HistoryTable({ rows, title }: { rows: Capture[]; title: string }) {
+	const { t } = useT();
+	return (
+		<div className="max-h-80 overflow-auto rounded-md border border-zinc-800">
+			<table
+				aria-label={title}
+				className="w-full table-fixed text-right text-xs text-zinc-300 tabular-nums @2xl:table-auto"
+			>
+				<thead className="sr-only z-10 bg-zinc-950 @2xl:not-sr-only @2xl:sticky @2xl:top-0">
+					<tr className="border-zinc-800 border-b text-zinc-400">
+						<th scope="col" className="px-3 py-2 text-left font-medium">
+							{t("webhookReg.colKind")}
+						</th>
+						<th scope="col" className="px-3 py-2 text-left font-medium">
+							{t("webhookReg.delivery.snapshot")}
+						</th>
+						<th scope="col" className="px-3 py-2 font-medium">
+							{t("webhookReg.delivery.fired")}
+						</th>
+						<th scope="col" className="px-3 py-2 font-medium">
+							{t("webhookReg.delivery.muted")}
+						</th>
+						<th scope="col" className="px-3 py-2 font-medium">
+							{t("webhookReg.delivery.signedTriggers")}
+						</th>
+						<th scope="col" className="px-3 py-2 font-medium">
+							{t("webhookReg.delivery.difference")}
+						</th>
+					</tr>
+				</thead>
+				<tbody className="block divide-y divide-zinc-800/70 @2xl:table-row-group">
+					{rows.map((row) => (
+						<ComparisonRow key={row.id} row={row} />
+					))}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
+function ManifestReceipt({
+	manifest,
+	complete,
+}: {
+	manifest: DirectManifest;
+	complete: boolean;
+}) {
+	const { t } = useT();
+	return (
+		<li className="grid grid-cols-2 items-center gap-2 py-1.5 @2xl:grid-cols-3">
+			<div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-1 @2xl:col-span-1">
+				<span>{manifest.format ?? t("webhookReg.delivery.formatUnknown")}</span>
+				<div className="min-w-0 max-w-44">
+					<CopyableId value={manifest.id} label={t("webhookReg.manifestId")} />
+				</div>
+				{!manifest.expected ? (
+					<Badge>{t("webhookReg.delivery.unmatched")}</Badge>
+				) : null}
+			</div>
+			{manifest.receivedAt ? (
+				<>
+					<div>
+						<span className="block text-zinc-400">
+							{t("webhookReg.delivery.signedReceipt")}
+						</span>
+						<time dateTime={manifest.receivedAt}>
+							{formatDateTime(manifest.receivedAt)}
+						</time>
+					</div>
+					{manifest.processedAt ? (
+						<div>
+							<span className="block text-zinc-400">
+								{t("webhookReg.delivery.processed")}
+							</span>
+							<time dateTime={manifest.processedAt}>
+								{formatDateTime(manifest.processedAt)}
+							</time>
+						</div>
+					) : (
+						<span className="text-zinc-400">
+							{t("webhookReg.delivery.pending")}
+						</span>
+					)}
+				</>
+			) : (
+				<span className="col-span-2 text-zinc-400">
+					{complete
+						? t("webhookReg.delivery.noReceipt")
+						: t("webhookReg.delivery.unconfirmed")}
+				</span>
+			)}
+		</li>
+	);
+}
+
+function DirectManifests({ rows }: { rows: Capture[] }) {
+	const { t } = useT();
+	const id = useId();
+	const title = t("webhookReg.liveManifestReady");
+	return (
+		<section
+			aria-labelledby={id}
+			className="text-xs text-zinc-300 tabular-nums"
+		>
+			<div className="mb-2 flex items-center gap-2">
+				<h3 id={id} className="font-medium text-zinc-200">
+					{title}
+				</h3>
+				<HelpOverlay labelFor={title}>
+					{t("webhookReg.delivery.directHint")}
+				</HelpOverlay>
+			</div>
+			<ul className="max-h-80 divide-y divide-zinc-800 overflow-auto rounded-md border border-zinc-800">
+				{rows.map(({ id, encodingId, direct }) => (
+					<li key={id}>
+						<div className="flex flex-wrap items-center gap-1 bg-zinc-950 px-3 py-1.5">
+							{t("jobDetail.encodingId")}
+							<CopyableId
+								value={encodingId}
+								label={t("jobDetail.encodingId")}
+							/>
+							{direct && !direct.complete ? (
+								<Badge>{t("webhookReg.delivery.partialDirect")}</Badge>
+							) : null}
+						</div>
+						{direct?.manifests.length ? (
+							<ul className="divide-y divide-zinc-800/70 px-3">
+								{direct.manifests.map((manifest) => (
+									<ManifestReceipt
+										key={manifest.id}
+										manifest={manifest}
+										complete={direct.complete}
+									/>
+								))}
+							</ul>
+						) : (
+							<p className="px-3 py-2 text-zinc-400">
+								{t("webhookReg.delivery.noManifests")}
+							</p>
+						)}
+					</li>
+				))}
+			</ul>
+		</section>
 	);
 }

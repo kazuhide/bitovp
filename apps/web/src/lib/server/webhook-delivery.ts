@@ -7,6 +7,7 @@ import {
 import { type AppPrismaClient, tenantOrganizationId } from "@bitovp/db";
 import {
 	coversCompletion,
+	coversLiveWindow,
 	coversRemoval,
 	type DeliveryOverview,
 	latencySummary,
@@ -14,6 +15,7 @@ import {
 	WEBHOOK_HISTORY_RESET_KEY,
 } from "@/lib/webhook-delivery";
 import { readReceiverCounters } from "./webhook-counters";
+import { directDeliveries, type LiveStep } from "./webhook-delivery-manifests";
 
 const DAY = 86_400_000;
 const SAMPLE_SIZE = 500;
@@ -29,6 +31,7 @@ type Receipt = {
 	fields: Record<string, unknown>;
 };
 type Hook = {
+	bitmovinAccountId?: string | null;
 	id: string;
 	kind: string;
 	encodingId: string;
@@ -86,6 +89,7 @@ export function projectDeliveries(
 	hooks: Hook[],
 	waits: Wait[],
 	purgedAt = 0,
+	liveSteps: LiveStep[] = [],
 ): Omit<DeliveryOverview, "counters"> {
 	const truncated = rows.length > SAMPLE_SIZE;
 	const sample = rows.slice(0, SAMPLE_SIZE);
@@ -158,6 +162,8 @@ export function projectDeliveries(
 				started > purgedAt &&
 				!!h.encodingJobId !== !!h.liveChannelRunId,
 		);
+		const direct = h.kind === "liveManifestReady";
+		const matched: Receipt[] = [];
 		let first: number | null = null;
 		let verified = 0;
 		for (const e of receipts) {
@@ -175,8 +181,66 @@ export function projectDeliveries(
 			);
 			if (disposition === "unknown") complete = false;
 			if (disposition !== "count") continue;
+			if (direct) matched.push(e);
 			verified++;
 			first = first === null ? +e.receivedAt : Math.min(first, +e.receivedAt);
+		}
+		// A DELETE may have succeeded even if its response was lost.
+		// Only a completion strictly before that attempt is covered.
+		// Legacy subscriptions may have already attempted DELETE without
+		// a recorded boundary. Later success cannot recover this evidence.
+		const marker = configuration.firstRemovalAttemptAt;
+		const removal = marker === undefined ? null : Date.parse(iso(marker) ?? "");
+		if (direct) {
+			if (!h.liveChannelRunId || h.encodingJobId) continue;
+			// START spans preflight checks and the provider call. Recovery
+			// records the retry time even when no new request went out.
+			const steps = liveSteps.filter((s) => s.runId === h.liveChannelRunId);
+			const attempt = steps.find((s) => s.kind === "START_LIVE_ENCODING");
+			const start = Date.parse(iso(attempt?.startedAt) ?? "");
+			const confirmed = Date.parse(iso(attempt?.finishedAt) ?? "");
+			// Notifications may arrive after START returns. Require continuous
+			// coverage until a confirmed provider stop or this snapshot.
+			const through = attempt?.providerTerminalAt?.getTime() ?? at;
+			const runCovered =
+				complete &&
+				coversLiveWindow({
+					dispatched: attempt?.dispatched === true,
+					start,
+					confirmed,
+					through,
+					until: Math.min(at, h.deletedAt?.getTime() ?? at),
+					retired: h.deletedAt !== null,
+					removal,
+				}) &&
+				coversCompletion(
+					started,
+					purgedAt,
+					h.registeredAt?.getTime() ?? null,
+					start,
+					through,
+				);
+			const observations = directDeliveries(
+				steps,
+				h.encodingId,
+				h.bitmovinAccountId,
+				configuration.resourceScopeVersion,
+				matched,
+				runCovered,
+			);
+			registrations.push({
+				id: h.id,
+				kind: h.kind,
+				encodingId: h.encodingId,
+				verified: complete ? verified : null,
+				pollOnly: null,
+				history: "unavailable",
+				fired: null,
+				muted: null,
+				capturedAt: null,
+				direct: observations,
+			});
+			continue;
 		}
 		const candidates =
 			h.encodingJobId &&
@@ -187,12 +251,6 @@ export function projectDeliveries(
 				: [];
 		const finish = candidates.length === 1 ? iso(candidates[0]?.at) : null;
 		const finished = finish ? Date.parse(finish) : null;
-		// A DELETE may have succeeded even if its response was lost.
-		// Only a completion strictly before that attempt is covered.
-		// Legacy subscriptions may have already attempted DELETE without
-		// a recorded boundary. Later success cannot recover this evidence.
-		const marker = configuration.firstRemovalAttemptAt;
-		const removal = marker === undefined ? null : Date.parse(iso(marker) ?? "");
 		const pollOnly = pollWithoutReceipt(
 			complete &&
 				coversRemoval(tracked, h.deletedAt !== null, finished, removal) &&
@@ -243,7 +301,7 @@ export async function readDeliveryOverview(
  jsonb_strip_nulls(jsonb_build_object(
  'triggeredAt',raw->'triggeredAt',
  'encodingId',raw->'encodingId','encoding',jsonb_build_object('id',raw#>'{encoding,id}'),
- 'manifestId',raw->'manifestId','manifest',jsonb_build_object('id',raw#>'{manifest,id}'),
+ 'manifestId',raw->'manifestId','manifest',jsonb_build_object('id',raw#>'{manifest,id}','type',raw#>'{manifest,type}'),
  'triggeredForResourceId',raw->'triggeredForResourceId','resourceId',raw->'resourceId',
  'notificationId',raw->'notificationId','webhookId',raw->'webhookId'))
  -- Legacy notifications can omit state. An explicit null is inconclusive.
@@ -257,6 +315,7 @@ export async function readDeliveryOverview(
 					select: {
 						id: true,
 						kind: true,
+						bitmovinAccountId: true,
 						encodingId: true,
 						providerWebhookId: true,
 						tokenHash: true,
@@ -267,6 +326,28 @@ export async function readDeliveryOverview(
 						deletedAt: true,
 					},
 				});
+				const runIds = hooks.flatMap((h) =>
+					h.kind === "liveManifestReady" && h.liveChannelRunId
+						? [h.liveChannelRunId]
+						: [],
+				);
+				// Project only the committed resource identities and resolved start
+				// references for the same snapshot. Never fetch stream keys or URLs.
+				const liveSteps = runIds.length
+					? await tx.$queryRaw<LiveStep[]>`
+ SELECT r.id AS "runId", r."bitmovinEncodingId" AS "currentEncoding",r."providerTerminalAt",
+ s->>'kind' AS kind, s->>'resourceId' AS "resourceId",
+ s->>'startedAt' AS "startedAt", s->>'finishedAt' AS "finishedAt",
+ (s#>'{response,started}' = 'true'::jsonb AND s#>'{response,resumed}' IS NULL) AS "dispatched",
+ s#>>'{resourceAccount,id}' AS account, s#>>'{resourceAccount,version}' AS version,
+ s#>>'{request,refs,encodingId}' AS encoding,
+ s#>'{request,refs,liveHlsManifestIds}' AS hls, s#>'{request,refs,liveDashManifestIds}' AS dash
+ FROM "LiveChannelRun" r CROSS JOIN LATERAL jsonb_array_elements(
+ CASE WHEN jsonb_typeof(r."stepLog")='array' THEN r."stepLog" ELSE '[]'::jsonb END) s
+ WHERE r.id=ANY(${runIds}::uuid[]) AND s->>'status'='DONE'
+ AND s->>'kind' IN ('START_LIVE_ENCODING','CREATE_ENCODING','CREATE_MANIFEST_HLS','CREATE_MANIFEST_DASH')
+ `
+					: [];
 				const jobIds = Array.from(
 					new Set(
 						hooks.flatMap((h) => (h.encodingJobId ? [h.encodingJobId] : [])),
@@ -299,6 +380,7 @@ export async function readDeliveryOverview(
 					hooks,
 					waits,
 					boundary ? Date.parse(iso(boundary.value) ?? "") : 0,
+					liveSteps,
 				);
 			},
 			{ isolationLevel: "RepeatableRead" },

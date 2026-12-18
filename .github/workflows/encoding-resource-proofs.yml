@@ -13,7 +13,13 @@ on:
       - apps/web/src/app/settings/webhooks/**
       - apps/web/src/lib/webhook-delivery.ts
       - apps/worker/src/notify/registered-observation.ts
+      - apps/worker/src/notify/progress-arrivals*.ts
       - apps/worker/src/notify/dispatcher*.ts
+      - apps/worker/src/notify/wake-bus*.ts
+      - apps/worker/src/orchestrator/ops/exec-encoding.ts
+      - apps/worker/src/orchestrator/executor-status-retry.test.ts
+      - apps/worker/src/orchestrator/vod-cadence*.ts
+      - apps/worker/src/orchestrator/vod-status-wait*.ts
       - apps/worker/src/webhooks/**
       - apps/worker/src/inspect/prune*.ts
       - apps/worker/src/history-retention.integration.test.ts
@@ -69,7 +75,13 @@ on:
       - apps/web/src/app/settings/webhooks/**
       - apps/web/src/lib/webhook-delivery.ts
       - apps/worker/src/notify/registered-observation.ts
+      - apps/worker/src/notify/progress-arrivals*.ts
       - apps/worker/src/notify/dispatcher*.ts
+      - apps/worker/src/notify/wake-bus*.ts
+      - apps/worker/src/orchestrator/ops/exec-encoding.ts
+      - apps/worker/src/orchestrator/executor-status-retry.test.ts
+      - apps/worker/src/orchestrator/vod-cadence*.ts
+      - apps/worker/src/orchestrator/vod-status-wait*.ts
       - apps/worker/src/webhooks/**
       - apps/worker/src/inspect/prune*.ts
       - apps/worker/src/history-retention.integration.test.ts

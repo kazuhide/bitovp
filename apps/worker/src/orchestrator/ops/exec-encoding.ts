@@ -231,7 +231,10 @@ export async function executeEncodingStep(
 				const task = await awaitTask(
 					op,
 					ctx,
-					() => ctx.sdk.getEncodingStatus(encodingId),
+					() => {
+						wait?.beforeRead();
+						return ctx.sdk.getEncodingStatus(encodingId);
+					},
 					async (task) =>
 						ctx.onEncodingStatus?.(encodingId, task?.status, task?.progress),
 					wait?.waitAfter,

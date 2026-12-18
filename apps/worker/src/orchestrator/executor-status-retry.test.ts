@@ -333,7 +333,7 @@ it("delivers a VOD terminal wake through the tenant bus and verifies completion 
 			createVodStatusWait({
 				watch: watchEncoding(id),
 				intervalMs: ctx.poll.intervalMs,
-				hasTerminalRegistrations: async () => true,
+				readIntervalMs: async () => 30_000,
 				pollSleep: ctx.poll.sleep,
 				renewLease: async () => {},
 				shouldCancel: async () => false,
@@ -385,7 +385,7 @@ it("treats repeated terminal wakes as read requests until the API confirms an ou
 					createVodStatusWait({
 						watch: bus.watch(id),
 						intervalMs: ctx.poll.intervalMs,
-						hasTerminalRegistrations: async () => true,
+						readIntervalMs: async () => 30_000,
 						pollSleep: ctx.poll.sleep,
 						renewLease: async () => {},
 						shouldCancel: async () => false,

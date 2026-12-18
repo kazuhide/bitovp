@@ -417,6 +417,66 @@ theorem exactWhenComparable (f m r : Nat) (h : m ≤ f) :
     gap true f m r = some ((f : Int) - m - r) := by
   simp [gap, Nat.not_lt.mpr h]
 
+/-- In the simple one-shot case, count the dispatches, then the receipts.
+Identical state and receipt counts are compatible with two different
+numbers of HTTP sends, even without retries or muting. -/
+def sends (fired filtered : Nat) : Nat := fired - filtered
+def receipts (fired filtered lost : Nat) : Nat := sends fired filtered - lost
+
+theorem countsCannotIdentifyAttempts (fired extra : Nat)
+    (positive : 0 < extra) (valid : extra ≤ fired) :
+    receipts fired extra 0 = receipts fired 0 extra ∧
+    sends fired extra < sends fired 0 := by
+  unfold receipts sends
+  omega
+
+def comparison (direct complete : Bool) (f m r : Option Nat) : Option Int :=
+  if direct then none else gap complete f m r
+
+theorem directHasNoStateGap (complete : Bool) (f m r : Option Nat) :
+    comparison true complete f m r = none := rfl
+
+/-- A validated pair is useful only when the sender and receiver both
+report sustained progress. Durations are integer milliseconds. -/
+def cadence (base observed received sentGap arrivalGap : Int) : Int :=
+  if 0 < base ∧ 0 ≤ observed ∧ 0 ≤ received ∧
+      1000 ≤ sentGap ∧ 1000 ≤ arrivalGap ∧ max sentGap arrivalGap ≤ 15000 then
+    let window := if max sentGap arrivalGap ≤ 5000 then 30000 else 20000
+    max base (window - max observed received)
+  else base
+
+theorem cadenceBounds (b o r s a : Int) :
+    b ≤ cadence b o r s a ∧ cadence b o r s a ≤ max b 30000 := by
+  unfold cadence
+  split
+  · dsimp
+    split <;> omega
+  · omega
+
+theorem noExtensionForBurstOrSilence (b o r s a : Int)
+    (h : s < 1000 ∨ a < 1000 ∨ 15000 < s ∨ 15000 < a ∨
+      30000 ≤ max o r ∨ o < 0 ∨ r < 0) :
+    cadence b o r s a = b := by
+  unfold cadence
+  split
+  · dsimp
+    split <;> omega
+  · rfl
+
+theorem extensionExpires (b o r s a : Int) (h : b < cadence b o r s a) :
+    cadence b o r s a + max o r ≤ 30000 := by
+  unfold cadence at *
+  split at * <;> simp_all
+  split at * <;> omega
+
+def cadenceCases : List Json :=
+  let gaps : List Int := [-1, 0, 999, 1000, 5000, 5001, 15000, 15001]
+  let ages : List (Int × Int) := [(-1,0),(0,-1),(0,0),(10,1000),(10001,9999),
+    (0,19999),(20000,10),(60001,0)]
+  ([0, 1000, 10000, 35000] : List Int).flatMap fun b =>
+    ages.flatMap fun (o,r) => gaps.flatMap fun s => gaps.map fun a =>
+      Json.arr #[toJson b,toJson o,toJson r,toJson s,toJson a,toJson (cadence b o r s a)]
+
 def apiFirst (complete : Bool) (finish received : Option Nat) : Option Bool :=
   if complete then finish.map fun t =>
     match received with
@@ -482,7 +542,7 @@ def subscriptionCases : List Json :=
 def deliveryCases : List Json :=
   let ns : List (Option Nat) := [none, some 0, some 1, some 2, some 15, some 17]
   [false,true].flatMap fun b => ns.flatMap fun f => ns.flatMap fun m => ns.map fun r =>
-    Json.arr #[toJson b, toJson f, toJson m, toJson r, toJson (gap b f m r), toJson (apiFirst b f r)]
+    Json.arr #[toJson b, toJson f, toJson m, toJson r, toJson (comparison false b f m r), toJson (apiFirst b f r), toJson (comparison true b f m r)]
 
 /-- A probe checks the row immediately after an apparently full page.
     Probing a zero total uses offset one to avoid repeating the first read. -/
@@ -551,6 +611,7 @@ def vectors : Json := Json.mkObj [
   ("subscriptionCases", toJson subscriptionCases),
   ("receiptCases", toJson receiptCases),
   ("deliveryCases", toJson deliveryCases),
+  ("cadenceCases", toJson cadenceCases),
   ("coverage", toJson coverage),
   ("versions", toJson versions),
   ("modes", toJson (versions.map fun a => versions.map (heartbeat a))),

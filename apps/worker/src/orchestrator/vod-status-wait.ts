@@ -1,8 +1,5 @@
 import type { WakeWatch } from "../notify/wake-bus";
 
-/** Bound recovery for one RUNNING encoding when a terminal notification is lost. */
-const RECONCILE_VOD_STATUS_MS = 60_000;
-
 export type VodStatusWait = {
 	waitAfter(status: string, deadline: number): Promise<void>;
 	close(): void;
@@ -11,7 +8,8 @@ export type VodStatusWait = {
 export function createVodStatusWait(deps: {
 	watch: WakeWatch;
 	intervalMs: number;
-	hasTerminalRegistrations(): Promise<boolean>;
+	/** Null when terminal coverage cannot be established. */
+	readIntervalMs(): Promise<number | null>;
 	pollSleep(ms: number): Promise<void>;
 	renewLease(): Promise<void>;
 	shouldCancel(): Promise<boolean>;
@@ -19,18 +17,21 @@ export function createVodStatusWait(deps: {
 	let readbackGraceUntil = 0;
 	return {
 		async waitAfter(status, deadline) {
-			if (
-				status !== "RUNNING" ||
-				Date.now() < readbackGraceUntil ||
-				!(await deps.hasTerminalRegistrations().catch(() => false))
-			) {
+			const start = Date.now();
+			const interval =
+				status === "RUNNING" && start >= readbackGraceUntil
+					? await deps.readIntervalMs().catch(() => null)
+					: null;
+			if (interval === null) {
 				await deps.pollSleep(
-					Math.max(0, Math.min(deps.intervalMs, deadline - Date.now())),
+					Math.max(0, Math.min(start + deps.intervalMs, deadline) - Date.now()),
 				);
 				return;
 			}
 
-			const nextRead = Math.min(deadline, Date.now() + RECONCILE_VOD_STATUS_MS);
+			let nextRead = Math.min(deadline, start + interval);
+			// A slow lookup may itself consume a full tick.
+			if (Date.now() >= nextRead) return deps.renewLease();
 			while (Date.now() < nextRead) {
 				const signaled = await deps.watch.wait(
 					Math.min(deps.intervalMs, nextRead - Date.now()),
@@ -44,6 +45,16 @@ export function createVodStatusWait(deps: {
 				// Return to the normal status/cancel path so a verified terminal
 				// state still wins over a user cancel arriving while we sleep.
 				if (Date.now() >= nextRead || (await deps.shouldCancel())) return;
+
+				// A rotation, a burst or stalled delivery can only bring the
+				// next read forward. Continual updates cannot postpone it.
+				const checkpoint = Date.now();
+				if (checkpoint >= nextRead) return;
+				const revised = await deps.readIntervalMs().catch(() => null);
+				if (Date.now() - checkpoint >= deps.intervalMs)
+					return deps.renewLease();
+				if (revised === null || revised <= deps.intervalMs) return;
+				nextRead = Math.min(nextRead, checkpoint + revised);
 			}
 		},
 		close: () => deps.watch.close(),

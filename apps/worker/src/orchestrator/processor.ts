@@ -49,7 +49,7 @@ import {
 	fileQcStorageNamespace,
 	ObjectCreateSizeLimitError,
 } from "@bitovp/storage";
-import { hasVodTerminalRegistrations } from "../notify/dispatcher";
+import { readVodStatusIntervalMs } from "../notify/dispatcher";
 import type { EmitProductEvent } from "../notify/emitter";
 import type { WakeWatch } from "../notify/wake-bus";
 import {
@@ -1959,12 +1959,13 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					createVodStatusWait({
 						watch,
 						intervalMs: deps.pollIntervalMs,
-						hasTerminalRegistrations: () =>
-							hasVodTerminalRegistrations(
+						readIntervalMs: () =>
+							readVodStatusIntervalMs(
 								deps.prisma,
 								encodingJobId,
 								encodingId,
 								accountId,
+								deps.pollIntervalMs,
 							),
 						pollSleep: ctx.poll.sleep,
 						renewLease: assertStopLease,

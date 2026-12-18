@@ -464,3 +464,195 @@ it("PBT a prior receipt never counts as an API-first observation", () => {
 		),
 	);
 });
+
+const dash = "b0000000-0000-4000-8000-000000000001";
+const hls = "b0000000-0000-4000-8000-000000000002";
+const liveOwner = { encodingJobId: null, liveChannelRunId: "run" };
+const liveHook = {
+	...hook,
+	...liveOwner,
+	kind: "liveManifestReady",
+	bitmovinAccountId: "account",
+	configuration: { ...hook.configuration, resourceScopeVersion: "v1" },
+};
+const liveReceipt = {
+	...receipt,
+	...liveOwner,
+	eventType: "LIVE_MANIFEST_READY",
+	fields: { ...fields, state: "FIRED", manifest: { type: "DASH", id: dash } },
+};
+const liveSteps = [
+	{
+		kind: "START_LIVE_ENCODING",
+		encoding: resourceId,
+		hls: [hls],
+		dash: [dash],
+	},
+	{ kind: "CREATE_ENCODING", resourceId },
+	{ kind: "CREATE_MANIFEST_DASH", resourceId: dash },
+	{ kind: "CREATE_MANIFEST_HLS", resourceId: hls },
+].map((s) => ({
+	...s,
+	runId: "run",
+	account: "account",
+	version: "v1",
+	currentEncoding: resourceId,
+}));
+
+it("never compares direct Live receipts to state history, including old snapshots", () => {
+	expect(
+		deliveryDifference({
+			kind: "liveManifestReady",
+			history: "complete",
+			capturedAt: new Date(at).toISOString(),
+			fired: 0,
+			muted: 0,
+			verified: 2,
+		}),
+	).toBeNull();
+	const data = projectDeliveries(
+		at,
+		[liveReceipt],
+		[liveHook],
+		[],
+		0,
+		liveSteps,
+	);
+	expect(data.registrations[0]).toMatchObject({
+		history: "unavailable",
+		fired: null,
+		muted: null,
+		pollOnly: null,
+		verified: 1,
+		direct: {
+			complete: true,
+			manifests: expect.arrayContaining([
+				{
+					id: dash,
+					format: "DASH",
+					expected: true,
+					receivedAt: receipt.receivedAt.toISOString(),
+					processedAt: receipt.processedAt.toISOString(),
+				},
+				{
+					id: hls,
+					format: "HLS",
+					expected: true,
+					receivedAt: null,
+					processedAt: null,
+				},
+			]),
+		},
+	});
+	expect(JSON.stringify(data)).not.toMatch(/receiver|owned|account|version/);
+});
+it("does not attribute a direct delivery to another resource, run, subscription or format", () => {
+	for (const fieldsPatch of [
+		{ manifestId: hls },
+		{ manifest: { type: "HLS", id: dash } },
+		{ manifest: { id: "untrusted" } },
+		{ state: null },
+		{ notificationId: "foreign" },
+	]) {
+		const e = {
+			...liveReceipt,
+			fields: { ...liveReceipt.fields, ...fieldsPatch },
+		};
+		const result = projectDeliveries(at, [e], [liveHook], [], 0, liveSteps)
+			.registrations[0];
+		expect(result?.direct?.complete).toBe(false);
+		expect(result?.direct?.manifests.every((m) => !m.receivedAt)).toBe(true);
+	}
+	const rows = [
+		{ ...liveReceipt, receiverTokenHash: "foreign" },
+		{ ...liveReceipt, liveChannelRunId: "foreign" },
+		...[
+			{ resourceId: "foreign" },
+			{ webhookId: "foreign" },
+			{ state: "RESOLVED" },
+		].map((p) => ({ ...liveReceipt, fields: { ...liveReceipt.fields, ...p } })),
+	];
+	expect(
+		projectDeliveries(at, rows, [liveHook], [], 0, liveSteps).registrations[0],
+	).toMatchObject({ verified: 0, direct: { complete: true } });
+});
+it("keeps positive receipts without inferring missing manifests after truncation, reset or a mismatched run plan", () => {
+	for (const plan of [
+		[],
+		liveSteps.map((s) => ({ ...s, version: "other" })),
+		liveSteps.map((s) => ({ ...s, currentEncoding: "other" })),
+		liveSteps.map((s) => ({ ...s, account: "other" })),
+		liveSteps.map((s) => ({ ...s, encoding: "other" })),
+		liveSteps.map((s) => ({ ...s, hls: [dash] })),
+		[...liveSteps, ...liveSteps],
+	]) {
+		expect(
+			projectDeliveries(at, [liveReceipt], [liveHook], [], 0, plan)
+				.registrations[0]?.direct,
+		).toMatchObject({
+			complete: false,
+			manifests: [
+				{
+					id: dash,
+					expected: false,
+					receivedAt: receipt.receivedAt.toISOString(),
+				},
+			],
+		});
+	}
+	for (const r of [
+		projectDeliveries(at, [liveReceipt], [liveHook], [], at - 1500, liveSteps),
+		projectDeliveries(
+			at,
+			[liveReceipt, ...Array(500).fill(receipt)],
+			[liveHook],
+			[],
+			0,
+			liveSteps,
+		),
+	]) {
+		expect(r.registrations[0]).toMatchObject({
+			verified: null,
+			direct: {
+				complete: false,
+				manifests: expect.arrayContaining([
+					expect.objectContaining({
+						id: dash,
+						receivedAt: receipt.receivedAt.toISOString(),
+					}),
+				]),
+			},
+		});
+	}
+});
+it("PBT counts each direct manifest once independent of receipt order or multiplicity", () => {
+	fc.assert(
+		fc.property(
+			fc.array(fc.boolean(), { minLength: 1, maxLength: 32 }),
+			(kinds) => {
+				const rows = kinds.map((isHls, i) => ({
+					...liveReceipt,
+					id: String(i),
+					receivedAt: new Date(at - 40 + i),
+					processedAt: null,
+					fields: {
+						...fields,
+						manifest: { id: isHls ? hls : dash, type: isHls ? "HLS" : "DASH" },
+					},
+				}));
+				const project = () =>
+					projectDeliveries(at, rows, [liveHook], [], 0, liveSteps)
+						.registrations[0];
+				const first = project();
+				expect(first?.direct?.complete).toBe(true);
+				expect(first?.direct?.manifests).toHaveLength(2);
+				expect(
+					first?.direct?.manifests.filter((m) => m.receivedAt),
+				).toHaveLength(new Set(kinds).size);
+				rows.reverse();
+				expect(project()).toEqual(first);
+			},
+		),
+		{ seed: 30214, numRuns: 150 },
+	);
+});

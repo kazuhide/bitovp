@@ -491,7 +491,12 @@ describe("webhook registrar — register on start", () => {
 			const allowed = delta === -AMBIGUOUS_ZONE_WINDOW - 1;
 			const count = allowed ? h.db.registrations.length : 0;
 			expect(api.findOwned).toHaveBeenCalledTimes(allowed ? 1 : 0);
-			expect(api.readNotificationHistory).toHaveBeenCalledTimes(count);
+			expect(api.readNotificationHistory).toHaveBeenCalledTimes(
+				allowed
+					? h.db.registrations.filter((r) => r.kind !== "liveManifestReady")
+							.length
+					: 0,
+			);
 			expect(h.provider.removed).toHaveLength(count);
 			for (const row of h.db.registrations)
 				expect(row).toMatchObject(
@@ -528,8 +533,20 @@ describe("webhook registrar — register on start", () => {
 			await h.registrar.tick();
 			expect(h.provider.api.findOwned).toHaveBeenCalledOnce();
 			expect(h.provider.api.readNotificationHistory).toHaveBeenCalledTimes(
-				h.db.registrations.length,
+				h.db.registrations.filter((r) => r.kind !== "liveManifestReady").length,
 			);
+			const direct = h.db.registrations.find(
+				(r) => r.kind === "liveManifestReady",
+			);
+			if (type === "Live") {
+				expect(direct?.status).toBe("DELETED");
+				expect(direct?.configuration).not.toHaveProperty("providerHistory");
+				expect(h.provider.api.readNotificationHistory).not.toHaveBeenCalledWith(
+					"enc",
+					direct?.providerWebhookId,
+					expect.anything(),
+				);
+			}
 			expect(h.provider.removed).toHaveLength(h.db.registrations.length);
 		});
 		it("cannot adopt a lost CREATE under a replacement scope while the owner is still running", async () => {
@@ -1056,14 +1073,25 @@ describe("terminal provider history", () => {
 		(h.db.runs[0] as Row).status = "STOPPED";
 		const stats = await h.registrar.tick();
 		expect(stats).toMatchObject({ retired: 11, failed: 0 });
-		expect(read).toHaveBeenCalledTimes(11);
+		expect(read).toHaveBeenCalledTimes(10);
+		expect(remove).toHaveBeenCalledTimes(11);
+		let historyIndex = 0;
 		for (const [i, row] of h.db.registrations.entries()) {
-			expect(read.mock.calls[i]).toEqual([
+			expect(remove.mock.calls[i]?.slice(0, 3)).toEqual([
+				row.encodingId,
+				row.kind,
+				row.providerWebhookId,
+			]);
+			if (row.kind === "liveManifestReady") {
+				expect(row.configuration).not.toHaveProperty("providerHistory");
+				continue;
+			}
+			expect(read.mock.calls[historyIndex]).toEqual([
 				row.encodingId,
 				row.providerWebhookId,
 				expect.any(Function),
 			]);
-			expect(read.mock.invocationCallOrder[i]).toBeLessThan(
+			expect(read.mock.invocationCallOrder[historyIndex++]).toBeLessThan(
 				remove.mock.invocationCallOrder[i] as number,
 			);
 			expect(row.configuration).toMatchObject({

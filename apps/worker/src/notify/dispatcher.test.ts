@@ -3,9 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	createInboundConsumer,
 	createInboundDispatcher,
-	hasVodTerminalRegistrations,
 	type InboundWebhookEvent,
 	readInboundEncodingWake,
+	readVodStatusIntervalMs,
 } from "./dispatcher";
 
 const ENC = "bm-enc-123";
@@ -248,15 +248,37 @@ it("wakes legacy Live probes without requesting a lifecycle transition", async (
 	expect(await readInboundEncodingWake(deps.prisma, event)).toBeNull();
 });
 
-it("requires all signed terminal registrations for the same VOD encoding and account", async () => {
+it("requires all signed terminal registrations for the same VOD encoding and account", async ({
+	onTestFinished,
+}) => {
+	const now = Date.UTC(2026, 1, 2);
+	const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+	onTestFinished(() => clock.mockRestore());
 	const deps = makeDeps();
 	const confirmed = () =>
-		hasVodTerminalRegistrations(deps.prisma, "job-1", ENC, "account-1");
-	const url = "https://example.test/api/webhooks/bitmovin/j/" + "a".repeat(22);
-	const stage = (age: number) => ({
+		readVodStatusIntervalMs(deps.prisma, "job-1", ENC, "account-1", 10_000);
+	const url = `https://example.test/api/webhooks/bitmovin/j/${"a".repeat(22)}`;
+	const common = {
 		url,
 		keyId: "active-key",
+		providerWebhookId: "hook",
+		encodingJob: { bitmovinAccount: { resourceScopeVersion: "version" } },
+		configuration: { resourceScopeVersion: "version" },
+	};
+	const arrivals = (triggerGap: number, receiptGap: number) => [
+		{ id: "recent", webhookId: "hook", observedMs: now - 500, receivedMs: now },
+		{
+			id: "previous",
+			webhookId: "hook",
+			observedMs: now - 500 - triggerGap,
+			receivedMs: now - receiptGap,
+		},
+	];
+	const stage = (age: number) => ({
+		...common,
 		configuration: {
+			...common.configuration,
+			progressArrivals: arrivals(2_000, 2_000),
 			stages: [
 				{
 					type: "Encoding",
@@ -268,17 +290,18 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 		},
 	});
 	const signed = ["finished", "error", "transferError"].map((kind) => ({
+		...common,
+		providerWebhookId: `hook-${kind}`,
 		kind,
 		url: url.slice(0, -22) + "b".repeat(22),
-		keyId: "active-key",
 	}));
 	const fresh = {
 		...stage(500),
 		kind: "encodingStatusChanged",
-		lastDeliveryAt: new Date(),
+		lastDeliveryAt: new Date(now),
 	};
 	deps.registrations.mockResolvedValueOnce([fresh, ...signed]);
-	expect(await confirmed()).toBe(true);
+	expect(await confirmed()).toBe(29_500);
 	expect(deps.registrations).toHaveBeenCalledExactlyOnceWith({
 		where: {
 			scope: "j",
@@ -288,12 +311,19 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 			},
 			encodingId: ENC,
 			encodingJobId: "job-1",
+			encodingJob: { bitmovinAccountId: "account-1", bitmovinEncodingId: ENC },
+			liveChannelRunId: null,
+			deletedAt: null,
+			registeredAt: { not: null },
+			claimedUntil: null,
+			nextAttemptAt: null,
 			bitmovinAccountId: "account-1",
 			providerWebhookId: { not: null },
 			tokenHash: { not: null },
 			keyId: { not: null },
 		},
 		select: expect.objectContaining({
+			providerWebhookId: true,
 			kind: true,
 			url: true,
 			keyId: true,
@@ -305,6 +335,38 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 	for (const hooks of [
 		signed,
 		[...signed, { ...fresh, lastDeliveryAt: null }],
+		[...signed, { ...fresh, lastDeliveryAt: new Date(now + 1) }],
+		[...signed, { ...fresh, lastDeliveryAt: new Date(now - 61_000) }],
+		[...signed, { ...fresh, providerWebhookId: " " }],
+		[...signed, { ...fresh, encodingJob: null }],
+		[
+			...signed,
+			{
+				...fresh,
+				configuration: {
+					...fresh.configuration,
+					firstRemovalAttemptAt: new Date(now - 100).toISOString(),
+				},
+			},
+		],
+		[
+			...signed.slice(1),
+			{
+				...signed[0],
+				configuration: { ...common.configuration, firstRemovalAttemptAt: null },
+			},
+			fresh,
+		],
+		[
+			...signed,
+			{
+				...fresh,
+				configuration: {
+					...fresh.configuration,
+					resourceScopeVersion: undefined,
+				},
+			},
+		],
 		[...signed, { ...fresh, ...stage(61_000) }],
 		[...signed, { ...fresh, ...stage(-90_000) }],
 		[...signed.slice(1), fresh],
@@ -325,6 +387,36 @@ it("requires all signed terminal registrations for the same VOD encoding and acc
 		],
 	]) {
 		deps.registrations.mockResolvedValueOnce(hooks);
-		expect(await confirmed()).toBe(false);
+		expect(await confirmed()).toBeNull();
 	}
+
+	const timing = (progressArrivals: unknown) => {
+		deps.registrations.mockResolvedValueOnce([
+			...signed,
+			{
+				...fresh,
+				configuration: { ...fresh.configuration, progressArrivals },
+			},
+		]);
+		return confirmed();
+	};
+	expect(await timing(arrivals(6_000, 5_900))).toBe(19_500);
+	const pair = arrivals(2_000, 2_000);
+	for (const samples of [
+		undefined,
+		[],
+		pair.slice(0, 1),
+		[pair[0], null],
+		[...pair, ...pair],
+		[pair[0], pair[0]],
+		[pair[0], { ...pair[1], id: "recent" }],
+		[pair[0], { ...pair[1], webhookId: "previous-hook" }],
+		[{ ...pair[0], observedMs: now - 499 }, pair[1]],
+		[{ ...pair[0], receivedMs: now - 1 }, pair[1]],
+		arrivals(500, 5_000),
+		arrivals(5_000, 500),
+		arrivals(0, 0),
+		arrivals(-5_000, 5_000),
+	])
+		expect(await timing(samples)).toBe(10_000);
 });

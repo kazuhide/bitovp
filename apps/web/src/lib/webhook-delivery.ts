@@ -15,6 +15,18 @@ export function latencySummary(input: number[]): LatencySummary | null {
 		times[Math.ceil((times.length * p) / 100) - 1] as number;
 	return { n: times.length, p50: q(50), p95: q(95), p99: q(99) };
 }
+export type DirectManifest = {
+	id: string;
+	format: "HLS" | "DASH" | "SMOOTH" | null;
+	expected: boolean;
+	receivedAt: string | null;
+	processedAt: string | null;
+};
+export type DirectDelivery = {
+	// Both the start request and the signed inbox window are attributable.
+	complete: boolean;
+	manifests: DirectManifest[];
+};
 export type DeliveryOverview = {
 	asOf: string;
 	// Latest 500 verified events in 24h, including heartbeat
@@ -54,6 +66,8 @@ export type DeliveryOverview = {
 		history: "complete" | "partial" | "unavailable";
 		// VOD terminal wait finished with no corresponding receipt at finish, null when inconclusive/not applicable.
 		pollOnly: boolean | null;
+		// The encoder sends LIVE_MANIFEST_READY outside notification state history.
+		direct?: DirectDelivery;
 	}[];
 };
 
@@ -101,7 +115,9 @@ export function pollWithoutReceipt(
 	return first === null || first > finished;
 }
 
+/** A state-count delta cannot establish an HTTP attempt or a lost delivery. */
 export function deliveryDifference({
+	kind,
 	history,
 	capturedAt,
 	fired,
@@ -109,9 +125,10 @@ export function deliveryDifference({
 	verified,
 }: Pick<
 	DeliveryOverview["registrations"][number],
-	"history" | "capturedAt" | "fired" | "muted" | "verified"
+	"kind" | "history" | "capturedAt" | "fired" | "muted" | "verified"
 >) {
 	if (
+		kind === "liveManifestReady" ||
 		history !== "complete" ||
 		!capturedAt ||
 		!Number.isFinite(Date.parse(capturedAt)) ||

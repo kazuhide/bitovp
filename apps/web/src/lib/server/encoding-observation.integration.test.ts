@@ -392,7 +392,10 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 			).toMatchObject({ registered: false, stages: [], lastWebhookAt: null });
 		});
 		it("separates Live input, manifest readiness and terminal checks from actual Poll samples", async () => {
-			const id = randomUUID();
+			const id = randomUUID(),
+				dash = randomUUID(),
+				hls = randomUUID();
+			const resourceAccount = { id: account, version };
 			const channel = await db.liveChannel.create({
 				data: { name: "Live", plan: {}, bitmovinAccountId: account },
 			});
@@ -403,6 +406,38 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 					seq: 1,
 					status: "RUNNING",
 					outputPrefix: "run1",
+					stepLog: [
+						{
+							kind: "CREATE_ENCODING",
+							status: "DONE",
+							resourceId: id,
+							resourceAccount,
+						},
+						{
+							kind: "CREATE_MANIFEST_HLS",
+							status: "DONE",
+							resourceId: hls,
+							resourceAccount,
+						},
+						{
+							kind: "CREATE_MANIFEST_DASH",
+							status: "DONE",
+							resourceId: dash,
+							resourceAccount,
+						},
+						{
+							kind: "START_LIVE_ENCODING",
+							status: "DONE",
+							request: {
+								streamKey: "fixture-secret",
+								refs: {
+									encodingId: id,
+									liveHlsManifestIds: [hls],
+									liveDashManifestIds: [dash],
+								},
+							},
+						},
+					],
 				},
 			});
 			const owner = { liveChannelRunId: run.id };
@@ -412,7 +447,11 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 				["error", "ENCODING_ERROR"],
 			] as const) {
 				const { send, reg } = await subscribe(kind, id, owner);
-				await send(type);
+				const direct = kind === "liveManifestReady";
+				await send(
+					type,
+					direct ? { manifest: { id: dash, type: "DASH" } } : {},
+				);
 				const event = await db.webhookEvent.findFirstOrThrow({
 					where: { ...owner, eventType: type },
 				});
@@ -425,6 +464,60 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 							? { liveChangeRunId: run.id }
 							: {}),
 				});
+				if (direct) {
+					await db.webhookEvent.update({
+						where: { id: event.id },
+						data: { processedAt: new Date(Date.parse(now) + 17) },
+					});
+					await send(type, { manifest: { id: hls, type: "HLS" } });
+					await db.webhookRegistration.update({
+						where: { id: reg.id },
+						data: {
+							updatedAt: new Date(now),
+							configuration: {
+								resourceScopeVersion: version,
+								deliveredKind: kind,
+								historyEpoch: "initial",
+								historyStartedAt: now,
+							},
+						},
+					});
+					const at = Date.parse(now) + 100;
+					const report = await readDeliveryOverview(db, at);
+					expect(
+						report.registrations.find((r) => r.id === reg.id),
+					).toMatchObject({
+						fired: null,
+						muted: null,
+						verified: 2,
+						history: "unavailable",
+						direct: {
+							complete: true,
+							manifests: expect.arrayContaining([
+								{
+									id: dash,
+									format: "DASH",
+									expected: true,
+									receivedAt: now,
+									processedAt: new Date(Date.parse(now) + 17).toISOString(),
+								},
+								{
+									id: hls,
+									format: "HLS",
+									expected: true,
+									receivedAt: now,
+									processedAt: null,
+								},
+							]),
+						},
+					});
+					expect(JSON.stringify(report)).not.toContain("fixture-secret");
+					const isolated = await readDeliveryOverview(
+						createTenantPrismaClient(runtime, other),
+						at,
+					);
+					expect(isolated.registrations).toEqual([]);
+				}
 				await db.webhookRegistration.update({
 					where: { id: reg.id },
 					data: { status: "DELETED" },

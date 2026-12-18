@@ -9,12 +9,12 @@ function waiter() {
 	});
 	const renew = vi.fn().mockResolvedValue(undefined);
 	const shouldCancel = vi.fn().mockResolvedValue(false);
-	const confirmed = vi.fn().mockResolvedValue(true);
+	const confirmed = vi.fn().mockResolvedValue(30_000);
 	const watch = bus.watch("org:encoding");
 	const wait = createVodStatusWait({
 		watch,
 		intervalMs: 10_000,
-		hasTerminalRegistrations: confirmed,
+		readIntervalMs: confirmed,
 		pollSleep: requirePolling,
 		renewLease: renew,
 		shouldCancel,
@@ -26,21 +26,89 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("createVodStatusWait", () => {
-	it("registered RUNNING uses local lease checks and one readback at 60 seconds", async () => {
+	it("registered RUNNING uses local lease checks and one readback at most 30 seconds later", async () => {
 		const deps = waiter();
 		const readback = vi.fn();
 		const pending = deps.wait
 			.waitAfter("RUNNING", Date.now() + 120_000)
 			.then(readback);
-		await vi.advanceTimersByTimeAsync(59_999);
-		expect(deps.renew).toHaveBeenCalledTimes(5);
-		expect(deps.shouldCancel).toHaveBeenCalledTimes(5);
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(deps.renew).toHaveBeenCalledTimes(2);
+		expect(deps.shouldCancel).toHaveBeenCalledTimes(2);
 		expect(deps.requirePolling).not.toHaveBeenCalled();
-		expect(deps.confirmed).toHaveBeenCalledTimes(1);
+		expect(deps.confirmed).toHaveBeenCalledTimes(3);
 		expect(readback).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1);
 		await pending;
 		expect(readback).toHaveBeenCalledTimes(1);
+		deps.wait.close();
+	});
+
+	it("never shifts a scheduled read later when more progress arrives", async () => {
+		const deps = waiter();
+		deps.confirmed.mockResolvedValueOnce(18_000);
+		const readback = vi.fn();
+		const pending = deps.wait
+			.waitAfter("RUNNING", Date.now() + 120_000)
+			.then(readback);
+		await vi.advanceTimersByTimeAsync(17_999);
+		expect(readback).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await pending;
+		expect(readback).toHaveBeenCalledOnce();
+		deps.wait.close();
+	});
+
+	it.each([
+		null,
+		10_000,
+	])("reads on the next lease tick when coverage resets to %s", async (reset) => {
+		const deps = waiter();
+		deps.confirmed.mockResolvedValueOnce(30_000).mockResolvedValueOnce(reset);
+		const readback = vi.fn();
+		const pending = deps.wait
+			.waitAfter("RUNNING", Date.now() + 120_000)
+			.then(readback);
+		await vi.advanceTimersByTimeAsync(10_000);
+		await pending;
+		expect(readback).toHaveBeenCalledOnce();
+		expect(deps.renew).toHaveBeenCalledOnce();
+		expect(deps.requirePolling).not.toHaveBeenCalled();
+		deps.wait.close();
+	});
+
+	it("retains terminal wakeups during the ordinary interval after a burst", async () => {
+		const deps = waiter();
+		deps.confirmed.mockResolvedValue(10_000);
+		deps.bus.signal("org:encoding");
+		await deps.wait.waitAfter("RUNNING", Date.now() + 120_000);
+		expect(deps.renew).toHaveBeenCalledOnce();
+		deps.wait.close();
+	});
+
+	it("counts coverage lookup time towards the deadline and fences before reading", async () => {
+		const deps = waiter();
+		const clock = Date.now();
+		deps.confirmed.mockImplementationOnce(async () => {
+			vi.setSystemTime(clock + 10_001);
+			return 10_000;
+		});
+		await deps.wait.waitAfter("RUNNING", clock + 120_000);
+		expect(deps.renew).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+		deps.wait.close();
+	});
+
+	it("reads immediately if the registration lookup fails at the next lease check", async () => {
+		const deps = waiter();
+		deps.confirmed
+			.mockResolvedValueOnce(30_000)
+			.mockRejectedValueOnce(new Error("connection lost"));
+		const pending = deps.wait.waitAfter("RUNNING", Date.now() + 120_000);
+		await vi.advanceTimersByTimeAsync(10_000);
+		await pending;
+		expect(deps.renew).toHaveBeenCalledOnce();
+		expect(deps.requirePolling).not.toHaveBeenCalled();
 		deps.wait.close();
 	});
 
@@ -66,7 +134,7 @@ describe("createVodStatusWait", () => {
 		"QUEUED",
 	])("keeps the ordinary interval for %s when waiting without terminal webhook coverage", async (status) => {
 		const deps = waiter();
-		deps.confirmed.mockResolvedValue(false);
+		deps.confirmed.mockResolvedValue(null);
 		const pending = deps.wait.waitAfter(status, Date.now() + 120_000);
 		await vi.advanceTimersByTimeAsync(10_000);
 		await pending;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import { vodCadenceMs } from "../../../apps/worker/src/orchestrator/vod-cadence.ts";
 import { classifyHistoryProbe } from "../../../apps/worker/src/webhooks/history-counts.ts";
 import {
  coversCompletion,
@@ -36,7 +37,8 @@ type Cases = {
 	removalCases: [boolean, boolean, number | null, number | null, boolean][];
 	subscriptionCases: [number, number, number | null, number | null, number, boolean][];
 	receiptCases: [Record<string, unknown>, string, string | null, string][];
-	deliveryCases: [boolean, number | null, number | null, number | null, number | null, boolean | null][];
+	deliveryCases: [boolean, number | null, number | null, number | null, number | null, boolean | null, number | null][];
+	cadenceCases: [number, number, number, number, number, number][];
 	coverage: { age: number; key: string; keys: string[]; accepted: boolean }[];
 	versions: (string | null)[];
 	modes: string[][];
@@ -232,10 +234,22 @@ test("only matching triggers count against FIRED history and resolutions have no
 	}
 });
 
-test("unknown coverage, signed count differences and API-first evidence agree with Lean",()=>{
-assert.equal(checks.deliveryCases.length,432);
-for(const [complete,fired,muted,verified,gap,apiFirst] of checks.deliveryCases){
- assert.equal(deliveryDifference({history:complete?"complete":"partial",capturedAt:"2026-12-17T01:00:00Z",fired,muted,verified}),gap);
- assert.equal(pollWithoutReceipt(complete,fired,verified),apiFirst);
-}
+test("only state-backed notifications have a count delta, independent of API-first evidence", () => {
+	assert.equal(checks.deliveryCases.length, 432);
+	for (const [complete, fired, muted, verified, gap, apiFirst, direct] of checks.deliveryCases) {
+		const counts = {
+			history: complete ? "complete" as const : "partial" as const,
+			capturedAt: "2026-12-17T01:00:00Z",
+			fired, muted, verified,
+		};
+		assert.equal(deliveryDifference({ ...counts, kind: "encodingStatusChanged" }), gap);
+		assert.equal(deliveryDifference({ ...counts, kind: "liveManifestReady" }), direct);
+		assert.equal(pollWithoutReceipt(complete, fired, verified), apiFirst);
+	}
+});
+
+test("sender and receiver cadence agree with Lean across both age and spacing boundaries", () => {
+	assert.equal(checks.cadenceCases.length, 2048);
+	for (const [base, observed, received, sentGap, arrivalGap, interval] of checks.cadenceCases)
+		assert.equal(vodCadenceMs(base, observed, received, sentGap, arrivalGap), interval);
 });

@@ -27,6 +27,33 @@ const snapshot: DeliveryOverview["registrations"][number] = {
 	history: "complete",
 	pollOnly: null,
 };
+const direct: DeliveryOverview["registrations"][number] = {
+	...snapshot,
+	id: "live",
+	kind: "liveManifestReady",
+	fired: 0,
+	muted: 0,
+	verified: 2,
+	direct: {
+		complete: true,
+		manifests: [
+			{
+				id: "fee34ab9-1234-5678-90ab-0123456789ab",
+				format: "DASH",
+				expected: true,
+				receivedAt: timestamp,
+				processedAt: "2026-12-17T08:00:01.242Z",
+			},
+			{
+				id: "d114ec81-1234-5678-90ab-0123456789ab",
+				format: "HLS",
+				expected: true,
+				receivedAt: timestamp,
+				processedAt: null,
+			},
+		],
+	},
+};
 const report: DeliveryOverview = {
 	asOf: timestamp,
 	truncated: false,
@@ -169,6 +196,140 @@ it("shows a signed count difference only for comparable history, and keeps API-f
 	await user.keyboard("{Enter}");
 	expect(screen.queryByRole("table", { name: "Bitmovin と照合" })).toBeNull();
 });
+it("tracks direct manifests separately from FIRED coverage and neutral history differences", async () => {
+	const user = userEvent.setup();
+	mount(async () => ({
+		...report,
+		registrations: [...report.registrations, direct],
+	}));
+	const button = await screen.findByRole("button", {
+		name: /Compare with Bitmovin.*Comparable/,
+	});
+	expect(button).toHaveTextContent("Comparable 1 / 2");
+	expect(button).toHaveTextContent("Differences 1");
+	expect(button).toHaveTextContent("Direct subscriptions 1");
+	await user.click(button);
+	const table = within(
+		screen.getByRole("table", { name: "Compare with Bitmovin" }),
+	);
+	expect(
+		table.getByRole("columnheader", { name: "History (FIRED)" }),
+	).toBeVisible();
+	expect(table.getAllByRole("row")).toHaveLength(3);
+	expect(table.queryByText("-2")).toBeNull();
+	expect(table.getByText("+2").className).not.toContain("amber");
+	const live = within(
+		screen.getByRole("region", { name: "Live Manifest Ready" }),
+	);
+	const manifestItem = (format: string) => {
+		const item = live.getByText(format).closest("li");
+		if (!item) throw new Error(`No manifest row for ${format}`);
+		return item;
+	};
+	const dashItem = manifestItem("DASH");
+	const dash = within(dashItem);
+	expect(
+		dash.getByRole("button", { name: /Manifest ID.*fee34ab9/ }),
+	).toBeVisible();
+	expect(dash.getByText("Signed receipt")).toBeVisible();
+	expect(dash.getByText("Processed")).toBeVisible();
+	expect(
+		Array.from(dashItem.querySelectorAll("time"), (time) => time.dateTime),
+	).toEqual([timestamp, "2026-12-17T08:00:01.242Z"]);
+	const hls = within(manifestItem("HLS"));
+	expect(hls.getByText("Processing unconfirmed")).toBeVisible();
+	expect(hls.queryByText("Processed")).toBeNull();
+	await user.click(
+		screen.getByRole("button", {
+			name: /Compare with Bitmovin.*more information/,
+		}),
+	);
+	expect(await screen.findByRole("note")).toHaveTextContent(
+		"HTTP attempt counts are unavailable",
+	);
+});
+it("keeps partial and legacy direct data out of both the numerator and the denominator", async () => {
+	const user = userEvent.setup();
+	const partial = {
+		...direct,
+		direct: {
+			complete: false,
+			manifests: [
+				{
+					id: "m1",
+					format: "HLS",
+					expected: true,
+					receivedAt: null,
+					processedAt: null,
+				},
+				{
+					id: "m2",
+					format: null,
+					expected: false,
+					receivedAt: timestamp,
+					processedAt: null,
+				},
+			],
+		},
+	};
+	mount(
+		async () => ({
+			...report,
+			registrations: [partial, { ...direct, id: "legacy", direct: undefined }],
+		}),
+		"ja",
+	);
+	const button = await screen.findByRole("button", {
+		name: /Bitmovin と照合.*直接送信の登録/,
+	});
+	expect(button).not.toHaveTextContent(/比較可能|件数差あり/);
+	await user.click(button);
+	expect(screen.queryByRole("table", { name: "Bitmovin と照合" })).toBeNull();
+	const live = within(
+		screen.getByRole("region", { name: "ライブマニフェスト準備完了" }),
+	);
+	expect(live.getByText("一部のみ確認")).toBeVisible();
+	expect(live.getByText("受信未確認")).toBeVisible();
+	expect(live.getByText("出力と未照合")).toBeVisible();
+	expect(live.getByText("マニフェスト情報なし")).toBeVisible();
+	expect(live.queryByText("受信記録なし")).toBeNull();
+	expect(live.queryByText("処理済み")).toBeNull();
+	await user.keyboard("{Enter}");
+	expect(
+		screen.queryByRole("region", { name: "ライブマニフェスト準備完了" }),
+	).toBeNull();
+});
+it("shows absence only as a receipt observation on a fully covered manifest", async () => {
+	const user = userEvent.setup();
+	const expected = {
+		id: "m1",
+		format: "HLS",
+		expected: true,
+		receivedAt: null,
+		processedAt: null,
+	};
+	mount(async () => ({
+		...report,
+		registrations: [
+			{
+				...direct,
+				verified: 0,
+				direct: { complete: true, manifests: [expected] },
+			},
+		],
+	}));
+	await user.click(
+		await screen.findByRole("button", {
+			name: /Compare with Bitmovin.*Direct subscriptions/,
+		}),
+	);
+	const live = within(
+		screen.getByRole("region", { name: "Live Manifest Ready" }),
+	);
+	expect(live.getByText("No receipt recorded")).toBeVisible();
+	expect(live.queryByText("Receipt unconfirmed")).toBeNull();
+	expect(live.queryByText("Processed")).toBeNull();
+});
 it("keeps failures recoverable and history available when the overview fails", async () => {
 	const user = userEvent.setup();
 	const response = vi
@@ -217,6 +378,9 @@ it("never treats a partial FIRED history or a missing count as zero", () => {
 			fc.nat(1000),
 			(expected, muted, verified) => {
 				const row = { ...snapshot, fired: expected + muted, muted, verified };
+				expect(
+					deliveryDifference({ ...row, kind: "liveManifestReady" }),
+				).toBeNull();
 				expect(deliveryDifference(row)).toBe(expected - verified);
 				for (const key of ["fired", "muted", "verified", "capturedAt"] as const)
 					expect(deliveryDifference({ ...row, [key]: null })).toBeNull();

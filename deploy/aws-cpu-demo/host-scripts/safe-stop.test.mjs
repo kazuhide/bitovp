@@ -233,3 +233,77 @@ test("a failed watch reconciliation prevents poweroff before and after shutdown"
 		assert.equal(await io.drain.read(), null);
 	}
 });
+
+test("only the verified Worker waiting at disconnect may interrupt its fenced preview sweep", async () => {
+	const { monitorStop } = await import("./safe-stop.mjs");
+	const id = "a".repeat(64);
+	const state = id + " bitovp worker running 172.30.0.5";
+	const start = "[worker] SIGTERM received, closing workers…";
+	const pending = "[worker] shutdown pending disconnect after 10002ms";
+	for (const [service, inspect, logs, expected] of [
+		["worker", state, start + "\n" + pending, true],
+		["web", state, start + "\n" + pending, false],
+		["gateway", state, start + "\n" + pending, false],
+		["worker", state, pending, false],
+		["worker", state, start, false],
+		["worker", state, pending + "\n" + start, false],
+		[
+			"worker",
+			state.replace(id, "b".repeat(64)),
+			start + "\n" + pending,
+			false,
+		],
+		["worker", state.replace("bitovp", "other"), start + "\n" + pending, false],
+		[
+			"worker",
+			state.replace("running", "restarting"),
+			start + "\n" + pending,
+			false,
+		],
+		["worker", state.replace("worker", "web"), start + "\n" + pending, false],
+		[
+			"worker",
+			state.replace("172.30.0.5", "127.0.0.1"),
+			start + "\n" + pending,
+			false,
+		],
+		["worker", state + " 172.30.0.8", start + "\n" + pending, false],
+	]) {
+		let clock = Date.parse("2026-01-01T00:00:00Z");
+		const reads = [],
+			canceled = [];
+		const held = {
+			verify: async () => {},
+			cancelPreviewSweep: async (addr) => canceled.push(addr),
+		};
+		const check = monitorStop(
+			service,
+			id,
+			held,
+			async (file, args) => {
+				assert.equal(file, "docker");
+				assert.equal(args.at(-1), id);
+				reads.push(args[0]);
+				if (args[0] === "logs") {
+					assert.ok(args.includes("2026-01-01T00:00:00.000Z"));
+					return logs;
+				}
+				return inspect;
+			},
+			() => clock,
+		);
+		await check();
+		assert.deepEqual(reads, []);
+		clock += 12000;
+		await check();
+		assert.deepEqual(canceled, expected ? ["172.30.0.5"] : []);
+		if (service !== "worker") assert.deepEqual(reads, []);
+		held.verify = async () => {
+			throw new Error("lost");
+		};
+		if (service === "worker") {
+			await assert.rejects(check(), /lost/);
+			assert.equal(canceled.length, expected ? 1 : 0);
+		}
+	}
+});

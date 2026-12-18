@@ -175,6 +175,32 @@ export async function fence(pool) {
 		);
 		if (lost || row.n !== tables.length) throw new Error("LOCK_LOST");
 	}
+	// Use an independent, autocommitted observer. An observation error must
+	// not abort the transaction that guards every external work table.
+	async function cancelPreviewSweep(address) {
+		await verify();
+		const { rows } = await pool.query(
+			`SELECT pg_cancel_backend(a.pid) AS sent
+               FROM pg_stat_activity a
+               JOIN pg_locks w ON w.pid = a.pid
+               JOIN pg_locks f ON f.database = w.database AND f.relation = w.relation
+              WHERE f.pid = $1 AND f.locktype = 'relation' AND f.granted AND f.mode = 'ExclusiveLock'
+                AND w.locktype = 'relation' AND NOT w.granted AND w.mode = 'RowExclusiveLock'
+                AND w.relation = 'public."VodInputPreviewTask"'::regclass
+                AND a.datname = current_database() AND a.usename = current_user
+                AND a.backend_type = 'client backend' AND a.client_addr = $2::inet
+                AND a.state = 'active' AND a.wait_event_type = 'Lock'
+                AND a.query LIKE 'UPDATE "public"."VodInputPreviewTask" SET %'
+                AND (a.query LIKE '%WHERE %"expiresAt"%' OR
+                    (a.query LIKE '%WHERE %"leaseUntil"%' AND a.query LIKE '%WHERE %"attempts"%'))
+                AND f.pid = ANY(pg_blocking_pids(a.pid))`,
+			[client.processID, address],
+		);
+		await verify();
+		if (rows.some((row) => !row.sent))
+			throw new Error("PREVIEW_SWEEP_CANCEL_FAILED");
+		return rows.length;
+	}
 	try {
 		await client.query("BEGIN");
 		await client.query(
@@ -183,7 +209,7 @@ export async function fence(pool) {
 				" IN EXCLUSIVE MODE NOWAIT",
 		);
 		await verify();
-		return { verify, release };
+		return { verify, release, cancelPreviewSweep };
 	} catch (e) {
 		await release().catch(() => {});
 		throw e;

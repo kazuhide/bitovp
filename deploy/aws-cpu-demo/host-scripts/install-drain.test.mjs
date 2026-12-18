@@ -56,7 +56,7 @@ function fixture(fail) {
 				release: async () => step("unlock"),
 			};
 		},
-		stop: async (name, verify, id) => {
+		stop: async (name, { verify }, id) => {
 			assert.equal(id, containers[name].id);
 			await verify();
 			step(name);
@@ -689,7 +689,7 @@ test("a running pre-journal host replaces its older socket server under drain be
 		scans++;
 	};
 	const stop = io.stop;
-	io.stop = (service, verify) => stop(service, verify, service);
+	io.stop = (service, held) => stop(service, held, service);
 	io.close = async () => {};
 	io.stopStack = async () => {};
 	await transition(io, "upgrade", path);

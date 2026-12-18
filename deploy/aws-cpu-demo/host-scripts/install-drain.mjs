@@ -170,7 +170,7 @@ export async function quiesceCandidate(io, record) {
 			if (inactive(state)) continue; // A partial startup may have no gateway.
 			if (
 				!["running", "restarting"].includes(state.status) ||
-				!cleanExit(name, await io.stop(name, held.verify, state.id))
+				!cleanExit(name, await io.stop(name, held, state.id))
 			)
 				throw new Error("DEPLOYMENT_STOP_FAILED");
 			await held.verify();

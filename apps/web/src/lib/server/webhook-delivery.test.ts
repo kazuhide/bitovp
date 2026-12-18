@@ -484,6 +484,7 @@ const liveReceipt = {
 const liveSteps = [
 	{
 		kind: "START_LIVE_ENCODING",
+		startedAt: new Date(at - 1000).toISOString(),
 		encoding: resourceId,
 		hls: [hls],
 		dash: [dash],
@@ -655,4 +656,55 @@ it("PBT counts each direct manifest once independent of receipt order or multipl
 		),
 		{ seed: 30214, numRuns: 150 },
 	);
+});
+
+it("never infers absence across a subscription rotation or an unknown Live start", () => {
+	const previous = {
+		...liveReceipt,
+		receiverTokenHash: "retired",
+		fields: { ...liveReceipt.fields, webhookId: "prior" },
+	};
+	const current = {
+		...liveHook,
+		registeredAt: new Date(at - 800),
+		configuration: {
+			...liveHook.configuration,
+			historyStartedAt: new Date(at - 900).toISOString(),
+		},
+	};
+	const projected = (
+		h: Parameters<typeof projectDeliveries>[2][number],
+		plan: Parameters<typeof projectDeliveries>[5] = liveSteps,
+	) =>
+		projectDeliveries(at, [previous], [h], [], 0, plan).registrations[0]
+			?.direct;
+	expect(projected(current)).toMatchObject({
+		complete: false,
+		manifests: expect.arrayContaining([
+			expect.objectContaining({ id: dash, expected: true, receivedAt: null }),
+		]),
+	});
+	for (const startedAt of [
+		undefined,
+		"not-a-date",
+		new Date(at + 1).toISOString(),
+		new Date(at - 1900).toISOString(),
+	]) {
+		expect(
+			projected(
+				liveHook,
+				liveSteps.map((s) => ({ ...s, startedAt })),
+			)?.complete,
+		).toBe(false);
+	}
+	expect(
+		projected({
+			...liveHook,
+			configuration: {
+				...liveHook.configuration,
+				firstRemovalAttemptAt: new Date(at - 1200).toISOString(),
+			},
+		})?.complete,
+	).toBe(false);
+	expect(projected(liveHook)?.complete).toBe(true);
 });

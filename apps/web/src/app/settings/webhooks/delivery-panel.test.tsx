@@ -289,7 +289,7 @@ it("keeps partial and legacy direct data out of both the numerator and the denom
 		screen.getByRole("region", { name: "ライブマニフェスト準備完了" }),
 	);
 	expect(live.getByText("一部のみ確認")).toBeVisible();
-	expect(live.getByText("受信未確認")).toBeVisible();
+	expect(live.getByText("受信状況不明")).toBeVisible();
 	expect(live.getByText("出力と未照合")).toBeVisible();
 	expect(live.getByText("マニフェスト情報なし")).toBeVisible();
 	expect(live.queryByText("受信記録なし")).toBeNull();

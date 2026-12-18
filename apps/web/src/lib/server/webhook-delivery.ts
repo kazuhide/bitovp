@@ -184,15 +184,38 @@ export function projectDeliveries(
 			verified++;
 			first = first === null ? +e.receivedAt : Math.min(first, +e.receivedAt);
 		}
+		// A DELETE may have succeeded even if its response was lost.
+		// Only a completion strictly before that attempt is covered.
+		// Legacy subscriptions may have already attempted DELETE without
+		// a recorded boundary. Later success cannot recover this evidence.
+		const marker = configuration.firstRemovalAttemptAt;
+		const removal = marker === undefined ? null : Date.parse(iso(marker) ?? "");
 		if (direct) {
 			if (!h.liveChannelRunId || h.encodingJobId) continue;
+			// A replacement subscription cannot speak for a previous token.
+			// Require the present registration to cover the resolved start.
+			const steps = liveSteps.filter((s) => s.runId === h.liveChannelRunId);
+			const start = iso(
+				steps.find((s) => s.kind === "START_LIVE_ENCODING")?.startedAt,
+			);
+			const startTime = start ? Date.parse(start) : null;
+			const startCovered =
+				complete &&
+				coversRemoval(tracked, h.deletedAt !== null, startTime, removal) &&
+				coversCompletion(
+					started,
+					purgedAt,
+					h.registeredAt?.getTime() ?? null,
+					startTime,
+					Math.min(at, h.deletedAt?.getTime() ?? at),
+				);
 			const observations = directDeliveries(
-				liveSteps.filter((s) => s.runId === h.liveChannelRunId),
+				steps,
 				h.encodingId,
 				h.bitmovinAccountId,
 				configuration.resourceScopeVersion,
 				matched,
-				complete,
+				startCovered,
 			);
 			registrations.push({
 				id: h.id,
@@ -217,12 +240,6 @@ export function projectDeliveries(
 				: [];
 		const finish = candidates.length === 1 ? iso(candidates[0]?.at) : null;
 		const finished = finish ? Date.parse(finish) : null;
-		// A DELETE may have succeeded even if its response was lost.
-		// Only a completion strictly before that attempt is covered.
-		// Legacy subscriptions may have already attempted DELETE without
-		// a recorded boundary. Later success cannot recover this evidence.
-		const marker = configuration.firstRemovalAttemptAt;
-		const removal = marker === undefined ? null : Date.parse(iso(marker) ?? "");
 		const pollOnly = pollWithoutReceipt(
 			complete &&
 				coversRemoval(tracked, h.deletedAt !== null, finished, removal) &&
@@ -308,7 +325,7 @@ export async function readDeliveryOverview(
 				const liveSteps = runIds.length
 					? await tx.$queryRaw<LiveStep[]>`
  SELECT r.id AS "runId", r."bitmovinEncodingId" AS "currentEncoding",
- s->>'kind' AS kind, s->>'resourceId' AS "resourceId",
+ s->>'kind' AS kind, s->>'startedAt' AS "startedAt", s->>'resourceId' AS "resourceId",
  s#>>'{resourceAccount,id}' AS account, s#>>'{resourceAccount,version}' AS version,
  s#>>'{request,refs,encodingId}' AS encoding,
  s#>'{request,refs,liveHlsManifestIds}' AS hls, s#>'{request,refs,liveDashManifestIds}' AS dash

@@ -627,8 +627,9 @@ the separate notification. Existing subscriptions keep their original conditions
 For `LIVE_MANIFEST_READY`, the encoder sends direct notifications. The
 panel matches signed receipts to the resolved HLS and DASH IDs in that
 run's start request and committed creation steps. Each manifest appears
-once with its receipt and processing times. A partial inbox or an unavailable
-start request limits coverage. The panel can still show observed receipts.
+once with its receipt and processing times. A partial inbox, an unavailable
+start time or a subscription replaced after start limits coverage. The panel
+can still show receipts matched to the current subscription.
 Direct notifications are excluded from both sides of the state comparison.
 Cleanup removes the subscription without requesting state history.
 

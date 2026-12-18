@@ -6680,7 +6680,7 @@ export const ja = {
 			formatUnknown: "形式不明",
 			signedReceipt: "署名付き受信",
 			noReceipt: "受信記録なし",
-			unconfirmed: "受信未確認",
+			unconfirmed: "受信状況不明",
 			signedTriggers: "受信した発報",
 			snapshot: "履歴取得",
 			muted: "送信抑止",

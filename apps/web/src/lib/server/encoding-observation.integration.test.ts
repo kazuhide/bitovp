@@ -427,6 +427,7 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 						},
 						{
 							kind: "START_LIVE_ENCODING",
+							startedAt: now,
 							status: "DONE",
 							request: {
 								streamKey: "fixture-secret",

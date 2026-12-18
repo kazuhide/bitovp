@@ -15,46 +15,70 @@ export function createVodStatusWait(deps: {
 	shouldCancel(): Promise<boolean>;
 }): VodStatusWait {
 	let readbackGraceUntil = 0;
+	// The metadata query itself is not cancellable. Allow only one in flight
+	// and never attach another waiter to a query that outlived its tick.
+	let checking = false;
+	async function checkInterval() {
+		checking = true;
+		try {
+			return await deps.readIntervalMs();
+		} catch {
+			return null;
+		} finally {
+			checking = false;
+		}
+	}
+
 	return {
 		async waitAfter(status, deadline) {
-			const start = Date.now();
-			const interval =
-				status === "RUNNING" && start >= readbackGraceUntil
-					? await deps.readIntervalMs().catch(() => null)
-					: null;
-			if (interval === null) {
+			if (status !== "RUNNING" || Date.now() < readbackGraceUntil) {
 				await deps.pollSleep(
-					Math.max(0, Math.min(start + deps.intervalMs, deadline) - Date.now()),
+					Math.max(0, Math.min(deps.intervalMs, deadline - Date.now())),
 				);
 				return;
 			}
 
-			let nextRead = Math.min(deadline, start + interval);
-			// A slow lookup may itself consume a full tick.
-			if (Date.now() >= nextRead) return deps.renewLease();
-			while (Date.now() < nextRead) {
-				const signaled = await deps.watch.wait(
-					Math.min(deps.intervalMs, nextRead - Date.now()),
-				);
+			let nextRead = deadline;
+			let initial = true;
+			for (;;) {
+				const start = Date.now();
+				const end = Math.min(nextRead, start + deps.intervalMs);
+				if (start >= end) return deps.renewLease();
+
+				// Arm the terminal wake before the lookup. Share one timer across
+				// the lookup and the rest of the lease tick.
+				const timer = new AbortController();
+				const wake = deps.watch.wait(end - start, timer.signal);
+				const result = checking
+					? await wake
+					: await Promise.race([wake, checkInterval()]);
+				const timedOut = Date.now() >= end;
+				if (
+					timedOut ||
+					result === null ||
+					(!initial && typeof result === "number" && result <= deps.intervalMs)
+				) {
+					timer.abort();
+					// A signal can race even a failed lookup. Do not consume it
+					// without requesting the corresponding provider read.
+					if (!(await wake) && !timedOut) {
+						if (initial) await deps.pollSleep(Math.max(0, end - Date.now()));
+						return;
+					}
+				}
+
+				const signaled = await wake;
 				await deps.renewLease();
 				if (signaled) {
 					// The delivery can precede the status API's terminal readback.
 					readbackGraceUntil = Date.now() + 2 * deps.intervalMs;
 					return;
 				}
-				// Return to the normal status/cancel path so a verified terminal
-				// state still wins over a user cancel arriving while we sleep.
+				if (timedOut || typeof result !== "number") return;
+				// Changes can bring a read forward but cannot postpone it.
+				nextRead = Math.min(nextRead, start + result);
 				if (Date.now() >= nextRead || (await deps.shouldCancel())) return;
-
-				// A rotation, a burst or stalled delivery can only bring the
-				// next read forward. Continual updates cannot postpone it.
-				const checkpoint = Date.now();
-				if (checkpoint >= nextRead) return;
-				const revised = await deps.readIntervalMs().catch(() => null);
-				if (Date.now() - checkpoint >= deps.intervalMs)
-					return deps.renewLease();
-				if (revised === null || revised <= deps.intervalMs) return;
-				nextRead = Math.min(nextRead, checkpoint + revised);
+				initial = false;
 			}
 		},
 		close: () => deps.watch.close(),

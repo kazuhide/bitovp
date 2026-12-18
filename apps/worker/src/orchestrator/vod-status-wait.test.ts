@@ -22,6 +22,16 @@ function waiter() {
 	return { bus, requirePolling, renew, shouldCancel, confirmed, wait };
 }
 
+function deferredInterval() {
+	let resolve!: (value: number | null) => void;
+	let reject!: (error: Error) => void;
+	const promise = new Promise<number | null>((ok, fail) => {
+		resolve = ok;
+		reject = fail;
+	});
+	return { promise, resolve, reject };
+}
+
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
@@ -109,6 +119,123 @@ describe("createVodStatusWait", () => {
 		await pending;
 		expect(deps.renew).toHaveBeenCalledOnce();
 		expect(deps.requirePolling).not.toHaveBeenCalled();
+		deps.wait.close();
+	});
+
+	it.each([
+		[0, 500, 30_000],
+		[10_000, 10_500, 30_000],
+		[10_000, 120_000, 10_500],
+	])("bounds a slow lookup starting at %i by deadline %i and read interval %i", async (offset, deadline, interval) => {
+		const deps = waiter();
+		if (offset) deps.confirmed.mockResolvedValueOnce(interval);
+		deps.confirmed.mockImplementationOnce(
+			() => new Promise((resolve) => setTimeout(() => resolve(30_000), 3_000)),
+		);
+		const readback = vi.fn();
+		const start = Date.now();
+		const pending = deps.wait
+			.waitAfter("RUNNING", start + deadline)
+			.then(readback);
+		await vi.advanceTimersByTimeAsync(offset + 499);
+		expect(deps.confirmed).toHaveBeenCalledTimes(offset ? 2 : 1);
+		expect(readback).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(readback).toHaveBeenCalledOnce();
+		await pending;
+		expect(deps.renew).toHaveBeenCalledTimes(offset ? 2 : 1);
+		deps.wait.close();
+		await vi.advanceTimersByTimeAsync(2_500);
+		expect(readback).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it.each([
+		0, 10_000,
+	])("interrupts a pending registration check at %i on a terminal signal", async (offset) => {
+		const deps = waiter();
+		if (offset) deps.confirmed.mockResolvedValueOnce(30_000);
+		const lookup = deferredInterval();
+		deps.confirmed.mockReturnValueOnce(lookup.promise);
+		const readback = vi.fn();
+		const pending = deps.wait
+			.waitAfter("RUNNING", Date.now() + 120_000)
+			.then(readback);
+		await vi.advanceTimersByTimeAsync(offset + 200);
+		expect(vi.getTimerCount()).toBe(1);
+		deps.bus.signal("org:encoding");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(readback).toHaveBeenCalledOnce();
+		await pending;
+		expect(vi.getTimerCount()).toBe(0);
+		expect(deps.renew).toHaveBeenCalledTimes(offset ? 2 : 1);
+		lookup.reject(new Error("late registration failure"));
+		const settle = deps.wait.waitAfter("RUNNING", Date.now() + 120_000);
+		await vi.advanceTimersByTimeAsync(10_000);
+		await settle;
+		expect(deps.requirePolling).toHaveBeenCalledExactlyOnceWith(10_000);
+		deps.wait.close();
+	});
+
+	it("does not pile up metadata reads during a stall, and discards the late result", async () => {
+		const deps = waiter();
+		const lookup = deferredInterval();
+		deps.confirmed.mockReturnValueOnce(lookup.promise).mockResolvedValue(null);
+		const readback = vi.fn();
+		for (let i = 1; i <= 3; i++) {
+			const pending = deps.wait
+				.waitAfter("RUNNING", Date.now() + 120_000)
+				.then(readback);
+			await vi.advanceTimersByTimeAsync(9_999);
+			expect(vi.getTimerCount()).toBe(1);
+			expect(readback).toHaveBeenCalledTimes(i - 1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(readback).toHaveBeenCalledTimes(i);
+			await pending;
+			expect(vi.getTimerCount()).toBe(0);
+		}
+		expect(deps.confirmed).toHaveBeenCalledOnce();
+		expect(deps.renew).toHaveBeenCalledTimes(3);
+		lookup.resolve(30_000);
+		await vi.advanceTimersByTimeAsync(0);
+		const fallback = deps.wait.waitAfter("RUNNING", Date.now() + 120_000);
+		await vi.advanceTimersByTimeAsync(10_000);
+		await fallback;
+		expect(deps.requirePolling).toHaveBeenCalledExactlyOnceWith(10_000);
+		expect(deps.confirmed).toHaveBeenCalledTimes(2);
+		deps.wait.close();
+	});
+
+	it("does not lose a signal racing a failed initial registration check", async () => {
+		const deps = waiter();
+		const lookup = deferredInterval();
+		deps.confirmed.mockReturnValueOnce(lookup.promise);
+		const readback = vi.fn();
+		const pending = deps.wait
+			.waitAfter("RUNNING", Date.now() + 120_000)
+			.then(readback);
+		lookup.resolve(null);
+		deps.bus.signal("org:encoding");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(readback).toHaveBeenCalledOnce();
+		await pending;
+		expect(deps.requirePolling).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+		deps.wait.close();
+	});
+
+	it("includes time spent checking coverage when scheduling each lease tick", async () => {
+		const deps = waiter();
+		deps.confirmed.mockImplementation(
+			() => new Promise((resolve) => setTimeout(() => resolve(30_000), 3_000)),
+		);
+		const pending = deps.wait.waitAfter("RUNNING", Date.now() + 120_000);
+		for (let i = 1; i <= 3; i++) {
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(deps.renew).toHaveBeenCalledTimes(i);
+		}
+		await pending;
+		expect(vi.getTimerCount()).toBe(0);
 		deps.wait.close();
 	});
 

@@ -12,7 +12,7 @@ export const VOD_TERMINAL_WAKE_PREFIX = "vod-terminal:";
 
 export type WakeWatch = {
 	/** One waiter at a time. Coalesces signals received between waits. */
-	wait(ms: number): Promise<boolean>;
+	wait(ms: number, cancel?: AbortSignal): Promise<boolean>;
 	close(): void;
 };
 
@@ -85,17 +85,20 @@ export function createWakeBus(): WakeBus {
 			watches.set(identity, group);
 
 			return {
-				async wait(ms) {
-					if (closed) return false;
+				async wait(ms, cancel) {
+					if (closed || cancel?.aborted) return false;
 					if (pending) {
 						pending = false;
 						return true;
 					}
 					if (finishWait) throw new Error("Encoding wake already waiting");
 					return new Promise<boolean>((resolve) => {
-						const timer = setTimeout(() => finishWait?.(false), ms);
+						const stop = () => finishWait?.(false);
+						const timer = setTimeout(stop, ms);
+						cancel?.addEventListener("abort", stop, { once: true });
 						finishWait = (signaled) => {
 							clearTimeout(timer);
+							cancel?.removeEventListener("abort", stop);
 							finishWait = undefined;
 							resolve(signaled);
 						};

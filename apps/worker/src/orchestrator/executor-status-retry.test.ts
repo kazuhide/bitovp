@@ -363,6 +363,77 @@ it("delivers a VOD terminal wake through the tenant bus and verifies completion 
 	}
 });
 
+it.each([
+	["missing", true, "FINISHED"],
+	["short", true, "FINISHED"],
+	["failed", true, "FINISHED"],
+	["cancel", true, "FINISHED"],
+	["cancel", false, "FINISHED"],
+	["cancel", false, "RUNNING"],
+] as const)("fences the next GET after a delayed %s check (reset %s, provider %s)", async (check, reset, status) => {
+	vi.useFakeTimers();
+	try {
+		const get = vi
+			.fn()
+			.mockResolvedValueOnce({ status: "RUNNING" })
+			.mockResolvedValue({ status });
+		const ctx = context(get);
+		ctx.poll.timeoutMs = 120_000;
+		ctx.poll.intervalMs = 10_000;
+		const start = Date.now();
+		const delayed = () => new Promise((resolve) => setTimeout(resolve, 3_000));
+		const lost = new Error("job ownership lost");
+		let owned = true;
+		let cancelRequested = false;
+		const renewLease = vi.fn(async () => {
+			if (!owned) throw lost;
+		});
+		const shouldCancel = async () => {
+			if (check === "cancel" && Date.now() === start + 10_000) await delayed();
+			// A deleted job also reads as canceled.
+			return !owned || cancelRequested;
+		};
+		ctx.shouldCancel = shouldCancel;
+		ctx.watchVodEncoding = (id) =>
+			createVodStatusWait({
+				watch: createWakeBus().watch(id),
+				intervalMs: ctx.poll.intervalMs,
+				readIntervalMs: async () => {
+					if (Date.now() === start) return 30_000;
+					await delayed();
+					if (check === "failed") throw new Error("lookup failed");
+					return check === "short" ? 10_000 : null;
+				},
+				pollSleep: ctx.poll.sleep,
+				renewLease,
+				shouldCancel,
+			});
+		const result = executeStep(op, ctx).catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(11_000);
+		expect(get).toHaveBeenCalledOnce();
+		expect(renewLease).toHaveBeenCalledOnce();
+		owned = !reset;
+		cancelRequested = !reset;
+		await vi.advanceTimersByTimeAsync(2_000);
+		const outcome = await result;
+		if (reset) {
+			expect(get).toHaveBeenCalledOnce();
+			expect(outcome).toBe(lost);
+		} else {
+			expect(get).toHaveBeenCalledTimes(2);
+			if (status === "FINISHED")
+				expect(outcome).toMatchObject({ response: { status } });
+			else
+				expect(outcome).toMatchObject({
+					message: "await:encoding interrupted: cancel requested",
+				});
+		}
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it("treats repeated terminal wakes as read requests until the API confirms an outcome", async () => {
 	await fc.assert(
 		fc.asyncProperty(

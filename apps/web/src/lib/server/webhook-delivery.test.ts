@@ -485,6 +485,7 @@ const liveSteps = [
 	{
 		kind: "START_LIVE_ENCODING",
 		startedAt: new Date(at - 1000).toISOString(),
+		dispatched: true,
 		encoding: resourceId,
 		hls: [hls],
 		dash: [dash],
@@ -706,5 +707,51 @@ it("never infers absence across a subscription rotation or an unknown Live start
 			},
 		})?.complete,
 	).toBe(false);
+	// Recovery writes the later retry time even if the original START
+	// already succeeded under the retired subscription.
+	for (const dispatched of [null, false, undefined]) {
+		const retry = liveSteps.map((s) => ({
+			...s,
+			startedAt: new Date(at - 400).toISOString(),
+			dispatched,
+		}));
+		expect(projected(current, retry)?.complete).toBe(false);
+	}
 	expect(projected(liveHook)?.complete).toBe(true);
+});
+
+it("PBT needs an original Live start inside the subscription window to infer a missing receipt", () => {
+	const age = fc.integer({ min: 40, max: 1950 });
+	fc.assert(
+		fc.property(
+			age,
+			age,
+			age,
+			fc.boolean(),
+			(registration, start, removal, dispatched) => {
+				const h = {
+					...liveHook,
+					registeredAt: new Date(at - registration),
+					configuration: {
+						...liveHook.configuration,
+						firstRemovalAttemptAt: new Date(at - removal).toISOString(),
+					},
+				};
+				const plan = liveSteps.map((s) => ({
+					...s,
+					startedAt: new Date(at - start).toISOString(),
+					dispatched,
+				}));
+				const direct = projectDeliveries(at, [liveReceipt], [h], [], 0, plan)
+					.registrations[0]?.direct;
+				expect(direct?.complete).toBe(
+					dispatched && registration >= start && removal < start,
+				);
+				expect(direct?.manifests.find((m) => m.id === dash)?.receivedAt).toBe(
+					liveReceipt.receivedAt.toISOString(),
+				);
+			},
+		),
+		{ seed: 30215, numRuns: 300 },
+	);
 });

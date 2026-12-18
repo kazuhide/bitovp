@@ -62,8 +62,10 @@ export function createVodStatusWait(deps: {
 					// A signal can race even a failed lookup. Do not consume it
 					// without requesting the corresponding provider read.
 					if (!(await wake) && !timedOut) {
-						if (initial) await deps.pollSleep(Math.max(0, end - Date.now()));
-						return;
+						// The ordinary poll sleep renews the lease itself. A
+						// recheck can outlive the job, so fence an early read too.
+						if (initial) return deps.pollSleep(Math.max(0, end - Date.now()));
+						return deps.renewLease();
 					}
 				}
 
@@ -77,7 +79,10 @@ export function createVodStatusWait(deps: {
 				if (timedOut || typeof result !== "number") return;
 				// Changes can bring a read forward but cannot postpone it.
 				nextRead = Math.min(nextRead, start + result);
-				if (Date.now() >= nextRead || (await deps.shouldCancel())) return;
+				if (Date.now() >= nextRead) return;
+				// A reset can make the cancel probe report a missing job. Only
+				// the current owner may read provider status to settle a cancel.
+				if (await deps.shouldCancel()) return deps.renewLease();
 				initial = false;
 			}
 		},

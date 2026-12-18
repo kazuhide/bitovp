@@ -5,6 +5,7 @@ export type LiveStep = {
 	currentEncoding: string | null;
 	kind: string;
 	startedAt?: string | null;
+	dispatched?: boolean | null;
 	resourceId?: string | null;
 	account?: string | null;
 	version?: string | null;

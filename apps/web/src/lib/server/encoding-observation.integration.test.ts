@@ -429,6 +429,7 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 							kind: "START_LIVE_ENCODING",
 							startedAt: now,
 							status: "DONE",
+							response: { started: true },
 							request: {
 								streamKey: "fixture-secret",
 								refs: {
@@ -509,6 +510,22 @@ describe.runIf(Boolean(adminUrl && runtimeUrl))(
 									receivedAt: now,
 									processedAt: null,
 								},
+							]),
+						},
+					});
+					// A recovered START only verifies the existing encoder.
+					// Preserve both signed receipts but withhold negative claims.
+					await db.$executeRaw`UPDATE "LiveChannelRun" SET "stepLog"=jsonb_set("stepLog",'{3,response,resumed}','true'::jsonb) WHERE id=${run.id}::uuid`;
+					const recovered = await readDeliveryOverview(db, at);
+					expect(
+						recovered.registrations.find((r) => r.id === reg.id),
+					).toMatchObject({
+						verified: 2,
+						direct: {
+							complete: false,
+							manifests: expect.arrayContaining([
+								expect.objectContaining({ id: hls, receivedAt: now }),
+								expect.objectContaining({ id: dash, receivedAt: now }),
 							]),
 						},
 					});

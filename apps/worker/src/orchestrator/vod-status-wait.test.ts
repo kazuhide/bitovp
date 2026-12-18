@@ -82,7 +82,7 @@ describe("createVodStatusWait", () => {
 		await vi.advanceTimersByTimeAsync(10_000);
 		await pending;
 		expect(readback).toHaveBeenCalledOnce();
-		expect(deps.renew).toHaveBeenCalledOnce();
+		expect(deps.renew).toHaveBeenCalledTimes(2);
 		expect(deps.requirePolling).not.toHaveBeenCalled();
 		deps.wait.close();
 	});
@@ -117,7 +117,7 @@ describe("createVodStatusWait", () => {
 		const pending = deps.wait.waitAfter("RUNNING", Date.now() + 120_000);
 		await vi.advanceTimersByTimeAsync(10_000);
 		await pending;
-		expect(deps.renew).toHaveBeenCalledOnce();
+		expect(deps.renew).toHaveBeenCalledTimes(2);
 		expect(deps.requirePolling).not.toHaveBeenCalled();
 		deps.wait.close();
 	});
@@ -276,7 +276,7 @@ describe("createVodStatusWait", () => {
 		const pending = deps.wait.waitAfter("RUNNING", Date.now() + 120_000);
 		await vi.advanceTimersByTimeAsync(10_000);
 		await pending;
-		expect(deps.renew).toHaveBeenCalledTimes(1);
+		expect(deps.renew).toHaveBeenCalledTimes(2);
 		deps.wait.close();
 	});
 

@@ -7,7 +7,15 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
-import { LIVE_PRESETS, type LivePreset, parseLivePreset } from "./live-presets";
+import {
+	GENERAL_LIVE_PRESETS,
+	OPERATIONS_LIVE_PRESETS,
+} from "./evaluation-presets";
+import {
+	type LivePreset,
+	PLATFORM_LIVE_PRESETS,
+	parseLivePreset,
+} from "./live-presets";
 
 export function LivePresetSelect({
 	preset,
@@ -23,16 +31,7 @@ export function LivePresetSelect({
 		<Field
 			label={t("live.setup.preset")}
 			htmlFor="lw-preset"
-			help={
-				<ul className="space-y-2">
-					{LIVE_PRESETS.map((id) => (
-						<li key={id}>
-							<strong>{t(`live.setup.${id}`)}</strong>
-							<p>{t(`live.setup.${id}Help`)}</p>
-						</li>
-					))}
-				</ul>
-			}
+			help={preset ? t(`live.setup.${preset}Help`) : undefined}
 		>
 			<SelectNative
 				id="lw-preset"
@@ -47,10 +46,23 @@ export function LivePresetSelect({
 				}}
 			>
 				<option value="">{t("live.setup.standard")}</option>
-				{LIVE_PRESETS.map((id) => (
-					<option key={id} value={id}>
-						{t(`live.setup.${id}`)}
-					</option>
+				{(
+					[
+						[t("liveEvaluation.general"), GENERAL_LIVE_PRESETS],
+						[t("liveEvaluation.operations"), OPERATIONS_LIVE_PRESETS],
+						[
+							t("liveEvaluation.platforms"),
+							[...PLATFORM_LIVE_PRESETS, "cmaf-abr-30fps"],
+						],
+					] as const
+				).map(([label, ids]) => (
+					<optgroup key={label} label={label}>
+						{ids.map((id) => (
+							<option key={id} value={id}>
+								{t(`live.setup.${id}`)}
+							</option>
+						))}
+					</optgroup>
 				))}
 			</SelectNative>
 			<Dialog

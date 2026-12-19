@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { localizedTitle } from "@/lib/i18n/metadata";
 import { aisaLiveAccessAllowed } from "@/lib/server/aisa-live-access";
 import { getServerContext } from "@/lib/server/context";
+import { isStorageLivePreset } from "./evaluation-presets";
 import { parseLivePreset } from "./live-presets";
 import { LiveWizard } from "./live-wizard";
 
@@ -37,6 +38,11 @@ export default async function NewLiveChannelPage({
 				ctx.tenant?.effectiveUserId,
 			])}
 			initialPreset={selectedPreset}
+			initialOutputPrefix={
+				isStorageLivePreset(selectedPreset)
+					? `live/${crypto.randomUUID()}`
+					: undefined
+			}
 			initialRelayPrefix={
 				selectedPreset === "mediapackage-v1"
 					? `live/${crypto.randomUUID()}`

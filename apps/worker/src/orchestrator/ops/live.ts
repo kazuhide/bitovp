@@ -47,6 +47,7 @@ import {
 	liveAutoShutdownFingerprint,
 	liveAutoShutdownUpdateParamsSchema,
 	liveUploadOutliers,
+	readLiveStreamKeyMetadata,
 } from "@bitovp/core";
 import type { LiveHeartbeatSample, SdkOps } from "../sdk-ops";
 import { startWithRetry1004 } from "../start-1004-retry";
@@ -70,6 +71,7 @@ export function createLiveOps(
 	| "updateLiveAutoShutdown"
 	| "getLiveEncodingDetails"
 	| "getLiveStartRequest"
+	| "getLiveStreamKeyMetadata"
 	| "getLiveHeartbeat"
 	| "resetLiveManifestTimeshift"
 	| "insertScte35Cue"
@@ -439,7 +441,9 @@ export function createLiveOps(
 						options.startControl,
 						channel
 							? { requireCreatedBeforeRetry: true, service: "24/7 channel" }
-							: undefined,
+							: options.startControl?.beforeSend
+								? { requireCreatedBeforeRetry: true }
+								: undefined,
 					),
 				(done: { retries: number; reconciledFrom?: string }) => ({
 					started: true,
@@ -541,6 +545,10 @@ export function createLiveOps(
 			};
 		},
 
+		// Only the allowlisted projection leaves this GET. A full key record
+		// (including the provider's streamKey) is never passed to the audit log.
+		getLiveStreamKeyMetadata: (id) =>
+			readLiveStreamKeyMetadata(id, () => api.encoding.live.streamKeys.get(id)),
 		getLiveStartRequest: async (encodingId, option) => {
 			// C7 snapshot source — plain JSON (model instances/Dates don't
 			// belong in Json columns). Persisting callers MUST redactSecrets.

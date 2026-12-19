@@ -511,6 +511,122 @@ test("public checks require the exact health and UI status, JSON content type an
 	}
 });
 
+function networkFailure(code) {
+	return new TypeError("private network details", { cause: { code } });
+}
+
+function freshSnapshot(io) {
+	return { ...snapshot, checkedAt: new Date(io.now()).toISOString() };
+}
+
+test("initial DNS propagation and a cached negative answer can outlast the ordinary health window", async () => {
+	for (const code of ["ENOTFOUND", "EAI_AGAIN"]) {
+		const { io, calls } = probeIO((url, now) => {
+			if (url === healthUrl && now < start + 259_000)
+				throw networkFailure(code);
+		});
+		assert.equal(
+			await probeIngress("probe", start, () => freshSnapshot(io), io),
+			`PROBE_OK ${baseUrl}`,
+		);
+		assert.equal(io.now(), start + 261_000);
+		assert.equal(calls.at(-1).url, uiUrl);
+		assert.ok(
+			calls.every(
+				({ url, options }) =>
+					[metrics, healthUrl, uiUrl].includes(url) &&
+					options.redirect === "error",
+			),
+		);
+	}
+});
+
+test("only an uninterrupted initial DNS failure has a five-minute allowance", async () => {
+	for (const [failure, elapsed] of [
+		["dns", 300_000],
+		["refused", 20_000],
+		["dns after HTTP", 20_000],
+		["DNS then HTTP", 170_000],
+		["DNS then reset", 170_000],
+	]) {
+		const { io, calls } = probeIO((url, now) => {
+			if (url !== healthUrl) return;
+			if (failure === "refused") throw networkFailure("ECONNREFUSED");
+			if (failure === "dns after HTTP" && now === start)
+				return Response.json({}, { status: 503 });
+			if (now >= start + 150_000) {
+				if (failure === "DNS then HTTP")
+					return Response.json({}, { status: 503 });
+				if (failure === "DNS then reset") throw networkFailure("ECONNRESET");
+			}
+			throw networkFailure("ENOTFOUND");
+		});
+		await assert.rejects(
+			probeIngress("probe", start, () => freshSnapshot(io), io),
+			{ message: "PUBLIC_HEALTH_FAILED" },
+		);
+		assert.equal(io.now(), start + elapsed, failure);
+		assert.ok(!calls.some(({ url }) => url === uiUrl));
+	}
+});
+
+test("a DNS retry revalidates the same live tunnel and fresh DB snapshot before public access", async () => {
+	for (const change of ["metrics", "snapshot", "stale"]) {
+		const { io, calls } = probeIO((url, now) => {
+			if (url === metrics && change === "metrics" && now >= start + 90_000)
+				return Response.json({ hostname: "replaced.trycloudflare.com" });
+			if (url === healthUrl && now < start + 90_000)
+				throw networkFailure("ENOTFOUND");
+		});
+		const read = () => {
+			if (io.now() < start + 90_000 || change === "metrics")
+				return freshSnapshot(io);
+			if (change === "stale") return snapshot;
+			return {
+				...freshSnapshot(io),
+				current: {
+					...snapshot.current,
+					baseUrl: "https://replaced.trycloudflare.com",
+				},
+			};
+		};
+		await assert.rejects(probeIngress("probe", start, read, io), {
+			message:
+				change === "metrics" ? "TUNNEL_UNAVAILABLE" : "INGRESS_NOT_READY",
+		});
+		assert.equal(io.now(), start + 90_000);
+		assert.equal(calls.at(-1).url, metrics);
+		assert.ok(
+			!calls.some(({ url }) => url === uiUrl || url.includes("replaced")),
+		);
+	}
+});
+
+test("DNS recovery still requires the receiver-only 403 and rejects a swap before the root check", async () => {
+	for (const swap of [true, false]) {
+		let recovered = false;
+		const { io, calls } = probeIO((url, now) => {
+			if (url === healthUrl) {
+				if (now < start + 150_000) throw networkFailure("EAI_AGAIN");
+				recovered = true;
+			}
+			if (url === uiUrl) return Response.json(blocked);
+		});
+		const read = () =>
+			recovered && swap
+				? { ...freshSnapshot(io), mode: "none", current: null }
+				: freshSnapshot(io);
+		await assert.rejects(probeIngress("probe", start, read, io), {
+			message: swap ? "INGRESS_NOT_READY" : "PUBLIC_UI_NOT_BLOCKED",
+		});
+		assert.equal(io.now(), start + 150_000);
+		assert.equal(
+			calls.some(({ url }) => url === uiUrl),
+			!swap,
+		);
+	}
+});
+
 test("off waits for a fresh none snapshot and never opens the tunnel", async () => {
 	const { calls, io } = probeIO();
 	const off = { mode: "none", current: null, checkedAt: snapshot.checkedAt };

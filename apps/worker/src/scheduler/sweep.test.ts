@@ -1,5 +1,15 @@
-import { feederError } from "@bitovp/core";
-import { type AppPrismaClient, DB_NULL, projectSelected } from "@bitovp/db";
+import {
+	compileLiveRunStepLog,
+	feederError,
+	type LiveStreamKeyMetadata,
+	liveChannelPlanSchema,
+} from "@bitovp/core";
+import {
+	type AppPrismaClient,
+	DB_NULL,
+	type LiveStreamKeyReader,
+	projectSelected,
+} from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { releaseDeadStageClaim } from "../live/dead-job-outcome";
 import { recordScheduleOutcome } from "./schedule-outcome";
@@ -361,6 +371,17 @@ function applyWindow(
 	return typeof args.take === "number" ? sorted.slice(0, args.take) : sorted;
 }
 
+type EarlierRows = {
+	OR: [{ fireAt: { lt: Date } }, { fireAt: Date; id: { lt: string } }];
+};
+function earlierRow(row: Row, where: EarlierRows) {
+	const [before, same] = where.OR;
+	return (
+		row.fireAt < before.fireAt.lt ||
+		(row.fireAt.getTime() === same.fireAt.getTime() && row.id < same.id.lt)
+	);
+}
+
 function makeStore(
 	rows: Row[],
 	channels: Channel[] = [makeChannel()],
@@ -457,9 +478,13 @@ function makeStore(
 				const tx = {
 					...store.prisma,
 					$queryRaw: async (sql: TemplateStringsArray, id: string) =>
-						sql[0]?.includes('FROM "LiveEffectClaim" c')
-							? []
-							: store.channels.filter((channel) => channel.id === id),
+						sql[0]?.includes('FROM "BitmovinAccount"')
+							? [{ id }]
+							: sql[0]?.includes('SELECT id FROM "LiveChannel"')
+								? store.channels
+								: sql[0]?.includes('FROM "LiveEffectClaim" c')
+									? []
+									: store.channels.filter((channel) => channel.id === id),
 					liveSchedule: {
 						...store.prisma.liveSchedule,
 						updateMany: (args: unknown) =>
@@ -473,6 +498,14 @@ function makeStore(
 					},
 					liveChannel: {
 						...store.prisma.liveChannel,
+						findMany: async (args: { select?: { effectClaims?: unknown } }) =>
+							args.select?.effectClaims
+								? store.channels.map((channel) => ({
+										...channel,
+										runs: store.runs,
+										effectClaims: [],
+									}))
+								: store.prisma.liveChannel.findMany(),
 						updateMany: (args: unknown) =>
 							through(() =>
 								(
@@ -841,16 +874,79 @@ function makeStore(
 						return { count };
 					},
 				),
+				updateManyAndReturn: vi.fn(
+					async (args: {
+						where: {
+							liveChannelId: string;
+							action: string;
+							status: string;
+							AND?: EarlierRows;
+							fireAt: { lte: Date };
+							OR: [
+								{ fireAt: { gte: Date } },
+								{ autoLeadTime: boolean; airAt: { gte: Date } },
+							];
+						};
+						data: Partial<Row>;
+					}) => {
+						const { where, data } = args;
+						const [ordinary, lead] = where.OR;
+						const matched = store.rows.filter(
+							(row) =>
+								row.liveChannelId === where.liveChannelId &&
+								row.action === where.action &&
+								row.status === where.status &&
+								row.fireAt <= where.fireAt.lte &&
+								(!where.AND || earlierRow(row, where.AND)) &&
+								(row.fireAt >= ordinary.fireAt.gte ||
+									(row.autoLeadTime === lead.autoLeadTime &&
+										row.airAt &&
+										row.airAt >= lead.airAt.gte)),
+						);
+						return matched.map((row) => ({ id: Object.assign(row, data).id }));
+					},
+				),
 				findFirst: vi.fn(
 					async (args: {
-						where: { liveChannelId: string; note: string; fireAt: Date };
+						where:
+							| { liveChannelId: string; note: string; fireAt: Date }
+							| ({
+									liveChannelId: string;
+									action: string;
+									status: string;
+							  } & EarlierRows)
+							| {
+									liveChannelId: string;
+									action: string;
+									status: string;
+									fireAt: { lte: Date };
+									OR: { liveChannelRunId: string | null }[];
+							  };
+						orderBy?: Array<{ fireAt?: "asc"; id?: "asc" }>;
 					}) => {
-						const hit = store.rows.find(
-							(row) =>
-								row.liveChannelId === args.where.liveChannelId &&
-								row.note === args.where.note &&
-								row.fireAt.getTime() === args.where.fireAt.getTime(),
-						);
+						const { where } = args;
+						const candidates = store.rows.filter((row) => {
+							if (row.liveChannelId !== where.liveChannelId) return false;
+							if ("note" in where)
+								return (
+									row.note === where.note &&
+									row.fireAt.getTime() === where.fireAt.getTime()
+								);
+							if (row.action !== where.action || row.status !== where.status)
+								return false;
+							if ("fireAt" in where)
+								return (
+									row.fireAt <= where.fireAt.lte &&
+									where.OR.some(
+										(match) => match.liveChannelRunId === row.liveChannelRunId,
+									)
+								);
+							return earlierRow(row, where);
+						});
+						const hit = applyWindow(candidates, {
+							where: {},
+							orderBy: args.orderBy,
+						})[0];
 						return hit ? { ...hit } : null;
 					},
 				),
@@ -1155,6 +1251,7 @@ function makeStore(
 function makeSweep(
 	store: ReturnType<typeof makeStore>,
 	over: {
+		readLiveStreamKeys?: LiveStreamKeyReader;
 		allowNewWork?: () => Promise<boolean>;
 		now?: () => Date;
 		enqueue?: (job: unknown, dedupeId: string) => Promise<void>;
@@ -1167,6 +1264,7 @@ function makeSweep(
 	);
 	const sweep = createScheduleSweep({
 		prisma: store.prisma as unknown as AppPrismaClient,
+		readLiveStreamKeys: over.readLiveStreamKeys,
 		allowNewWork: over.allowNewWork,
 		enqueue,
 		emitEvent,
@@ -1175,6 +1273,578 @@ function makeSweep(
 	});
 	return { sweep, enqueue, emitEvent };
 }
+
+describe("scheduled Live reservation admission", () => {
+	function setupReservation(status: string, now?: () => Date) {
+		const plan = sweepPlan();
+		plan.liveInput = {
+			key: "main",
+			kind: "REDUNDANT_RTMP",
+			name: "fixed",
+			staticIngestPoints: [
+				{
+					name: "primary",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId: CONTENT_ID },
+				},
+			],
+		};
+		const stepLog = compileLiveRunStepLog(liveChannelPlanSchema.parse(plan), {
+			seq: 1,
+			runId: ROW_ID,
+		}).entries;
+		const store = makeStore(
+			[makeRow()],
+			[makeChannel({ status, plan, stepLog })],
+		);
+		Object.assign(store.prisma, {
+			bitmovinAccount: {
+				findUnique: async () => ({
+					organizationId: CH,
+					resourceScopeVersion: ROW_ID,
+				}),
+			},
+		});
+		const get = vi.fn(
+			async (id: string): Promise<LiveStreamKeyMetadata> => ({
+				id,
+				status: "ASSIGNED" as const,
+				encodingId: "different-encoder",
+			}),
+		);
+		return {
+			store,
+			get,
+			...makeSweep(store, {
+				now,
+				readLiveStreamKeys: async () => ({ version: ROW_ID, get }),
+			}),
+		};
+	}
+	it.each([
+		"CREATED",
+		"ERROR",
+		"STOPPED",
+	])("rejects %s with a compiled log and no run when a key is busy", async (status) => {
+		const h = setupReservation(status);
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledWith(CONTENT_ID);
+		expect(h.store.rows[0]).toMatchObject({
+			status: "ERROR",
+			error: "LIVE_STREAM_KEY_IN_USE",
+		});
+		expect(h.store.channels[0]?.status).toBe(status);
+		expect(h.store.runs).toEqual([]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).toHaveBeenCalledOnce();
+		expect(h.emitEvent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				kind: "SCHEDULE_MISSED",
+				reason: "LIVE_STREAM_KEY_IN_USE",
+			}),
+		);
+	});
+	it.each([
+		"CREATED",
+		"ERROR",
+		"STOPPED",
+	])("keeps %s with a compiled log and no run pending when the lookup fails", async (status) => {
+		const h = setupReservation(status);
+		h.get.mockRejectedValueOnce(new Error("synthetic-secret"));
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.runs).toEqual([]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).not.toHaveBeenCalled();
+	});
+	it.each([
+		"CREATED",
+		"STOPPED",
+	])("does not report a %s reservation conflict after cancellation wins the schedule claim", async (status) => {
+		const h = setupReservation(status);
+		h.get.mockImplementationOnce(async (id) => {
+			const row = h.store.rows[0];
+			if (row) row.status = "CANCELED";
+			return { id, status: "ASSIGNED", encodingId: "different-encoder" };
+		});
+		await h.sweep();
+		expect(h.store.rows[0]?.status).toBe("CANCELED");
+		expect(h.store.runs).toEqual([]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).not.toHaveBeenCalled();
+	});
+	it.each([
+		"metadata",
+		"outbox lock",
+	])("never commits a START when %s crosses grace", async (wait) => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const row = h.store.rows[0];
+		if (!row) throw new Error("Missing schedule");
+		row.fireAt = new Date(now - 597_000);
+		h.get.mockImplementationOnce(async (id) => {
+			if (wait === "metadata") now += 9500;
+			return { id, status: "UNASSIGNED" };
+		});
+		if (wait === "outbox lock") {
+			const update = h.store.prisma.liveSchedule.updateMany;
+			const original = update.getMockImplementation();
+			if (!original) throw new Error("Missing schedule mock");
+			update.mockImplementation(async (args) => {
+				const result = await original(args);
+				if (args.data.status === "FIRED") now += 9500;
+				return result;
+			});
+		}
+		const stats = await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(stats.missed).toBe(1);
+		expect(h.store.rows[0]?.status).toBe("MISSED");
+		expect(h.store.channels[0]?.status).toBe("CREATED");
+		expect(h.store.runs).toHaveLength(0);
+		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).toHaveBeenCalledOnce();
+	});
+	it("rechecks a preceding STOP that became visible during the reservation lookup", async () => {
+		const h = setupReservation("CREATED");
+		h.get.mockImplementationOnce(async (id) => {
+			h.store.rows.push(
+				makeRow({
+					id: CONTENT_ID,
+					action: "STOP",
+					fireAt: new Date(1_930_000),
+				}),
+			);
+			return { id, status: "UNASSIGNED" };
+		});
+		expect((await h.sweep()).waiting).toBe(1);
+		expect(h.store.rows.map((row) => row.status)).toEqual(["ARMED", "ARMED"]);
+		expect(h.store.channels[0]?.status).toBe("CREATED");
+		expect(h.store.runs).toHaveLength(0);
+		expect(h.enqueue).not.toHaveBeenCalled();
+
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.store.rows.map((row) => row.status)).toEqual([
+			"FIRED",
+			"COMPLETED",
+		]);
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
+	it("bounds reservation concurrency and expires a queued START against the current clock", async () => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const source = h.store.channels[0];
+		if (!source) throw new Error("Missing channel");
+		h.store.rows.length = 0;
+		h.store.channels.length = 0;
+		for (let index = 0; index < 5; index++) {
+			const id = `11111111-1111-4111-8111-11111111111${index}`;
+			h.store.channels.push({ ...source, id });
+			h.store.rows.push(
+				makeRow({
+					id,
+					liveChannelId: id,
+					fireAt: new Date(now - 597_000),
+					...(index < 4
+						? { autoLeadTime: true, airAt: new Date(now + 1_000) }
+						: {}),
+				}),
+			);
+		}
+		let active = 0,
+			peak = 0;
+		h.get.mockImplementation(async () => {
+			peak = Math.max(++active, peak);
+			await new Promise((resolve) => setImmediate(resolve));
+			active--;
+			now = 2_009_500;
+			throw new Error("lookup unavailable");
+		});
+		await h.sweep();
+		expect(peak).toBe(4);
+		expect(h.get).toHaveBeenCalledTimes(4);
+		expect(h.store.rows.map((r) => r.status)).toEqual([
+			"ARMED",
+			"ARMED",
+			"ARMED",
+			"ARMED",
+			"MISSED",
+		]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("keeps the same channel's STOP behind its earlier START", async () => {
+		const h = setupReservation("CREATED");
+		h.store.rows.push(
+			makeRow({ id: CONTENT_ID, action: "STOP", fireAt: new Date(2_000_000) }),
+		);
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.store.channels[0]?.status).toBe("PROVISIONING");
+		expect(h.store.rows.map((r) => r.status)).toEqual(["FIRED", "ARMED"]);
+	});
+	it.each([
+		"CREATED",
+		"STOPPED",
+	])("keeps an unbound STOP for the %s airing while its START is pending", async (status) => {
+		const h = setupReservation(status);
+		if (status === "STOPPED") {
+			h.store.runs.push({
+				id: "prior",
+				liveChannelId: CH,
+				seq: 1,
+				status: "STOPPED",
+				stepLog: h.store.channels[0]?.stepLog,
+			});
+		}
+		h.store.rows.push(
+			makeRow({ id: CONTENT_ID, action: "STOP", fireAt: new Date(2_000_000) }),
+		);
+		h.get.mockRejectedValueOnce(new Error("unavailable"));
+		await h.sweep();
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.rows[1]).toMatchObject({
+			status: "ARMED",
+			liveChannelRunId: null,
+		});
+		expect(h.enqueue).not.toHaveBeenCalled();
+
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		const current = h.store.runs.at(-1);
+		if (!current) throw new Error("Missing new airing");
+		expect(current.id).not.toBe("prior");
+		expect(h.store.rows[0]?.status).toBe("FIRED");
+		expect(h.store.rows[1]).toMatchObject({
+			status: "ARMED",
+			liveChannelRunId: current.id,
+		});
+
+		Object.assign(current, { status: "RUNNING", bitmovinEncodingId: "new" });
+		const channel = h.store.channels[0];
+		if (!channel) throw new Error("Missing channel");
+		Object.assign(channel, { status: "RUNNING", bitmovinEncodingId: "new" });
+		await h.sweep();
+		expect(h.store.rows[1]).toMatchObject({
+			status: "FIRED",
+			liveChannelRunId: current.id,
+		});
+		expect(h.enqueue).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				action: "stop",
+				plannedLiveChannelRunId: current.id,
+			}),
+			expect.any(String),
+		);
+	});
+	it("releases an unbound STOP when its same-time, lower-id START expires without an airing", async () => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const start = h.store.rows[0];
+		if (!start) throw new Error("Missing START");
+		h.store.rows.push(
+			makeRow({ id: CONTENT_ID, action: "STOP", fireAt: start.fireAt }),
+		);
+		h.get.mockRejectedValueOnce(new Error("unavailable"));
+		await h.sweep();
+		expect(h.store.rows.map((r) => r.status)).toEqual(["ARMED", "ARMED"]);
+		now += 600_000;
+		await h.sweep();
+		expect(h.store.rows.map((r) => r.status)).toEqual(["MISSED", "COMPLETED"]);
+		expect(h.store.rows[1]?.liveChannelRunId).toBeNull();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("keeps each STOP with its own reserved start when the first lookup fails and that START expires", async () => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const first = h.store.rows[0];
+		if (!first) throw new Error("Missing START");
+		first.fireAt = new Date(now - 599_000);
+		const boundary = new Date(now - 5_000);
+		h.store.rows.push(
+			makeRow({
+				action: "STOP",
+				id: "33333333-3333-4333-8333-333333333333",
+				fireAt: boundary,
+			}),
+			makeRow({ id: "44444444-4444-4444-8444-444444444444", fireAt: boundary }),
+			makeRow({ action: "STOP", id: CONTENT_ID, fireAt: new Date(now) }),
+		);
+		h.get
+			.mockRejectedValueOnce(new Error("pending"))
+			.mockResolvedValue({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledTimes(1);
+		expect(h.store.rows.map((r) => [r.status, r.liveChannelRunId])).toEqual(
+			Array(4).fill(["ARMED", null]),
+		);
+		expect(h.enqueue).not.toHaveBeenCalled();
+
+		now += 3_000;
+		await h.sweep();
+		expect(h.store.rows.map((r) => r.status)).toEqual([
+			"MISSED",
+			"COMPLETED",
+			"FIRED",
+			"ARMED",
+		]);
+		const run = h.store.runs[0];
+		const channel = h.store.channels[0];
+		if (!run || !channel) throw new Error("Missing second airing");
+		expect(h.store.rows[1]?.liveChannelRunId).toBeNull();
+		expect(h.store.rows[3]?.liveChannelRunId).toBe(run.id);
+		Object.assign(run, { status: "RUNNING", bitmovinEncodingId: "second" });
+		Object.assign(channel, { status: "RUNNING", bitmovinEncodingId: "second" });
+		await h.sweep();
+		expect(h.store.rows[3]?.status).toBe("FIRED");
+		expect(h.enqueue).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				action: "stop",
+				plannedLiveChannelRunId: run.id,
+				effect: expect.objectContaining({ scheduleId: CONTENT_ID }),
+			}),
+			expect.any(String),
+		);
+	});
+	it("does not let a later reserved START pass an unresolved STOP behind the scan cursor", async () => {
+		const h = setupReservation("CREATED");
+		// The first tick reaches A and its STOP exactly at the budget. On
+		// the next tick only A is replayed alongside the forward scan of B.
+		const stop = makeRow({
+			id: CONTENT_ID,
+			action: "STOP",
+			fireAt: new Date(1_980_000),
+		});
+		const next = makeRow({
+			id: "11111111-2222-4333-8444-555555555555",
+			fireAt: new Date(1_990_000),
+		});
+		h.store.rows.push(
+			...Array.from({ length: DUE_SCAN_BUDGET - 2 }, (_, i) =>
+				makeRow({ id: `past-${i}`, fireAt: new Date(1_000_000) }),
+			),
+			stop,
+			next,
+		);
+		h.get
+			.mockRejectedValueOnce(new Error("pending A"))
+			.mockRejectedValueOnce(new Error("still pending A"))
+			.mockResolvedValue({ id: CONTENT_ID, status: "UNASSIGNED" });
+		expect((await h.sweep()).missed).toBe(DUE_SCAN_BUDGET - 2);
+		expect((await h.sweep()).waiting).toBe(1);
+		expect(h.get).toHaveBeenCalledTimes(2);
+		expect(h.store.rows.find((r) => r.id === stop.id)).toMatchObject({
+			status: "ARMED",
+			liveChannelRunId: null,
+		});
+		expect(h.store.rows.find((r) => r.id === next.id)?.status).toBe("ARMED");
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it.each([
+		"confirmed",
+		"unconfirmed",
+		"also unbound",
+	])("handles a bound STOP at row 500 followed by a START 555s overdue at row 501 (%s)", async (state) => {
+		let now = 2_000_000;
+		const h = setupReservation("STOPPING", () => new Date(now));
+		const channel = h.store.channels[0];
+		const start = h.store.rows[0];
+		if (!channel || !start) throw new Error("Missing schedule");
+		start.fireAt = new Date(now - 555_000);
+		const run = {
+			id: "prior",
+			liveChannelId: CH,
+			status: "STOPPING",
+			seq: 1,
+			stepLog: channel.stepLog,
+		};
+		h.store.runs.push(run);
+		const stop = makeRow({
+			action: "STOP",
+			id: CONTENT_ID,
+			fireAt: new Date(now - 560_000),
+			liveChannelRunId: run.id,
+		});
+		h.store.rows.push(
+			...Array.from({ length: DUE_SCAN_BUDGET - 1 }, (_, i) =>
+				makeRow({ id: `expired-${i}`, fireAt: new Date(1_000_000) }),
+			),
+			stop,
+		);
+		expect(await h.sweep()).toMatchObject({
+			missed: DUE_SCAN_BUDGET - 1,
+			waiting: 1,
+		});
+		expect(stop.status).toBe("ARMED");
+		expect(h.get).not.toHaveBeenCalled();
+
+		// The next scan starts past the STOP. A further tick would
+		// already be outside the ten-minute grace for the new airing.
+		run.status = "STOPPED";
+		channel.status = "STOPPED";
+		if (state === "unconfirmed") channel.error = "stop not confirmed";
+		if (state === "also unbound")
+			h.store.rows.push(
+				makeRow({
+					action: "STOP",
+					id: "unbound",
+					fireAt: new Date(now - 561_000),
+				}),
+			);
+		now += 30_000;
+		h.get.mockResolvedValue({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		if (state !== "confirmed") {
+			expect(start.status).toBe("ARMED");
+			expect(h.get).not.toHaveBeenCalled();
+			expect(h.enqueue).not.toHaveBeenCalled();
+			return;
+		}
+		expect(start.status).toBe("FIRED");
+		expect(h.store.runs.at(-1)?.seq).toBe(2);
+		expect(h.enqueue).toHaveBeenCalledOnce();
+		now += 30_000;
+		await h.sweep();
+		expect(stop.status).toBe("SKIPPED_STALE_GENERATION");
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
+	it("sends unrelated due STOPs and runtime caps before any slow reservation lookup", async () => {
+		const now = 2_000_000;
+		const h = setupReservation("CREATED");
+		const stop = "11111111-1111-4111-8111-111111111112";
+		const cap = "11111111-1111-4111-8111-111111111113";
+		h.store.rows.push(
+			makeRow({
+				id: CONTENT_ID,
+				liveChannelId: stop,
+				action: "STOP",
+				fireAt: new Date(now),
+			}),
+		);
+		for (const id of [stop, cap]) {
+			h.store.channels.push(
+				makeChannel({
+					id,
+					status: "RUNNING",
+					bitmovinEncodingId: id,
+					...(id === cap
+						? { runningSince: new Date(now - 120_000), maxRunMinutes: 1 }
+						: {}),
+				}),
+			);
+			h.store.runs.push({
+				id,
+				liveChannelId: id,
+				seq: 1,
+				status: "RUNNING",
+				bitmovinEncodingId: id,
+			});
+		}
+		let stopStates: string[] = [];
+		h.get.mockImplementationOnce(async (id) => {
+			stopStates = h.store.channels.slice(1).map((c) => c.status);
+			return { id, status: "ASSIGNED", encodingId: "another" };
+		});
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(stopStates).toEqual(["STOPPING", "STOPPING"]);
+		expect(h.enqueue).toHaveBeenCalledTimes(2);
+	});
+	it("resumes only polling for the same accepted START without reading keys", async () => {
+		const h = setupReservation("ERROR");
+		const channel = h.store.channels[0];
+		if (!channel) throw new Error("Missing channel");
+		const log = compileLiveRunStepLog(
+			liveChannelPlanSchema.parse(channel.plan),
+			{ seq: 1, runId: ROW_ID },
+		).entries;
+		for (const e of log) {
+			e.status = e.kind === "AWAIT_LIVE_RUNNING" ? "FAILED" : "DONE";
+			if (e.kind === "CREATE_ENCODING") e.resourceId = "accepted";
+			if (e.kind === "CREATE_INPUT_REDUNDANT_RTMP") e.resourceId = "fixed";
+		}
+		channel.stepLog = log;
+		channel.bitmovinEncodingId = "accepted";
+		h.store.runs.push({
+			id: ROW_ID,
+			liveChannelId: CH,
+			seq: 1,
+			status: "ERROR",
+			bitmovinEncodingId: "accepted",
+			stepLog: log,
+		});
+		await h.sweep();
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.store.rows[0]).toMatchObject({
+			status: "FIRED",
+			liveChannelRunId: ROW_ID,
+		});
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
+	it("admits a first start from the existing log and records its account scope", async () => {
+		const h = setupReservation("CREATED");
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.store.rows[0]?.status).toBe("FIRED");
+		expect(h.store.runs).toHaveLength(1);
+		expect(h.store.channels[0]?.stepLog).toContainEqual(
+			expect.objectContaining({
+				kind: "CREATE_INPUT_REDUNDANT_RTMP",
+				resourceAccount: expect.objectContaining({ version: ROW_ID }),
+			}),
+		);
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
+	it("does not turn a first claim into a join when a run appears during metadata lookup", async () => {
+		const h = setupReservation("CREATED");
+		h.get.mockImplementationOnce(async (id) => {
+			h.store.runs.push({ id: ROW_ID, seq: 1, status: "PROVISIONING" });
+			return { id, status: "UNASSIGNED" };
+		});
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.channels[0]?.status).toBe("CREATED");
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("does not transfer an earlier admission if the run changes before locking", async () => {
+		const h = setupReservation("ERROR");
+		h.store.runs.push({ id: ROW_ID, seq: 1, status: "PROVISIONING" });
+		const transaction = h.store.prisma.$transaction;
+		h.store.prisma.$transaction = async (fn) => {
+			h.store.runs.splice(0, 1, { id: CH, seq: 1, status: "PROVISIONING" });
+			return transaction(fn);
+		};
+		await h.sweep();
+		expect(h.store.runs[0]?.id).toBe(CH);
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.channels[0]?.status).toBe("ERROR");
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("keeps a stranded provisioning run on its original admission", async () => {
+		const h = setupReservation("ERROR");
+		h.store.runs.push({ id: ROW_ID, seq: 1, status: "PROVISIONING" });
+		await h.sweep();
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.store.rows[0]).toMatchObject({
+			status: "FIRED",
+			liveChannelRunId: ROW_ID,
+		});
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
+	it.each([
+		"RUNNING",
+		"PROVISIONING",
+		"STOPPING",
+	])("does not re-admit a %s channel", async (status) => {
+		const h = setupReservation(status);
+		await h.sweep();
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+});
 
 describe("START — dispatched by CHANNEL state (review-190 C1)", () => {
 	it.each([
@@ -1920,6 +2590,67 @@ describe("START — dispatched by CHANNEL state (review-190 C1)", () => {
 		expect(emitEvent).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		"STOP claim",
+		"generation",
+		"encoding",
+		"latest run",
+	])("keeps a START armed when another worker changes the %s after the RUNNING read", async (change) => {
+		const channel = makeChannel({
+			status: "RUNNING",
+			bitmovinEncodingId: "enc",
+		});
+		const store = makeStore([makeRow()], [channel]);
+		const run = {
+			id: "prior",
+			liveChannelId: CH,
+			status: "RUNNING",
+			seq: 1,
+			bitmovinEncodingId: "enc",
+		};
+		store.runs.push(run);
+		const read = store.prisma.liveChannel.findUnique;
+		const original = read.getMockImplementation();
+		if (!original) throw new Error("Missing channel mock");
+		read.mockImplementationOnce(async (args) => {
+			const snapshot = await original(args);
+			if (change === "STOP claim") {
+				// Worker B commits a preceding STOP between worker A's
+				// channel read and its lookup of still-ARMED stops.
+				store.rows.push(
+					makeRow({
+						id: CONTENT_ID,
+						action: "STOP",
+						fireAt: new Date(1_930_000),
+						status: "FIRED",
+						liveChannelRunId: run.id,
+						firedAt: new Date(2_000_000),
+						dispatchedAt: new Date(2_000_000),
+					}),
+				);
+				channel.status = "STOPPING";
+				channel.liveEffectFenceVersion += 1;
+				run.status = "STOPPING";
+			} else if (change === "generation") channel.liveEffectFenceVersion += 1;
+			else if (change === "encoding")
+				channel.bitmovinEncodingId = "replacement";
+			else store.runs.push({ ...run, id: "new", seq: 2 });
+			return snapshot;
+		});
+		const { sweep, enqueue } = makeSweep(store);
+		expect(await sweep()).toMatchObject({ completed: 0, waiting: 1 });
+		expect(store.rows[0]?.status).toBe("ARMED");
+		expect(enqueue).not.toHaveBeenCalled();
+		if (change === "STOP claim") {
+			run.status = "STOPPED";
+			channel.status = "STOPPED";
+			await sweep();
+			expect(store.rows[0]?.status).toBe("FIRED");
+			expect(store.runs.at(-1)?.seq).toBe(2);
+			expect(enqueue).toHaveBeenCalledOnce();
+		}
+	});
+
 	it("PROVISIONING waits — an in-flight provision can still FAIL (review-190 re-verify N1)", async () => {
 		// A row COMPLETED here could never retry inside its grace if the
 		// provision then landed ERROR; only RUNNING proves the start.
@@ -2013,6 +2744,124 @@ describe("START — dispatched by CHANNEL state (review-190 C1)", () => {
 });
 
 describe("STOP — claims like the route, waits out transitions (review-190 C2)", () => {
+	it.each([
+		["earlier", 1_930_000, CONTENT_ID, true],
+		["later", 1_950_000, CONTENT_ID, false],
+		["same time, lower id", 1_940_000, CH, true],
+		["same time, higher id", 1_940_000, CONTENT_ID, false],
+	] as const)("keeps a START on the right side of a concurrent %s bound STOP", async (_order, at, id, reair) => {
+		const start = makeRow();
+		const stop = makeRow({ action: "STOP", id, fireAt: new Date(at) });
+		const channel = makeChannel({ status: "RUNNING" });
+		const store = makeStore([start, stop], [channel]);
+		const run = store.runs[0];
+		if (!run) throw new Error("Missing running airing");
+		stop.liveChannelRunId = run.id;
+		const a = makeSweep(store);
+		const b = makeSweep(store);
+		// Model independent keyset cursors. A sees only START. B sees only
+		// STOP and commits it after A reads RUNNING but before A locks.
+		const scan = store.prisma.liveSchedule.findMany.getMockImplementation();
+		const read = store.prisma.liveChannel.findUnique.getMockImplementation();
+		if (!scan || !read) throw new Error("Missing scheduler fixture");
+		let only: string | null = start.id;
+		store.prisma.liveSchedule.findMany.mockImplementation(async (args) => {
+			const rows = await scan(args);
+			return only && args.where.fireAt?.lte
+				? rows.filter((row) => row.id === only)
+				: rows;
+		});
+		let completed = -1;
+		store.prisma.liveChannel.findUnique.mockImplementationOnce(async (args) => {
+			const snapshot = await read(args);
+			only = stop.id;
+			completed = (await b.sweep()).completed;
+			only = null;
+			return snapshot;
+		});
+		await a.sweep();
+		expect(stop.status).toBe("FIRED");
+		expect(channel.status).toBe("STOPPING");
+		expect(start.status).toBe(reair ? "ARMED" : "COMPLETED");
+		expect(completed).toBe(reair ? 0 : 1);
+		expect(b.enqueue).toHaveBeenCalledOnce();
+		expect(a.enqueue).not.toHaveBeenCalled();
+		channel.status = "STOPPED";
+		run.status = "STOPPED";
+		await a.sweep();
+		expect(start.status).toBe(reair ? "FIRED" : "COMPLETED");
+		expect(store.runs).toHaveLength(reair ? 2 : 1);
+		expect(a.enqueue).toHaveBeenCalledTimes(reair ? 1 : 0);
+	});
+
+	it.each([
+		"bound",
+		"unbound",
+		"canceled",
+		"stale",
+	])("a bound STOP honors an intervening %s boundary even when the scan skipped it", async (kind) => {
+		const fireAt = new Date(1_940_000);
+		const boundary = makeRow({
+			action: "STOP",
+			id: "33333333-3333-4333-8333-333333333333",
+			fireAt,
+			status: kind === "canceled" ? "CANCELED" : "ARMED",
+		});
+		const middle = makeRow({
+			id: "44444444-4444-4444-8444-444444444444",
+			fireAt,
+		});
+		const stop = makeRow({
+			action: "STOP",
+			id: "55555555-5555-4555-8555-555555555555",
+			fireAt,
+		});
+		const store = makeStore(
+			[
+				makeRow({ fireAt }),
+				boundary,
+				middle,
+				stop,
+				makeRow({ id: CONTENT_ID, fireAt }),
+				makeRow({ id: "expired", fireAt: new Date(1_000_000) }),
+				makeRow({
+					id: "lead",
+					fireAt: new Date(1_000_000),
+					autoLeadTime: true,
+					airAt: fireAt,
+				}),
+			],
+			[makeChannel({ status: "RUNNING" })],
+		);
+		const run = store.runs[0];
+		if (!run) throw new Error("Missing running airing");
+		stop.liveChannelRunId = run.id;
+		if (kind === "bound") boundary.liveChannelRunId = run.id;
+		if (kind === "stale") boundary.liveChannelRunId = "prior";
+		const scan = store.prisma.liveSchedule.findMany.getMockImplementation();
+		if (!scan) throw new Error("Missing schedule scan");
+		store.prisma.liveSchedule.findMany.mockImplementation(async (args) => {
+			const rows = await scan(args);
+			return args.where.fireAt?.lte
+				? rows.filter((row) => row.id === stop.id)
+				: rows;
+		});
+		const { sweep, enqueue } = makeSweep(store);
+		const blocked = kind === "bound" || kind === "unbound";
+		const stats = await sweep();
+		expect(stats).toMatchObject({ fired: 1, completed: blocked ? 2 : 3 });
+		expect(store.rows.map((row) => row.status)).toEqual([
+			"COMPLETED",
+			kind === "canceled" ? "CANCELED" : "ARMED",
+			blocked ? "ARMED" : "COMPLETED",
+			"FIRED",
+			"ARMED",
+			"ARMED",
+			"COMPLETED",
+		]);
+		expect(enqueue).toHaveBeenCalledOnce();
+	});
+
 	it("RUNNING claims STOPPING then enqueues stop", async () => {
 		const store = makeStore(
 			[makeRow({ action: "STOP" })],
@@ -2787,6 +3636,99 @@ describe("maxRunMinutes cap (runningSince column, atomic claim)", () => {
 		expect(enqueue).toHaveBeenCalledTimes(1);
 	});
 
+	it("consumes already satisfied STARTs before a cap stops that airing, without triggering a re-air", async () => {
+		const deadline = T0 + 60 * 60_000;
+		const store = makeStore(
+			[
+				makeRow({ fireAt: new Date(deadline - 3_000) }),
+				makeRow({ id: "future", fireAt: new Date(deadline + 60_000) }),
+				makeRow({ id: "expired", fireAt: new Date(deadline - 601_000) }),
+				makeRow({
+					id: "lead",
+					fireAt: new Date(deadline - 610_000),
+					autoLeadTime: true,
+					airAt: new Date(deadline),
+				}),
+			],
+			[runningChannel()],
+		);
+		const { sweep, enqueue } = makeSweep(store, {
+			now: () => new Date(deadline + 1_000),
+		});
+		const stats = await sweep();
+		expect(store.rows.slice(0, 4).map((row) => row.status)).toEqual([
+			"COMPLETED",
+			"ARMED",
+			"MISSED",
+			"COMPLETED",
+		]);
+		expect(stats).toMatchObject({
+			capStops: 1,
+			completed: 2,
+			waiting: 0,
+			missed: 1,
+		});
+		const channel = store.channels[0];
+		const run = store.runs[0];
+		if (!channel || !run) throw new Error("Missing capped airing");
+		channel.status = run.status = "STOPPED";
+		await sweep();
+		expect(store.runs).toHaveLength(1);
+		expect(enqueue).toHaveBeenCalledTimes(1);
+		expect(enqueue).toHaveBeenCalledWith(
+			expect.objectContaining({ action: "stop" }),
+			expect.any(String),
+		);
+	});
+	it.each([
+		"unbound",
+		"bound",
+		"canceled",
+		"stale",
+	])("keeps STARTs beyond the %s STOP in their proper airing when the cap fires", async (kind) => {
+		const deadline = T0 + 60 * 60_000;
+		// The bound case straddles the cap; the other cases exercise
+		// the same-time id tiebreaker for the earlier and later starts.
+		const fireAt = new Date(deadline - 2_000);
+		const stop = makeRow({
+			id: "33333333-3333-4333-8333-333333333333",
+			action: "STOP",
+			fireAt,
+			status: kind === "canceled" ? "CANCELED" : "ARMED",
+		});
+		const store = makeStore(
+			[
+				makeRow({
+					fireAt: kind === "bound" ? new Date(deadline - 3_000) : fireAt,
+				}),
+				stop,
+				makeRow({
+					id: CONTENT_ID,
+					fireAt: kind === "bound" ? new Date(deadline + 1_000) : fireAt,
+				}),
+			],
+			[runningChannel()],
+		);
+		const run = store.runs[0];
+		const channel = store.channels[0];
+		if (!run || !channel) throw new Error("Missing capped airing");
+		if (kind === "bound") stop.liveChannelRunId = run.id;
+		if (kind === "stale") stop.liveChannelRunId = "other";
+		const { sweep, enqueue } = makeSweep(store, {
+			now: () => new Date(deadline + 2_000),
+		});
+		const next = kind === "unbound" || kind === "bound";
+		const stats = await sweep();
+		expect(stats.capStops).toBe(1);
+		expect(store.rows[0]?.status).toBe("COMPLETED");
+		expect(store.rows[2]?.status).toBe(next ? "ARMED" : "COMPLETED");
+		expect(enqueue).toHaveBeenCalledOnce();
+		run.status = "STOPPED";
+		channel.status = "STOPPED";
+		await sweep();
+		expect(store.rows[2]?.status).toBe(next ? "FIRED" : "COMPLETED");
+		expect(enqueue).toHaveBeenCalledTimes(next ? 2 : 1);
+	});
 	it("a captured deadline cannot stop a successor airing or ignore a changed cap", async () => {
 		for (const change of ["airing", "duration"]) {
 			const current = runningChannel();

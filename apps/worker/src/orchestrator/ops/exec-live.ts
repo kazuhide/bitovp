@@ -179,6 +179,8 @@ export async function executeLiveStep(
 					password,
 				};
 			}
+			// Do not probe a key until any earlier send has been reconciled.
+			await ctx.beforeLiveStart?.(encodingId);
 			try {
 				if (ctx.shouldCancel && (await ctx.shouldCancel()))
 					throw new CancelRequested(op.step, true);

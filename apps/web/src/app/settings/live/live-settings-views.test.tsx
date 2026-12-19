@@ -75,6 +75,8 @@ function mockApi(overrides: SettingsOverrides = {}) {
 				}
 			);
 		}
+		if (url.startsWith("/api/live/stream-keys/key-1?"))
+			return { id: "key-1", value: "explicit-only" };
 		if (url.startsWith("/api/live/stream-keys?")) {
 			return (
 				overrides.streamKeys ?? {
@@ -224,7 +226,7 @@ afterEach(() => {
 });
 
 describe("Settings → Live: stream keys (default tab)", () => {
-	it("shows status/type chips, the copyable key value and the assigned encoding", async () => {
+	it("discloses a key only after a per-ID read and keeps values out of accessible labels", async () => {
 		mockApi();
 		wrap(<LiveSettingsClient />);
 
@@ -234,12 +236,20 @@ describe("Settings → Live: stream keys (default tab)", () => {
 		expect(screen.getByText("RESERVED")).toBeInTheDocument();
 		// "TEMPORARY" is also named in the explanatory copy above the list.
 		expect(screen.getAllByText("TEMPORARY").length).toBeGreaterThanOrEqual(1);
-		// The value is displayed via the copyable-id affordance (ledgered exception).
+		// Even a legacy response with a value must not disclose it implicitly.
+		expect(document.body.innerHTML).not.toContain(STREAM_KEY);
+		const user = userEvent.setup();
+		const button = (
+			await screen.findAllByRole("button", { name: "Reveal key" })
+		)[0];
+		if (!button) throw new Error("Missing reveal action");
+		await user.click(button);
+		expect(await screen.findByDisplayValue("explicit-only")).toBeVisible();
 		expect(
-			screen.getByRole("button", {
-				name: `Copy stream key: ${STREAM_KEY}`,
-			}),
+			screen.getByRole("button", { name: "Copy stream key" }),
 		).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Hide stream key" }));
+		expect(document.body.innerHTML).not.toContain("explicit-only");
 		expect(screen.getByRole("link", { name: ENCODING_ID })).toBeInTheDocument();
 	});
 

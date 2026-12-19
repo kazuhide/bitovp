@@ -3,7 +3,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { audioKeys, videoKeys } from "@/app/vod/new/build-plan";
-import { renderLocalized } from "@/test/render";
+import { renderLocalized, renderWithQuery } from "@/test/render";
 import {
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
@@ -11,6 +11,7 @@ import {
 } from "./build-live-plan";
 import { LiveLadderSection } from "./ladder-section";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
+import { newLiveState } from "./live-presets";
 import { LivePackagingSection } from "./packaging-section";
 
 function required<T>(value: T | null | undefined): T {
@@ -204,4 +205,53 @@ it("bundles only the selected audio by default and preserves an explicit standal
 	fireEvent.change(bundled, { target: { value: "a192" } });
 	expect(document.getElementById("lw-a-1-own")).not.toBeChecked();
 	expect(document.getElementById("lw-a-0-own")).toBeChecked();
+});
+
+it("preserves a middle recording rendition when earlier rows disappear and requires reselection when it disappears", () => {
+	const initial = newLiveState("live-archive-mp4", "live/sample");
+	initial.output.bucket = "events";
+	initial.accountId = "00000000-0000-4000-8000-000000000001";
+	initial.output.credentialId = "00000000-0000-4000-8000-000000000002";
+	required(initial.archive).muxing.streamKey = "v720";
+	renderWithQuery(<Harness initial={initial} />);
+	const change = (field: string, value: string) =>
+		fireEvent.change(required(document.getElementById(`lw-archive-${field}`)), {
+			target: { value },
+		});
+	const removeFirst = () =>
+		fireEvent.click(
+			screen.getByRole("button", { name: /Remove video rendition 1/i }),
+		);
+	const issues = () =>
+		validateLiveChannel(
+			liveChannelPlanSchema.parse(buildLiveChannelPlan(current())),
+		)
+			.filter((i) => i.level === "error")
+			.map((i) => i.code);
+	removeFirst();
+	expect(videoKeys(current().videos)).toEqual(["v720", "v480"]);
+	expect(current().archive?.muxing.streamKey).toBe("v720");
+	expect(issues()).toEqual([]);
+	removeFirst();
+	expect(current().archive?.muxing.streamKey).toBe("v720");
+	expect(issues()).toContain("LIVE_UNRESOLVED_REF");
+	change("video", "v480");
+	change("audio", "");
+	expect(current().archive?.muxing.additionalStreamKeys).toBeUndefined();
+	expect(issues()).toEqual([]);
+	change("filename", "news.mp4");
+	change("access", "PRIVATE");
+	expect(current().archive?.pathMode).toBe("auto");
+	const path = required(initial.archive).muxing.destination.path;
+	change("path", "custom");
+	change("path", path);
+	expect(current().archive?.pathMode).toBe("manual");
+	fireEvent.click(
+		screen.getByRole("button", { name: "Follow the output folder" }),
+	);
+	expect(current().archive?.pathMode).toBe("auto");
+	change("destination", "archive-output");
+	expect(current().archive?.pathMode).toBe("manual");
+	change("destination", "origin");
+	expect(current().archive?.pathMode).toBe("manual");
 });

@@ -635,7 +635,9 @@ export function ChannelRtmpIngestPoints({
 	runId,
 	points,
 	encoderIp,
+	onSelectionChange,
 }: {
+	onSelectionChange?: (indexes: readonly number[]) => void;
 	channelId: string;
 	runId?: string;
 	points: { applicationName: string; streamKey: string }[];
@@ -700,11 +702,11 @@ export function ChannelRtmpIngestPoints({
 										checked={selected.includes(index)}
 										onChange={(event) => {
 											const checked = event.target.checked;
-											setSelected((prev) =>
-												checked
-													? [...prev, index].sort((a, b) => a - b)
-													: prev.filter((value) => value !== index),
-											);
+											const next = checked
+												? [...selected, index].sort((a, b) => a - b)
+												: selected.filter((value) => value !== index);
+											setSelected(next);
+											onSelectionChange?.(next);
 										}}
 									/>
 									{t("rtmpUpdate.include")}

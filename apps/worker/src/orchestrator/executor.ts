@@ -66,6 +66,7 @@ export type ExecutorContext = {
 	 * paths that never cancel (e.g. live provisioning), where polls run as before.
 	 */
 	shouldCancel?: () => Promise<boolean>;
+	beforeLiveStart?: (encodingId: string) => Promise<void>;
 	watchVodEncoding?(encodingId: string): VodStatusWait | undefined;
 	onEncodingStatus?: (
 		encodingId: string,

@@ -47,6 +47,10 @@ export const CUSTOMER_ERROR_CODES = [
 	"VMAF_MEASUREMENT_ACTIVE",
 	"VMAF_REPORT_REQUIRED",
 	"JOB_LIBRARY_EVIDENCE_REFERENCES",
+	"LIVE_STREAM_KEY_DUPLICATE",
+	"LIVE_STREAM_KEY_IN_USE",
+	"LIVE_STREAM_KEY_RESELECT",
+	"LIVE_STREAM_KEY_CHECK_PENDING",
 	"LIVE_ACTION_NOT_STARTABLE",
 	"LIVE_ACTION_RUN_ALREADY_ACTIVE",
 	"LIVE_ACTION_NOT_STOPPABLE",
@@ -314,6 +318,14 @@ export function localizedCustomerError(
 			return t("customerError.watchS3HandoffPending");
 		case "JOB_LIBRARY_EVIDENCE_REFERENCES":
 			return t("customerError.jobLibraryEvidenceReferences");
+		case "LIVE_STREAM_KEY_DUPLICATE":
+			return t("customerError.streamKeyDuplicate");
+		case "LIVE_STREAM_KEY_IN_USE":
+			return t("customerError.streamKeyInUse");
+		case "LIVE_STREAM_KEY_RESELECT":
+			return t("customerError.streamKeyReselect");
+		case "LIVE_STREAM_KEY_CHECK_PENDING":
+			return t("customerError.streamKeyCheckPending");
 		case "LIVE_ACTION_NOT_STARTABLE":
 			return t("customerError.liveNotStartable", { status });
 		case "LIVE_ACTION_RUN_ALREADY_ACTIVE":

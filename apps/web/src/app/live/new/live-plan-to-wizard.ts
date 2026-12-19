@@ -325,7 +325,10 @@ export function planToLiveWizardState(plan: Plan): LiveWizardState {
 		ingestOrder: plan.ingest.map((selection) => selection.key),
 		...(() => {
 			const muxing = plan.muxings.find((m) => m.kind === "MP4");
-			if (!muxing?.destination || muxing.additionalStreamKeys?.length !== 1)
+			if (
+				!muxing?.destination ||
+				(muxing.additionalStreamKeys?.length ?? 0) > 1
+			)
 				return {};
 			const key = muxing.destination.outputKey;
 			const separate =

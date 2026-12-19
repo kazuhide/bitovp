@@ -1,3 +1,11 @@
+import {
+	liveEvaluation,
+	liveEvaluationGallery,
+	liveEvaluationSetup,
+} from "./live-evaluation-en";
+import { liveKeys } from "./live-keys-en";
+import { liveSend } from "./live-send-en";
+
 /**
  * The English catalogue — the source of truth for BOTH locales' shape.
  *
@@ -27,6 +35,9 @@ const PROVISIONS_AT_CREATE =
 	"The channel begins starting up as soon as it is created, and charges may accrue before the planned feed time, depending on your Live Encoding pricing plan";
 
 export const en = {
+	liveEvaluation,
+	liveSend,
+	liveKeys,
 	localGpu: {
 		timelineHelp:
 			"Select a source to set a range or replace a clip. You can prepare the input on the CPU without generating an MP4 preview.",
@@ -2324,6 +2335,13 @@ export const en = {
 			"Review the pending CMAF operation in Settings → Encoding resources before resetting Bitmovin accounts.",
 		jobLibraryEvidenceReferences:
 			"This job is retained by Library source evidence and cannot be deleted.",
+		streamKeyDuplicate: "Choose a different reserved key for each input.",
+		streamKeyInUse:
+			"The reserved key is in use. Choose another key or wait for the current live stream to end.",
+		streamKeyReselect:
+			"This key is unavailable. Check the account and select a key again.",
+		streamKeyCheckPending:
+			"The key status is unavailable. Check again in a moment.",
 		liveNotStartable:
 			"The channel is {status}. It can be started from CREATED, ERROR or STOPPED. Refresh the page and check its current state.",
 		liveRunAlreadyActive:
@@ -4613,6 +4631,7 @@ export const en = {
 		retiredOutput:
 			"SFTP output can no longer start a broadcast. Use Copy settings and edit to change the output.",
 		setup: {
+			...liveEvaluationSetup,
 			missing: "Required fields",
 			preset: "Delivery preset",
 			standard: "Standard Live",
@@ -9042,6 +9061,7 @@ export const en = {
 			"Bitmovin pulls from this Zixi broadcaster (credentials from the vault)",
 	},
 	presetGallery: {
+		...liveEvaluationGallery,
 		// Family labels + one title/description pair per SAMPLE_PRESETS name
 		// (keys ARE the stable preset names — : core is UI-free, the
 		// copy lives here; the gallery's totality test fails on a missing pair).

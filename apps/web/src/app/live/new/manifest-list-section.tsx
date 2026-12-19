@@ -6,6 +6,7 @@ import { Field } from "@/components/ui/field";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import {
+	authoredLiveManifestDestination,
 	buildLiveChannelPlan,
 	type LiveHlsManifestState,
 	type LiveWizardState,
@@ -19,7 +20,10 @@ import {
 } from "./live-output-model";
 import { LiveManifestsSection } from "./manifests-section";
 
-type Identity = Pick<LiveHlsManifestState, "destination">;
+type Identity = Pick<
+	LiveHlsManifestState,
+	"destination" | "providerDefaultAcl"
+>;
 
 function manifestOutputEntries(state: LiveWizardState) {
 	const plan = buildLiveChannelPlan(state);
@@ -56,9 +60,17 @@ function ManifestDestination({
 	onPatch: (patch: Partial<Identity>) => void;
 }) {
 	const { t } = useT();
-	const destination = value.destination ?? liveManifestDestination(state);
+	const destination = liveManifestDestination(state, value);
 	const patchDestination = (patch: Partial<typeof destination>) =>
-		onPatch({ destination: { ...destination, ...patch } });
+		onPatch({
+			destination: {
+				...authoredLiveManifestDestination(state, value),
+				...patch,
+			},
+			...(state.output.privateOnS3 && "acl" in patch
+				? { providerDefaultAcl: patch.acl === undefined }
+				: {}),
+		});
 	return (
 		<>
 			<Field

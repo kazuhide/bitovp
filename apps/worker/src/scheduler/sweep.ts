@@ -18,6 +18,7 @@ import {
 	initStepLog,
 	isLiveRunStatus,
 	isStaleGeneration,
+	LiveStreamKeyError,
 	liveChannelPlanSchema,
 	MIN_SLATE_FIRE_SECONDS,
 	MslEncoderVersionError,
@@ -33,10 +34,15 @@ import {
 import {
 	type AppPrismaClient,
 	type AppTransactionClient,
+	admitLiveStreamKeys,
 	bindArchivedStopTargetInTransaction,
 	DB_NULL,
+	type LiveStreamKeyReader,
 	liveStopRunOwnsEncoding,
+	liveStreamKeyTransaction,
+	observeLiveStreamKeys,
 	type Prisma,
+	pollingLiveStreamEncoding,
 	readLockedLiveStartState,
 } from "@bitovp/db";
 import { estimateStageLeadMs, STAGE_LEAD_MAX_MS } from "../feeder/stage-lead";
@@ -119,6 +125,7 @@ export const DEFAULT_START_GRACE_MINUTES = DEFAULT_SCHEDULE_START_GRACE_MINUTES;
 /** Claims older than this are a dead job's leavings — re-claimable (F1). */
 export const STALE_CLAIM_MS = DEFAULT_REGISTRATION_TIMEOUT_MS + 60_000;
 const CAP_NOTE = "max-run-cap";
+const ALREADY_RUNNING_NOTE = "channel already RUNNING at fire time";
 
 /**
  * The sweep cadence. It lives HERE rather than at the interval in
@@ -253,6 +260,10 @@ export const DUE_SCAN_BUDGET = 500;
 
 /** Rows per keyset page. The budget, not this, bounds a tick. */
 const DUE_PAGE_SIZE = 100;
+// Share a deadline across all reservation lookups. A slow provider must
+// not multiply its per-request timeout by the entire due backlog.
+const START_CONCURRENCY = 4;
+const RESERVATION_WINDOW_MS = 12_000;
 
 /**
  * The registration pass's budget . Same defect, same fix, smaller
@@ -485,6 +496,10 @@ export type ScheduleSweep = (() => Promise<ScheduleSweepStats>) & {
 };
 
 type SweepDeps = {
+	readLiveStreamKeys?: (
+		accountId: string,
+		window: AbortSignal,
+	) => ReturnType<LiveStreamKeyReader>;
 	recoverExhaustedDeliveries?: () => Promise<void>;
 	readStartJob?: ReadProvisionJob;
 	prisma: AppPrismaClient;
@@ -574,6 +589,20 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 	const grace =
 		(deps.startGraceMinutes ?? DEFAULT_START_GRACE_MINUTES) * 60_000;
 	let inFlight = false;
+	let reservationWindow: AbortSignal | undefined;
+	let resumeStartChannel: string | undefined;
+	function startDeadline(row: ScheduleRow) {
+		return (
+			(row.autoLeadTime && row.airAt ? row.airAt : row.fireAt).getTime() + grace
+		);
+	}
+	function requireStartWindow(row: ScheduleRow) {
+		const at = deps.now();
+		if (at.getTime() > startDeadline(row))
+			throw new Error("Scheduled START expired");
+		return at;
+	}
+
 	/**
 	 * where each ARMED scan stopped last tick. Per-sweep state, not
 	 * per-process global, so two sweeps in one process (tests) do not inherit
@@ -915,195 +944,325 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 	async function claimWithRun(
 		row: ScheduleRow,
 		expectedFenceVersion: number,
+		snapshot: { plan: unknown; bitmovinAccountId: string | null },
 		claim: {
 			where: Prisma.LiveChannelWhereInput;
 			data: Prisma.LiveChannelUpdateManyMutationInput;
 		},
 		runWrite:
 			| { kind: "create"; id: string; seq: number; outputPrefix: string }
-			| { kind: "revive"; runId: string; outputPrefix?: string }
-			| { kind: "none" },
+			| {
+					kind: "revive";
+					runId: string;
+					outputPrefix?: string;
+					polling?: string;
+			  }
+			| { kind: "ensure"; latestId: string | null },
 	): Promise<boolean> {
 		const liveChannelId = row.liveChannelId;
-		const runId = await deps.prisma.$transaction(async (tx) => {
-			{
-				const { channel, latest, archivesRetired } =
-					await readLockedLiveStartState(tx, liveChannelId);
-				if (hasAisaLiveBinding(channel, latest)) {
-					await tx.liveSchedule.updateMany({
-						where: {
-							id: row.id,
-							liveChannelId,
-							action: "START",
-							status: "ARMED",
+		// A precompiled first start also calls ensureCurrentRun. Only a
+		// stranded dispatch bound to an existing airing has prior admission.
+		const polling = runWrite.kind === "revive" ? runWrite.polling : undefined;
+		const observed =
+			polling || (runWrite.kind === "ensure" && runWrite.latestId !== null)
+				? null
+				: await observeLiveStreamKeys(
+						deps.prisma,
+						snapshot,
+						async (account) => {
+							if (!reservationWindow || reservationWindow.aborted) {
+								resumeStartChannel ??= liveChannelId;
+								throw new LiveStreamKeyError("LIVE_STREAM_KEY_CHECK_PENDING");
+							}
+							if (!deps.readLiveStreamKeys)
+								throw new LiveStreamKeyError("LIVE_STREAM_KEY_CHECK_PENDING");
+							return deps.readLiveStreamKeys(account, reservationWindow);
 						},
-						data: {
-							status: "CANCELED",
-							note: "A scheduled START cannot re-air an AISA Live Preview channel.",
-						},
-					});
-					return null;
-				}
-				if (
-					!archivesRetired ||
-					(runWrite.kind === "create" &&
-						(latest?.seq ?? 0) + 1 !== runWrite.seq) ||
-					(runWrite.kind === "revive" && latest?.id !== runWrite.runId)
-				)
-					return null;
-				if (
-					latest &&
-					channel &&
-					runWrite.kind !== "create" &&
-					claim.data.stepLog
-				) {
-					const primary =
-						latest.bitmovinEncodingId ?? channel.bitmovinEncodingId;
-					let restored: StepLogEntry[] | null;
+					);
+		requireStartWindow(row);
+		const runId = await deps.prisma.$transaction(
+			async (tx) => {
+				{
+					const { channel, latest, archivesRetired } =
+						await readLockedLiveStartState(tx, liveChannelId);
+					// A preceding STOP can become visible during the provider read.
+					if (await hasPrecedingStop(tx, row, channel, latest)) return null;
+					if (hasAisaLiveBinding(channel, latest)) {
+						await tx.liveSchedule.updateMany({
+							where: {
+								id: row.id,
+								liveChannelId,
+								action: "START",
+								status: "ARMED",
+							},
+							data: {
+								status: "CANCELED",
+								note: "A scheduled START cannot re-air an AISA Live Preview channel.",
+							},
+						});
+						return null;
+					}
 					if (
-						runWrite.kind === "revive" &&
-						runWrite.outputPrefix !== undefined
+						!archivesRetired ||
+						(runWrite.kind === "create" &&
+							(latest?.seq ?? 0) + 1 !== runWrite.seq) ||
+						(runWrite.kind === "revive" && latest?.id !== runWrite.runId) ||
+						(runWrite.kind === "ensure" &&
+							((latest?.id ?? null) !== runWrite.latestId ||
+								(latest && !isLiveRunStatus(latest.status))))
+					)
+						return null;
+					if (
+						latest &&
+						channel &&
+						runWrite.kind !== "create" &&
+						claim.data.stepLog
 					) {
-						// The pre-lock read compiled this graph because the channel
-						// log was empty. Recheck under the actual airing lock.
-						if (!Array.isArray(channel.stepLog) || channel.stepLog.length)
-							return null;
-						// A journal from before per-run rebasing can own output at
-						// the plan paths even when seq >= 2. Recompile missing steps
-						// against that recorded layout before restoring its receipts.
-						let compiled: unknown = claim.data.stepLog;
-						if (Array.isArray(latest.stepLog) && latest.stepLog.length) {
-							const effective = effectiveLivePlanForRun(channel.plan, latest);
-							if (!effective) return null;
-							compiled = initStepLog(compileLiveChannel(effective));
-							runWrite.outputPrefix = latest.outputPrefix;
-						}
-						restored = restoreCompiledLiveProvisionGraph(
-							compiled,
-							latest.stepLog,
-							primary,
-							latest.archivedRtmpAttempt ?? 0,
-						);
-					} else {
-						const saved = restoreLiveProvisionEvidence(
-							channel.stepLog,
-							latest.stepLog,
-							primary,
-							true,
-						);
-						restored =
-							saved &&
-							restoreLiveProvisionEvidence(
-								claim.data.stepLog,
-								saved,
+						const primary =
+							latest.bitmovinEncodingId ?? channel.bitmovinEncodingId;
+						let restored: StepLogEntry[] | null;
+						if (
+							runWrite.kind === "revive" &&
+							runWrite.outputPrefix !== undefined
+						) {
+							// The pre-lock read compiled this graph because the channel
+							// log was empty. Recheck under the actual airing lock.
+							if (!Array.isArray(channel.stepLog) || channel.stepLog.length)
+								return null;
+							// A journal from before per-run rebasing can own output at
+							// the plan paths even when seq >= 2. Recompile missing steps
+							// against that recorded layout before restoring its receipts.
+							let compiled: unknown = claim.data.stepLog;
+							if (Array.isArray(latest.stepLog) && latest.stepLog.length) {
+								const effective = effectiveLivePlanForRun(channel.plan, latest);
+								if (!effective) return null;
+								compiled = initStepLog(compileLiveChannel(effective));
+								runWrite.outputPrefix = latest.outputPrefix;
+							}
+							restored = restoreCompiledLiveProvisionGraph(
+								compiled,
+								latest.stepLog,
+								primary,
+								latest.archivedRtmpAttempt ?? 0,
+							);
+						} else {
+							const saved = restoreLiveProvisionEvidence(
+								channel.stepLog,
+								latest.stepLog,
 								primary,
 								true,
 							);
+							restored =
+								saved &&
+								restoreLiveProvisionEvidence(
+									claim.data.stepLog,
+									saved,
+									primary,
+									true,
+								);
+						}
+						if (
+							!restored ||
+							(channel.bitmovinEncodingId &&
+								latest.bitmovinEncodingId &&
+								channel.bitmovinEncodingId !== latest.bitmovinEncodingId)
+						)
+							return null;
+						claim.data.stepLog = reseedFailedSteps(
+							restored,
+						) as unknown as Prisma.InputJsonValue;
 					}
 					if (
-						!restored ||
-						(channel.bitmovinEncodingId &&
-							latest.bitmovinEncodingId &&
-							channel.bitmovinEncodingId !== latest.bitmovinEncodingId)
+						polling &&
+						(!claim.data.stepLog ||
+							pollingLiveStreamEncoding(
+								channel,
+								latest,
+								deps.now().getTime(),
+								claim.data.stepLog,
+							) !== polling)
 					)
 						return null;
-					claim.data.stepLog = reseedFailedSteps(
-						restored,
-					) as unknown as Prisma.InputJsonValue;
+					if (observed) {
+						const entries = stepLogSchema.parse(
+							claim.data.stepLog ?? channel?.stepLog,
+						);
+						await admitLiveStreamKeys(tx, observed, entries, {
+							channelId: liveChannelId,
+							firstClaim: !latest,
+							resumeRunId:
+								runWrite.kind === "revive" ? runWrite.runId : undefined,
+						});
+						claim.data.stepLog = entries as unknown as Prisma.InputJsonValue;
+					}
 				}
-			}
-			const claimed = await tx.liveChannel.updateMany({
-				where: {
-					...claim.where,
-					liveEffectFenceVersion: expectedFenceVersion,
-					runs: { none: { cancelRequested: true, status: { not: "STOPPED" } } },
-					effectClaims: {
-						none: {
-							state: { in: ["CLAIMED", "DISPATCHING", "AMBIGUOUS"] },
+				const claimed = await tx.liveChannel.updateMany({
+					where: {
+						...claim.where,
+						liveEffectFenceVersion: expectedFenceVersion,
+						runs: {
+							none: { cancelRequested: true, status: { not: "STOPPED" } },
+						},
+						effectClaims: {
+							none: {
+								state: { in: ["CLAIMED", "DISPATCHING", "AMBIGUOUS"] },
+							},
 						},
 					},
-				},
-				data: {
-					...claim.data,
-					liveEffectFenceVersion: { increment: 1 },
-				},
-			});
-			if (claimed.count === 0) {
-				return null;
-			}
-			let runId: string;
-			if (runWrite.kind === "create") {
-				runId = runWrite.id;
-				await tx.liveChannelRun.create({
 					data: {
-						id: runWrite.id,
-						liveChannelId,
-						seq: runWrite.seq,
-						status: "PROVISIONING",
-						outputPrefix: runWrite.outputPrefix,
+						...claim.data,
+						liveEffectFenceVersion: { increment: 1 },
 					},
 				});
-			} else if (runWrite.kind === "revive") {
-				runId = runWrite.runId;
-				// Same airing, same row (#108 PR3); endedAt clears WITH the
-				// revival (review-259 116-A2), and the corpse arm stamps the
-				// prefix its recompiled log writes under (#155). The heartbeat
-				// summary clears with endedAt too — BOTH columns: the lock, so
-				// the resumed airing is re-summarized over ALL its rows when it
-				// finally ends, and the JSON, so a RUNNING revived run does not
-				// serve the aborted airing's figures meanwhile (rev405 R4).
-				await tx.liveChannelRun.update({
-					where: { id: runWrite.runId },
-					data: {
+				if (claimed.count === 0) {
+					return null;
+				}
+				let runId: string;
+				if (runWrite.kind === "create") {
+					runId = runWrite.id;
+					await tx.liveChannelRun.create({
+						data: {
+							id: runWrite.id,
+							liveChannelId,
+							seq: runWrite.seq,
+							status: "PROVISIONING",
+							outputPrefix: runWrite.outputPrefix,
+						},
+					});
+				} else if (runWrite.kind === "revive") {
+					runId = runWrite.runId;
+					// Same airing, same row (#108 PR3); endedAt clears WITH the
+					// revival (review-259 116-A2), and the corpse arm stamps the
+					// prefix its recompiled log writes under (#155). The heartbeat
+					// summary clears with endedAt too — BOTH columns: the lock, so
+					// the resumed airing is re-summarized over ALL its rows when it
+					// finally ends, and the JSON, so a RUNNING revived run does not
+					// serve the aborted airing's figures meanwhile (rev405 R4).
+					await tx.liveChannelRun.update({
+						where: { id: runWrite.runId },
+						data: {
+							status: "PROVISIONING",
+							error: null,
+							endedAt: null,
+							// rev431 R3: the revived run restarts the SAME encoding — a
+							// stop/CREATED confirmation for its pointer is void from here
+							// (route parity: actions/route.ts revive).
+							encoderStoppedConfirmedFor: null,
+							heartbeatSummary: DB_NULL,
+							heartbeatSummaryAt: null,
+							...(runWrite.outputPrefix !== undefined
+								? { outputPrefix: runWrite.outputPrefix }
+								: {}),
+						},
+					});
+				} else {
+					// First-start/join must bind the same generation while the
+					// channel claim still holds its row lock, before any enqueue.
+					const claimedRuns = createRunMirror(tx);
+					runId = await claimedRuns.ensureCurrentRun(liveChannelId);
+					await claimedRuns.mirror(liveChannelId, {
 						status: "PROVISIONING",
-						error: null,
-						endedAt: null,
-						// rev431 R3: the revived run restarts the SAME encoding — a
-						// stop/CREATED confirmation for its pointer is void from here
-						// (route parity: actions/route.ts revive).
 						encoderStoppedConfirmedFor: null,
-						heartbeatSummary: DB_NULL,
-						heartbeatSummaryAt: null,
-						...(runWrite.outputPrefix !== undefined
-							? { outputPrefix: runWrite.outputPrefix }
-							: {}),
+					});
+				}
+				const bound = await tx.liveSchedule.updateMany({
+					where: {
+						id: row.id,
+						liveChannelId,
+						action: "START",
+						status: "ARMED",
+						liveChannelRunId: row.liveChannelRunId,
+					},
+					data: {
+						status: "FIRED",
+						firedAt: requireStartWindow(row),
+						dispatchedAt: null,
+						firstStartDispatchAt: null,
+						dispatchJobId: scheduledStartJobId(
+							row.id,
+							expectedFenceVersion + 1,
+						),
+						liveChannelRunId: runId,
+						startAdmissionFenceVersion: expectedFenceVersion + 1,
 					},
 				});
-			} else {
-				// First-start/join must bind the same generation while the
-				// channel claim still holds its row lock, before any enqueue.
-				const claimedRuns = createRunMirror(tx);
-				runId = await claimedRuns.ensureCurrentRun(liveChannelId);
-				await claimedRuns.mirror(liveChannelId, {
-					status: "PROVISIONING",
-					encoderStoppedConfirmedFor: null,
-				});
-			}
-			const bound = await tx.liveSchedule.updateMany({
-				where: {
-					id: row.id,
-					liveChannelId,
-					action: "START",
-					status: "ARMED",
-					liveChannelRunId: row.liveChannelRunId,
-				},
-				data: {
-					status: "FIRED",
-					firedAt: deps.now(),
-					dispatchedAt: null,
-					firstStartDispatchAt: null,
-					dispatchJobId: scheduledStartJobId(row.id, expectedFenceVersion + 1),
-					liveChannelRunId: runId,
-					startAdmissionFenceVersion: expectedFenceVersion + 1,
-				},
-			});
-			if (bound.count !== 1) throw new Error("START schedule run binding lost");
-			return runId;
-		});
+				if (bound.count !== 1)
+					throw new Error("START schedule run binding lost");
+				// The schedule CAS can itself wait on a concurrent writer.
+				// Roll back the channel, run and outbox if it crossed grace.
+				requireStartWindow(row);
+				return runId;
+			},
+			observed || polling ? liveStreamKeyTransaction : undefined,
+		);
 		if (runId === null) return false;
 		row.liveChannelRunId = runId;
 		row.startAdmissionFenceVersion = expectedFenceVersion + 1;
 		return true;
+	}
+
+	// The cursor may separate a waiting STOP from the next START, so an
+	// in-memory group is insufficient. Ignore canceled stops and bindings
+	// from a different run. The cap uses the same boundary under its lock.
+	function firstDueStop(
+		store: Pick<AppPrismaClient, "liveSchedule">,
+		liveChannelId: string,
+		until: Date,
+		runId?: string,
+	) {
+		return store.liveSchedule.findFirst({
+			where: {
+				liveChannelId,
+				action: "STOP",
+				status: "ARMED",
+				fireAt: { lte: until },
+				OR: [
+					{ liveChannelRunId: null },
+					...(runId ? [{ liveChannelRunId: runId }] : []),
+				],
+			},
+			orderBy: [{ fireAt: "asc" }, { id: "asc" }],
+			select: { id: true, fireAt: true },
+		});
+	}
+
+	async function hasPrecedingStop(
+		store: Pick<AppPrismaClient, "liveSchedule">,
+		row: ScheduleRow,
+		channel: { status: string; error?: string | null } | null,
+		latest?: { id: string; status?: string } | null,
+	) {
+		// A STOP bound to a confirmed-ended run can only become stale on
+		// re-air. It may still be ARMED behind the cursor. Always check for
+		// unbound STOPs: they could otherwise bind to the new airing.
+		const ended =
+			channel?.status === "STOPPED" &&
+			channel.error === null &&
+			latest?.status === "STOPPED";
+		const stop = await firstDueStop(
+			store,
+			row.liveChannelId,
+			row.fireAt,
+			ended ? undefined : latest?.id,
+		);
+		return stop !== null && precedes(stop, row);
+	}
+
+	function precedes(
+		a: { id: string; fireAt: Date },
+		b: { id: string; fireAt: Date },
+	) {
+		return (
+			a.fireAt < b.fireAt ||
+			(a.fireAt.getTime() === b.fireAt.getTime() && a.id < b.id)
+		);
+	}
+
+	function beforeSchedule(row: { id: string; fireAt: Date }) {
+		return [
+			{ fireAt: { lt: row.fireAt } },
+			{ fireAt: row.fireAt, id: { lt: row.id } },
+		];
 	}
 
 	async function fireStart(
@@ -1116,6 +1275,13 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				status: true,
 				bitmovinEncodingId: true,
 				liveEffectFenceVersion: true,
+				error: true,
+				runs: {
+					orderBy: { seq: "desc" },
+					take: 1,
+					select: { id: true, status: true },
+				},
+				bitmovinAccountId: true,
 				stepLog: true,
 				// #155: the STOPPED and empty-log arms compile the run's step
 				// log here — provision EXECUTES the row's log, never compiles.
@@ -1129,17 +1295,50 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			}
 			return;
 		}
+		// Avoid a provider lookup when an earlier STOP is still pending.
+		// The final decision for either path is made under the channel lock.
+		if (
+			channel.status !== "RUNNING" &&
+			channel.status !== "PROVISIONING" &&
+			channel.status !== "STOPPING" &&
+			(await hasPrecedingStop(deps.prisma, row, channel, channel.runs[0]))
+		) {
+			stats.waiting += 1;
+			return;
+		}
 		switch (channel.status) {
 			case "RUNNING": {
-				// Design §3.1: already up is COMPLETED with a note — not an
-				// error, and never a duplicate provision.
-				if (
-					await rowTo(row, "COMPLETED", {
-						note: "channel already RUNNING at fire time",
-					})
-				) {
-					stats.completed += 1;
-				}
+				// A competing STOP can disappear from the ARMED scan by
+				// committing STOPPING. Lock channel first, as fireStop does,
+				// and complete only against the same still-running airing.
+				const completed = await deps.prisma.$transaction(async (tx) => {
+					const [current] = await tx.$queryRaw<
+						{
+							status: string;
+							bitmovinEncodingId: string | null;
+							liveEffectFenceVersion: number;
+						}[]
+					>`SELECT status, "bitmovinEncodingId", "liveEffectFenceVersion" FROM "LiveChannel" WHERE id = ${row.liveChannelId}::uuid FOR UPDATE`;
+					if (
+						current?.status !== "RUNNING" ||
+						current.liveEffectFenceVersion !== channel.liveEffectFenceVersion ||
+						current.bitmovinEncodingId !== channel.bitmovinEncodingId
+					)
+						return false;
+					const latest = await tx.liveChannelRun.findFirst({
+						where: { liveChannelId: row.liveChannelId },
+						orderBy: { seq: "desc" },
+						select: { id: true },
+					});
+					if (
+						latest?.id !== channel.runs[0]?.id ||
+						(await hasPrecedingStop(tx, row, current, latest))
+					)
+						return false;
+					return rowTo(row, "COMPLETED", { note: ALREADY_RUNNING_NOTE }, tx);
+				});
+				if (completed) stats.completed += 1;
+				else stats.waiting += 1;
 				return;
 			}
 			case "PROVISIONING":
@@ -1175,7 +1374,10 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				//                            seq 1 fresh)
 				// Every fresh compile stamps its run's prefix, so a run row can
 				// no longer claim "" while the channel log walks rebased paths.
-				const latest = await runs.latest(row.liveChannelId);
+				const latest = await runs.latest(
+					row.liveChannelId,
+					channel.status === "ERROR",
+				);
 				const latestLive = latest ? isLiveRunStatus(latest.status) : false;
 				if (
 					latestLive &&
@@ -1273,6 +1475,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 					claimed = await claimWithRun(
 						row,
 						channel.liveEffectFenceVersion ?? 0,
+						channel,
 						{
 							where: {
 								id: row.liveChannelId,
@@ -1301,12 +1504,28 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 							},
 						},
 						revive
-							? { kind: "revive", ...revive }
+							? {
+									kind: "revive",
+									...revive,
+									polling: pollingLiveStreamEncoding(
+										channel,
+										latest,
+										deps.now().getTime(),
+									),
+								}
 							: createRun
 								? { kind: "create", ...createRun }
-								: { kind: "none" },
+								: { kind: "ensure", latestId: latest?.id ?? null },
 					);
-				} catch {
+				} catch (error) {
+					if (await expireDueRow(row, stats, deps.now())) return;
+					if (error instanceof LiveStreamKeyError && error.status !== 503) {
+						if (await rowTo(row, "ERROR", { error: error.code })) {
+							stats.errors += 1;
+							await emitMissed(row, error.code);
+						}
+						return;
+					}
 					// An uncommitted START leaves the row ARMED. Revisit it on the next tick.
 					dueRearmed.add(row.id);
 					stats.errors += 1;
@@ -1383,6 +1602,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 					claimed = await claimWithRun(
 						row,
 						channel.liveEffectFenceVersion ?? 0,
+						channel,
 						{
 							// `error: null` is part of the CLAIM, not just of the
 							// write . A channel
@@ -1434,7 +1654,15 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 							outputPrefix: compiled.outputPrefix,
 						},
 					);
-				} catch {
+				} catch (error) {
+					if (await expireDueRow(row, stats, deps.now())) return;
+					if (error instanceof LiveStreamKeyError && error.status !== 503) {
+						if (await rowTo(row, "ERROR", { error: error.code })) {
+							stats.errors += 1;
+							await emitMissed(row, error.code);
+						}
+						return;
+					}
 					// An uncommitted START leaves the row ARMED. Revisit it on the next tick.
 					dueRearmed.add(row.id);
 					stats.errors += 1;
@@ -1469,6 +1697,25 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		row: ScheduleRow,
 		stats: ScheduleSweepStats,
 	): Promise<void> {
+		// A failed reservation read leaves START armed. Do not complete its
+		// unbound STOP against CREATED or bind it to the previous airing.
+		// Consult the ledger, not just the current scan page: the cursor or
+		// another sweep may have processed the earlier START separately.
+		if (
+			row.liveChannelRunId === null &&
+			(await deps.prisma.liveSchedule.findFirst({
+				where: {
+					liveChannelId: row.liveChannelId,
+					action: "START",
+					status: "ARMED",
+					OR: beforeSchedule(row),
+				},
+				select: { id: true },
+			}))
+		) {
+			stats.waiting += 1;
+			return;
+		}
 		// : before the channel state is even read — a STOP armed for
 		// last night's airing must not take tonight's off the air.
 		if (await refuseStaleGeneration(row, stats)) {
@@ -1567,6 +1814,16 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 						}
 						const effect = await effectIntentFor(row, "STOP", undefined, 1, tx);
 						if (!effect) throw new UnownedScheduledStop();
+						const completed =
+							locked.status === "RUNNING"
+								? await completeSatisfiedStarts(
+										tx,
+										row.liveChannelId,
+										effect.liveChannelRunId,
+										deps.now(),
+										row,
+									)
+								: [];
 						const stopDeliveryToken = randomUUID();
 						const changed = await tx.liveChannel.updateMany({
 							where: {
@@ -1600,7 +1857,10 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 								stopDeliveryToken,
 							},
 						});
-						return { ...effect, stopDeliveryToken };
+						return {
+							effect: { ...effect, stopDeliveryToken },
+							completed: completed.length,
+						};
 					})
 					.catch((error: unknown) => {
 						if (error instanceof UnownedScheduledStop) return null;
@@ -1614,7 +1874,8 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 					await failUnfencedArmedEffect(row, stats, "Scheduled STOP");
 					return;
 				}
-				const effect = admitted;
+				const { effect, completed } = admitted;
+				stats.completed += completed;
 				try {
 					await deps.enqueue(
 						{
@@ -2885,17 +3146,14 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		});
 	}
 
-	/**
-	 * page the whole due set instead of re-reading its first 100
-	 * rows every tick. `now` is still read ONCE for the tick, so every row a
-	 * tick examines is judged against the same instant no matter which page
-	 * it arrived on.
-	 */
+	// Freeze only the scan horizon. Grace is measured again at execution
+	// and at commit, including time spent querying the provider.
 	async function fireDue(stats: ScheduleSweepStats): Promise<void> {
 		const now = deps.now();
 		// Drain LAST tick's re-arms into this tick's window before any handler
 		// can enrol a new one — the two must never be the same collection, or
 		// a row re-arming inside this tick would be replayed inside it too.
+		const pending = new Map<string, ScheduleRow[]>();
 		const replay = dueRearmed.drain();
 		dueCursor = await pageScan({
 			start: dueCursor,
@@ -2916,33 +3174,55 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 					orderBy: [{ fireAt: "asc" }, { id: "asc" }],
 					take,
 				}),
-			handle: (row) => fireDueRow(row, stats, now),
+			handle: async (row) => {
+				// Preserve every channel's own fireAt/id order. In particular a
+				// STOP following START must never complete before that START.
+				const group = pending.get(row.liveChannelId);
+				if (group) group.push(row);
+				else if (row.action === "START") pending.set(row.liveChannelId, [row]);
+				else await fireDueRow(row, stats, deps.now());
+			},
 		});
+		// All independent stops and runtime caps precede provider lookups.
+		const satisfiedStarts = await enforceCaps(stats);
+		if (pending.size) {
+			const groups = [...pending.values()];
+			const first = groups.findIndex(
+				(group) => group[0]?.liveChannelId === resumeStartChannel,
+			);
+			if (first > 0) groups.push(...groups.splice(0, first));
+			resumeStartChannel = undefined;
+			reservationWindow = AbortSignal.timeout(RESERVATION_WINDOW_MS);
+			const queue = groups.values();
+			async function consume() {
+				for (const group of queue)
+					for (const row of group) {
+						if (!satisfiedStarts.has(row.id))
+							await fireDueRow(row, stats, deps.now());
+					}
+			}
+			// Drain every consumer before releasing the sweep's reentrancy guard.
+			const results = await Promise.allSettled(
+				Array.from(
+					{ length: Math.min(groups.length, START_CONCURRENCY) },
+					consume,
+				),
+			);
+			reservationWindow = undefined;
+			for (const result of results)
+				if (result.status === "rejected") throw result.reason;
+		}
 		// AFTER the pass, not before: the drops this tick's handlers caused
 		// belong to THIS tick's stats, or the operator reads them one tick
 		// late and against the wrong `waiting` count.
 		stats.rearmsDropped += dueRearmed.takeDropped();
 	}
 
-	async function fireDueRow(
+	async function expireDueRow(
 		row: ScheduleRow,
 		stats: ScheduleSweepStats,
 		now: Date,
-	): Promise<void> {
-		if (
-			row.action !== "STOP" &&
-			deps.allowNewWork &&
-			!(await deps.allowNewWork())
-		) {
-			await deps.prisma.liveSchedule.updateMany({
-				where: { id: row.id, status: "ARMED" },
-				data: {
-					status: "CANCELED",
-					note: "Organization is inactive; new work was suppressed",
-				},
-			});
-			return;
-		}
+	): Promise<boolean> {
 		const overdueMs = now.getTime() - row.fireAt.getTime();
 		const startLike =
 			row.action === "START" ||
@@ -2972,8 +3252,8 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		const deadline =
 			windowed && row.slateUntil !== null
 				? row.slateUntil.getTime() - MIN_SLATE_FIRE_SECONDS * 1000
-				: autoLead && row.airAt
-					? row.airAt.getTime() + grace
+				: row.action === "START"
+					? startDeadline(row)
 					: row.fireAt.getTime() + grace;
 		if (startLike && now.getTime() > deadline) {
 			// review-pr34 m3: an auto-lead row's overdue is measured from
@@ -3001,8 +3281,31 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 							: `${row.action} overdue by ${Math.round(overdueMs / 60_000)}m`,
 				);
 			}
+			return true;
+		}
+		return false;
+	}
+
+	async function fireDueRow(
+		row: ScheduleRow,
+		stats: ScheduleSweepStats,
+		now: Date,
+	): Promise<void> {
+		if (
+			row.action !== "STOP" &&
+			deps.allowNewWork &&
+			!(await deps.allowNewWork())
+		) {
+			await deps.prisma.liveSchedule.updateMany({
+				where: { id: row.id, status: "ARMED" },
+				data: {
+					status: "CANCELED",
+					note: "Organization is inactive; new work was suppressed",
+				},
+			});
 			return;
 		}
+		if (await expireDueRow(row, stats, now)) return;
 		if (row.action === "START") {
 			await fireStart(row, stats);
 		} else if (row.action === "STOP") {
@@ -3017,8 +3320,48 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		}
 	}
 
+	// Both scheduled and runtime-cap STOPs own the RUNNING channel lock.
+	// Complete satisfied STARTs before releasing it, even across scan cursors.
+	// Otherwise a racing sweep can re-air the same programme after this STOP.
+	async function completeSatisfiedStarts(
+		tx: AppTransactionClient,
+		liveChannelId: string,
+		runId: string,
+		now: Date,
+		claimedStop?: ScheduleRow,
+	) {
+		// The claimed STOP is already FIRED. An earlier ARMED STOP is also a
+		// boundary, so a START beyond it belongs to a different airing.
+		const pending = await firstDueStop(tx, liveChannelId, now, runId);
+		const stop =
+			claimedStop && (!pending || precedes(claimedStop, pending))
+				? claimedStop
+				: pending;
+		// Preserve startDeadline (including auto-lead) for MISSED rows.
+		const earliest = new Date(now.getTime() - grace);
+		return tx.liveSchedule.updateManyAndReturn({
+			where: {
+				liveChannelId,
+				action: "START",
+				status: "ARMED",
+				...(stop && { AND: { OR: beforeSchedule(stop) } }),
+				fireAt: { lte: now },
+				OR: [
+					{ fireAt: { gte: earliest } },
+					{ autoLeadTime: true, airAt: { gte: earliest } },
+				],
+			},
+			data: {
+				status: "COMPLETED",
+				note: ALREADY_RUNNING_NOTE,
+			},
+			select: { id: true },
+		});
+	}
+
 	/** Commit the exact airing's cap and its durable STOP together before touching Redis. */
-	async function enforceCaps(stats: ScheduleSweepStats): Promise<void> {
+	async function enforceCaps(stats: ScheduleSweepStats): Promise<Set<string>> {
+		const satisfiedStarts = new Set<string>();
 		const now = deps.now();
 		const capped = await deps.prisma.liveChannel.findMany({
 			where: {
@@ -3056,7 +3399,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			const stopDeliveryToken = randomUUID();
 			const admissionFenceVersion = channel.liveEffectFenceVersion + 1;
 			try {
-				scheduleId = await deps.prisma.$transaction(async (tx) => {
+				const cappedRun = await deps.prisma.$transaction(async (tx) => {
 					const locked = await tx.liveChannel.updateMany({
 						where: {
 							id: channel.id,
@@ -3145,9 +3488,18 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 						where: { id: run.id, liveChannelId: channel.id },
 						data: { status: "STOPPING" },
 					});
-					return row.id;
+					const completed = await completeSatisfiedStarts(
+						tx,
+						channel.id,
+						run.id,
+						now,
+					);
+					return { id: row.id, completed };
 				});
-				if (!scheduleId) continue;
+				if (!cappedRun) continue;
+				scheduleId = cappedRun.id;
+				for (const start of cappedRun.completed) satisfiedStarts.add(start.id);
+				stats.completed += cappedRun.completed.length;
 				const jobId = scheduledStopJobId(scheduleId, stopDeliveryToken);
 				const effect: LiveEffectIntent = {
 					action: "STOP",
@@ -3198,6 +3550,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			}
 			stats.capStops += 1;
 		}
+		return satisfiedStarts;
 	}
 
 	/**
@@ -3358,7 +3711,6 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				);
 			}
 			await fireDue(stats);
-			await enforceCaps(stats);
 			// Own try/catch: a throw here must not skip
 			// the reconcile below, and a broken deadline pass must not break
 			// the tick's fired/missed work either.

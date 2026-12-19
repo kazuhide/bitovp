@@ -8,6 +8,7 @@ import {
 	type CreationSeed,
 	CreationSubmissionError,
 	createSubmissionClient,
+	type LiveReceiptMetadata,
 } from "./creation-submission";
 import {
 	CREATE_SESSION_CHANGED,
@@ -18,6 +19,9 @@ import { useT } from "./i18n/context";
 import type { WizardDraftKind } from "./wizard-draft";
 
 const submissionMessages = {
+	pendingReservation: "liveKeys.pendingReceipt",
+	legacyRelay: "liveKeys.matchPrevious",
+	removedReceipt: "liveKeys.removedReceipt",
 	response: "creationSubmission.responseUnavailable",
 	pendingLimit: "creationSubmission.pendingLimit",
 	storage: "creationSubmission.storageUnavailable",
@@ -34,6 +38,7 @@ export function useCreationSubmission(
 	kind: WizardDraftKind,
 	context: string,
 	prepareSeed = false,
+	onRemoved?: (receipt: LiveReceiptMetadata) => Promise<void>,
 ) {
 	const { t } = useT();
 	const { session, scopeKey, authorize } = useVerifiedCreationScope(
@@ -81,7 +86,77 @@ export function useCreationSubmission(
 			return "unavailable";
 		}
 	}
+	function reservationClient() {
+		if (kind !== "live" || !scopeKey) return null;
+		try {
+			const { identity } = authorize();
+			return createSubmissionClient([...identity, kind, context], {
+				storage: sessionStorage,
+			});
+		} catch {
+			return null;
+		}
+	}
+	function reservationState() {
+		try {
+			const client = reservationClient();
+			return {
+				hasLegacyLiveReceipt: client?.hasLegacyLiveReceipt() ?? false,
+				canInspectSingleLegacyWizard:
+					client?.canInspectSingleLegacyWizard() ?? false,
+				canStartSeparateRelay: client?.canStartSeparateRelay() ?? false,
+				canRetryLegacyRelay: client?.canRetryLegacyRelay() ?? false,
+				hasReservationReceipt: client?.hasReservationReceipt() ?? false,
+				needsReservationLookup: client?.needsReservationLookup() ?? false,
+			};
+		} catch {
+			// The normal submit path reports inaccessible or damaged storage.
+			return {
+				hasLegacyLiveReceipt: false,
+				canInspectSingleLegacyWizard: false,
+				canStartSeparateRelay: false,
+				canRetryLegacyRelay: false,
+				hasReservationReceipt: false,
+				needsReservationLookup: false,
+			};
+		}
+	}
 	return {
+		...reservationState(),
+		async recoverReservedLive(
+			intent?: unknown,
+			buildBody?: CreationBody,
+			equivalentLiveRequest?: unknown,
+			relayRootBuild?: CreationBody,
+		) {
+			const { identity, headers, beforeSend } = authorize();
+			try {
+				return await createSubmissionClient([...identity, kind, context], {
+					storage: sessionStorage,
+					headers,
+					beforeSend,
+				}).recoverReservedLive(
+					intent,
+					buildBody,
+					equivalentLiveRequest,
+					relayRootBuild,
+				);
+			} catch (error) {
+				if (
+					error instanceof CreationSubmissionError &&
+					error.reason === "removedReceipt"
+				) {
+					if (error.removed) await onRemoved?.(error.removed);
+					throw new ApiError(410, t("liveKeys.removedReceipt"));
+				}
+				if (
+					error instanceof CreationSubmissionError &&
+					error.reason === "legacyRelay"
+				)
+					throw new ApiError(409, t("liveKeys.matchPrevious"));
+				throw new ApiError(409, t("liveKeys.pendingReceipt"));
+			}
+		},
 		liveReceiptStatus: liveReceiptStatus(),
 		retryLiveReceipt: session.refetch,
 		seed,
@@ -106,8 +181,13 @@ export function useCreationSubmission(
 			} catch (error) {
 				if (creationErrorCode(error) === CREATE_SESSION_CHANGED)
 					throw new ApiError(409, t("creationSubmission.sessionUnavailable"));
+				if (error instanceof CreationSubmissionError && error.removed)
+					await onRemoved?.(error.removed);
 				if (error instanceof CreationSubmissionError)
-					throw new ApiError(409, t(submissionMessages[error.reason]));
+					throw new ApiError(
+						error.reason === "removedReceipt" ? 410 : 409,
+						t(submissionMessages[error.reason]),
+					);
 				if (error instanceof DOMException && error.name === "SecurityError")
 					throw new ApiError(409, t("creationSubmission.storageUnavailable"));
 				throw error;

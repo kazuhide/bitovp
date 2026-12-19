@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { validateIpCidrs } from "@bitovp/core";
+import { validateIpCidrs } from "@bitovp/core/ip-policy";
 import {
 	nativeProbeHeader,
 	nativeProbeProof,

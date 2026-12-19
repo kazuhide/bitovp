@@ -10,6 +10,7 @@ import {
 	liveChannelPlanSchema,
 	type PlanIssue,
 	type PlanValidationOptions,
+	STATIC_INGEST_URL,
 	validateLiveChannel,
 } from "@bitovp/core";
 import { type Ref, useMemo, useState } from "react";
@@ -119,7 +120,139 @@ export function evaluateLivePlanDocument(
 	return { ok: true, plan: parsed.data, issues, ops };
 }
 
-export function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
+function sourceSummary(
+	input: LiveChannelPlan["liveInput"],
+	names: Record<string, string>,
+	t: Translator,
+): string[] {
+	if (input.kind === "REDUNDANT_RTMP") {
+		const points = input.staticIngestPoints;
+		if (!points)
+			return [
+				t("liveEvaluation.inputs", {
+					kind: t("liveEvaluation.dynamic"),
+					count: input.ingestPoints?.length ?? 0,
+				}),
+			];
+		return [
+			t("liveEvaluation.inputs", {
+				kind: t("liveEvaluation.fixed"),
+				count: points.length,
+			}),
+			STATIC_INGEST_URL,
+			...points.map(({ name, streamKeyConfiguration: config }) => {
+				const id = config?.streamKeyId;
+				return [
+					name,
+					id
+						? names[id.toLowerCase()] || t("liveEvaluation.reserved")
+						: undefined,
+					id ? t("liveEvaluation.assigned") : t("liveEvaluation.generated"),
+				]
+					.filter(Boolean)
+					.join(" · ");
+			}),
+		];
+	}
+	return [
+		t("liveEvaluation.inputs", {
+			kind: input.kind,
+			count:
+				input.kind === "SRT" ? 1 + (input.backup?.srtInputs.length ?? 0) : 1,
+		}),
+	];
+}
+
+function effectiveSettings(
+	plan: LiveChannelPlan,
+	ops: CompiledOperation[],
+	t: Translator,
+) {
+	const create = ops.find((op) => op.kind === "CREATE_ENCODING")?.payload;
+	const start = ops.find((op) => op.kind === "START_LIVE_ENCODING")?.payload;
+	if (!create || !start) return [];
+	const shutdown =
+		start.autoShutdownConfiguration as LiveChannelPlan["start"]["autoShutdown"];
+	const first = shutdown?.waitingForFirstConnectTimeoutMinutes;
+	const idle = shutdown?.bytesReadTimeoutSeconds;
+	const limit = shutdown?.streamTimeoutMinutes;
+	const outputs = new Map(
+		plan.outputs.map((out) => [
+			out.key,
+			("bucket" in out && out.bucket) ||
+				("container" in out && out.container) ||
+				out.kind,
+		]),
+	);
+	const paths = new Set<string>();
+	const recordings = new Set<string>();
+	function addPaths(
+		target: Set<string>,
+		dest: { outputKey: string; path: string },
+		file?: string,
+	) {
+		const suffix = file
+			? `${dest.path.replace(/\/+$/, "")}/${file}`
+			: dest.path;
+		// Delivery mirrors receive all destinations, including an independent
+		// recording. A destination on a mirror does not flow back to the origin.
+		target.add(`${outputs.get(dest.outputKey)} · ${suffix}`);
+		for (const mirror of plan.deliveryMirrors ?? []) {
+			if (mirror.outputKey !== dest.outputKey)
+				target.add(`${outputs.get(mirror.outputKey)} · ${suffix}`);
+		}
+	}
+	const relay = plan.outputs.some((out) => out.kind === "LIVE_MEDIA_INGEST");
+	for (const mux of plan.muxings) {
+		if (!mux.destination) continue;
+		if (mux.kind === "MP4") addPaths(recordings, mux.destination, mux.filename);
+		else addPaths(paths, mux.destination);
+	}
+	for (const manifest of plan.liveManifests)
+		addPaths(paths, manifest.destination, manifest.manifestName);
+	for (const row of plan.drm ?? []) addPaths(paths, row.destination);
+	return [
+		{
+			name: t("liveEvaluation.requested"),
+			values: [`${create.cloudRegion} · ${create.encoderVersion}`],
+		},
+		{
+			name: t("liveEvaluation.processing"),
+			values: [String(start.encodingOption)],
+		},
+		{
+			name: t("liveEvaluation.shutdown"),
+			values: [
+				...(first ? [t("liveEvaluation.first", { minutes: first })] : []),
+				...(idle ? [t("liveEvaluation.idle", { seconds: idle })] : []),
+				limit
+					? t("liveEvaluation.limit", { minutes: limit })
+					: t("liveEvaluation.unlimited"),
+			],
+		},
+		{
+			name: t("liveEvaluation.paths"),
+			values: [
+				...paths,
+				relay ? t("liveEvaluation.relay") : t("liveEvaluation.isolated"),
+			],
+		},
+		{
+			name: t("liveEvaluation.recording"),
+			values: [...recordings],
+		},
+	];
+}
+
+export function LivePlanSummary({
+	plan,
+	ops,
+	reservationNames = {},
+}: {
+	plan: LiveChannelPlan;
+	ops?: CompiledOperation[];
+	reservationNames?: Record<string, string>;
+}) {
 	const { t } = useT();
 	const renditions = plan.renditions.map((rendition) => {
 		const resolution =
@@ -136,18 +269,24 @@ export function LivePlanSummary({ plan }: { plan: LiveChannelPlan }) {
 		(output) =>
 			("bucket" in output && output.bucket) ||
 			("container" in output && output.container) ||
-			output.name ||
+			(!ops && output.name) ||
 			output.kind,
 	);
 	const rows = [
 		{ name: t("ui.channelName"), values: [plan.name] },
-		{ name: t("wizard.sources"), values: [plan.liveInput.kind] },
+		{
+			name: t("wizard.sources"),
+			values: ops
+				? sourceSummary(plan.liveInput, reservationNames, t)
+				: [plan.liveInput.kind],
+		},
 		{ name: t("wizard.ladder"), values: renditions },
 		{ name: t("wizard.output"), values: destinations },
 		{
 			name: t("wizard.manifests"),
 			values: plan.liveManifests.map((manifest) => manifest.manifestName),
 		},
+		...(ops ? effectiveSettings(plan, ops, t) : []),
 	];
 	return (
 		<dl className="divide-y divide-zinc-800 rounded-md border border-zinc-800 px-3">
@@ -335,7 +474,35 @@ export function LivePlanDiagnostics({
 	);
 }
 
-/** The canonical Live plan JSON and ordered operations. */
+/** A printable mask can itself be a valid publishing key. Both the
+ * importer and API require strings, so null forces replacement on reuse.
+ * Muxing streamKey fields are track references. Leave them and the
+ * original submission/export unchanged. */
+function previewJSON(plan: LiveChannelPlan) {
+	const input = plan.liveInput;
+	return JSON.stringify(
+		{
+			...plan,
+			liveInput:
+				input.kind === "REDUNDANT_RTMP" && input.ingestPoints
+					? {
+							...input,
+							ingestPoints: input.ingestPoints.map((p) => ({
+								...p,
+								streamKey: null,
+							})),
+						}
+					: input,
+			start: {
+				...plan.start,
+				streamKey: plan.start.streamKey ? null : "",
+			},
+		},
+		null,
+		2,
+	);
+}
+
 export function LivePlanPreview({
 	evaluation,
 	docked,
@@ -354,7 +521,7 @@ export function LivePlanPreview({
 	const localTabState = useState<LivePlanPreviewTab>("json");
 	const [tab, setTab] = tabState ?? localTabState;
 	const json = useMemo(
-		() => (evaluation.ok ? JSON.stringify(evaluation.plan, null, 2) : null),
+		() => (evaluation.ok ? previewJSON(evaluation.plan) : null),
 		[evaluation],
 	);
 	const blocked =

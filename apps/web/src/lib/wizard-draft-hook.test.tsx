@@ -1,5 +1,7 @@
+import { webcrypto } from "node:crypto";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { newLiveState } from "@/app/live/new/live-presets";
 import { DEFAULT_WIZARD_STATE } from "@/app/vod/new/build-plan";
 import { draftKey, readWizardDraft, writeWizardDraft } from "./wizard-draft";
 
@@ -36,6 +38,45 @@ beforeEach(() => {
 	session.data.isImpersonating = false;
 });
 afterEach(() => vi.useRealTimers());
+it("removes only the submitted Live draft after recovering a reserved channel", async () => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const liveKey = draftKey(["org", "user"], "live", "new");
+		const live = newLiveState(
+			"ott-1080p-abr",
+			"live/00000000-0000-4000-8000-000000000111",
+		);
+		const hook = renderHook(() =>
+			useWizardDraft({
+				kind: "live",
+				context: "new",
+				value: live,
+				step: 7,
+				onRestore: vi.fn(),
+			}),
+		);
+		const digest = await hook.result.current.liveSubmissionDigest();
+		expect(digest).toMatch(/^[a-f0-9]{64}$/);
+		if (!digest) throw new Error("not bound");
+		writeWizardDraft(liveKey, "live", live, 7);
+		writeWizardDraft(
+			`${liveKey}:working`,
+			"live",
+			{ ...live, name: "a newer draft" },
+			7,
+		);
+		await act(async () => hook.result.current.finishRecoveredLive(digest));
+		expect(localStorage.getItem(liveKey)).toBeNull();
+		expect(localStorage.getItem(`${liveKey}:working`)).toContain(
+			"a newer draft",
+		);
+		writeWizardDraft(liveKey, "live", { ...live, name: "changed" }, 7);
+		await act(async () => hook.result.current.finishRecoveredLive(digest));
+		expect(localStorage.getItem(liveKey)).toContain("changed");
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
 it("opens a copied VOD job when the browser denies access to local storage", () => {
 	const storage = vi
 		.spyOn(window, "localStorage", "get")

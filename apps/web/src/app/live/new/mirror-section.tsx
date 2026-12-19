@@ -1,7 +1,6 @@
 "use client";
 
 import type { CredentialSummaryWire } from "@bitovp/core";
-import { useState } from "react";
 import {
 	BROWSABLE_STORAGE_PROVIDERS,
 	liveOutputKindForProvider,
@@ -19,6 +18,7 @@ import {
 	type LiveWizardState,
 } from "./build-live-plan";
 import { liveMirrorProblem, liveStorageKind } from "./mirror-model";
+import { useLiveStoragePicker } from "./use-live-storage-picker";
 
 export function LiveMirrorSection({
 	state,
@@ -39,10 +39,11 @@ export function LiveMirrorSection({
 }) {
 	const { t } = useT();
 	const mirror = state.mirror;
+	const browser = useLiveStoragePicker(mirror, credentials);
 	//  (owner): the bucket is picked in the same storage browser the
 	// primary output uses. The mirror writes the primary's paths and ACL
 	// (liveMirror.help), so only credential, kind and bucket are taken.
-	const [browse, setBrowse] = useState(false);
+
 	const choices = credentials.filter((c) =>
 		liveStorageKind(liveOutputKindForProvider(c.provider)),
 	);
@@ -102,22 +103,8 @@ export function LiveMirrorSection({
 									id={`${idPrefix}-credential`}
 									value={mirror.credentialId}
 									onChange={(e) => {
-										if (!e.target.value) {
-											onPatch({ mirror: { ...mirror, credentialId: "" } });
-											return;
-										}
-										const kind = liveOutputKindForProvider(
-											choices.find((c) => c.id === e.target.value)?.provider,
-										);
-										if (kind && liveStorageKind(kind))
-											onPatch({
-												mirror: {
-													...mirror,
-													kind,
-													credentialId: e.target.value,
-													bucket: "",
-												},
-											});
+										const next = browser.select(e.target.value);
+										if (next) onPatch({ mirror: next });
 									}}
 								>
 									<option value="">{t("ui.selectCredential")}</option>
@@ -151,11 +138,7 @@ export function LiveMirrorSection({
 								/>
 								{mirror.kind !== "AKAMAI_MSL" &&
 								outputKindIsBrowsable(mirror.kind) ? (
-									<Button
-										variant="secondary"
-										size="sm"
-										onClick={() => setBrowse(true)}
-									>
+									<Button variant="secondary" size="sm" onClick={browser.show}>
 										{t("ui.browse")}
 									</Button>
 								) : null}
@@ -163,22 +146,15 @@ export function LiveMirrorSection({
 						</Field>
 					</div>
 					<StoragePicker
-						open={browse}
+						open={browser.open}
 						mode="prefix"
 						providers={[...BROWSABLE_STORAGE_PROVIDERS]}
 						initialCredentialId={mirror.credentialId}
 						initialBucket={mirror.bucket}
-						onClose={() => setBrowse(false)}
-						onSelect={({ credentialId, bucket }) => {
-							// The kind follows the SELECTED credential (never a
-							// hard-coded S3), exactly as the primary output's picker.
-							const kind = liveOutputKindForProvider(
-								credentials.find((c) => c.id === credentialId)?.provider,
-							);
-							if (kind && liveStorageKind(kind)) {
-								onPatch({ mirror: { ...mirror, kind, credentialId, bucket } });
-							}
-							setBrowse(false);
+						onClose={browser.close}
+						onSelect={(selection) => {
+							const next = browser.accept(selection);
+							if (next) onPatch({ mirror: next });
 						}}
 					/>
 					{problem &&

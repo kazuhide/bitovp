@@ -57,6 +57,40 @@ const DEMO_LIMITATION =
 	"This operation is not available in the browser demo. No cloud request was sent.";
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+// The demo keeps only fictitious, session-local metadata. No reveal route.
+const keyPage = z.strictObject({
+	bitmovinAccountId: z.literal(DEMO_ACCOUNT_ID),
+	type: z.literal("RESERVED"),
+	limit: z.coerce.number().int().min(1).max(100).default(20),
+	offset: z.coerce.number().int().nonnegative().default(0),
+});
+const keyRequest = z.discriminatedUnion("mode", [
+	z.strictObject({
+		mode: z.literal("inspectForLive"),
+		bitmovinAccountId: z.literal(DEMO_ACCOUNT_ID),
+		streamKeyId: z.uuid(),
+	}),
+	z.strictObject({
+		mode: z.literal("reserveForLive"),
+		bitmovinAccountId: z.literal(DEMO_ACCOUNT_ID),
+		name: z
+			.string()
+			.max(256)
+			.regex(/^[^\p{Cc}]+$/u)
+			.trim()
+			.min(1),
+	}),
+]);
+function demoStreamKey(name: string, assigned = false) {
+	return {
+		id: crypto.randomUUID(),
+		name,
+		type: "RESERVED",
+		status: assigned ? "ASSIGNED" : "UNASSIGNED",
+		...(assigned && { assignedEncodingId: crypto.randomUUID() }),
+	};
+}
+
 const storedTime = z.number().finite().nonnegative();
 const runSchema = z.strictObject({
 	id: z.uuid(),
@@ -353,6 +387,12 @@ export function createDemoTransport(
 	const assetBase = options.assetBase ?? "/bitovp/";
 	let state = restore(options.storage, now());
 	const templates: DemoRecord[] = [];
+	const initialKeys = [
+		demoStreamKey("Demo primary"),
+		demoStreamKey("Demo backup"),
+		demoStreamKey("Demo event", true),
+	];
+	const streamKeys = [...initialKeys];
 	const deletedReports = new Set<string>();
 	const heartbeatSnapshots = new Map<string, HeartbeatSnapshot>();
 	const activityListeners = new Set<
@@ -788,6 +828,30 @@ export function createDemoTransport(
 			return json([demoAccount(timestamp)]);
 		if (get && path === `/api/bitmovin-accounts/${DEMO_ACCOUNT_ID}`)
 			return json(demoAccount(timestamp));
+		if (path === "/api/live/stream-keys" && get) {
+			const query = keyPage.safeParse(Object.fromEntries(url.searchParams));
+			if (!query.success) return error(400);
+			const { limit, offset } = query.data;
+			return json({
+				items: streamKeys.slice(offset, offset + limit),
+				totalCount: streamKeys.length,
+				limit,
+				offset,
+			});
+		}
+		if (path === "/api/live/stream-keys" && method === "POST") {
+			const parsed = keyRequest.safeParse(await body(request));
+			if (!parsed.success) return error(400);
+			const data = parsed.data;
+			if (data.mode === "inspectForLive") {
+				const key = streamKeys.find((key) => key.id === data.streamKeyId);
+				return key ? json(key) : error(404);
+			}
+			if (containsSecret(data.name)) return error(400);
+			const key = demoStreamKey(data.name);
+			streamKeys.unshift(key);
+			return json(key, 201);
+		}
 		if (get && path === "/api/credentials")
 			return json(demoCredentials(timestamp));
 		const storage =
@@ -1279,6 +1343,7 @@ export function createDemoTransport(
 			templates.length = 0;
 			deletedReports.clear();
 			heartbeatSnapshots.clear();
+			streamKeys.splice(0, streamKeys.length, ...initialKeys);
 			for (const handler of demoRoutes) handler.reset();
 			try {
 				options.storage?.removeItem(DEMO_STORAGE_KEY);

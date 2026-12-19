@@ -5,7 +5,11 @@ import type { HeartbeatHistoryResponse } from "@/app/api/live-channels/[id]/hear
 import type { RunHealthResponse } from "@/app/api/live-channels/[id]/runs/[runId]/health/route";
 import type { HeartbeatLogResponse } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
 import { buildLiveChannelPlan } from "@/app/live/new/build-live-plan";
-import { newLiveState } from "@/app/live/new/live-presets";
+import {
+	LIVE_PRESETS,
+	newLiveState,
+	PRESET_PROVIDER,
+} from "@/app/live/new/live-presets";
 import { relaySourcePrefix } from "@/lib/live-delivery";
 import {
 	DEMO_ACCOUNT_ID,
@@ -69,6 +73,85 @@ const post = (value: unknown, requestKey?: string): RequestInit => ({
 });
 
 describe("isolated demo transport", () => {
+	it("paginates fictitious reserved keys and inspects or adds metadata only in this demo session", async () => {
+		const { transport, assetFetch, storage } = fixture();
+		const path = "/api/live/stream-keys";
+		const list = async (offset = 0, limit = 20) => {
+			const query = new URLSearchParams({
+				bitmovinAccountId: DEMO_ACCOUNT_ID,
+				type: "RESERVED",
+				offset: String(offset),
+				limit: String(limit),
+			});
+			return (await transport.fetch([path, query].join("?"))).json();
+		};
+		const send = (data: Record<string, unknown>) =>
+			transport.fetch(
+				path,
+				post({ bitmovinAccountId: DEMO_ACCOUNT_ID, ...data }),
+			);
+		const initial = await list();
+		expect(
+			initial.items.map((item: { status: string }) => item.status),
+		).toEqual(["UNASSIGNED", "UNASSIGNED", "ASSIGNED"]);
+		expect((await list(1, 1)).items).toEqual([initial.items[1]]);
+		expect(initial.items[2].assignedEncodingId).toBeTruthy();
+		const reserve = { mode: "reserveForLive", name: "Preview only" };
+		expect((await send({ ...reserve, value: "forbidden" })).status).toBe(400);
+		expect(
+			(await send({ ...reserve, bitmovinAccountId: crypto.randomUUID() }))
+				.status,
+		).toBe(400);
+		const made = await send(reserve);
+		expect(made.status).toBe(201);
+		const added = await made.json();
+		expect(added).toMatchObject({ name: "Preview only", status: "UNASSIGNED" });
+		expect((await list()).items).toEqual([added, ...initial.items]);
+		for (const key of [added, ...initial.items]) {
+			expect(key.type).toBe("RESERVED");
+			expect(key).not.toHaveProperty("value");
+			expect(
+				await (
+					await send({ mode: "inspectForLive", streamKeyId: key.id })
+				).json(),
+			).toEqual(key);
+		}
+		expect(
+			(await send({ mode: "inspectForLive", streamKeyId: crypto.randomUUID() }))
+				.status,
+		).toBe(404);
+		expect(storage.getItem(DEMO_STORAGE_KEY)).toBeNull();
+		transport.reset();
+		expect(await list()).toEqual(initial);
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
+	it.each(
+		LIVE_PRESETS,
+	)("runs %s with the sample parent and demo credentials without contacting a provider", async (preset) => {
+		const { transport, assetFetch } = fixture();
+		const state = newLiveState(preset, "live/sample");
+		state.accountId = DEMO_ACCOUNT_ID;
+		const credentials = await (
+			await transport.fetch("/api/credentials")
+		).json();
+		const provider = PRESET_PROVIDER[preset] ?? "AWS_S3";
+		const chosen = credentials.find(
+			(c: { provider: string }) => c.provider === provider,
+		);
+		expect(chosen).toBeTruthy();
+		state.output.credentialId = chosen.id;
+		state.output.bucket = DEMO_BUCKET;
+		if (state.inputKind === "RTMP" || state.inputKind === "SRT")
+			state.start.streamKey = "demo";
+		if (!PRESET_PROVIDER[preset])
+			expect(state.output.basePath).toBe(["live/sample", preset].join("/"));
+		const created = await transport.fetch(
+			"/api/live-channels",
+			post({ plan: buildLiveChannelPlan(state) }),
+		);
+		expect(created.status).toBe(201);
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
 	it("delivers simulated job transitions through the activity stream without contacting a provider", async () => {
 		vi.useFakeTimers();
 		const { transport, assetFetch, advance } = fixture();

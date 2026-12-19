@@ -204,6 +204,57 @@ describe("makeWorkerSdk — the production seam, to the wire", () => {
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(JSON.stringify(create.mock.calls)).not.toContain("INGEST_SAMPLE");
 	});
+	it("uses a dedicated, bounded reservation GET without broadening monitoring access", async () => {
+		const id = "ab000000-0000-4000-a000-000000000001";
+		const wire = vi.fn(async (_url: string, _request: RequestInit) =>
+			Response.json({
+				data: {
+					result: {
+						id,
+						type: "RESERVED",
+						status: "UNASSIGNED",
+						streamKey: "synthetic-secret",
+					},
+				},
+			}),
+		);
+		vi.stubGlobal("fetch", wire);
+		const record = vi.fn(async () => ({}));
+		const make = makeWorkerSdk({
+			auditLog: { create: record },
+		} as unknown as AppPrismaClient);
+		const auth = {
+			apiKey: "fixture",
+			tenantOrgId: "tenant",
+			bitmovinAccountId: "account",
+		};
+		const controller = new AbortController();
+		const ops = make({ ...auth, reservationSignal: controller.signal });
+		await expect(ops.getLiveStreamKeyMetadata(id)).resolves.toStrictEqual({
+			id,
+			status: "UNASSIGNED",
+		});
+		expect(record).not.toHaveBeenCalled();
+		expect(wire).toHaveBeenCalledWith(
+			`https://api.bitmovin.com/v1/encoding/live/stream-keys/${id}`,
+			expect.objectContaining({ method: "GET", redirect: "error" }),
+		);
+		expect(
+			new Headers(wire.mock.calls[0]?.[1]?.headers).get("x-tenant-org-id"),
+		).toBe("tenant");
+		await expect(ops.getEncodingStatus("x")).rejects.toThrow();
+		await expect(
+			make({
+				...auth,
+				monitoringSignal: controller.signal,
+			}).getLiveStreamKeyMetadata(id),
+		).rejects.toThrow("LIVE_STREAM_KEY_CHECK_PENDING");
+		controller.abort();
+		await expect(ops.getLiveStreamKeyMetadata(id)).rejects.toThrow(
+			"LIVE_STREAM_KEY_CHECK_PENDING",
+		);
+		expect(wire).toHaveBeenCalledOnce();
+	});
 	it("forwards the monitoring deadline through status and heartbeat to native fetch", async () => {
 		const controller = new AbortController();
 		const signals: (AbortSignal | null | undefined)[] = [];

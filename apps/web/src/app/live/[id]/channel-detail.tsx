@@ -75,7 +75,9 @@ import {
 	liveStartRestriction,
 } from "./channel-actions";
 import { ChannelDnsMappingsPanel } from "./channel-dns-mappings-panel";
+import { ChannelSendControls } from "./channel-send-controls";
 import { ContentInsertionPanel } from "./content-insertion-panel";
+import { currentSendTarget, needsEncoderIp } from "./current-send-target";
 import { DeliveryStatusPanel } from "./delivery-status-panel";
 import { DetailSummary } from "./detail-typography";
 import { Disclosure } from "./disclosure";
@@ -85,6 +87,7 @@ import { FeederPanel } from "./feeder-panel";
 import { FlatSection } from "./flat-section";
 import { DeepLinkFocus, RevealFocus } from "./focus-handoff";
 import { grafanaRunLink } from "./grafana-dashboard";
+import { GuardedCopy } from "./guarded-copy";
 import type { HeartbeatCorrelation } from "./heartbeat-correlation";
 import { HeartbeatLogPanel } from "./heartbeat-log-panel";
 import { ingestCoordinates, rtmpServerUrl } from "./ingest-coordinates";
@@ -116,6 +119,7 @@ import {
 import { LiveSectionNav } from "./section-nav";
 import { SlateReservationsPanel } from "./slate-reservations-panel";
 import { StatusStrip } from "./status-strip";
+import { recordedAssignments } from "./stream-key-metadata";
 
 /**
  * Live channel operator console: status + actions, copyable ingest
@@ -201,6 +205,10 @@ function ChannelConsole({
 	const [nowMs, setNowMs] = useState(() => Date.now());
 	const [heartbeatLogOpen, setHeartbeatLogOpen] = useState(false);
 	const [ladderOpen, setLadderOpen] = useState(false);
+	const [sendSelection, setSendSelection] = useState<{
+		run: string;
+		indexes: readonly number[];
+	} | null>(null);
 	useEffect(() => {
 		const id = setInterval(() => setNowMs(Date.now()), 30_000);
 		return () => clearInterval(id);
@@ -802,6 +810,58 @@ function ChannelConsole({
 	// A successful restart replaces runningSince even on the same encoder.
 	// Ordinary commands advance the lifecycle fence, so it cannot key retries.
 	const ingestRunKey = `${run?.id ?? id}:${row.bitmovinEncodingId}:${run?.runningSince ?? ""}`;
+	const sendReadback = {
+		row,
+		channelId: id,
+		accountId: plan.success ? plan.data.bitmovin.accountId : undefined,
+		startRequested,
+		displayStatus,
+		encoderStatus,
+	};
+	const needsIp = liveInput ? needsEncoderIp(liveInput) : false;
+	const currentTarget = currentSendTarget(sendReadback, needsIp, anchoredNowMs);
+	// Only the running input receipt can establish reserved key roles.
+	// effectiveStepLog can fall back to a previous airing on the channel.
+	const assignedPoints =
+		currentTarget.state === "ready" &&
+		liveInput?.kind === "REDUNDANT_RTMP" &&
+		liveInput.staticIngestPoints?.length &&
+		run?.stepLog != null
+			? entries.success
+				? recordedAssignments(entries.data)
+				: null
+			: undefined;
+	// Re-read the clock and cache on the actual click. A refetch or a delayed
+	// callback can invalidate a copy even before React paints a new snapshot.
+	const sendIsCurrent = () => {
+		const snapshot = queryClient.getQueryState<LiveChannelDetailRow>([
+			"live-channel",
+			id,
+		]);
+		if (
+			document.hidden ||
+			snapshot?.status !== "success" ||
+			snapshot.isInvalidated ||
+			snapshot.data !== row ||
+			currentTarget.state !== "ready"
+		)
+			return false;
+		const receivedAt =
+			clockAnchor?.serverNow === serverNow && clockAnchor
+				? clockAnchor.receivedAtMs
+				: channel.dataUpdatedAt;
+		const now = serverNow
+			? Date.parse(serverNow) + Math.max(0, Date.now() - receivedAt)
+			: Date.now();
+		const checked = currentSendTarget(sendReadback, needsIp, now);
+		return checked.state === "ready" && checked.scope === currentTarget.scope;
+	};
+	const coordinateIp =
+		liveInput?.kind === "SRT"
+			? currentTarget.state === "ready"
+				? currentTarget.ip
+				: null
+			: effectiveEncoderIp;
 	const obsSetup =
 		!aisaRow &&
 		!imported &&
@@ -843,11 +903,14 @@ function ChannelConsole({
 					channelId={id}
 					runId={rtmpEncoderRunning && !imported ? run?.id : undefined}
 					points={dynamicRtmpPoints}
+					onSelectionChange={(indexes) =>
+						setSendSelection({ run: ingestRunKey, indexes })
+					}
 					encoderIp={effectiveEncoderIp}
 				/>
 			) : null}
 			<ul className="space-y-2">
-				{ingestCoordinates(plan.data, effectiveStreamKey, effectiveEncoderIp)
+				{ingestCoordinates(plan.data, effectiveStreamKey, coordinateIp)
 					.filter(
 						(coordinate) =>
 							dynamicRtmpPoints.length === 0 ||
@@ -911,15 +974,50 @@ function ChannelConsole({
 									</span>
 								) : null}
 								{coordinate.copyable && coordinate.value !== null ? (
-									<CopyButton
-										value={coordinate.value}
-										label={t("uiX.copyCoordinate", { label })}
-									/>
+									liveInput?.kind === "SRT" &&
+									currentTarget.state === "ready" &&
+									(coordinate.labelKey === "ingest.srtCallerTarget" ||
+										coordinate.labelKey === "ingest.backupListenerN" ||
+										coordinate.labelKey === "ingest.encoderIp") ? (
+										<GuardedCopy
+											key={currentTarget.scope + coordinate.value}
+											compact
+											current={sendIsCurrent}
+											value={coordinate.value}
+											label={t("uiX.copyCoordinate", { label })}
+										/>
+									) : (
+										<CopyButton
+											value={coordinate.value}
+											label={t("uiX.copyCoordinate", { label })}
+										/>
+									)
 								) : null}
 							</li>
 						);
 					})}
 			</ul>
+			{!imported &&
+			!selection &&
+			!selectedUnavailable &&
+			row.id === id &&
+			row.bitmovinAccountId &&
+			(!plan.data.bitmovin.accountId ||
+				plan.data.bitmovin.accountId === row.bitmovinAccountId) ? (
+				<ChannelSendControls
+					plan={plan.data}
+					airing={currentTarget}
+					assignedPoints={assignedPoints}
+					cpuOnly={!canStartFeeder}
+					selected={
+						sendSelection?.run === ingestRunKey
+							? sendSelection.indexes
+							: undefined
+					}
+					connected={displayIngestConnected}
+					current={sendIsCurrent}
+				/>
+			) : null}
 		</div>
 	) : (
 		<p className="text-sm text-zinc-500">{t("live.planUnavailableHints")}</p>

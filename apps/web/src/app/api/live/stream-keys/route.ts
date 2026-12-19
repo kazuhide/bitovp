@@ -15,6 +15,7 @@ import {
 import {
 	auditedBitmovinCall,
 	bitmovinClientForAccount,
+	bitmovinClientFromBinding,
 	bitmovinProxyError,
 } from "@/lib/server/bitmovin";
 import { getServerContext } from "@/lib/server/context";
@@ -35,6 +36,12 @@ import {
  * GET — list (C6 paging) with the SDK's type/status/assignedEncodingId filters.
  */
 export async function GET(req: Request) {
+	const response = await listStreamKeys(req);
+	response.headers.set("Cache-Control", "no-store");
+	return response;
+}
+
+async function listStreamKeys(req: Request) {
 	const url = new URL(req.url);
 	const query = listQuerySchema.safeParse({
 		bitmovinAccountId: url.searchParams.get("bitmovinAccountId") ?? undefined,
@@ -54,13 +61,11 @@ export async function GET(req: Request) {
 	}
 	try {
 		const ctx = await getServerContext();
-		const api = await bitmovinClientForAccount(
-			ctx,
+		const binding = await ctx.bitmovinAccounts.revealForEncoding(
 			query.data.bitmovinAccountId,
 		);
-		if (!api) {
-			return jsonError(404, "Bitmovin account not found");
-		}
+		if (!binding) return jsonError(404, "Bitmovin account not found");
+		const { api, quotaResponse } = metadataClient(binding);
 		try {
 			const page = await api.encoding.live.streamKeys.list({
 				offset: query.data.offset,
@@ -70,11 +75,145 @@ export async function GET(req: Request) {
 			// LIST withholds `value` — revealing is a per-key GET (review M6).
 			return NextResponse.json(sanitizePage(page, sanitizeStreamKeyListItem));
 		} catch (apiErr) {
-			return bitmovinProxyError(apiErr);
+			return quotaResponse(apiErr) ?? bitmovinProxyError(apiErr);
 		}
 	} catch (err) {
 		return routeError(err);
 	}
+}
+
+// A separate strict request shape prevents older servers from falling back
+// to a create response containing the ingest secret.
+const wizardSchema = z.discriminatedUnion("mode", [
+	z.strictObject({
+		mode: z.literal("reserveForLive"),
+		bitmovinAccountId: z.uuid(),
+		name: z
+			.string()
+			.max(256)
+			.regex(/^[^\p{Cc}]+$/u)
+			.trim()
+			.min(1),
+	}),
+	z.strictObject({
+		mode: z.literal("inspectForLive"),
+		bitmovinAccountId: z.uuid(),
+		streamKeyId: z.uuid(),
+	}),
+]);
+
+function metadata(raw: unknown) {
+	const { id, name, type, status, assignedEncodingId, assignedIngestPointId } =
+		sanitizeStreamKeyListItem(raw);
+	return { id, name, type, status, assignedEncodingId, assignedIngestPointId };
+}
+
+function upstreamStatus(error: unknown) {
+	const status = (error as { httpStatusCode?: unknown } | null)?.httpStatusCode;
+	return typeof status === "number" &&
+		Number.isInteger(status) &&
+		status >= 400 &&
+		status <= 599
+		? status
+		: 502;
+}
+
+// Bind the API key and organization to the same account snapshot. Do not
+// automatically follow redirects or retry a reservation on an ambiguous result.
+function metadataClient(
+	binding: Parameters<typeof bitmovinClientFromBinding>[0],
+) {
+	let retryAfter: string | null = null;
+	let throttled = false;
+	let sent = false;
+	const api = bitmovinClientFromBinding(
+		binding,
+		AbortSignal.timeout(15_000),
+		async (_, response) => {
+			if (response.status === 429) {
+				throttled = true;
+				retryAfter = response.headers.get("Retry-After");
+			}
+		},
+		() => {
+			if (sent) throw new Error("Duplicate stream key request");
+			sent = true;
+		},
+		"error",
+	);
+	return {
+		api,
+		quotaResponse(error: unknown) {
+			if (!throttled && upstreamStatus(error) !== 429) return null;
+			const response = jsonError(429, "Stream key check rate limited");
+			if (
+				retryAfter &&
+				(/^\d+$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))
+			)
+				response.headers.set("Retry-After", retryAfter);
+			return response;
+		},
+	};
+}
+
+async function wizardResponse(
+	req: Request,
+	body: z.infer<typeof wizardSchema>,
+) {
+	const { bitmovinAccountId } = body;
+	const ctx = await getServerContext();
+	const binding =
+		await ctx.bitmovinAccounts.revealForEncoding(bitmovinAccountId);
+	if (!binding) return jsonError(404, "Bitmovin account not found");
+	const { api, quotaResponse } = metadataClient(binding);
+	const keys = api.encoding.live.streamKeys;
+	if (body.mode === "inspectForLive") {
+		try {
+			const data = metadata(await keys.get(body.streamKeyId));
+			if (data.id !== body.streamKeyId)
+				return jsonError(502, "Stream key not confirmed");
+			return NextResponse.json(data);
+		} catch (error) {
+			return (
+				quotaResponse(error) ??
+				jsonError(
+					upstreamStatus(error) === 404 ? 404 : 502,
+					"Unable to confirm stream key",
+				)
+			);
+		}
+	}
+	const request = { name: body.name, type: "RESERVED" as StreamKeyType };
+	const result = await auditedBitmovinCall({
+		req,
+		ctx,
+		bitmovinAccountId,
+		method: "POST",
+		path: "/encoding/live/stream-keys",
+		request: auditSnapshot(request, ["value"]),
+		call: async () => {
+			try {
+				return metadata(await keys.create(new StreamKey(request)));
+			} catch (error) {
+				// An SDK error may echo its raw response. Keep only the status.
+				throw Object.assign(new Error("Stream key reservation failed"), {
+					httpStatusCode: upstreamStatus(error),
+				});
+			}
+		},
+		responseSnapshot: (item) => ({
+			id: item.id,
+			status: item.status,
+			type: item.type,
+		}),
+	});
+	if (!result.ok) return result.response;
+	if (
+		!z.uuid().safeParse(result.result.id).success ||
+		result.result.type !== "RESERVED"
+	)
+		return jsonError(502, "Stream key reservation not confirmed");
+	return NextResponse.json(result.result, { status: 201 });
 }
 
 const bodySchema = z.strictObject({
@@ -96,7 +235,21 @@ const bodySchema = z.strictObject({
  * LiveChannel.streamKey.
  */
 export async function POST(req: Request) {
-	const parsed = bodySchema.safeParse(await readJson(req));
+	const input = await readJson(req);
+	if (input && typeof input === "object" && "mode" in input) {
+		const form = wizardSchema.safeParse(input);
+		let response: NextResponse;
+		try {
+			response = form.success
+				? await wizardResponse(req, form.data)
+				: jsonError(400, "Invalid stream key operation");
+		} catch (error) {
+			response = routeError(error);
+		}
+		response.headers.set("Cache-Control", "no-store");
+		return response;
+	}
+	const parsed = bodySchema.safeParse(input);
 	if (!parsed.success) {
 		return validationError(parsed.error);
 	}

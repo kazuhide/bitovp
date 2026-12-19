@@ -82,4 +82,6 @@ RUN --network=none pnpm --filter @bitovp/web exec tsx --version \
 	&& pnpm --filter @bitovp/web exec next --version
 
 ENV BITOVP_BIND_HOST=0.0.0.0
-CMD ["pnpm", "--filter", "@bitovp/web", "run", "start"]
+# Keep the image working directory for maintenance commands. The server can
+# run directly, leaving the 1 GiB limit to the ingress and Next.js.
+CMD ["sh", "-c", "cd /app/apps/web && exec node --import tsx runtime/ingress.ts"]

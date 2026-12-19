@@ -4,7 +4,7 @@ import {
 	ipAllowedByPolicy,
 	normalizeClientIp,
 	validateIpCidrs,
-} from "@bitovp/core";
+} from "@bitovp/core/ip-policy";
 
 export const CLIENT_IP_HEADER = "x-bitovp-client-ip";
 export const CLIENT_IP_PROOF_HEADER = "x-bitovp-client-ip-proof";

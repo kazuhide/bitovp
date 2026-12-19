@@ -71,7 +71,7 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/lib/server/create-request.test.ts": 11,
 				"src/app/api/encoding-jobs/route.test.ts": 102,
-				"src/app/api/live-channels/route.test.ts": 106,
+				"src/app/api/live-channels/route.test.ts": 114,
 				"src/app/api/feeder-sessions/route.test.ts": 51,
 			},
 		},
@@ -97,7 +97,7 @@ export const FEATURES = Object.freeze(
 				"src/app/vod/new/vod-plan.property.test.ts": 10,
 				"src/lib/wizard-draft-vod.fuzz.test.ts": 4,
 				"src/lib/wizard-draft.test.ts": 146,
-				"src/lib/wizard-draft-hook.test.tsx": 28,
+				"src/lib/wizard-draft-hook.test.tsx": 29,
 			},
 		},
 		{

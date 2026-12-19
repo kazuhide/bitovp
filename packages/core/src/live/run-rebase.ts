@@ -274,17 +274,11 @@ export function hasMsl5Marker(plan: LiveChannelPlan): boolean {
 	return plan.outputs.some((output) => outputHasMsl5Marker(output));
 }
 
-export function compileLiveRunStepLog(
-	plan: LiveChannelPlan,
-	run: { seq: number; runId: string },
-): { entries: StepLogEntry[]; outputPrefix: string } {
-	const compile = isAisaManagedLivePlan(plan)
-		? compileAisaManagedLiveChannel
-		: compileLiveChannel;
+export function isDedicatedLiveIngestRoot(plan: LiveChannelPlan): boolean {
 	// A dedicated Live Media Ingest publishing point expects all tracks
 	// at its root on every broadcast. Keep the historical rebase function
 	// intact for old runs and for any storage or mirrored plan.
-	const fixedIngestRoot =
+	return (
 		plan.outputs.length === 1 &&
 		plan.outputs[0]?.kind === "LIVE_MEDIA_INGEST" &&
 		!plan.deliveryMirrors?.length &&
@@ -294,8 +288,18 @@ export function compileLiveRunStepLog(
 			(m) =>
 				m.destination?.outputKey === plan.outputs[0]?.key &&
 				m.destination?.path === "/",
-		);
-	if (run.seq >= 2 && !fixedIngestRoot) {
+		)
+	);
+}
+
+export function compileLiveRunStepLog(
+	plan: LiveChannelPlan,
+	run: { seq: number; runId: string },
+): { entries: StepLogEntry[]; outputPrefix: string } {
+	const compile = isAisaManagedLivePlan(plan)
+		? compileAisaManagedLiveChannel
+		: compileLiveChannel;
+	if (run.seq >= 2 && !isDedicatedLiveIngestRoot(plan)) {
 		const rebased = rebaseLivePlanForRun(plan, run);
 		return {
 			entries: initStepLog(compile(rebased.plan)),

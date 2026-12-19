@@ -8,6 +8,7 @@ import {
 	historicalLiveChannelPlanSchema,
 	isAisaManagedLivePlan,
 	isHeAac,
+	type LiveChannelPlan,
 	liveChannelPlanSchema,
 	moqDraftVersionSchema,
 } from "@bitovp/core";
@@ -50,9 +51,10 @@ import {
 	WizardPlanLayout,
 } from "@/components/wizard-plan-columns";
 import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { RoleAccess } from "@/lib/auth/use-role-access";
+import type { LiveReceiptMetadata } from "@/lib/creation-submission";
 import {
 	type LiveWizardReceiptStatus,
 	useCreationSubmission,
@@ -93,10 +95,24 @@ import {
 	withMslStreamFormat,
 } from "./build-live-plan";
 import { LiveDvbSubtitlesSection } from "./dvb-subtitles-section";
+import {
+	evaluationStorageKind,
+	generatedParent,
+	markParentUsed,
+	outsideArchivePaths,
+	parentAlreadyUsed,
+	validEvaluationStorage,
+	withEvaluationFolder,
+	withEvaluationStorage,
+} from "./evaluation-output";
+import { isEvaluationPreset, isStorageLivePreset } from "./evaluation-presets";
 import { LiveFallbackRegions } from "./fallback-regions-section";
 import { InputSection } from "./input-section";
 import { LiveLadderSection } from "./ladder-section";
-import { clearUnsupportedLiveDrmAcls } from "./live-output-model";
+import {
+	clearUnsupportedLiveDrmAcls,
+	syncArchivePath,
+} from "./live-output-model";
 import {
 	type ImportedLivePlan,
 	importLivePlanDocument,
@@ -129,6 +145,7 @@ import {
 import { LiveManifestListSection } from "./manifest-list-section";
 import { LiveMirrorListSection } from "./mirror-list-section";
 import { LivePackagingSection } from "./packaging-section";
+import { useReservationReview } from "./reservation-review";
 import {
 	EMPTY_SCHEDULE_DRAFT,
 	type ScheduleDraft,
@@ -136,6 +153,11 @@ import {
 	scheduleFromDraft,
 } from "./schedule-section";
 import { LiveStartSection } from "./start-section";
+import {
+	clearReservedKeySelection,
+	reservations,
+	selectedKeys,
+} from "./static-key-choice";
 
 // Review keeps its stored step ID so earlier drafts still open on Review.
 const REVIEW_STEP = 8;
@@ -160,6 +182,12 @@ class LocalizedWizardError extends Error {
 }
 
 function wizardSubmitError(t: Translator, error: unknown): string {
+	if (
+		error instanceof ApiError &&
+		error.status === 410 &&
+		error.message === t("liveKeys.removedReceipt")
+	)
+		return error.message;
 	return error instanceof LocalizedWizardError
 		? error.customerMessage
 		: localizedCustomerError(t, error, "ui.createFailed");
@@ -169,6 +197,53 @@ function hasNewlyEditableAudio(state: LiveWizardState) {
 	return state.audios.some(
 		(audio) => audio.name !== undefined && !isHeAac(audio.codec),
 	);
+}
+
+function hasVideoOnlyArchive(state: LiveWizardState) {
+	return !!state.archive && !state.archive.muxing.additionalStreamKeys?.length;
+}
+
+type EditablePlanSource = {
+	fillImportedAccount: boolean;
+	duplicateFrom: string | undefined;
+	raw: Record<string, unknown>;
+};
+
+function liveWizardIntent(
+	state: LiveWizardState,
+	imported: ImportedLivePlan | null,
+	source: EditablePlanSource | null,
+	duplicateFrom: string | undefined,
+	normalized: LiveChannelPlan,
+	schedule?: Extract<
+		ReturnType<typeof scheduleFromDraft>,
+		{ ok: true }
+	>["schedule"],
+) {
+	const slot = schedule ? { schedule } : {};
+	const plan = imported
+		? buildSubmissionPlan(imported, state.accountId)
+		: buildLiveChannelPlan(state);
+	const request = { plan, ...slot };
+	// A retry must match the earlier wire request, including explicit defaults.
+	// MoQ used the original document. Video-only MP4 imports used both JSON
+	// and rebuilt form requests. Only offer both for the same unchanged plan.
+	const videoOnly = hasVideoOnlyArchive(state);
+	if (
+		!imported &&
+		(state.output.kind === "MOQ" || videoOnly) &&
+		source &&
+		source.duplicateFrom === duplicateFrom
+	) {
+		const original = buildSubmissionPlan(source, state.accountId);
+		const parsed = liveChannelPlanSchema.safeParse(original);
+		if (parsed.success && plansDeepEqual(parsed.data, normalized))
+			return {
+				request: { plan: original, ...slot },
+				equivalentLiveRequest: videoOnly ? request : undefined,
+			};
+	}
+	return { request, equivalentLiveRequest: undefined };
 }
 
 // Copying opens the original JSON for repair. Creating a channel and saving
@@ -219,6 +294,7 @@ function chooseLiveEditor(
 export function LiveWizard({
 	initialPreset,
 	initialRelayPrefix,
+	initialOutputPrefix,
 	duplicateFrom,
 	submitLabel,
 	aisaPreviewEnabled: configuredAisa = false,
@@ -228,6 +304,7 @@ export function LiveWizard({
 }: {
 	initialPreset?: LivePreset;
 	initialRelayPrefix?: string;
+	initialOutputPrefix?: string;
 	duplicateFrom?: string;
 	submitLabel?: string;
 	aisaPreviewEnabled?: boolean;
@@ -281,7 +358,12 @@ export function LiveWizard({
 	const [scheduleDraft, setScheduleDraft] =
 		useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
 	const [state, setFormState] = useState<LiveWizardState>(() => {
-		const initial = newLiveState(initialPreset, initialRelayPrefix);
+		const initial = newLiveState(
+			initialPreset,
+			isStorageLivePreset(initialPreset)
+				? initialOutputPrefix
+				: initialRelayPrefix,
+		);
 		return initialAisaEnabled && configuredAisa && aisaFeatureUserId
 			? setAisaLiveEnabled({ ...initial, inputKind: "RTMP" }, true)
 			: initial;
@@ -289,7 +371,9 @@ export function LiveWizard({
 	const setState = useCallback((update: SetStateAction<LiveWizardState>) => {
 		setFormState((previous) =>
 			clearUnsupportedLiveDrmAcls(
-				typeof update === "function" ? update(previous) : update,
+				syncArchivePath(
+					typeof update === "function" ? update(previous) : update,
+				),
 			),
 		);
 	}, []);
@@ -301,20 +385,27 @@ export function LiveWizard({
 	// preview and submission until edited as JSON or discarded.
 	const [imported, setImported] = useState<ImportedLivePlan | null>(null);
 	const [showImport, setShowImport] = useState(false);
+	const [importGeneration, setImportGeneration] = useState(0);
 	const [fileToLoad, setFileToLoad] = useState<ImportedLivePlan | null>(null);
 	const [importText, setImportText] = useState("");
 	const [importError, setImportError] = useState<string | null>(null);
 	const [importLoadedForEditing, setImportLoadedForEditing] = useState(false);
 	// Output storage browser (S3 prefix picker) — segments/manifests land here.
 	const [browseOutput, setBrowseOutput] = useState(false);
+	const pickerGeneration = useRef(0);
+	const [currentGeneration, setCurrentGeneration] = useState(0);
+	function browse(open: boolean) {
+		pickerGeneration.current++;
+		setCurrentGeneration(pickerGeneration.current);
+		setBrowseOutput(open);
+	}
+
+	const [confirmation, setConfirmation] = useState<string>();
+
 	// Duplicate: ?from=<id> prefills the form from an existing channel's plan
 	// (the clean retry for a failed channel — a fresh provision, no stale ids).
 	const [appliedDuplicate, setAppliedDuplicate] = useState<string | null>(null);
-	const editablePlanSource = useRef<{
-		fillImportedAccount: boolean;
-		duplicateFrom: string | undefined;
-		raw: Record<string, unknown>;
-	} | null>(null);
+	const editablePlanSource = useRef<EditablePlanSource | null>(null);
 	const [copiedPrefix, setCopiedPrefix] = useState<string>();
 	const [duplicatedFrom, setDuplicatedFrom] = useState<string | null>(null);
 	const [duplicateError, setDuplicateError] = useState<string | null>(null);
@@ -337,6 +428,8 @@ export function LiveWizard({
 	const creation = useCreationSubmission(
 		"live",
 		`wizard:${duplicateFrom ?? newDraftContext}`,
+		false,
+		finishLiveReceipt,
 	);
 	const duplicate = useQuery({
 		queryKey: ["live-channel-duplicate", duplicateFrom],
@@ -397,13 +490,16 @@ export function LiveWizard({
 				duplicateFrom,
 				raw: duplicate.data.plan as Record<string, unknown>,
 				fillImportedAccount:
-					!form.state.accountId && hasNewlyEditableAudio(form.state),
+					!form.state.accountId &&
+					(hasNewlyEditableAudio(form.state) ||
+						hasVideoOnlyArchive(form.state)),
 			};
 			if (hasRelayLayout(form.state))
 				setCopiedPrefix(form.state.output.basePath);
-			setState(form.state);
+			const cloned = clearReservedKeySelection(form.state);
+			setState(cloned);
 			setImported(null);
-			draftBase.current = form.state;
+			draftBase.current = cloned;
 			setAppliedDraftContext(
 				`from:${duplicateFrom}:${draftFingerprint(duplicate.data.plan)}`,
 			);
@@ -453,7 +549,9 @@ export function LiveWizard({
 				duplicateFrom,
 				raw: fileToLoad.raw,
 				fillImportedAccount:
-					!editor.state.accountId && hasNewlyEditableAudio(editor.state),
+					!editor.state.accountId &&
+					(hasNewlyEditableAudio(editor.state) ||
+						hasVideoOnlyArchive(editor.state)),
 			};
 			setState(editor.state);
 			draftBase.current = editor.state;
@@ -492,7 +590,7 @@ export function LiveWizard({
 	const aisaBlocked =
 		aisaRequested && (!aisaPreviewEnabled || scheduleDraft.enabled);
 	const preset =
-		!imported && !importLoadedForEditing && !aisaRequested
+		!imported && !importLoadedForEditing && !aisaRequested && !duplicateFrom
 			? initialPreset
 			: undefined;
 	const relay =
@@ -501,14 +599,30 @@ export function LiveWizard({
 			!importLoadedForEditing &&
 			!aisaRequested &&
 			copiedPrefix !== undefined);
+	const storagePreset = isStorageLivePreset(preset);
+	const evaluationPreset = isEvaluationPreset(preset);
+	const parent = storagePreset ? generatedParent(state) : undefined;
+	const [usedParent, setUsedParent] = useState<string>();
+	useEffect(() => {
+		const refresh = () =>
+			setUsedParent(parent && parentAlreadyUsed(parent) ? parent : undefined);
+		refresh();
+		window.addEventListener("pageshow", refresh);
+		return () => window.removeEventListener("pageshow", refresh);
+	}, [parent]);
+	const currentStorageCredentials = storagePreset
+		? allCredentials.filter((c) => evaluationStorageKind(c.provider) !== null)
+		: allCredentials;
 	const requiredProvider = relay
 		? "GENERIC_S3"
 		: preset
 			? PRESET_PROVIDER[preset]
 			: undefined;
 	const providerMatches = (provider: string) =>
-		!requiredProvider ||
-		liveOutputKindForProvider(provider) === requiredProvider;
+		storagePreset
+			? evaluationStorageKind(provider) !== null
+			: !requiredProvider ||
+				liveOutputKindForProvider(provider) === requiredProvider;
 	const pickerProviders = BROWSABLE_STORAGE_PROVIDERS.filter(providerMatches);
 	const prefixError =
 		relay &&
@@ -521,17 +635,25 @@ export function LiveWizard({
 			? t("live.setup.invalidBucket")
 			: undefined;
 	const providerProblem =
-		requiredProvider &&
+		storagePreset &&
 		state.output.credentialId &&
 		!allCredentials.some(
-			(entry) =>
-				entry.id === state.output.credentialId &&
-				providerMatches(entry.provider),
+			(c) =>
+				c.id === state.output.credentialId &&
+				evaluationStorageKind(c.provider) === state.output.kind,
 		)
-			? t("live.setup.selectProvider", {
-					provider: CREDENTIAL_PROVIDER_LABELS[requiredProvider],
-				})
-			: undefined;
+			? t("liveEvaluation.chooseStorage")
+			: requiredProvider &&
+					state.output.credentialId &&
+					!allCredentials.some(
+						(entry) =>
+							entry.id === state.output.credentialId &&
+							providerMatches(entry.provider),
+					)
+				? t("live.setup.selectProvider", {
+						provider: CREDENTIAL_PROVIDER_LABELS[requiredProvider],
+					})
+				: undefined;
 	const presetProblem =
 		providerProblem ??
 		bucketError ??
@@ -557,7 +679,40 @@ export function LiveWizard({
 					),
 				}
 			: rawEvaluation;
+	const validDestinations =
+		!storagePreset ||
+		(credentials.isSuccess && validEvaluationStorage(state, allCredentials));
+	const reviewPaths =
+		storagePreset && evaluation.ok && evaluation.ops.length
+			? outsideArchivePaths(state, evaluation.plan)
+			: undefined;
+	const confirmedPaths = reviewPaths
+		? JSON.stringify([
+				state.output.credentialId,
+				state.output.bucket,
+				state.output.basePath,
+				reviewPaths,
+			])
+		: undefined;
+	const confirmationPending =
+		!!confirmedPaths && confirmation !== confirmedPaths;
+	const reuse = !!parent && usedParent === parent;
+	const changeParent = () =>
+		setState(withEvaluationFolder(state, `live/${crypto.randomUUID()}`));
 	const planAccount = imported ? importedAccountId(imported) : undefined;
+	const keyReview = useReservationReview(
+		planAccount || state.accountId,
+		imported
+			? reservations(rawEvaluation.ok ? rawEvaluation.plan : null)
+			: selectedKeys(state),
+		Boolean(imported || importLoadedForEditing),
+		JSON.stringify([
+			duplicateFrom,
+			importGeneration,
+			imported ? "json" : importLoadedForEditing ? "file" : "form",
+		]),
+	);
+	const reservationNames = keyReview.names;
 	const moqOutput = evaluation.ok
 		? evaluation.plan.outputs.find((output) => output.kind === "MOQ")
 		: undefined;
@@ -590,16 +745,16 @@ export function LiveWizard({
 		scheduleDraft,
 		submittedAutoShutdown,
 	);
+	const liveDraftContext =
+		duplicateFrom === undefined
+			? newDraftContext
+			: appliedDuplicate === duplicateFrom && !duplicateError
+				? appliedDraftContext
+				: null;
 	const draft = useWizardDraft({
 		kind: "live",
-		context:
-			imported || importLoadedForEditing
-				? null
-				: duplicateFrom === undefined
-					? newDraftContext
-					: appliedDuplicate === duplicateFrom && !duplicateError
-						? appliedDraftContext
-						: null,
+		context: imported || importLoadedForEditing ? null : liveDraftContext,
+		liveRecoveryContext: liveDraftContext,
 		value: { ...state, schedule: scheduleDraft },
 		step,
 		onRestore: (saved) => {
@@ -613,11 +768,75 @@ export function LiveWizard({
 			setStep(saved.step === PREVIOUS_SCHEDULE_STEP ? 0 : saved.step);
 		},
 	});
+	async function finishLiveReceipt(receipt: LiveReceiptMetadata) {
+		const originalParent =
+			receipt.generatedParent ??
+			(receipt.matchesLegacyWizard ? parent : undefined);
+		if (originalParent) {
+			markParentUsed(originalParent);
+			if (originalParent === parent) setUsedParent(originalParent);
+		}
+		// Two form snapshots can produce the same wire payload. A legacy
+		// receipt cannot authorize clearing a draft without its original digest.
+		if (receipt.draftDigest)
+			await draft.finishRecoveredLive(receipt.draftDigest);
+	}
+	const legacyReservation =
+		creation.canInspectSingleLegacyWizard ||
+		(creation.hasLegacyLiveReceipt && keyReview.required);
+	const recovery = useWizardSubmission(
+		() => {
+			const legacy =
+				(creation.hasLegacyLiveReceipt || creation.hasReservationReceipt) &&
+				keyReview.required &&
+				evaluation.ok &&
+				scheduleVerdict.ok
+					? liveWizardIntent(
+							state,
+							imported,
+							editablePlanSource.current,
+							duplicateFrom,
+							evaluation.plan,
+							scheduleVerdict.schedule,
+						)
+					: undefined;
+			return async () => {
+				const channel = await creation.recoverReservedLive(
+					legacy?.request,
+					undefined,
+					legacy?.equivalentLiveRequest,
+				);
+				await finishLiveReceipt(channel);
+				return channel;
+			};
+		},
+		() => undefined,
+		(channel) => {
+			router.push(`/live/${channel.id}`);
+		},
+	);
 	const submit = useWizardSubmission(
 		() => {
+			if (!keyReview.ready)
+				throw new LocalizedWizardError(t("liveKeys.unavailable"));
 			if (fileToLoad)
 				throw new LocalizedWizardError(t("wizardX.importReceiptChecking"));
 			if (presetProblem) throw new LocalizedWizardError(presetProblem);
+			// The query cache can change before React repaints the review.
+			const latestCredentials = storagePreset
+				? queryClient.getQueryState<CredentialSummaryWire[]>(["credentials"])
+				: undefined;
+			if (
+				!validDestinations ||
+				(storagePreset &&
+					(latestCredentials?.status !== "success" ||
+						!validEvaluationStorage(state, latestCredentials.data ?? [])))
+			)
+				throw new LocalizedWizardError(t("liveEvaluation.chooseStorage"));
+			if (confirmationPending)
+				throw new LocalizedWizardError(t("liveEvaluation.confirm"));
+			if (parent && parentAlreadyUsed(parent))
+				throw new LocalizedWizardError(t("liveEvaluation.reuse"));
 			if (aisaBlocked)
 				throw new LocalizedWizardError(
 					evaluation.ok ? t("ui.blocked") : evaluation.zodMessage,
@@ -634,35 +853,41 @@ export function LiveWizard({
 					t(verdict.errorKey as MessageKey, verdict.params),
 				);
 			}
-			let plan = imported
-				? buildSubmissionPlan(imported, state.accountId)
-				: buildLiveChannelPlan(state);
-			const source = editablePlanSource.current;
-			// Keep the released MoQ form's unchanged-import request representation.
-			if (
-				!imported &&
-				state.output.kind === "MOQ" &&
-				source &&
-				source.duplicateFrom === duplicateFrom
-			) {
-				const original = buildSubmissionPlan(source, state.accountId);
-				const parsed = liveChannelPlanSchema.safeParse(original);
-				if (parsed.success && plansDeepEqual(parsed.data, current.plan))
-					plan = original;
-			}
-			const request = {
-				plan,
-				...(verdict.schedule ? { schedule: verdict.schedule } : {}),
-			};
-			return () =>
-				creation.submit<{ id: string }>(
+			const { request, equivalentLiveRequest } = liveWizardIntent(
+				state,
+				imported,
+				editablePlanSource.current,
+				duplicateFrom,
+				current.plan,
+				verdict.schedule,
+			);
+			return async () => {
+				const channel = await creation.submit<{ id: string }>(
 					request,
 					undefined,
-					imported?.rawNoticeKey ? undefined : { currentLiveWizard: true },
+					imported?.rawNoticeKey && !keyReview.required
+						? undefined
+						: {
+								...(!imported?.rawNoticeKey && {
+									currentLiveWizard: true as const,
+								}),
+								...(equivalentLiveRequest && { equivalentLiveRequest }),
+								...(keyReview.required && {
+									reservedLive: true,
+									generatedParent: parent,
+									draftDigest: await draft.liveSubmissionDigest(),
+								}),
+							},
 				);
+				if (parent) {
+					markParentUsed(parent);
+					setUsedParent(parent);
+				}
+				return channel;
+			};
 		},
 		() =>
-			!imported && !importLoadedForEditing
+			!creation.needsReservationLookup && !imported && !importLoadedForEditing
 				? draft.afterSubmission()
 				: undefined,
 		(channel) => router.push(`/live/${channel.id}`),
@@ -672,6 +897,14 @@ export function LiveWizard({
 		setState((prev) => ({ ...prev, ...partial }));
 
 	function selectAccount(accountId: string) {
+		if (accountId === state.accountId) return;
+
+		const change = (partial: Partial<LiveWizardState>) =>
+			setState((prev) => ({
+				...clearReservedKeySelection(prev),
+				...partial,
+				accountId,
+			}));
 		const source = editablePlanSource.current;
 		if (
 			source?.duplicateFrom === duplicateFrom &&
@@ -680,13 +913,12 @@ export function LiveWizard({
 		) {
 			source.fillImportedAccount = false;
 			if (!state.accountId) {
-				patch({ accountId });
+				change({});
 				return;
 			}
 		}
 		const account = accounts.data?.find((item) => item.id === accountId);
-		patch({
-			accountId,
+		change({
 			...(account
 				? {
 						cloudRegion:
@@ -694,7 +926,9 @@ export function LiveWizard({
 							DEFAULT_LIVE_WIZARD_STATE.cloudRegion,
 						encoderVersion:
 							account.defaults?.encoderVersion ??
-							DEFAULT_LIVE_WIZARD_STATE.encoderVersion,
+							(evaluationPreset
+								? "STABLE"
+								: DEFAULT_LIVE_WIZARD_STATE.encoderVersion),
 					}
 				: {}),
 		});
@@ -725,6 +959,13 @@ export function LiveWizard({
 	}
 
 	function selectOutputCredential(id: string) {
+		if (storagePreset) {
+			const provider = allCredentials.find((c) => c.id === id)?.provider;
+			if (id && !evaluationStorageKind(provider)) return;
+			setState((prev) => withEvaluationStorage(prev, allCredentials, id));
+			browse(!!id && BROWSABLE_STORAGE_PROVIDERS.some((p) => p === provider));
+			return;
+		}
 		if (!id) {
 			setState((prev) => ({
 				...prev,
@@ -824,6 +1065,10 @@ export function LiveWizard({
 	 */
 
 	const submitDisabled =
+		!keyReview.ready ||
+		!validDestinations ||
+		confirmationPending ||
+		reuse ||
 		!scheduleVerdict.ok ||
 		fileToLoad !== null ||
 		!evaluation.ok ||
@@ -833,9 +1078,32 @@ export function LiveWizard({
 		submit.isPending;
 
 	const submitButton = (label: string) => (
-		<Button disabled={submitDisabled} onClick={() => submit.mutate()}>
-			{submit.isPending ? t("ui.creating") : (submitLabel ?? label)}
-		</Button>
+		<>
+			{(creation.hasReservationReceipt || legacyReservation) && (
+				<>
+					<Button
+						disabled={recovery.isPending || submit.isPending}
+						onClick={() => recovery.mutate()}
+					>
+						{t("liveKeys.checkReceipt")}
+					</Button>
+					{recovery.isError && (
+						<p role="alert">{t("liveKeys.pendingReceipt")}</p>
+					)}
+				</>
+			)}
+			{recovery.error instanceof ApiError && recovery.error.status === 410 && (
+				<p role="alert">{t("liveKeys.removedReceipt")}</p>
+			)}
+			{!creation.needsReservationLookup && (
+				<Button
+					disabled={recovery.isPending || submitDisabled}
+					onClick={() => submit.mutate()}
+				>
+					{submit.isPending ? t("ui.creating") : (submitLabel ?? label)}
+				</Button>
+			)}
+		</>
 	);
 
 	const receiptNotice =
@@ -1068,6 +1336,7 @@ export function LiveWizard({
 									setImportError(t("aisaLive.previewUnavailable"));
 									return;
 								}
+								setImportGeneration((value) => value + 1);
 								setFileToLoad(result.imported);
 							}}
 						>
@@ -1134,6 +1403,7 @@ export function LiveWizard({
 						{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
 						{evaluation.ok ? <CustomLiveNotice plan={evaluation.plan} /> : null}
 						<div className="flex flex-wrap gap-2">
+							{keyReview.panel}
 							{submitButton(t("ui.createChannelImportedPlan"))}
 							<RoleAccess control="live.new.template">
 								{evaluation.ok &&
@@ -1316,7 +1586,11 @@ export function LiveWizard({
 								<Field
 									label={t("wizard.cloudRegion")}
 									htmlFor="lw-region"
-									help={t("live.setup.region")}
+									help={
+										evaluationPreset
+											? `${t("live.setup.region")} ${t("liveEvaluation.region")}`
+											: t("live.setup.region")
+									}
 								>
 									<SelectNative
 										id="lw-region"
@@ -1430,11 +1704,19 @@ export function LiveWizard({
 					) : null}
 
 					{step === 1 ? (
-						<InputSection
-							state={state}
-							credentials={allCredentials}
-							onPatch={patch}
-						/>
+						<>
+							<InputSection
+								accountLabel={
+									accounts.data?.find((item) => item.id === state.accountId)
+										?.label
+								}
+								reservationNames={reservationNames}
+								state={state}
+								credentials={allCredentials}
+								onPatch={patch}
+							/>
+							{keyReview.status}
+						</>
 					) : null}
 
 					{step === 2 && !aisaEnabled ? (
@@ -1463,10 +1745,14 @@ export function LiveWizard({
 											: isMoq
 												? t("live.setup.moqHelp")
 												: state.output.kind === "LIVE_MEDIA_INGEST"
-													? t("live.setup.cmaf-abrHelp")
+													? preset === "cmaf-abr-30fps"
+														? t("live.setup.cmaf-abr-30fpsHelp")
+														: t("live.setup.cmaf-abrHelp")
 													: state.output.kind === "AKAMAI_MSL"
 														? t("live.mslVersionHelp")
-														: t("ui.s3AzureBlobSftpLiveSegmentsAnd")
+														: storagePreset
+															? t("liveEvaluation.chooseStorage")
+															: t("ui.s3AzureBlobSftpLiveSegmentsAnd")
 									}
 								>
 									<SelectNative
@@ -1743,7 +2029,7 @@ export function LiveWizard({
 													<Button
 														variant="secondary"
 														size="sm"
-														onClick={() => setBrowseOutput(true)}
+														onClick={() => browse(true)}
 													>
 														{t("ui.browse")}
 													</Button>
@@ -1790,6 +2076,17 @@ export function LiveWizard({
 										<Field
 											label={t("uiX.outputFolderLabel")}
 											htmlFor="lw-out-base"
+											trailing={
+												storagePreset ? (
+													<Button
+														size="sm"
+														variant="secondary"
+														onClick={changeParent}
+													>
+														{t("live.setup.generate")}
+													</Button>
+												) : undefined
+											}
 											help={t(
 												"ui.theChannelNameIsAppendedAutomaticallyOutputs",
 												{
@@ -1808,17 +2105,16 @@ export function LiveWizard({
 													) ?? state.output.basePath
 												}
 												onChange={(e) =>
-													patch({
-														output: {
-															...state.output,
-															basePath: joinOutputName(
-																e.target.value,
-																liveOutputName(state.name),
-															),
-														},
-													})
+													setState(withEvaluationFolder(state, e.target.value))
 												}
 											/>
+											{storagePreset ? (
+												<p className="mt-1 wrap-anywhere text-xs text-zinc-400">
+													{t("liveEvaluation.path", {
+														path: state.output.basePath,
+													})}
+												</p>
+											) : null}
 										</Field>
 									)}
 								</div>
@@ -1901,14 +2197,14 @@ export function LiveWizard({
 					{step === 3 && !aisaEnabled && (!isMoq || hasStorageMirrors) ? (
 						<LiveMirrorListSection
 							state={state}
-							credentials={allCredentials}
+							credentials={currentStorageCredentials}
 							onPatch={patch}
 						/>
 					) : null}
 					{step === 4 && !aisaEnabled ? (
 						<LivePackagingSection
 							state={state}
-							credentials={allCredentials}
+							credentials={currentStorageCredentials}
 							onPatch={patch}
 						/>
 					) : null}
@@ -1986,8 +2282,59 @@ export function LiveWizard({
 					{step === REVIEW_STEP && !imported ? (
 						<div className="space-y-3">
 							{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
-							{evaluation.ok ? (
-								<LivePlanSummary plan={evaluation.plan} />
+							{evaluation.ok &&
+							(!evaluationPreset ||
+								(validDestinations && evaluation.ops.length > 0)) ? (
+								<LivePlanSummary
+									plan={evaluation.plan}
+									ops={evaluationPreset ? evaluation.ops : undefined}
+									reservationNames={reservationNames}
+								/>
+							) : null}
+							{evaluationPreset ? (
+								<p className="text-amber-400 text-sm">
+									{t("liveEvaluation.billing")}
+								</p>
+							) : null}
+							{storagePreset && !validDestinations ? (
+								<p role="alert" className="text-sm text-amber-400">
+									{t("liveEvaluation.chooseStorage")}
+								</p>
+							) : null}
+							{storagePreset && (!parent || reuse) ? (
+								<div className="space-y-1 text-sm text-amber-400" role="alert">
+									<p className="wrap-anywhere">
+										{reuse
+											? t("liveEvaluation.reuse")
+											: t("liveEvaluation.overwrite")}{" "}
+										{state.output.basePath}
+									</p>
+									<Button size="sm" variant="secondary" onClick={changeParent}>
+										{t("live.setup.generate")}
+									</Button>
+								</div>
+							) : null}
+							{reviewPaths ? (
+								<div className="space-y-1 text-sm text-amber-400">
+									<p className="wrap-anywhere">
+										{t("liveEvaluation.outside", {
+											first: reviewPaths.first,
+											next: reviewPaths.next,
+										})}
+									</p>
+									<label className="flex items-center gap-2">
+										<input
+											type="checkbox"
+											checked={!confirmationPending}
+											onChange={(e) =>
+												setConfirmation(
+													e.target.checked ? confirmedPaths : undefined,
+												)
+											}
+										/>
+										{t("liveEvaluation.confirm")}
+									</label>
+								</div>
 							) : null}
 							{evaluation.ok ? (
 								<CustomLiveNotice plan={evaluation.plan} />
@@ -2058,9 +2405,13 @@ export function LiveWizard({
 								</p>
 							) : null}
 							<div className="flex flex-wrap items-center gap-2">
+								{keyReview.panel}
 								{submitButton(t("ui.createLiveChannel"))}
 								<RoleAccess control="live.new.template">
 									{evaluation.ok &&
+									validDestinations &&
+									!confirmationPending &&
+									!reuse &&
 									!evaluation.issues.some(
 										(issue) => issue.level === "error",
 									) ? (
@@ -2115,14 +2466,44 @@ export function LiveWizard({
 				providers={pickerProviders}
 				initialCredentialId={state.output.credentialId}
 				initialBucket={state.output.bucket}
-				onClose={() => setBrowseOutput(false)}
+				onClose={() => {
+					if (currentGeneration === pickerGeneration.current) browse(false);
+				}}
 				onSelect={({ credentialId, bucket, path }) => {
+					if (storagePreset) {
+						if (!browseOutput || currentGeneration !== pickerGeneration.current)
+							return;
+						const current = queryClient.getQueryData<CredentialSummaryWire[]>([
+							"credentials",
+						]);
+						if (
+							current &&
+							queryClient.getQueryState(["credentials"])?.status === "success"
+						) {
+							setState((prev) =>
+								prev.output.credentialId === state.output.credentialId
+									? withEvaluationStorage(prev, current, credentialId, {
+											bucket,
+											path,
+										})
+									: prev,
+							);
+						}
+						browse(false);
+						return;
+					}
 					// Derive the kind from the SELECTED credential — never hard-code
 					// "S3", or browsing a GenericS3/GCS credential would retarget to AWS.
 					const provider = allCredentials.find(
 						(c) => c.id === credentialId,
 					)?.provider;
-					const kind = liveOutputKindForProvider(provider) ?? "S3";
+					const kind = liveOutputKindForProvider(provider);
+					if (
+						!kind ||
+						!provider ||
+						!pickerProviders.some((p) => p === provider)
+					)
+						return;
 					if (relay) {
 						if (kind !== "GENERIC_S3") return;
 						setState((prev) =>

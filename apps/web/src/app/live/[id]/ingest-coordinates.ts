@@ -1,6 +1,9 @@
 import type { LiveChannelPlan } from "@bitovp/core";
 import type { MessageKey } from "@/lib/i18n";
 import { STATIC_INGEST_URL } from "../feeders/feeder-shared";
+import { rtmpServerUrl } from "./test-send-commands";
+
+export { rtmpServerUrl };
 
 /**
  * Derives operator-facing ingest coordinates (what to type into the
@@ -37,13 +40,6 @@ export type IngestCoordinate = {
 	copyable: boolean;
 	hintKey?: MessageKey;
 };
-
-export function rtmpServerUrl(
-	encoderIp: string | null,
-	applicationName = "live",
-): string | null {
-	return encoderIp ? `rtmp://${encoderIp}/${applicationName}` : null;
-}
 
 export function ingestCoordinates(
 	plan: LiveChannelPlan,
@@ -127,35 +123,33 @@ export function ingestCoordinates(
 						? "ingest.srtCallerHintWithPassphrase"
 						: "ingest.srtCallerHint",
 				});
-				for (const [index, backup] of (
-					input.backup?.srtInputs ?? []
-				).entries()) {
-					// A CALLER backup is an address Bitmovin dials, so its value is prose
-					// and rides `valueKey` — the hint column is `hidden` below `lg`, so
-					// moving it there would have dropped the information on a laptop.
-					const dialled = backup.mode !== "LISTENER";
-					rows.push({
-						labelKey: "ingest.backupListenerN",
-						labelValues: { n: index + 1 },
-						value: dialled || !ip ? null : `srt://${ip}:${backup.port}`,
-						...(dialled
-							? {
-									valueKey: "ingest.bitmovinCallsHost" as const,
-									valueValues: {
-										host: backup.host ?? "?",
-										port: backup.port,
-									},
-								}
-							: {}),
-						copyable: !dialled && ip !== null,
-					});
-				}
 			} else {
 				rows.push({
 					labelKey: "ingest.srtSourceBitmovinCalls",
 					value: `${input.host ?? "?"}:${input.port}`,
 					copyable: true,
 					hintKey: "ingest.srtSourceHint",
+				});
+			}
+			for (const [index, backup] of (input.backup?.srtInputs ?? []).entries()) {
+				// A CALLER backup is an address Bitmovin dials, so its value is prose
+				// and rides `valueKey` — the hint column is `hidden` below `lg`, so
+				// moving it there would have dropped the information on a laptop.
+				const dialled = backup.mode !== "LISTENER";
+				rows.push({
+					labelKey: "ingest.backupListenerN",
+					labelValues: { n: index + 1 },
+					value: dialled || !ip ? null : `srt://${ip}:${backup.port}`,
+					...(dialled
+						? {
+								valueKey: "ingest.bitmovinCallsHost" as const,
+								valueValues: {
+									host: backup.host ?? "?",
+									port: backup.port,
+								},
+							}
+						: {}),
+					copyable: !dialled && ip !== null,
 				});
 			}
 			rows.push({

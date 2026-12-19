@@ -31,11 +31,18 @@ if (rootEnvFile) {
 	process.loadEnvFile(rootEnvFile);
 }
 
+const memoryLimit = process.constrainedMemory();
 const nextConfig: NextConfig = {
 	// Do not generate framework-specific agent instruction files.
 	agentRules: false,
-	// The ingress admits bounded archive PUTs before Next clones their bodies.
-	experimental: { proxyClientMaxBodySize: MOQ_ARCHIVE_MAX_BYTES },
+	experimental: {
+		// The ingress admits bounded archive PUTs before Next clones their bodies.
+		proxyClientMaxBodySize: MOQ_ARCHIVE_MAX_BYTES,
+		// Loading every route at startup consumes most of the default 1 GiB
+		// container's JS heap before the first request. Keep Next's default
+		// on larger hosts and when Node reports no memory constraint.
+		preloadEntriesOnStart: !memoryLimit || memoryLimit > 1024 ** 3,
+	},
 	transpilePackages: ["@bitovp/core", "@bitovp/db", "@bitovp/storage"],
 	/**
 	 * `@bitmovin/api-sdk` must NOT be bundled into server output .

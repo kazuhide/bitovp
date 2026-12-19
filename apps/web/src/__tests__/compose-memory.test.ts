@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadEnv } from "@bitovp/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const root = join(__dirname, "..", "..", "..", "..");
 function memoryConfig(
@@ -51,6 +51,26 @@ function memoryConfig(
 }
 
 describe("Compose memory containment (row #93)", () => {
+	it.each([
+		[512, false],
+		[1024, false],
+		[2048, true],
+		[0, true], // No known cgroup limit.
+	] as const)("sets route preloading for a %i MiB Web limit", async (mib, preload) => {
+		vi.resetModules();
+		const memory = vi
+			.spyOn(process, "constrainedMemory")
+			.mockReturnValue(mib * 1024 ** 2);
+		const load = vi.spyOn(process, "loadEnvFile").mockImplementation(() => {});
+		try {
+			const { default: config } = await import("../../next.config");
+			expect(config.experimental?.preloadEntriesOnStart ?? true).toBe(preload);
+		} finally {
+			load.mockRestore();
+			memory.mockRestore();
+			vi.resetModules();
+		}
+	});
 	it("defaults profiles but preserves explicit values for startup rejection", () => {
 		for (const profile of [
 			"",

@@ -126,6 +126,45 @@ describe("AISA settings in the shared Live wizard", () => {
 		expect(cleared.dvbSubtitles).toBeUndefined();
 	});
 
+	it.each([
+		"HLS source",
+		"playlist markers",
+		"Origin passthrough",
+		"ESAM insertion",
+		"POIS",
+	])("requires explicit removal of %s for the managed graph", (feature) => {
+		const source = state();
+		switch (feature) {
+			case "HLS source":
+				source.inputKind = "HLS";
+				source.hlsIn = {
+					name: "",
+					url: "https://example.test/live.m3u8",
+					adMarkersSource: "SEGMENTS",
+				};
+				break;
+			case "playlist markers":
+				source.scte35AdMarkers = true;
+				break;
+			case "Origin passthrough":
+				source.output.scte35Passthrough = true;
+				break;
+			case "ESAM insertion":
+				source.start.adInsertion = { enableEsamMediaPointInsertion: true };
+				break;
+			case "POIS":
+				source.start.esam = { poisEndpoint: "https://example.test/pois" };
+				break;
+		}
+		const before = structuredClone(source);
+		expect(evaluateLiveWizardState(source)).toEqual({
+			ok: false,
+			zodMessage: "aisaLive.unsupportedSettings",
+		});
+		expect(aisaWizardProblem(clearAisaUnsupportedSettings(source))).toBeNull();
+		expect(source).toEqual(before);
+	});
+
 	it("blocks configured advanced settings until explicitly cleared", () => {
 		const source = state();
 		source.start.autoShutdown = { streamTimeoutMinutes: 90 };

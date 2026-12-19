@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Test manual ad breaks, scheduled ESAM signals and embedded SCTE-35 with a [synthetic SRT source](tools/scte35/README.md) and a [Japanese field guide](docs/verification/scte35.ja.md). Live now checks the broadcast you selected before sending a cue or media point. The worker avoids repeating a manual break after a lost provider response.
+
 - Choose from eight new Live samples for ABR, sports, short segments, redundant SRT or RTMPS, SCTE-35, MP4 recording and MediaPackage v2 at 30 fps. The RTMPS samples use a fixed server. Reserve keys for repeat broadcasts or use fresh keys on each start. The channel page includes OBS and FFmpeg test instructions for CPU-only hosts.
 
 - Try CPU-only evaluation on a local Docker host with Bash or PowerShell. Start with localhost, add webhook delivery through a Quick Tunnel, or share the dashboard over LAN HTTPS. The [Japanese evaluation guide](docs/EVALUATION-GUIDE.ja.md) covers these options and the two AWS deployments.

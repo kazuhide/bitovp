@@ -10,7 +10,7 @@ operate channels; administrators configure shared credentials and Live defaults.
 
 Use the [fixed RTMPS setup](USER-GUIDE.en.md#send-a-first-signal-over-fixed-rtmps) to send a test signal. For redundant inputs, use distinct pictures and tones. Interrupt one source and time the transition on playback. Audio can go silent during a switch.
 
-To check a manual ad break, compare HLS media playlists before and after inserting a cue. Look for `#EXT-X-CUE-OUT` and `#EXT-X-CUE-IN`. A successful cue response alone does not establish that the source transmitted SCTE-35. Test source signaling with a stream carrying actual triggers and inspect HLS date ranges and DASH events separately.
+To check a manual ad break, compare HLS media playlists before and after inserting a cue. Look for `#EXT-X-CUE-OUT` and `#EXT-X-CUE-IN`. A successful cue response alone does not establish that the source transmitted SCTE-35. Test source signaling with a stream carrying actual triggers and inspect HLS date ranges and DASH events separately. [Generate five test signals](../../tools/scte35/README.md) or try the [cue and ESAM requests](../API-USAGE.md#live-ad-breaks-and-esam-media-points).
 
 The short-segment preset uses `LIVE_VERYLOW_LATENCY`. Bitmovin resolves this H.264 preset to `SINGLE_PASS`. Leave the separate start-mode override empty to avoid API error 2025. A two-second media segment does not guarantee two-second playback latency.
 

@@ -5042,6 +5042,9 @@ export const en = {
 		cueEnqueued: "SCTE-35 cue enqueued.",
 		sending: "Sending…",
 		insertCueShort: "Insert cue",
+		cueManifestMissing:
+			"A selected manifest is unavailable. Review the targets before sending. An empty selection sends to all manifests.",
+		cueClearMissing: "Clear unavailable selections",
 		manifestsAllHint: "Manifests (none selected = all manifests)",
 		channelWord: "channel",
 	},

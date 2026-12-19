@@ -4992,6 +4992,9 @@ export const ja = {
 		cueEnqueued: "SCTE-35 キューを登録しました。",
 		sending: "送信しています…",
 		insertCueShort: "キューを挿入",
+		cueManifestMissing:
+			"選択したマニフェストが一覧にありません。送信先を確認してください。未選択の場合はすべてが対象です。",
+		cueClearMissing: "一覧にないマニフェストの選択を解除",
 		manifestsAllHint: "マニフェスト(未選択 = すべて)",
 		channelWord: "チャンネル",
 	},

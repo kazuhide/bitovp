@@ -304,12 +304,66 @@ it("accepts a restored private v1 destination and moves it with the relay prefix
 	expect(rebuilt.muxings[0]?.destination?.path).toBe("live/moved/");
 });
 
+it("configures the ad DVR preset for playlist and segment signalling, independently of ESAM", () => {
+	const state = channel("scte35-ad-dvr");
+	const result = evaluateLiveWizardState(state);
+	if (!result.ok) throw new Error(result.zodMessage);
+	expect(result.plan.liveInput.kind).toBe("REDUNDANT_RTMP");
+	const start = result.ops.find(
+		(op) => op.kind === "START_LIVE_ENCODING",
+	)?.payload;
+	expect(start).toMatchObject({
+		hlsManifests: {
+			hls: {
+				timeshift: 300,
+				insertProgramDateTime: true,
+				adMarkerSettings: { enabledMarkerTypes: ["EXT_X_DATERANGE"] },
+			},
+		},
+		dashManifests: {
+			dash: {
+				timeshift: 300,
+				adMarkerSettings: {
+					periodOption: "SINGLE_PERIOD",
+					eventStreamSignalling: "XML_BIN",
+				},
+			},
+		},
+	});
+	expect(start).not.toHaveProperty("esamSettings");
+	expect(start).not.toHaveProperty("adInsertionSettings");
+	const muxings = result.ops.filter((op) => op.kind === "CREATE_MUXING_FMP4");
+	expect(muxings).toHaveLength(state.videos.length + state.audios.length);
+	for (const op of muxings) expect(op.payload.signalScte35AsEmsg).toBe(true);
+});
+
+it.each([
+	["cmaf-abr-30fps", "LIVE_CMAF_SCTE35_UNSUPPORTED"],
+	["moq", "LIVE_MOQ_ADS_UNSUPPORTED"],
+] as const)("blocks SCTE-35 playlist markers on %s before offering operations", (preset, code) => {
+	const state = channel(preset);
+	const baseline = evaluateLiveWizardState(state);
+	if (!baseline.ok) throw new Error(baseline.zodMessage);
+	expect(baseline.ops.length).toBeGreaterThan(0);
+	state.scte35AdMarkers = true;
+	const result = evaluateLiveWizardState(state);
+	if (!result.ok) throw new Error(result.zodMessage);
+	expect(result.issues).toContainEqual(
+		expect.objectContaining({ code, level: "error" }),
+	);
+	expect(result.ops).toEqual([]);
+});
+
 it("keeps valid TS transport settings and blocks incompatible v1 playlist tags and media paths", () => {
 	const state = channel("mediapackage-v1");
 	const video = state.videos[0];
 	if (!video?.muxing) throw new Error("Missing TS muxing");
 	const hls = state.manifests.hls;
 	video.muxing.tsConfiguration = { programNumber: 1, pmtPid: 100 };
+	expect(relayLayoutSupported(state)).toBe(true);
+	state.scte35AdMarkers = true;
+	expect(relayLayoutSupported(state)).toBe(false);
+	state.scte35AdMarkers = false;
 	expect(relayLayoutSupported(state)).toBe(true);
 	video.muxing.segmentNamingTemplate = "other-%number%.ts";
 	expect(relayLayoutSupported(state)).toBe(false);

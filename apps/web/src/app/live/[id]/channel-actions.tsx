@@ -776,10 +776,12 @@ export function ChannelRtmpIngestPoints({
  */
 export function ChannelCueForm({
 	channelId,
+	runId,
 	status,
 	stepEntries,
 }: {
 	channelId: string;
+	runId?: string;
 	status: LiveChannelStatus;
 	stepEntries: StepLogEntry[];
 }) {
@@ -802,6 +804,13 @@ export function ChannelCueForm({
 			entry.status === "DONE" &&
 			entry.resourceId,
 	);
+
+	// A refresh can remove selected targets. Filtering them at submit time
+	// could turn a targeted cue into a broadcast to every manifest.
+	const manifestIds = new Set(
+		manifestResources.map((entry) => entry.resourceId),
+	);
+	const missingSelection = cueManifests.some((id) => !manifestIds.has(id));
 
 	// Last inserted SCTE-35 cue (C14): the worker appends a SCTE35_CUE entry per
 	// fired cue, so the most recent one confirms the action took effect.
@@ -832,6 +841,7 @@ export function ChannelCueForm({
 				method: "POST",
 				body: JSON.stringify({
 					action: "scte35",
+					expectedRunId: runId,
 					requestId: cueRequest.current.requestId,
 					...params,
 				}),
@@ -912,17 +922,42 @@ export function ChannelCueForm({
 						{t("prose.cueNoManifestIds")}
 					</p>
 				)}
+				{missingSelection ? (
+					<div className="mt-2 space-y-2">
+						<p role="alert" className="text-sm text-amber-300">
+							{t("live.cueManifestMissing")}
+						</p>
+						<Button
+							variant="secondary"
+							size="sm"
+							disabled={act.isPending}
+							onClick={() =>
+								setCueManifests((prev) =>
+									prev.filter((id) => manifestIds.has(id)),
+								)
+							}
+						>
+							{t("live.cueClearMissing")}
+						</Button>
+					</div>
+				) : null}
 			</fieldset>
 			<Button
 				variant="secondary"
 				size="sm"
 				disabled={
-					act.isPending || cueDuration === "" || Number(cueDuration) <= 0
+					act.isPending ||
+					missingSelection ||
+					cueDuration === "" ||
+					Number(cueDuration) <= 0
 				}
 				onClick={() =>
 					act.mutate({
 						cueDuration: Number(cueDuration),
-						...(cueManifests.length > 0 ? { manifestIds: cueManifests } : {}),
+						// Match the API's set ordering so a retry reuses its request ID.
+						...(cueManifests.length > 0
+							? { manifestIds: [...cueManifests].sort() }
+							: {}),
 					})
 				}
 			>

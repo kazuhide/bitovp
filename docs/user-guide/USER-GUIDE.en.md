@@ -1022,9 +1022,33 @@ A recorded H.264/AAC test using RTMP input, AWS encoding and S3 output verified 
 
 ### Ad cues, SCTE-35, and ESAM
 
-To signal intervals such as ad breaks, configure both manifest signaling and the actual signal insertion. Check the HLS tags, DASH in-band events, period configuration, XML or binary format, and other relevant options.
+SCTE-35 signals boundaries such as a break start or a return to the program. Check ad decisions, replacement media and playback downstream. To switch the actual program content in bitovp, use content insertion.
 
-Under “Insert SCTE-35 cue”, specify a duration in seconds and select the target manifests. No selection means all manifests. Under “Insert ESAM media point”, specify the time, offset and SCTE-35 signal. ESAM integrates with external systems such as ad-decision services and is used with the POIS endpoint and authentication settings. Check signal submission separately from downstream ad insertion and viewing results.
+| Goal | Method | First check |
+|---|---|---|
+| Signal an unscheduled break during a match | Fixed RTMPS and a manual cue | Start and end tags in the selected HLS media playlist |
+| Preserve boundaries from playout | MPEG-TS carrying SCTE-35 over SRT or Zixi | Event types, timestamps and IDs on the wire |
+| Re-encode an HLS feed | HLS Pull with `MANIFEST` for tags or `SEGMENTS` for in-segment data | Where the source actually carries the signals |
+| Signal an event at a scheduled time | ESAM media point | Start-time permission, match time and offsets |
+| Apply external rules to incoming markers | ESAM with a POIS endpoint | Input detection, request and response |
+| Signal an origin that packages the feed | Live Media Ingest SCTE-35 passthrough | Metadata received by the origin and its published output |
+| Register a signal on a recorded title | VOD SCTE-35 trigger before start | Target encoding and binary section |
+
+**Try a manual cue over fixed RTMPS**
+
+1. Choose the SCTE-35 ad markers sample. Start sending, verify advancing audio and video, and save the HLS media playlist.
+2. As an operator or administrator, open **Insert SCTE-35 cue** on the running channel. Try 15 seconds and select one HLS manifest. **Leaving the selection empty targets all manifests.** Review the selection again after a new broadcast starts.
+3. Submit once. Poll the media playlists and compare `#EXT-X-CUE-OUT`, `#EXT-X-CUE-IN`, program date/time and unselected outputs. If the response is lost, check history and output before considering another action.
+
+**Carry signals in the input**
+
+Before creating a channel with the same sample, switch to SRT LISTENER. Enter 3–20 ASCII letters for the required start stream key. Keep it separate from the SRT passphrase. Send MPEG-TS containing actual cues to the current broadcast. A plain OBS RTMPS feed or a test pattern alone cannot exercise this path. Enable SCTE-35 ad markers. Inspect program date/time and `#EXT-X-DATERANGE` in HLS, `EventStream` in the DASH MPD, and `emsg` within fMP4 independently.
+
+**Schedule an out-of-band signal**
+
+Enable ESAM media point insertion before startup. While running, supply a UTC match time, a Base64 SCTE-35 payload for each signal and any relative offset. For example, `PT2S` means two seconds after the match. Configure the POIS endpoint and any required authentication separately when processing markers already present in the input.
+
+The [SCTE-35 test source](https://github.com/kazuhide/bitovp/tree/main/tools/scte35) generates an 80-second signal with five messages. Stop both the sender and the cloud encoding after the trial.
 
 ### Storage mirrors and MP4 archives
 

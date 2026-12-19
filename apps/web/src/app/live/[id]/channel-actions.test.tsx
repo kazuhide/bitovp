@@ -1,5 +1,5 @@
-import type { LiveChannelPlan } from "@bitovp/core";
-import { screen, waitFor, within } from "@testing-library/react";
+import type { LiveChannelPlan, StepLogEntry } from "@bitovp/core";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithQuery as wrap } from "@/test/render";
@@ -704,6 +704,182 @@ describe("DuplicateChannelButton", () => {
 			}),
 		);
 		expect(routerPush).toHaveBeenCalledWith(`/live/new?from=${CHANNEL_ID}`);
+	});
+});
+
+describe("ChannelCueForm — target selection", () => {
+	const hls: StepLogEntry = {
+		kind: "CREATE_MANIFEST_HLS",
+		step: "manifest:hls",
+		status: "DONE",
+		resourceId: "hls-1",
+		payload: {},
+		refs: {},
+	};
+	const dash: StepLogEntry = {
+		...hls,
+		kind: "CREATE_MANIFEST_DASH",
+		step: "manifest:dash",
+		resourceId: "dash-2",
+	};
+	const form = (stepEntries: StepLogEntry[]) => (
+		<ChannelCueForm
+			channelId={CHANNEL_ID}
+			status="RUNNING"
+			stepEntries={stepEntries}
+		/>
+	);
+	const sent = () =>
+		apiFetch.mock.calls
+			.filter(([url]) => url === `/api/live-channels/${CHANNEL_ID}/actions`)
+			.map(([, init]) => {
+				expect(init.method).toBe("POST");
+				return JSON.parse(init.body);
+			});
+
+	it.each([
+		"CREATED",
+		"PROVISIONING",
+		"STOPPING",
+		"STOPPED",
+		"ERROR",
+	] as const)("does not expose sending during %s", (status) => {
+		wrap(
+			<ChannelCueForm
+				channelId={CHANNEL_ID}
+				status={status}
+				stepEntries={[hls]}
+			/>,
+		);
+		expect(
+			screen.getByText(/only be inserted into a RUNNING/),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Insert cue" })).toBeNull();
+		expect(sent()).toEqual([]);
+	});
+
+	it("requires explicit confirmation to return to all manifests when the only selected target disappears", async () => {
+		const user = userEvent.setup();
+		const view = wrap(form([hls]));
+		await user.click(screen.getByRole("checkbox", { name: /hls-1/ }));
+		view.rerender(form([]));
+		const send = screen.getByRole("button", { name: "Insert cue" });
+		expect(send).toBeDisabled();
+		expect(screen.getByRole("alert")).toHaveTextContent(/all manifests/);
+		const reset = screen.getByRole("button", {
+			name: "Clear unavailable selections",
+		});
+		reset.focus();
+		await user.keyboard("{Enter}");
+		expect(sent()).toEqual([]);
+		expect(send).toBeEnabled();
+		await user.click(send);
+		await screen.findByText("SCTE-35 cue enqueued.");
+		expect(sent()).toEqual([
+			{ action: "scte35", cueDuration: 30, requestId: expect.any(String) },
+		]);
+	});
+
+	it("blocks a missing target until explicit reset, without silently widening the cue", async () => {
+		const user = userEvent.setup();
+		const view = wrap(form([hls, dash]));
+		await user.click(screen.getByRole("checkbox", { name: /hls-1/ }));
+		await user.click(screen.getByRole("checkbox", { name: /dash-2/ }));
+		view.rerender(form([dash]));
+		const send = screen.getByRole("button", { name: "Insert cue" });
+		expect(send).toBeDisabled();
+		expect(screen.getByRole("alert")).toHaveTextContent(/manifest/i);
+		await user.click(send);
+		expect(sent()).toEqual([]);
+		await user.click(
+			screen.getByRole("button", { name: "Clear unavailable selections" }),
+		);
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.getByRole("checkbox", { name: /dash-2/ })).toBeChecked();
+		await user.click(send);
+		await screen.findByText("SCTE-35 cue enqueued.");
+		expect(sent()).toEqual([
+			{
+				action: "scte35",
+				cueDuration: 30,
+				manifestIds: ["dash-2"],
+				requestId: expect.any(String),
+			},
+		]);
+	});
+
+	it("keeps one request ID when a retry reorders the same targets after a lost response", async () => {
+		const user = userEvent.setup();
+		apiFetch.mockRejectedValueOnce(new Error("response lost"));
+		wrap(form([hls, dash]));
+		const hlsBox = screen.getByRole("checkbox", { name: /hls-1/ });
+		const dashBox = screen.getByRole("checkbox", { name: /dash-2/ });
+		const button = screen.getByRole("button", { name: "Insert cue" });
+		await user.click(hlsBox);
+		await user.click(dashBox);
+		await user.click(button);
+		await screen.findByRole("alert");
+		await user.click(hlsBox);
+		await user.click(hlsBox);
+		await user.click(button);
+		await screen.findByText("SCTE-35 cue enqueued.");
+		const calls = sent();
+		expect(calls).toHaveLength(2);
+		expect(calls[1].requestId).toBe(calls[0].requestId);
+		expect(calls[1].manifestIds).toEqual(["dash-2", "hls-1"]);
+	});
+
+	it("sends only selected completed HLS/DASH IDs and omits manifestIds after deselection", async () => {
+		const user = userEvent.setup();
+		wrap(
+			form([
+				hls,
+				dash,
+				{
+					...hls,
+					step: "manifest:pending",
+					status: "PENDING",
+					resourceId: "pending",
+				},
+				{
+					...dash,
+					step: "manifest:failed",
+					status: "FAILED",
+					resourceId: "failed",
+				},
+				{ ...hls, step: "manifest:empty", resourceId: undefined },
+				{
+					...hls,
+					step: "muxing:v720",
+					kind: "CREATE_MUXING_FMP4",
+					resourceId: "muxing-id",
+				},
+			]),
+		);
+		expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+		const duration = screen.getByRole("spinbutton", { name: /Cue duration/ });
+		const button = screen.getByRole("button", { name: "Insert cue" });
+		for (const value of ["", "0", "-2"]) {
+			fireEvent.change(duration, { target: { value } });
+			expect(button).toBeDisabled();
+		}
+		fireEvent.change(duration, { target: { value: "15.5" } });
+		const select = screen.getByRole("checkbox", { name: /hls-1/ });
+		await user.click(select);
+		await user.click(button);
+		await screen.findByText("SCTE-35 cue enqueued.");
+		expect(screen.queryByText(/Last cue inserted at/)).toBeNull();
+		await user.click(select);
+		await user.click(button);
+		await waitFor(() => expect(sent()).toHaveLength(2));
+		const expected = {
+			action: "scte35",
+			requestId: expect.stringMatching(
+				/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i,
+			),
+			cueDuration: 15.5,
+		};
+		expect(sent()).toEqual([{ ...expected, manifestIds: ["hls-1"] }, expected]);
 	});
 });
 

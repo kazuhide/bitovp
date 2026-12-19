@@ -45,6 +45,7 @@
 			"tests/bombadil/**",
 			"tools/mediapackage-relay/*.mjs",
 			"tools/s3-watch-folder/*.mjs",
+			"tools/scte35/*.mjs",
 			"scripts/aws-demo-*.mjs",
 			"deploy/aws-cpu-demo/**/*.mjs",
 			"deploy/local-cpu-eval/**/*.mjs",

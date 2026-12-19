@@ -84,8 +84,13 @@ const VOD_ENCODING_CREATE_PATH = /^\/v1\/encoding\/encodings\/?$/;
 const START_PATH = /\/start\/?$/;
 const ENCODING_STOP_RESTART_PATH =
 	/^\/(?:v1\/)?encoding\/encodings\/[^/]+\/(?:stop|live\/(?:stop|restart))\/?$/;
+const LIVE_SCTE_CUE_PATH =
+	/^\/(?:v1\/)?encoding\/encodings\/[^/]+\/live\/scte-35-cue\/?$/;
 
 function requiresSingleLifecycleSend(path: string, method: string): boolean {
+	// The cue may already have inserted a break. A replay here would bypass
+	// the worker's durable claim and insert a second break on the same run.
+	if (method === "POST" && LIVE_SCTE_CUE_PATH.test(path)) return true;
 	return (
 		START_PATH.test(path) ||
 		(method === "POST" && ENCODING_STOP_RESTART_PATH.test(path))

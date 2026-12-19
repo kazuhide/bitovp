@@ -716,6 +716,8 @@ const actionSchema = z.discriminatedUnion("action", [
 	z.object({
 		action: z.literal("scte35"),
 		requestId: z.uuid(),
+		// Older clients do not send the broadcast they reviewed.
+		expectedRunId: z.uuid().optional(),
 		...liveScte35ParamsSchema.shape,
 	}),
 ]);
@@ -2015,7 +2017,12 @@ export async function POST(req: Request, { params }: RouteParams) {
 				});
 			}
 			case "scte35": {
-				const { action: _action, requestId, ...cueParams } = action;
+				const {
+					action: _action,
+					requestId,
+					expectedRunId,
+					...cueParams
+				} = action;
 				const requestSha256 = createHash("sha256")
 					.update(
 						JSON.stringify({
@@ -2057,6 +2064,13 @@ export async function POST(req: Request, { params }: RouteParams) {
 						409,
 						`SCTE-35 cue refused — ${cuePlan.error}`,
 						cuePlan.code,
+					);
+				}
+				if (expectedRunId !== undefined && expectedRunId !== cuePlan.runId) {
+					return codedError(
+						409,
+						"The broadcast changed before cue insertion",
+						"LIVE_ACTION_STATE_CHANGED",
 					);
 				}
 				if (
@@ -2112,6 +2126,40 @@ export async function POST(req: Request, { params }: RouteParams) {
 						`SCTE-35 cue refused — ${cuePlan.providerRefusal}`,
 						cuePlan.providerRefusalCode,
 					);
+				}
+				// Never widen a stale subset to all manifests. Keep ACK replay
+				// independent of the availability of historical manifest steps.
+				if (cueParams.manifestIds) {
+					const log = stepLogSchema.safeParse(latestBinding?.stepLog);
+					const selected = new Set(cueParams.manifestIds);
+					if (
+						!latestBinding ||
+						latestBinding.id !== cuePlan.runId ||
+						latestBinding.bitmovinEncodingId !== cuePlan.providerEncodingId ||
+						!log.success ||
+						selected.size !== cueParams.manifestIds.length
+					) {
+						return codedError(
+							409,
+							"Cannot confirm the selected cue manifests",
+							"LIVE_ACTION_STATE_CHANGED",
+						);
+					}
+					for (const entry of log.data) {
+						if (
+							entry.status === "DONE" &&
+							entry.resourceId &&
+							(entry.kind === "CREATE_MANIFEST_HLS" ||
+								entry.kind === "CREATE_MANIFEST_DASH")
+						)
+							selected.delete(entry.resourceId);
+					}
+					if (selected.size)
+						return codedError(
+							409,
+							"A selected cue manifest is no longer available",
+							"LIVE_ACTION_STATE_CHANGED",
+						);
 				}
 				const jobId = `${id}-scte35-${requestId}`;
 				const intent = effectIntent(

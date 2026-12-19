@@ -86,6 +86,8 @@ jobs:
           node --test deploy/local-cpu-eval/*.test.mjs
       - name: Test MediaPackage CMAF and HLS relays
         run: pnpm test:mediapackage-relay
+      - name: Check the embedded SCTE-35 test stream and cue timing
+        run: node --test tools/scte35/*.test.mjs
       - name: Test the S3 watch folder Lambda
         run: pnpm test:s3-watch-folder
       - name: Test caption alignment without loading models
@@ -215,6 +217,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libva-drm2 ffmpeg
+      - name: Generate and decode the SCTE-35 source with system FFmpeg
+        run: node tools/scte35/check-media.mjs
       - name: Reuse an earlier build of the same FFmpeg sources
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

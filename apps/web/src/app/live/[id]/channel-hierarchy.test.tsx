@@ -8,8 +8,9 @@ import {
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "@/app/live/new/build-live-plan";
 import { newLiveState } from "@/app/live/new/live-presets";
+import { SESSION_QUERY_KEY } from "@/lib/auth/use-session";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
-import { renderWithQuery as wrap } from "@/test/render";
+import { OPERATOR_SESSION, renderWithQuery as wrap } from "@/test/render";
 
 /**
  * Rows #248 and #249 — the live channel detail's INFORMATION HIERARCHY.
@@ -124,7 +125,10 @@ function mockChannel(over: Over = {}, extra: Over = {}) {
 	apiFetch.mockImplementation(async (input: string, options?: RequestInit) => {
 		if (input.endsWith("/actions") && options?.method === "POST")
 			return extra.lifecycleResponse;
+		if (input.endsWith("/esam-media-point") && options?.method === "POST")
+			return { insertedAt: new Date(NOW).toISOString() };
 		if (input === "/api/auth/session") {
+			if (extra.role) return { ...OPERATOR_SESSION, role: extra.role };
 			return {
 				mode: "password",
 				configured: true,
@@ -377,6 +381,116 @@ const PHASES = [
 ] as const;
 
 describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
+	it("shows the cue and ESAM forms only to operators and above", async () => {
+		mockChannel({ currentRun: run() }, { role: "OPERATOR" });
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByLabelText(/Cue duration/, { selector: "input" });
+		expect(
+			screen.getByLabelText(/SCTE-35 binary/, { selector: "input" }),
+		).toBeInTheDocument();
+		mockChannel({ currentRun: run() }, { role: "VIEWER" });
+		await client.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
+		await waitFor(() => expect(isOpen("sec-cue")).toBe("absent"));
+		expect(isOpen("sec-esam")).toBe("absent");
+		expect(
+			screen.getByRole("heading", { name: "Hierarchy channel" }),
+		).toBeInTheDocument();
+	});
+
+	it("does not borrow a previous manifest or its last cue from the channel when the run log is unavailable", async () => {
+		mockChannel({
+			currentRun: run({ stepLog: null }),
+			stepLog: [
+				{
+					kind: "CREATE_MANIFEST_HLS",
+					step: "manifest:hls",
+					status: "DONE",
+					resourceId: "old-manifest",
+					payload: {},
+					refs: {},
+				},
+				{
+					kind: "SCTE35_CUE",
+					step: "cue:1",
+					status: "DONE",
+					payload: { cueDuration: 15, at: connected.at },
+					refs: {},
+				},
+			],
+		});
+		wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByLabelText(/Cue duration/, { selector: "input" });
+		const cues = within(document.getElementById("sec-cue") as HTMLElement);
+		expect(cues.queryByLabelText(/old-manifest/)).toBeNull();
+		expect(cues.queryByText(/Last cue inserted at/)).toBeNull();
+	});
+
+	it("does not carry pending ad signals across a change of live run between polls", async () => {
+		const airing = (seq: number) => {
+			const bitmovinEncodingId = `enc-${seq}`;
+			return {
+				bitmovinEncodingId,
+				currentRun: run({
+					seq,
+					id: `00000000-0000-4000-8000-00000000000${seq}`,
+					bitmovinEncodingId,
+					stepLog: [
+						{
+							kind: "CREATE_MANIFEST_HLS",
+							step: "manifest:hls",
+							status: "DONE",
+							resourceId: `hls-${seq}`,
+							payload: {},
+							refs: {},
+						},
+					],
+				}),
+			};
+		};
+		mockChannel(airing(1));
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		const duration = await screen.findByLabelText(/Cue duration/, {
+			selector: "input",
+		});
+		const cues = () =>
+			within(document.getElementById("sec-cue") as HTMLElement);
+		fireEvent.change(duration, { target: { value: "45" } });
+		fireEvent.click(cues().getByLabelText(/hls-1/));
+		fireEvent.change(
+			await screen.findByLabelText(/SCTE-35 binary/, { selector: "input" }),
+			{ target: { value: "/DAgAAAA" } },
+		);
+		mockChannel(airing(2));
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		expect(await cues().findByLabelText(/hls-2/)).not.toBeChecked();
+		const posts = () =>
+			apiFetch.mock.calls.filter(([, options]) => options?.method === "POST");
+		expect(posts()).toEqual([]);
+		fireEvent.click(cues().getByText("Insert cue"));
+		await waitFor(() => expect(posts()).toHaveLength(1));
+		expect(JSON.parse(posts()[0]?.[1].body)).toEqual({
+			action: "scte35",
+			requestId: expect.any(String),
+			cueDuration: 30,
+			expectedRunId: "00000000-0000-4000-8000-000000000002",
+		});
+		const binary = screen.getByLabelText(/SCTE-35 binary/, {
+			selector: "input",
+		});
+		expect(binary).toHaveValue("");
+		fireEvent.change(binary, { target: { value: "/DAgAQ==" } });
+		fireEvent.click(screen.getByText("Insert media point"));
+		await waitFor(() => expect(posts()).toHaveLength(2));
+		expect(posts()[1]?.[0]).toBe(
+			`/api/live-channels/${CHANNEL}/esam-media-point`,
+		);
+		expect(JSON.parse(posts()[1]?.[1].body)).toEqual({
+			bitmovinAccountId: "00000000-0000-4000-8000-0000000000a7",
+			expectedRunId: "00000000-0000-4000-8000-000000000002",
+			mediaPoint: { signals: [{ binary: "/DAgAQ==" }] },
+		});
+	});
+
 	it("hands off from startup to separate OBS fields only for the current encoder", async () => {
 		const plan = liveChannelPlanSchema.parse({
 			...PLAN,

@@ -8,6 +8,7 @@ import {
 } from "./client";
 import type { LiveEffectClaimHandle } from "./live-effect-claim";
 import {
+	appendLiveChannelStepLogEntry,
 	appendLiveEffectStepLogEntry,
 	replaceLiveRunStepLogSnapshot,
 } from "./step-log";
@@ -22,6 +23,15 @@ const slate: StepLogEntry = {
 	payload: {},
 	refs: {},
 };
+function mediaPoint(encodingId: string, step: string): StepLogEntry {
+	return {
+		step,
+		kind: "ESAM_MEDIA_POINT",
+		status: "DONE",
+		refs: { encodingId },
+		payload: { signalCount: 1 },
+	};
+}
 function receipt(requestId: string): StepLogEntry {
 	return {
 		step: requestId,
@@ -222,6 +232,180 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 			});
 			return entry;
 		}
+		async function readRun(id: string) {
+			return (
+				await tenant.liveChannelRun.findUniqueOrThrow({
+					where: { id },
+					select: { stepLog: true },
+				})
+			).stepLog;
+		}
+		async function readChannel(id: string) {
+			return (
+				await tenant.liveChannel.findUniqueOrThrow({
+					where: { id },
+					select: { stepLog: true },
+				})
+			).stepLog;
+		}
+		it("keeps ESAM success through stale slate mirrors and preserves matching legacy history exactly once", async () => {
+			const { channel, run, encodingId } = await fixture();
+			const legacy = mediaPoint(encodingId, "legacy");
+			const oldFormat = { ...mediaPoint(encodingId, "no-ref"), refs: {} };
+			const point = mediaPoint(encodingId, "point");
+			const stale = [oldFormat, legacy, slate];
+			const mirror = (snapshot: StepLogEntry[]) =>
+				replaceLiveRunStepLogSnapshot(tenant, channel.id, run.id, snapshot);
+			await mirror(stale);
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, channel.id, point, {
+					runId: run.id,
+					encodingId,
+				}),
+			).toBe(1);
+			expect(await readChannel(channel.id)).toEqual([point]);
+			expect(await readRun(run.id)).toEqual([...stale, point]);
+
+			// A slate read the channel before the ESAM response; its mirror lands later.
+			await mirror(stale);
+			expect(await readRun(run.id)).toEqual([...stale, point]);
+			const fresh = [...stale, point, { ...slate, step: "second" }];
+			await mirror(fresh);
+			expect(await readRun(run.id)).toEqual(fresh);
+			// Equal timestamps and redacted bodies do not make separate POSTs one.
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, channel.id, point, {
+					runId: run.id,
+					encodingId,
+				}),
+			).toBe(1);
+			await mirror(fresh);
+			expect(await readRun(run.id)).toEqual([...fresh, point]);
+		});
+		it("waits for re-air and records late ESAM only on the original run even while the channel still references its encoder", async () => {
+			const { channel, run, encodingId } = await fixture();
+			const point = mediaPoint(encodingId, "late");
+			const held = barrier();
+			const release = barrier();
+			const started = barrier();
+			let ownerPid = 0;
+			let waiterPid = 0;
+			const owner = tenant.$transaction(
+				async (tx) => {
+					ownerPid = await pid(tx);
+					await tx.$queryRaw`SELECT id FROM "LiveChannel" WHERE id = ${channel.id}::uuid FOR UPDATE`;
+					await tx.liveChannelRun.update({
+						where: { id: run.id },
+						data: { status: "STOPPED" },
+					});
+					const next = await tx.liveChannelRun.create({
+						data: {
+							liveChannelId: channel.id,
+							seq: 2,
+							status: "CREATED",
+							outputPrefix: "",
+						},
+					});
+					held.release();
+					await release.ready;
+					return next;
+				},
+				{ timeout: 15_000 },
+			);
+			let waiter: Promise<number> | undefined;
+			try {
+				await reach(held.ready, owner);
+				waiter = appendLiveChannelStepLogEntry(
+					instrument(tenant, (value) => {
+						waiterPid = value;
+						started.release();
+					}),
+					channel.id,
+					point,
+					{ runId: run.id, encodingId },
+				);
+				await reach(started.ready, waiter);
+				await blockedBy(admin, waiterPid, ownerPid);
+			} finally {
+				release.release();
+				await Promise.allSettled([owner, ...(waiter ? [waiter] : [])]);
+			}
+			const next = await owner;
+			expect(await waiter).toBe(1);
+			expect(await readRun(run.id)).toEqual([point]);
+			expect(await readChannel(channel.id)).toEqual([]);
+			// A channel snapshot captured before a re-air must not smuggle this
+			// encoding's media points onto the successor.
+			await replaceLiveRunStepLogSnapshot(tenant, channel.id, next.id, [
+				point,
+				slate,
+			]);
+			expect(await readRun(next.id)).toEqual([slate]);
+		}, 20_000);
+		it("requires the exact ESAM run, channel and encoder, including an explicitly runless legacy channel", async () => {
+			const { channel, run, encodingId } = await fixture();
+			const legacyId = randomUUID();
+			const legacy = await tenant.liveChannel.create({
+				data: {
+					name: "Runless test",
+					status: "RUNNING",
+					plan: {},
+					bitmovinEncodingId: legacyId,
+				},
+			});
+			const point = mediaPoint(encodingId, "current");
+			const old = mediaPoint(legacyId, "legacy");
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, legacy.id, point, {
+					runId: null,
+					encodingId,
+				}),
+			).toBe(0);
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, legacy.id, old, {
+					runId: null,
+					encodingId: legacyId,
+				}),
+			).toBe(1);
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, legacy.id, point, {
+					runId: run.id,
+					encodingId,
+				}),
+			).toBe(0);
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, channel.id, old, {
+					runId: run.id,
+					encodingId: legacyId,
+				}),
+			).toBe(0);
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, channel.id, point, {
+					runId: randomUUID(),
+					encodingId,
+				}),
+			).toBe(0);
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, channel.id, point, {
+					runId: null,
+					encodingId,
+				}),
+			).toBe(0);
+			expect(await readChannel(legacy.id)).toEqual([old]);
+			expect(await readRun(run.id)).toEqual([]);
+			await tenant.liveChannel.update({
+				where: { id: channel.id },
+				data: { bitmovinEncodingId: null },
+			});
+			expect(
+				await appendLiveChannelStepLogEntry(tenant, channel.id, point, {
+					runId: run.id,
+					encodingId,
+				}),
+			).toBe(1);
+			expect(await readRun(run.id)).toEqual([point]);
+			expect(await readChannel(channel.id)).toEqual([]);
+		});
 		it("archives displaced native and AISA encoder IDs without replaying old creation steps", async () => {
 			const f = await fixture();
 			const create = (kind: string, resourceId: string) => ({

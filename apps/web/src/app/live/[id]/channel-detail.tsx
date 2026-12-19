@@ -580,6 +580,9 @@ function ChannelConsole({
 		(l) => l.reason?.code === "MSL_EDGE_URL_NOT_CONFIGURED",
 	);
 	const stepEntries = entries.success ? entries.data : [];
+	// Polling can move directly between two running broadcasts. Never carry
+	// pending ad signals or a retry ID from the previous encoder.
+	const signalScope = JSON.stringify([id, run?.id, row.bitmovinEncodingId]);
 	const moqPlayback =
 		(plan.success &&
 			plan.data.outputs.some((output) => output.kind === "MOQ")) ||
@@ -1462,9 +1465,11 @@ function ChannelConsole({
 					defaultOpen={sectionOpen("sec-cue")}
 				>
 					<ChannelCueForm
+						key={signalScope}
 						channelId={id}
+						runId={run?.id}
 						status={encoderStatus}
-						stepEntries={stepEntries}
+						stepEntries={run && run.stepLog == null ? [] : stepEntries}
 					/>
 				</SectionCard>
 			</RoleAccess>
@@ -1482,7 +1487,9 @@ function ChannelConsole({
 					{/* ESAM sits beside the SCTE-35 cue form: both are ad-signalling
 				    insertions into the running encoder. */}
 					<EsamPanel
+						key={signalScope}
 						channelId={id}
+						runId={run?.id}
 						status={encoderStatus}
 						bitmovinAccountId={row.bitmovinAccountId}
 					/>

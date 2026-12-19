@@ -6292,6 +6292,109 @@ describe("durable external-effect fence (SC-01)", () => {
 		);
 	});
 
+	it.each([
+		[
+			{ kind: "BLOCKED", state: "DISPATCHING", reason: "already sending" },
+			"EFFECT_DISPATCHING",
+		],
+		[{ kind: "CONFLICT" }, "EFFECT_REQUEST_CONFLICT"],
+		[
+			{ kind: "STALE", reason: "channel restarted" },
+			"SKIPPED_STALE_GENERATION",
+		],
+	] as const)("withholds a manual SCTE-35 cue when admission returns %j", async (outcome, status) => {
+		liveEffectMocks.begin.mockResolvedValueOnce(outcome);
+		const t = setup(running);
+		await expect(
+			t.process({
+				liveChannelId: CHANNEL_ID,
+				action: "scte35",
+				params: { cueDuration: 30 },
+			}),
+		).resolves.toMatchObject({ status });
+		expect(t.sdk.insertScte35Cue).not.toHaveBeenCalled();
+		expect(liveEffectMocks.markAcked).not.toHaveBeenCalled();
+		expect(liveEffectMocks.markFailed).not.toHaveBeenCalled();
+		expect(liveEffectMocks.markAmbiguous).not.toHaveBeenCalled();
+	});
+
+	it("fails a claimed SCTE-35 cue before send if the live generation changed", async () => {
+		liveEffectMocks.assertCurrent.mockResolvedValueOnce(false);
+		const t = setup(running);
+		await expect(
+			t.process({
+				liveChannelId: CHANNEL_ID,
+				action: "scte35",
+				params: { cueDuration: 30 },
+			}),
+		).rejects.toThrow(/exact run\/generation fence/);
+		expect(t.sdk.insertScte35Cue).not.toHaveBeenCalled();
+		expect(liveEffectMocks.markFailed).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ action: "SCTE35" }),
+			expect.stringContaining(
+				"lost its exact run/generation fence before send",
+			),
+		);
+		expect(liveEffectMocks.markAmbiguous).not.toHaveBeenCalled();
+	});
+
+	it("a lost SCTE-35 response never repeats the native POST or records a second cue on redelivery", async ({
+		onTestFinished,
+	}) => {
+		const t = setup(running);
+		const job = {
+			liveChannelId: CHANNEL_ID,
+			action: "scte35",
+			params: { cueDuration: 15.5, manifestIds: ["hls-1", "dash-2"] },
+			effect: {
+				idempotencyKey: "manual:scte35:channel:lost",
+				requestSha256: "e".repeat(64),
+				liveChannelRunId: LIVE_TO_VOD_RUN_ID,
+				providerEncodingId: "bm-live-enc",
+				admissionFenceVersion: 0,
+				action: "SCTE35",
+			},
+		};
+		const wire = vi.fn(async (_url: string, _init: RequestInit) =>
+			Response.json({
+				status: "SUCCESS",
+				data: { result: { id: "duplicate" } },
+			}),
+		);
+		// Failure after the origin could have accepted the cue. A fetch retry
+		// here would silently insert another break under the same DB claim.
+		wire.mockRejectedValueOnce(new TypeError("response lost"));
+		vi.stubGlobal("fetch", wire);
+		onTestFinished(() => {
+			vi.unstubAllGlobals();
+		});
+		t.deps.makeSdk = (options) => createBitmovinSdkOps(options, async () => {});
+		const result = await t.rawProcess(job);
+		expect(wire).toHaveBeenCalledOnce();
+		expect(result.status).toBe("EFFECT_AMBIGUOUS");
+		expect(liveEffectMocks.markAmbiguous).toHaveBeenCalledOnce();
+		liveEffectMocks.begin.mockResolvedValueOnce({
+			kind: "BLOCKED",
+			state: "AMBIGUOUS",
+			reason: "provider response lost",
+		});
+		await expect(t.rawProcess(job)).resolves.toMatchObject({
+			status: "EFFECT_AMBIGUOUS",
+		});
+		expect(wire).toHaveBeenCalledExactlyOnceWith(
+			"https://api.bitmovin.com/v1/encoding/encodings/bm-live-enc/live/scte-35-cue",
+			expect.objectContaining({ method: "POST", redirect: "manual" }),
+		);
+		expect(JSON.parse(String(wire.mock.calls[0]?.[1].body))).toEqual(
+			job.params,
+		);
+		expect(liveEffectMocks.markAcked).not.toHaveBeenCalled();
+		expect(liveEffectMocks.markFailed).not.toHaveBeenCalled();
+		for (const item of [t.row, ...t.runRows])
+			expect(JSON.stringify(item.stepLog ?? [])).not.toContain("SCTE35_CUE");
+	});
+
 	it("a lost slate fence is FAILED before POST and never reaches the provider", async () => {
 		liveEffectMocks.assertCurrent.mockResolvedValueOnce(false);
 		const t = setup(running);

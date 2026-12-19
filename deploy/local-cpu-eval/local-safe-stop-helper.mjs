@@ -291,10 +291,12 @@ if (
 	const write = (line) => process.stdout.write(`${line}\n`);
 	// Last resort if a driver cannot settle. Closing the process also tears
 	// down the dedicated database connection and rolls the transaction back.
+	// Probe allows 30s tunnel + 45s snapshot + 300s initial DNS + 20s HTTP,
+	// plus the final identity and isolation checks.
 	const timeout = setTimeout(() => {
 		write("ERROR TIMEOUT");
 		process.exit(1);
-	}, { status: 30000, off: 50000, probe: 100000, check: 60000 }[
+	}, { status: 30000, off: 50000, probe: 410000, check: 60000 }[
 		process.argv[2]
 	] ?? 540000);
 	try {

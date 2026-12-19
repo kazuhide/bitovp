@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -86,6 +86,15 @@ function compose(args: string[]): string {
 }
 
 describe("docker-compose.yml ingress profiles (WP-G G-1)", () => {
+	it("starts the Web ingress directly without resident package managers", () => {
+		const image = readFileSync(join(REPO, "Dockerfile.web"), "utf8");
+		const command = image.match(/^CMD (.+)$/m)?.[1];
+		expect(JSON.parse(command ?? "null")).toEqual([
+			"sh",
+			"-c",
+			"cd /app/apps/web && exec node --import tsx runtime/ingress.ts",
+		]);
+	});
 	it("is valid with NO profile, and a plain `up` never starts a tunnel", () => {
 		compose(["config", "--quiet"]);
 		const services = compose(["config", "--services"])

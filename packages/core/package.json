@@ -13,6 +13,7 @@
 		".": "./src/index.ts",
 		"./audio-file-source": "./src/plan/audio-file-source.ts",
 		"./local-gpu": "./src/local-gpu.ts",
+		"./ip-policy": "./src/security/ip-policy.ts",
 		"./banding": "./src/banding/index.ts",
 		"./aisa-live-client": "./src/aisa-live-client.ts",
 		"./presets": "./src/plan/sample-presets.ts",

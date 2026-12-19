@@ -1,4 +1,9 @@
 export const liveKeys = {
+	fixedRoot:
+		"この中継先には毎回ルート（/）へ送信します。同時配信には別の中継先を使ってください。",
+	checkReceipt: "前回の作成結果を確認",
+	pendingReceipt:
+		"前回の作成結果を確認できません。予約キーや入力内容を変えずに、もう一度お試しください。",
 	recommended: "固定 RTMPS（推奨）",
 	automatic:
 		"配信の準備後、チャンネル詳細で今回の送信キーを確認し、配信のたびに OBS の設定を更新してください。",

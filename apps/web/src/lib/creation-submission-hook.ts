@@ -18,6 +18,7 @@ import { useT } from "./i18n/context";
 import type { WizardDraftKind } from "./wizard-draft";
 
 const submissionMessages = {
+	pendingReservation: "liveKeys.pendingReceipt",
 	response: "creationSubmission.responseUnavailable",
 	pendingLimit: "creationSubmission.pendingLimit",
 	storage: "creationSubmission.storageUnavailable",
@@ -81,7 +82,31 @@ export function useCreationSubmission(
 			return "unavailable";
 		}
 	}
+	function needsReservationLookup() {
+		if (kind !== "live" || !scopeKey) return false;
+		try {
+			const { identity } = authorize();
+			return createSubmissionClient([...identity, kind, context], {
+				storage: sessionStorage,
+			}).needsReservationLookup();
+		} catch {
+			return false;
+		}
+	}
 	return {
+		needsReservationLookup: needsReservationLookup(),
+		async recoverReservedLive() {
+			const { identity, headers, beforeSend } = authorize();
+			try {
+				return await createSubmissionClient([...identity, kind, context], {
+					storage: sessionStorage,
+					headers,
+					beforeSend,
+				}).recoverReservedLive();
+			} catch {
+				throw new ApiError(409, t("liveKeys.pendingReceipt"));
+			}
+		},
 		liveReceiptStatus: liveReceiptStatus(),
 		retryLiveReceipt: session.refetch,
 		seed,

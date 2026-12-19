@@ -10,12 +10,14 @@ import {
 import { ExternalTestSendPanel } from "./external-test-send-panel";
 import { LiveStreamKeys } from "./live-stream-keys";
 import { useSendOperator } from "./send-access";
+import type { AssignedPoints } from "./stream-key-metadata";
 
 /** Keep full plans, session identity and key lookups on this side of the
  * assistance boundary. Operations are not available to historical readers. */
 export function ChannelSendControls({
 	plan,
 	airing,
+	assignedPoints,
 	cpuOnly,
 	selected,
 	connected,
@@ -23,6 +25,7 @@ export function ChannelSendControls({
 }: {
 	plan: LiveChannelPlan;
 	airing: CurrentTarget;
+	assignedPoints?: AssignedPoints;
 	cpuOnly: boolean;
 	selected?: readonly number[];
 	connected: boolean;
@@ -42,6 +45,8 @@ export function ChannelSendControls({
 		operator.scope,
 		airing.state === "ready" ? airing.scope : airing.state,
 		points?.map((p) => p.streamKeyConfiguration),
+		// Keep an absent assignment distinct from explicit null.
+		{ assignedPoints },
 		options,
 	]);
 	const access = { scope, current: () => operator.current() && current() };
@@ -60,6 +65,7 @@ export function ChannelSendControls({
 				retryDeadline={retryDeadline}
 				points={points}
 				airing={airing}
+				assignedPoints={assignedPoints}
 				access={access}
 				assist={assist}
 			/>

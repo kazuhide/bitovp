@@ -173,6 +173,9 @@ export function evaluationWizardState(
 		state.manifests.hls.enabled = false;
 		return state;
 	}
+	// A new storage preset must request private writes explicitly on AWS.
+	// Keep the choice separate from imported ACLs so switching provider is reversible.
+	state.output.privateOnS3 = true;
 	state.output.basePath = joinOutputName(parent, liveOutputName(state.name));
 	for (const manifest of [state.manifests.hls, state.manifests.dash]) {
 		manifest.enabled = true;
@@ -185,7 +188,8 @@ export function evaluationWizardState(
 					: 120;
 		manifest.liveEdgeOffset = short ? 4 : sports ? 6 : 12;
 	}
-	if (short) state.start.liveEncodingMode = "SINGLE_PASS";
+	// The provider resolves LIVE_VERYLOW_LATENCY to SINGLE_PASS on each
+	// H.264 configuration. Sending it again at start is rejected (2025).
 	if (backup) state.start.autoRestart.restartOnEncoderError = true;
 	if (backup || scte) state.manifests.hls.insertProgramDateTime = true;
 	if (scte) {
@@ -195,6 +199,7 @@ export function evaluationWizardState(
 	if (archive) {
 		state.archive = {
 			pathMode: "auto",
+			privateOnS3: true,
 			muxing: {
 				key: "archive-mp4",
 				kind: "MP4",

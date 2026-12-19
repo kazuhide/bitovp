@@ -38,8 +38,10 @@ import {
 } from "./aisa-settings-model";
 import {
 	inResourceOrder,
+	liveArchiveDestination,
 	liveBasePath,
 	liveMirrorEntries,
+	privateS3Destination,
 	syncArchivePath,
 } from "./live-output-model";
 import { applyLiveMuxingOptions } from "./live-rendition-options";
@@ -255,6 +257,8 @@ export type LiveAudioRendition = {
 };
 
 type LiveManifestIdentity = {
+	/** The operator explicitly chose to omit ACL even for a private preset. */
+	providerDefaultAcl?: boolean;
 	key?: string;
 	name?: string;
 	destination?: LiveChannelPlanInput["liveManifests"][number]["destination"];
@@ -435,6 +439,8 @@ export type LiveWizardState = {
 		publicRead: boolean;
 		/** Preserve imported PRIVATE ACLs separately from an unspecified ACL. */
 		explicitPrivateAcl?: boolean;
+		/** Storage presets only. Resolve against the currently selected provider. */
+		privateOnS3?: boolean;
 		kind:
 			| "S3"
 			| "AZURE"
@@ -501,6 +507,7 @@ export type LiveWizardState = {
 	 */
 	archive?: {
 		pathMode?: "auto" | "manual";
+		privateOnS3?: boolean;
 		muxing: Extract<
 			LiveChannelPlanInput["muxings"][number],
 			{ kind: "MP4" }
@@ -1534,14 +1541,21 @@ export function outputAcl(output: LiveWizardState["output"]) {
 	if (output.kind === "MOQ") return undefined;
 	return output.publicRead
 		? ("PUBLIC_READ" as const)
-		: output.explicitPrivateAcl
+		: output.explicitPrivateAcl ||
+				(output.privateOnS3 && output.kind === "S3" && output.credentialId)
 			? ("PRIVATE" as const)
 			: undefined;
 }
 
-export function liveManifestDestination(state: LiveWizardState) {
+/** Path edits and new manifests must not turn a provider default into a
+ * user-specified ACL that survives a later change of storage. */
+export function authoredLiveManifestDestination(
+	state: LiveWizardState,
+	manifest?: LiveManifestIdentity,
+) {
+	if (manifest?.destination) return manifest.destination;
 	const base = liveBasePath(state);
-	const acl = outputAcl(state.output);
+	const acl = outputAcl({ ...state.output, privateOnS3: false });
 	// Re-audit 2026-08-29 BLOCKER-5 : an Akamai MSL4 manifest is
 	// published at the EVENT ROOT (the documented contract: empty, or a path
 	// with leading and trailing slashes — the empty form is the one the paid
@@ -1553,6 +1567,16 @@ export function liveManifestDestination(state: LiveWizardState) {
 		path: state.output.kind === "AKAMAI_MSL" ? "" : base,
 		...(acl ? { acl } : {}),
 	};
+}
+
+export function liveManifestDestination(
+	state: LiveWizardState,
+	manifest?: LiveManifestIdentity,
+) {
+	const destination = authoredLiveManifestDestination(state, manifest);
+	return state.output.privateOnS3 && !manifest?.providerDefaultAcl
+		? privateS3Destination(state, destination)
+		: destination;
 }
 
 function buildManifests(state: LiveWizardState): LiveManifestInput[] {
@@ -1578,7 +1602,7 @@ function buildManifests(state: LiveWizardState): LiveManifestInput[] {
 					mediaVersion: hls.mediaVersion,
 					name: hls.name,
 					manifestName: str(hls.manifestName),
-					destination: hls.destination ?? destination,
+					destination: liveManifestDestination(state, hls),
 					audioGroupId: str(hls.audioGroupId),
 					drmKind: hls.drmKind,
 					audioLanguage: str(hls.audioLanguage),
@@ -1610,7 +1634,7 @@ function buildManifests(state: LiveWizardState): LiveManifestInput[] {
 					detailed: dash.detailed,
 					name: dash.name,
 					manifestName: str(dash.manifestName),
-					destination: dash.destination ?? destination,
+					destination: liveManifestDestination(state, dash),
 					audioLanguage: str(dash.audioLanguage),
 					representationType: dash.representationType,
 					drmKind: dash.drmKind,
@@ -1819,6 +1843,7 @@ export function buildLiveChannelPlan(
 		const { streamConditionsMode, ...archive } = recording.muxing;
 		muxings.push({
 			...archive,
+			destination: liveArchiveDestination(state, recording),
 			...(streamConditionsMode &&
 				archive.additionalStreamKeys?.length &&
 				hasConditionalTrack(

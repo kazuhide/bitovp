@@ -3,6 +3,7 @@ import {
 	assignedTemporary,
 	checkBindings,
 	matchesBinding,
+	recordedAssignments,
 	retryAfter,
 } from "./stream-key-metadata";
 
@@ -114,6 +115,63 @@ describe("assignment evidence", () => {
 				await checkBindings(account, encoding, [generate], signal),
 			).toEqual({ state: "manual" });
 		}
+	});
+	it("uses only a unique completed current input receipt, distinguishing no map from ambiguous evidence", () => {
+		const step = {
+			kind: "CREATE_INPUT_REDUNDANT_RTMP",
+			status: "DONE",
+			resourceId: "input-id",
+			response: { id: "input-id" },
+		} as const;
+		const receipt = (assignedPoints: unknown) => ({
+			...step,
+			response: { ...step.response, assignedPoints },
+		});
+		expect(recordedAssignments([])).toBeUndefined();
+		expect(recordedAssignments([step])).toBeUndefined();
+		const known = { [id]: "pointA", [other]: "pointB" };
+		expect(recordedAssignments([receipt(known)])).toEqual(known);
+		for (const entries of [
+			[receipt(null)],
+			[receipt({})],
+			[receipt({ [id]: "pointA", [other]: "pointA" })],
+			[receipt(known), step],
+			[{ ...receipt(known), resourceId: "different-input" }],
+			[{ ...receipt(known), status: "PENDING" as const }],
+		])
+			expect(recordedAssignments(entries)).toBeNull();
+	});
+	it("never substitutes same-encoding point swaps, incomplete receipts or a missing assigned point", async () => {
+		const pair = [assign(id), assign(other)];
+		const known = { [id]: "pointA", [other]: "pointB" };
+		const request = vi.fn();
+		vi.stubGlobal("fetch", request);
+		for (const points of [null, { [id]: "pointA" }]) {
+			expect(
+				await checkBindings(account, encoding, pair, signal, points),
+			).toEqual({ state: "manual" });
+		}
+		expect(request).not.toHaveBeenCalled();
+		for (const assignedIngestPointId of ["pointB", undefined]) {
+			request.mockResolvedValueOnce(
+				Response.json({ ...reserved, assignedIngestPointId }),
+			);
+			expect(
+				await checkBindings(account, encoding, pair, signal, known),
+			).toEqual({ state: "manual" });
+		}
+		request
+			.mockResolvedValueOnce(Response.json(reserved))
+			.mockResolvedValueOnce(Response.json({ ...second, type: "RESERVED" }));
+		expect(
+			await checkBindings(account, encoding, pair, signal, known),
+		).toMatchObject({
+			state: "ready",
+			bindings: [
+				{ id, assignedIngestPointId: "pointA" },
+				{ id: other, assignedIngestPointId: "pointB" },
+			],
+		});
 	});
 	it("matches each reserved ID independently without a list lookup", async () => {
 		const request = vi

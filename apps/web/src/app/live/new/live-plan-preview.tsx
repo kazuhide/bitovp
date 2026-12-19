@@ -184,21 +184,33 @@ function effectiveSettings(
 				out.kind,
 		]),
 	);
-	function path(dest: { outputKey: string; path: string }, file?: string) {
+	const paths = new Set<string>();
+	const recordings = new Set<string>();
+	function addPaths(
+		target: Set<string>,
+		dest: { outputKey: string; path: string },
+		file?: string,
+	) {
 		const suffix = file
 			? `${dest.path.replace(/\/+$/, "")}/${file}`
 			: dest.path;
-		return `${outputs.get(dest.outputKey)} · ${suffix}`;
+		// Delivery mirrors receive all destinations, including an independent
+		// recording. A destination on a mirror does not flow back to the origin.
+		target.add(`${outputs.get(dest.outputKey)} · ${suffix}`);
+		for (const mirror of plan.deliveryMirrors ?? []) {
+			if (mirror.outputKey !== dest.outputKey)
+				target.add(`${outputs.get(mirror.outputKey)} · ${suffix}`);
+		}
 	}
 	const relay = plan.outputs.some((out) => out.kind === "LIVE_MEDIA_INGEST");
-	const paths = new Set(
-		plan.muxings.flatMap((m) =>
-			m.kind !== "MP4" && m.destination ? [path(m.destination)] : [],
-		),
-	);
+	for (const mux of plan.muxings) {
+		if (!mux.destination) continue;
+		if (mux.kind === "MP4") addPaths(recordings, mux.destination, mux.filename);
+		else addPaths(paths, mux.destination);
+	}
 	for (const manifest of plan.liveManifests)
-		paths.add(path(manifest.destination, manifest.manifestName));
-	for (const row of plan.drm ?? []) paths.add(path(row.destination));
+		addPaths(paths, manifest.destination, manifest.manifestName);
+	for (const row of plan.drm ?? []) addPaths(paths, row.destination);
 	return [
 		{
 			name: t("liveEvaluation.requested"),
@@ -227,11 +239,7 @@ function effectiveSettings(
 		},
 		{
 			name: t("liveEvaluation.recording"),
-			values: plan.muxings.flatMap((m) =>
-				m.kind === "MP4" && m.destination
-					? [path(m.destination, m.filename)]
-					: [],
-			),
+			values: [...recordings],
 		},
 	];
 }
@@ -466,8 +474,10 @@ export function LivePlanDiagnostics({
 	);
 }
 
-/** Only mask the publishing keys. Muxing streamKey fields are track
- * references and remain visible. The submitted and exported plans are unchanged. */
+/** A printable mask can itself be a valid publishing key. Both the
+ * importer and API require strings, so null forces replacement on reuse.
+ * Muxing streamKey fields are track references. Leave them and the
+ * original submission/export unchanged. */
 function previewJSON(plan: LiveChannelPlan) {
 	const input = plan.liveInput;
 	return JSON.stringify(
@@ -479,13 +489,13 @@ function previewJSON(plan: LiveChannelPlan) {
 							...input,
 							ingestPoints: input.ingestPoints.map((p) => ({
 								...p,
-								streamKey: "REDACTED",
+								streamKey: null,
 							})),
 						}
 					: input,
 			start: {
 				...plan.start,
-				streamKey: plan.start.streamKey ? "REDACTED" : "",
+				streamKey: plan.start.streamKey ? null : "",
 			},
 		},
 		null,

@@ -191,6 +191,10 @@ function hasNewlyEditableAudio(state: LiveWizardState) {
 	);
 }
 
+function hasVideoOnlyArchive(state: LiveWizardState) {
+	return !!state.archive && !state.archive.muxing.additionalStreamKeys?.length;
+}
+
 // Copying opens the original JSON for repair. Creating a channel and saving
 // a template still require the current plan to pass every validation check.
 function canCopyLiveJson({ raw, evaluation }: ImportedLivePlan) {
@@ -330,6 +334,7 @@ export function LiveWizard({
 	// preview and submission until edited as JSON or discarded.
 	const [imported, setImported] = useState<ImportedLivePlan | null>(null);
 	const [showImport, setShowImport] = useState(false);
+	const [importGeneration, setImportGeneration] = useState(0);
 	const [fileToLoad, setFileToLoad] = useState<ImportedLivePlan | null>(null);
 	const [importText, setImportText] = useState("");
 	const [importError, setImportError] = useState<string | null>(null);
@@ -436,7 +441,9 @@ export function LiveWizard({
 				duplicateFrom,
 				raw: duplicate.data.plan as Record<string, unknown>,
 				fillImportedAccount:
-					!form.state.accountId && hasNewlyEditableAudio(form.state),
+					!form.state.accountId &&
+					(hasNewlyEditableAudio(form.state) ||
+						hasVideoOnlyArchive(form.state)),
 			};
 			if (hasRelayLayout(form.state))
 				setCopiedPrefix(form.state.output.basePath);
@@ -493,7 +500,9 @@ export function LiveWizard({
 				duplicateFrom,
 				raw: fileToLoad.raw,
 				fillImportedAccount:
-					!editor.state.accountId && hasNewlyEditableAudio(editor.state),
+					!editor.state.accountId &&
+					(hasNewlyEditableAudio(editor.state) ||
+						hasVideoOnlyArchive(editor.state)),
 			};
 			setState(editor.state);
 			draftBase.current = editor.state;
@@ -648,7 +657,11 @@ export function LiveWizard({
 			? reservations(rawEvaluation.ok ? rawEvaluation.plan : null)
 			: selectedKeys(state),
 		Boolean(imported || importLoadedForEditing),
-		imported ? "json" : importLoadedForEditing ? "file" : "form",
+		JSON.stringify([
+			duplicateFrom,
+			importGeneration,
+			imported ? "json" : importLoadedForEditing ? "file" : "form",
+		]),
 	);
 	const reservationNames = keyReview.names;
 	const moqOutput = evaluation.ok
@@ -708,6 +721,8 @@ export function LiveWizard({
 	});
 	const submit = useWizardSubmission(
 		() => {
+			if (creation.needsReservationLookup)
+				return () => creation.recoverReservedLive();
 			if (!keyReview.ready)
 				throw new LocalizedWizardError(t("liveKeys.unavailable"));
 			if (fileToLoad)
@@ -748,10 +763,11 @@ export function LiveWizard({
 				? buildSubmissionPlan(imported, state.accountId)
 				: buildLiveChannelPlan(state);
 			const source = editablePlanSource.current;
-			// Keep the released MoQ form's unchanged-import request representation.
+			// A retry must match the released request, including explicit defaults.
+			// MoQ used the original document, as did video-only archives in JSON.
 			if (
 				!imported &&
-				state.output.kind === "MOQ" &&
+				(state.output.kind === "MOQ" || hasVideoOnlyArchive(state)) &&
 				source &&
 				source.duplicateFrom === duplicateFrom
 			) {
@@ -768,7 +784,14 @@ export function LiveWizard({
 				const channel = await creation.submit<{ id: string }>(
 					request,
 					undefined,
-					imported?.rawNoticeKey ? undefined : { currentLiveWizard: true },
+					imported?.rawNoticeKey && !keyReview.required
+						? undefined
+						: {
+								...(!imported?.rawNoticeKey && {
+									currentLiveWizard: true as const,
+								}),
+								...(keyReview.required && { reservedLive: true }),
+							},
 				);
 				if (parent) {
 					markParentUsed(parent);
@@ -778,7 +801,7 @@ export function LiveWizard({
 			};
 		},
 		() =>
-			!imported && !importLoadedForEditing
+			!creation.needsReservationLookup && !imported && !importLoadedForEditing
 				? draft.afterSubmission()
 				: undefined,
 		(channel) => router.push(`/live/${channel.id}`),
@@ -969,8 +992,17 @@ export function LiveWizard({
 		submit.isPending;
 
 	const submitButton = (label: string) => (
-		<Button disabled={submitDisabled} onClick={() => submit.mutate()}>
-			{submit.isPending ? t("ui.creating") : (submitLabel ?? label)}
+		<Button
+			disabled={
+				creation.needsReservationLookup ? submit.isPending : submitDisabled
+			}
+			onClick={() => submit.mutate()}
+		>
+			{creation.needsReservationLookup
+				? t("liveKeys.checkReceipt")
+				: submit.isPending
+					? t("ui.creating")
+					: (submitLabel ?? label)}
 		</Button>
 	);
 
@@ -1204,6 +1236,7 @@ export function LiveWizard({
 									setImportError(t("aisaLive.previewUnavailable"));
 									return;
 								}
+								setImportGeneration((value) => value + 1);
 								setFileToLoad(result.imported);
 							}}
 						>

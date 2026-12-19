@@ -270,7 +270,10 @@ const EXPECTATIONS: Expectation[] = [
 		// Emits remain 4 because outcomes still use the existing emit helpers.
 		// Ordinary scheduled STOP claims FIRED with its channel/run/envelope transaction.
 		// The two scheduled START arms commit FIRED through a single fenced run-admission write.
-		writeCount: 16,
+		// 16→18: both CREATED/ERROR and STOPPED write ERROR on a confirmed
+		// reservation conflict. Each calls the existing emitMissed only after
+		// winning the ARMED claim. Unavailable checks keep ARMED without an emit.
+		writeCount: 18,
 		// The cap and scheduled STOP share the handoff writer with the queue consumer.
 		emitCount: 3,
 	},

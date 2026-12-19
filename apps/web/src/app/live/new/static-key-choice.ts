@@ -23,15 +23,16 @@ export function clearReservedKeySelection(
 	};
 }
 
-export type Reservation = { name: string; id: string };
+export type Reservation = { name: string; id: string; point: number };
 export function reservations(plan: LiveChannelPlan | null): Reservation[] {
 	const input = plan?.liveInput;
 	if (input?.kind !== "REDUNDANT_RTMP") return [];
 	return (
-		input.staticIngestPoints?.flatMap((point) =>
+		input.staticIngestPoints?.flatMap((point, index) =>
 			point.streamKeyConfiguration?.type === "ASSIGN"
 				? [
 						{
+							point: index,
 							name: point.name ?? "",
 							id: point.streamKeyConfiguration.streamKeyId?.toLowerCase() ?? "",
 						},
@@ -44,9 +45,9 @@ export function selectedKeys(state: LiveWizardState): Reservation[] {
 	const r = state.redundantRtmp;
 	if (state.inputKind !== "REDUNDANT_RTMP" || r.pointsMode !== "STATIC")
 		return [];
-	return r.staticIngestPoints.flatMap((p) =>
+	return r.staticIngestPoints.flatMap((p, index) =>
 		p.streamKeyType === "ASSIGN"
-			? [{ name: p.name, id: p.streamKeyId.toLowerCase() }]
+			? [{ point: index, name: p.name, id: p.streamKeyId.toLowerCase() }]
 			: [],
 	);
 }

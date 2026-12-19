@@ -335,3 +335,55 @@ it("checks credentials at click time even while React still shows the previous r
 	await waitFor(() => expect(submit).toBeDisabled());
 	expect(screen.queryByText("AUTO · STABLE")).toBeNull();
 });
+
+it("uses private S3 by default after switching providers in the picker and keeps explicit recording access", async () => {
+	await open("live-archive-mp4");
+	change("out-cred", id(1));
+	pick(0);
+	step("5. Packaging");
+	expect(control("archive-access")).toHaveValue("PRIVATE");
+	change("archive-access", "PUBLIC_READ");
+	step("8. Review");
+	const plan = JSON.parse(
+		screen.getByTestId("live-plan-json").textContent ?? "null",
+	);
+	for (const item of [...plan.muxings, ...plan.liveManifests])
+		expect(item.destination.acl).toBe(
+			item.kind === "MP4" ? "PUBLIC_READ" : "PRIVATE",
+		);
+	step("5. Packaging");
+	change("archive-access", "");
+	step("8. Review");
+	expect(
+		JSON.parse(
+			screen.getByTestId("live-plan-json").textContent ?? "null",
+		).muxings.at(-1).destination,
+	).not.toHaveProperty("acl");
+});
+
+it("tracks AWS ACL defaults across manifest path edits without changing a manual choice", async () => {
+	await open("ott-1080p-abr");
+	change("out-cred", id(0));
+	pick(0);
+	step("7. Manifests");
+	change("HLS-destination-path", "live/updated");
+	change("DASH-destination-access", "PUBLIC_READ");
+	step("4. Output");
+	change("out-cred", id(1));
+	pick(1);
+	step("7. Manifests");
+	expect(control("HLS-destination-access")).toHaveValue("");
+	expect(control("DASH-destination-access")).toHaveValue("PUBLIC_READ");
+	step("4. Output");
+	change("out-cred", id(0));
+	pick(0);
+	step("7. Manifests");
+	expect(control("HLS-destination-access")).toHaveValue("PRIVATE");
+	change("HLS-destination-access", "");
+	step("8. Review");
+	const plan = JSON.parse(
+		screen.getByTestId("live-plan-json").textContent ?? "null",
+	);
+	expect(plan.liveManifests[0].destination).not.toHaveProperty("acl");
+	expect(plan.liveManifests[1].destination.acl).toBe("PUBLIC_READ");
+});

@@ -1,4 +1,4 @@
-import type { LiveInput } from "@bitovp/core";
+import type { LiveInput, StepLogEntry } from "@bitovp/core";
 import type { PageDto } from "@/lib/infrastructure/schemas";
 import type { StreamKeyDto } from "@/lib/live-runtime/schemas";
 
@@ -22,6 +22,53 @@ export type KeyCheck =
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const base = "/api/live/stream-keys";
+
+/** undefined means a legacy or ID-only receipt. null is an explicit
+ * ambiguity and must never fall back to treating the receipt as absent. */
+export type AssignedPoints = Readonly<Record<string, string>> | null;
+
+export function recordedAssignments(
+	entries: readonly Pick<
+		StepLogEntry,
+		"kind" | "status" | "response" | "resourceId"
+	>[],
+): AssignedPoints | undefined {
+	const inputs = entries.filter(
+		(e) => e.kind === "CREATE_INPUT_REDUNDANT_RTMP",
+	);
+	if (inputs.length > 1) return null;
+	const input = inputs[0];
+	const receipt = input?.response;
+	if (!receipt || typeof receipt !== "object" || !("assignedPoints" in receipt))
+		return;
+	const points = receipt.assignedPoints;
+	if (
+		input.status !== "DONE" ||
+		!input.resourceId ||
+		!("id" in receipt) ||
+		input.resourceId !== receipt.id ||
+		!points ||
+		typeof points !== "object" ||
+		Array.isArray(points)
+	)
+		return null;
+	const observed: Record<string, string> = {};
+	const assigned = new Set<string>();
+	for (const [key, point] of Object.entries(points)) {
+		const id = key.toLowerCase();
+		if (
+			!uuid.test(id) ||
+			Object.hasOwn(observed, id) ||
+			typeof point !== "string" ||
+			!point.trim() ||
+			assigned.has(point.toLowerCase())
+		)
+			return null;
+		observed[id] = point;
+		assigned.add(point.toLowerCase());
+	}
+	return assigned.size ? observed : null;
+}
 
 export function matchesBinding(
 	row: StreamKeyDto,
@@ -133,6 +180,7 @@ export async function checkBindings(
 	encodingId: string,
 	points: readonly StaticPoint[],
 	signal: AbortSignal,
+	assignedPoints?: AssignedPoints,
 ): Promise<KeyCheck> {
 	if (!points.length || points.some((p) => !p.streamKeyConfiguration))
 		return { state: "manual" };
@@ -146,6 +194,13 @@ export async function checkBindings(
 		reserved.some((id) => !uuid.test(id))
 	)
 		return { state: "conflict" };
+	if (
+		assignedPoints === null ||
+		(assignedPoints &&
+			(Object.keys(assignedPoints).length !== reserved.length ||
+				reserved.some((id) => !assignedPoints[id])))
+	)
+		return { state: "manual" };
 	const bindings: KeyBinding[] = [];
 	for (const id of reserved) {
 		const res = await inspectKey(accountId, id, signal);
@@ -155,11 +210,16 @@ export async function checkBindings(
 			return { state: "unavailable" };
 		if (row.status === "UNASSIGNED" && !row.assignedEncodingId)
 			return { state: "waiting" };
+		const expectedPoint = assignedPoints?.[id];
+		if (expectedPoint && row.assignedIngestPointId !== expectedPoint)
+			return { state: "manual" };
 		const binding: KeyBinding = {
 			id,
 			type: "RESERVED",
 			assignedEncodingId: encodingId,
-			assignedIngestPointId: row.assignedIngestPointId,
+			// With only an ID receipt, pin the first observed point for the
+			// later value and copy checks. It does not establish a role name.
+			assignedIngestPointId: expectedPoint ?? row.assignedIngestPointId,
 		};
 		if (!matchesBinding(row, binding))
 			return {

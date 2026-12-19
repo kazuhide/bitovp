@@ -696,6 +696,7 @@ export {
 	compileLiveRunStepLog,
 	effectiveLivePlanForRun,
 	hasMsl5Marker,
+	isDedicatedLiveIngestRoot,
 	liveRunSegment,
 	outputHasMsl5Marker,
 	PROVISION_LEASE_RELEASE,

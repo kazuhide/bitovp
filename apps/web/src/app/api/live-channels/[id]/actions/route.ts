@@ -37,6 +37,7 @@ import {
 	DB_NULL,
 	liveChannelAccountId,
 	liveStopRunOwnsEncoding,
+	pollingLiveStreamEncoding,
 	readLockedLiveStartState,
 } from "@bitovp/db";
 import { NextResponse } from "next/server";
@@ -789,6 +790,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 					select: {
 						id: true,
 						bitmovinEncodingId: true,
+						status: true,
+						...PROVIDER_LIFECYCLE_SELECT,
 						aisaAnalysisId: true,
 						aisaStatus: true,
 						aisaSnapshot: true,
@@ -882,236 +885,259 @@ export async function POST(req: Request, { params }: RouteParams) {
 				const freshRunId = randomUUID();
 				let runId: string;
 				try {
-					const observed = await observeChannelKeys(ctx, row);
-					runId = await writeLiveStart(ctx, !!observed, async (tx) => {
-						// The latest run FIRST: the refusal and the re-air
-						// decision both read it, and reading before the claim
-						// keeps the (channel ERROR × latest STOPPED) cell from
-						// reseeding a FINISHED encoding's step log (review-244
-						// K3 — unreachable as traced, moot by construction).
-						const {
-							channel: lockedChannel,
-							latest,
-							archivesRetired,
-						} = await readLockedLiveStartState(tx, id);
-						// K2: ONE definition of "live" — core's, pinned to the
-						// migration's index predicate by #240's test.
-						if (latest?.cancelRequested && latest.status !== "STOPPED")
-							throw new StartNotClaimableError();
-						if (latest && isLiveRunStatus(latest.status)) {
-							// A live run already exists — the partial unique
-							// index would refuse the insert below; answer the
-							// same refusal BEFORE paying for it (#48).
-							throw new RunAlreadyLiveError();
-						}
-						/**
-						 * a run the PROVIDER
-						 * ended is never revived. The audited sequence was exactly
-						 * this arm — channel ERROR × run ERROR after a Restart 409 —
-						 * and the revive replayed the FINISHED encoding's DONE step
-						 * log, reused its id and ingest coordinates, and wrote
-						 * RUNNING over a dead encoder. A terminal provider view
-						 * makes the start a RE-AIR: seq+1, fresh compile, fresh
-						 * encoding, fresh prefix, fresh coordinates, channel
-						 * columns cleared. (The worker's provision entry re-reads
-						 * the provider for a revive whose columns are still null,
-						 * so a legacy row cannot slip through on UNOBSERVED.)
-						 */
-						const latestProviderTerminal =
-							latest !== null &&
-							deriveProviderLifecycle(latest, Date.now()) === "TERMINAL";
-						const isReair =
-							row.status === "STOPPED" ||
-							latest?.status === "STOPPED" ||
-							(latest?.status === "ERROR" && latestProviderTerminal);
-						if (
-							isReair &&
-							aisaManaged &&
-							(!latest ||
-								(["UNBOUND", "PENDING"].includes(
-									aisaLiveFinalization(latest),
-								) &&
-									!aisaLiveNeverStarted(latest, row)))
-						)
-							throw new AisaFinalizationPending();
-						// Resume REVIVES the latest run — same airing, same
-						// encoding, same row (#108 PR3); the revive-vs-create
-						// decision below and the corpse compile both key on it.
-						const isRevive =
-							row.status === "ERROR" &&
-							latest?.status === "ERROR" &&
-							!latestProviderTerminal;
-						if (!archivesRetired) throw new DisplacedEncoderPending();
-						// ERROR resume: FAILED/RUNNING steps reset to PENDING;
-						// DONE steps keep their resource ids so the worker
-						// resumes instead of recreating (VOD retry pattern).
-						// A re-air gets a FRESH COMPILED log — the worker's
-						// provision EXECUTES the row's log and never compiles
-						// (the first cut wrote [] believing otherwise; found by
-						// the first real re-air, 2026-08-21 — run #2 of channel
-						// edc041f5, every test having started from CREATED,
-						// whose log the create route had compiled). Since #155
-						// the fresh log is compiled PER RUN: seq ≥ 2 rebases
-						// into the run's own subtree so a re-air cannot write
-						// over the previous airing's segments (design §4).
-						const sourceLog = lockedChannel?.stepLog ?? row.stepLog;
-						const restored =
-							isRevive && latest
-								? restoreLiveProvisionEvidence(
-										sourceLog,
-										latest.stepLog,
-										latest.bitmovinEncodingId ??
-											lockedChannel?.bitmovinEncodingId ??
-											row.bitmovinEncodingId,
-										true,
-									)
-								: stepLogSchema.parse(sourceLog);
-						if (!restored) throw new StartNotClaimableError();
-						const reseeded = reseedFailedSteps(restored);
-						// An EMPTY log also compiles on the resume arm: there is
-						// nothing to resume, and reseeding [] reproduces the
-						// re-air death above on any row the old bug stranded
-						// (channel ERROR, run ERROR, log []) — the resume would
-						// walk zero steps and die at finalize again, forever.
-						// The compile targets the run this start CONTINUES OR
-						// CREATES: the revived latest run's own coordinates on
-						// the corpse arm, the fresh row's otherwise.
-						const runForCompile =
-							isRevive && latest
-								? { seq: latest.seq, runId: latest.id }
-								: { seq: (latest?.seq ?? 0) + 1, runId: freshRunId };
-						const compiled =
-							isReair || reseeded.length === 0
-								? compileLiveRunStepLog(
-										liveChannelPlanSchema.parse(row.plan),
-										runForCompile,
-									)
-								: null;
-						const entries = compiled ? compiled.entries : reseeded;
-						if (observed)
-							await admitLiveStreamKeys(tx, observed, entries, {
-								channelId: id,
-								firstClaim: !latest,
-								resumeRunId: isRevive ? latest?.id : undefined,
-							});
-						// Atomic claim — the status transition is the lock: a
-						// second concurrent start matches zero rows and 409s.
-						const { count } = await tx.liveChannel.updateMany({
-							where: {
-								id,
-								liveEffectFenceVersion: row.liveEffectFenceVersion ?? 0,
-								runs: {
-									none: { cancelRequested: true, status: { not: "STOPPED" } },
-								},
-								effectClaims: {
-									none: {
-										state: {
-											in: ["CLAIMED", "DISPATCHING", "AMBIGUOUS"],
+					const polling = pollingLiveStreamEncoding(
+						row,
+						latestBinding,
+						Date.now(),
+					);
+					const observed = polling ? null : await observeChannelKeys(ctx, row);
+					runId = await writeLiveStart(
+						ctx,
+						!!observed || !!polling,
+						async (tx) => {
+							// The latest run FIRST: the refusal and the re-air
+							// decision both read it, and reading before the claim
+							// keeps the (channel ERROR × latest STOPPED) cell from
+							// reseeding a FINISHED encoding's step log (review-244
+							// K3 — unreachable as traced, moot by construction).
+							const {
+								channel: lockedChannel,
+								latest,
+								archivesRetired,
+							} = await readLockedLiveStartState(tx, id);
+							// K2: ONE definition of "live" — core's, pinned to the
+							// migration's index predicate by #240's test.
+							if (latest?.cancelRequested && latest.status !== "STOPPED")
+								throw new StartNotClaimableError();
+							if (latest && isLiveRunStatus(latest.status)) {
+								// A live run already exists — the partial unique
+								// index would refuse the insert below; answer the
+								// same refusal BEFORE paying for it (#48).
+								throw new RunAlreadyLiveError();
+							}
+							/**
+							 * a run the PROVIDER
+							 * ended is never revived. The audited sequence was exactly
+							 * this arm — channel ERROR × run ERROR after a Restart 409 —
+							 * and the revive replayed the FINISHED encoding's DONE step
+							 * log, reused its id and ingest coordinates, and wrote
+							 * RUNNING over a dead encoder. A terminal provider view
+							 * makes the start a RE-AIR: seq+1, fresh compile, fresh
+							 * encoding, fresh prefix, fresh coordinates, channel
+							 * columns cleared. (The worker's provision entry re-reads
+							 * the provider for a revive whose columns are still null,
+							 * so a legacy row cannot slip through on UNOBSERVED.)
+							 */
+							const latestProviderTerminal =
+								latest !== null &&
+								deriveProviderLifecycle(latest, Date.now()) === "TERMINAL";
+							const isReair =
+								row.status === "STOPPED" ||
+								latest?.status === "STOPPED" ||
+								(latest?.status === "ERROR" && latestProviderTerminal);
+							if (
+								isReair &&
+								aisaManaged &&
+								(!latest ||
+									(["UNBOUND", "PENDING"].includes(
+										aisaLiveFinalization(latest),
+									) &&
+										!aisaLiveNeverStarted(latest, row)))
+							)
+								throw new AisaFinalizationPending();
+							// Resume REVIVES the latest run — same airing, same
+							// encoding, same row (#108 PR3); the revive-vs-create
+							// decision below and the corpse compile both key on it.
+							const isRevive =
+								row.status === "ERROR" &&
+								latest?.status === "ERROR" &&
+								!latestProviderTerminal;
+							if (!archivesRetired) throw new DisplacedEncoderPending();
+							// ERROR resume: FAILED/RUNNING steps reset to PENDING;
+							// DONE steps keep their resource ids so the worker
+							// resumes instead of recreating (VOD retry pattern).
+							// A re-air gets a FRESH COMPILED log — the worker's
+							// provision EXECUTES the row's log and never compiles
+							// (the first cut wrote [] believing otherwise; found by
+							// the first real re-air, 2026-08-21 — run #2 of channel
+							// edc041f5, every test having started from CREATED,
+							// whose log the create route had compiled). Since #155
+							// the fresh log is compiled PER RUN: seq ≥ 2 rebases
+							// into the run's own subtree so a re-air cannot write
+							// over the previous airing's segments (design §4).
+							const sourceLog = lockedChannel?.stepLog ?? row.stepLog;
+							const restored =
+								isRevive && latest
+									? restoreLiveProvisionEvidence(
+											sourceLog,
+											latest.stepLog,
+											latest.bitmovinEncodingId ??
+												lockedChannel?.bitmovinEncodingId ??
+												row.bitmovinEncodingId,
+											true,
+										)
+									: stepLogSchema.parse(sourceLog);
+							if (!restored) throw new StartNotClaimableError();
+							const reseeded = reseedFailedSteps(restored);
+							// An EMPTY log also compiles on the resume arm: there is
+							// nothing to resume, and reseeding [] reproduces the
+							// re-air death above on any row the old bug stranded
+							// (channel ERROR, run ERROR, log []) — the resume would
+							// walk zero steps and die at finalize again, forever.
+							// The compile targets the run this start CONTINUES OR
+							// CREATES: the revived latest run's own coordinates on
+							// the corpse arm, the fresh row's otherwise.
+							const runForCompile =
+								isRevive && latest
+									? { seq: latest.seq, runId: latest.id }
+									: { seq: (latest?.seq ?? 0) + 1, runId: freshRunId };
+							const compiled =
+								isReair || reseeded.length === 0
+									? compileLiveRunStepLog(
+											liveChannelPlanSchema.parse(row.plan),
+											runForCompile,
+										)
+									: null;
+							const entries = compiled ? compiled.entries : reseeded;
+							if (
+								polling &&
+								(!isRevive ||
+									latest?.id !== latestBinding?.id ||
+									pollingLiveStreamEncoding(
+										lockedChannel,
+										latest,
+										Date.now(),
+										entries,
+									) !== polling)
+							)
+								throw new LiveStreamKeyError("LIVE_STREAM_KEY_CHECK_PENDING");
+							if (observed)
+								await admitLiveStreamKeys(tx, observed, entries, {
+									channelId: id,
+									firstClaim: !latest,
+									resumeRunId: isRevive ? latest?.id : undefined,
+								});
+							// Atomic claim — the status transition is the lock: a
+							// second concurrent start matches zero rows and 409s.
+							const { count } = await tx.liveChannel.updateMany({
+								where: {
+									id,
+									liveEffectFenceVersion: row.liveEffectFenceVersion ?? 0,
+									runs: {
+										none: { cancelRequested: true, status: { not: "STOPPED" } },
+									},
+									effectClaims: {
+										none: {
+											state: {
+												in: ["CLAIMED", "DISPATCHING", "AMBIGUOUS"],
+											},
 										},
 									},
+									// Same as the scheduler's claim: a STOPPED row
+									// carrying an error is a stop that never
+									// confirmed, and re-airing it would clear the
+									// evidence, the pointer and the step log — the
+									// warning AND its remedy — then start a second
+									// encoding beside a possibly-live first one.
+									// ERROR and CREATED are unaffected; only the
+									// STOPPED arm gains the condition.
+									OR: [
+										{ status: { in: ["CREATED", "ERROR"] } },
+										{ status: "STOPPED", error: null },
+									],
 								},
-								// Same as the scheduler's claim: a STOPPED row
-								// carrying an error is a stop that never
-								// confirmed, and re-airing it would clear the
-								// evidence, the pointer and the step log — the
-								// warning AND its remedy — then start a second
-								// encoding beside a possibly-live first one.
-								// ERROR and CREATED are unaffected; only the
-								// STOPPED arm gains the condition.
-								OR: [
-									{ status: { in: ["CREATED", "ERROR"] } },
-									{ status: "STOPPED", error: null },
-								],
-							},
-							data: {
-								status: "PROVISIONING",
-								liveEffectFenceVersion: { increment: 1 },
-								manualProvisionAdmissionFenceVersion:
-									(row.liveEffectFenceVersion ?? 0) + 1,
-								error: null,
-								// Release any previous run's provisioning lease in
-								// the SAME atomic claim (AKR-E57-003). One shared
-								// constant because there are THREE doors that claim
-								// a channel into PROVISIONING and the first cut
-								// released the lease in only this one.
-								...PROVISION_LEASE_RELEASE,
-								stepLog: entries as unknown as Prisma.InputJsonValue,
-								// A re-air frees the per-run channel columns so
-								// provision builds a FRESH encoding; the old
-								// run row keeps the history (already mirrored).
-								...(isReair
-									? {
-											bitmovinEncodingId: null,
-											encoderIp: null,
-											streamKey: null,
-											lastHeartbeat: DB_NULL,
-											liveToVod: DB_NULL,
-										}
-									: {}),
-							},
-						});
-						if (count === 0) {
-							throw new StartNotClaimableError();
-						}
-						if (isRevive && latest) {
-							// Resume REVIVES the run — the same airing
-							// continuing on the same encoding, not a new one.
-							// endedAt clears WITH the revival (review-259
-							// 116-A2): leaving the old ERROR stamp while the
-							// restart rewrites runningSince fresh produced a
-							// run that "ended" before it began — runs-panel
-							// showed the bogus end time, and any reader
-							// treating endedAt as authoritative (airtime)
-							// counted an on-air channel as zero.
-							await tx.liveChannelRun.update({
-								where: { id: latest.id },
 								data: {
-									// Setup may fail before the worker first mirrors its log.
-									// Preserve this AISA attempt and its dispatch evidence now.
-									...(aisaManaged
-										? { stepLog: entries as unknown as Prisma.InputJsonValue }
-										: {}),
 									status: "PROVISIONING",
+									liveEffectFenceVersion: { increment: 1 },
+									manualProvisionAdmissionFenceVersion:
+										(row.liveEffectFenceVersion ?? 0) + 1,
 									error: null,
-									endedAt: null,
-									// rev431: the revived run restarts the SAME encoding —
-									// a CREATED confirmation for it is void from here.
-									encoderStoppedConfirmedFor: null,
-									// The heartbeat summary clears with endedAt — the
-									// lock, so the resumed airing is summarized again
-									// over all its rows when it really ends, and the
-									// JSON, so the RUNNING revived run does not serve
-									// the aborted airing's figures meanwhile (rev405 R4).
-									heartbeatSummary: DB_NULL,
-									heartbeatSummaryAt: null,
-									// The corpse arm recompiled this run's log —
-									// stamp the subtree it now writes under
-									// (#155); a plain resume keeps its prefix.
-									...(compiled ? { outputPrefix: compiled.outputPrefix } : {}),
-								},
-							});
-						} else {
-							// First start (no run) or re-air (terminal run):
-							// a NEW run row. A concurrent creator loses on the
-							// partial unique index (P2002 → the catch below).
-							// A re-air row carries the PRE-MINTED id its
-							// compiled step log's paths already name, and the
-							// prefix the compile derived (#155); a first start
-							// writes at the plan's own paths (prefix "").
-							await tx.liveChannelRun.create({
-								data: {
-									id: runForCompile.runId,
-									liveChannelId: id,
-									seq: runForCompile.seq,
-									// Record the claimed canonical log before SDK setup can fail.
+									// Release any previous run's provisioning lease in
+									// the SAME atomic claim (AKR-E57-003). One shared
+									// constant because there are THREE doors that claim
+									// a channel into PROVISIONING and the first cut
+									// released the lease in only this one.
+									...PROVISION_LEASE_RELEASE,
 									stepLog: entries as unknown as Prisma.InputJsonValue,
-									status: "PROVISIONING",
-									outputPrefix: compiled ? compiled.outputPrefix : "",
+									// A re-air frees the per-run channel columns so
+									// provision builds a FRESH encoding; the old
+									// run row keeps the history (already mirrored).
+									...(isReair
+										? {
+												bitmovinEncodingId: null,
+												encoderIp: null,
+												streamKey: null,
+												lastHeartbeat: DB_NULL,
+												liveToVod: DB_NULL,
+											}
+										: {}),
 								},
 							});
-						}
-						return runForCompile.runId;
-					});
+							if (count === 0) {
+								throw new StartNotClaimableError();
+							}
+							if (isRevive && latest) {
+								// Resume REVIVES the run — the same airing
+								// continuing on the same encoding, not a new one.
+								// endedAt clears WITH the revival (review-259
+								// 116-A2): leaving the old ERROR stamp while the
+								// restart rewrites runningSince fresh produced a
+								// run that "ended" before it began — runs-panel
+								// showed the bogus end time, and any reader
+								// treating endedAt as authoritative (airtime)
+								// counted an on-air channel as zero.
+								await tx.liveChannelRun.update({
+									where: { id: latest.id },
+									data: {
+										// Setup may fail before the worker first mirrors its log.
+										// Preserve this AISA attempt and its dispatch evidence now.
+										...(aisaManaged
+											? { stepLog: entries as unknown as Prisma.InputJsonValue }
+											: {}),
+										status: "PROVISIONING",
+										error: null,
+										endedAt: null,
+										// rev431: the revived run restarts the SAME encoding —
+										// a CREATED confirmation for it is void from here.
+										encoderStoppedConfirmedFor: null,
+										// The heartbeat summary clears with endedAt — the
+										// lock, so the resumed airing is summarized again
+										// over all its rows when it really ends, and the
+										// JSON, so the RUNNING revived run does not serve
+										// the aborted airing's figures meanwhile (rev405 R4).
+										heartbeatSummary: DB_NULL,
+										heartbeatSummaryAt: null,
+										// The corpse arm recompiled this run's log —
+										// stamp the subtree it now writes under
+										// (#155); a plain resume keeps its prefix.
+										...(compiled
+											? { outputPrefix: compiled.outputPrefix }
+											: {}),
+									},
+								});
+							} else {
+								// First start (no run) or re-air (terminal run):
+								// a NEW run row. A concurrent creator loses on the
+								// partial unique index (P2002 → the catch below).
+								// A re-air row carries the PRE-MINTED id its
+								// compiled step log's paths already name, and the
+								// prefix the compile derived (#155); a first start
+								// writes at the plan's own paths (prefix "").
+								await tx.liveChannelRun.create({
+									data: {
+										id: runForCompile.runId,
+										liveChannelId: id,
+										seq: runForCompile.seq,
+										// Record the claimed canonical log before SDK setup can fail.
+										stepLog: entries as unknown as Prisma.InputJsonValue,
+										status: "PROVISIONING",
+										outputPrefix: compiled ? compiled.outputPrefix : "",
+									},
+								});
+							}
+							return runForCompile.runId;
+						},
+					);
 				} catch (err) {
 					if (err instanceof LiveStreamKeyError)
 						return jsonError(err.status, err.code, { code: err.code });

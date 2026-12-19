@@ -104,8 +104,11 @@ jobs:
       - name: Check masked input and arguments on Windows PowerShell 5.1 and PowerShell 7
         shell: bash
         run: |
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$RUNNER_TEMP/live-sender/powershell.ps1"
-          pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$RUNNER_TEMP/live-sender/powershell71.ps1"
+          trap 'rm -f "$RUNNER_TEMP/live-sender/ffmpeg.exe"' EXIT
+          result=0
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$RUNNER_TEMP/live-sender/powershell.ps1" || result=1
+          pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$RUNNER_TEMP/live-sender/powershell71.ps1" || result=1
+          exit "$result"
 
   grafana:
     runs-on: ubuntu-24.04

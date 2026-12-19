@@ -250,6 +250,7 @@ export {
 	type LiveStreamKeyReader,
 	liveStreamKeyTransaction,
 	observeLiveStreamKeys,
+	pollingLiveStreamEncoding,
 } from "./live-stream-key-admission";
 export {
 	claimLiveToVodAttempt,

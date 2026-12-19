@@ -309,6 +309,45 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				where: { id: next },
 				data: { status: "STOPPED" },
 			});
+			// A canceled input POST is independent of encoder retirement. Even
+			// a different account alias reporting the key as free must wait.
+			const stopped = await tenant.liveChannelRun.create({
+				data: {
+					liveChannelId: next,
+					seq: 1,
+					status: "STOPPED",
+					cancelRequested: true,
+					outputPrefix: "",
+					stepLog: [
+						{
+							...JSON.parse(JSON.stringify(entries[0])),
+							status: "RUNNING",
+							startedAt: new Date().toISOString(),
+						},
+					],
+				},
+			});
+			const competing = await prepare(
+				tenant,
+				alias,
+				liveStreamKeyIds(req.plan),
+			);
+			await expect(save(competing)).rejects.toMatchObject({
+				code: "LIVE_STREAM_KEY_CHECK_PENDING",
+			});
+			await tenant.liveChannelRun.update({
+				where: { id: stopped.id },
+				data: {
+					stepLog: [
+						{
+							...JSON.parse(JSON.stringify(entries[0])),
+							status: "DONE",
+							resourceId: randomUUID(),
+						},
+					],
+				},
+			});
+			await save(competing);
 			// The database trigger owns the version. Change the binding, not its revision.
 			const changed = await tenant.bitmovinAccount.update({
 				where: { id: primary },

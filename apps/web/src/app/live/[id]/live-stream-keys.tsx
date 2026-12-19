@@ -13,11 +13,16 @@ import {
 import { GuardedCopy } from "./guarded-copy";
 import { ProtectedStreamKey } from "./protected-stream-key";
 import type { SendAccess } from "./send-access";
-import { checkBindings, type KeyCheck } from "./stream-key-metadata";
+import {
+	type AssignedPoints,
+	checkBindings,
+	type KeyCheck,
+} from "./stream-key-metadata";
 
 type Props = {
 	airing: Extract<CurrentTarget, { state: "ready" }>;
 	access: SendAccess;
+	assignedPoints?: AssignedPoints;
 	points: NonNullable<
 		Extract<LiveInput, { kind: "REDUNDANT_RTMP" }>["staticIngestPoints"]
 	>;
@@ -52,6 +57,7 @@ const statusKeys = {
 
 function Assignment({
 	airing,
+	assignedPoints,
 	points,
 	access,
 	assist,
@@ -66,7 +72,13 @@ function Assignment({
 	const [busy, setBusy] = useState(false);
 	const [limited, setLimited] = useState(false);
 	const checkNow = useEffectEvent((signal: AbortSignal) =>
-		checkBindings(airing.accountId, airing.encodingId, points, signal),
+		checkBindings(
+			airing.accountId,
+			airing.encodingId,
+			points,
+			signal,
+			assignedPoints,
+		),
 	);
 	const current = useEffectEvent(() => access.current());
 	useEffect(() => {
@@ -173,7 +185,7 @@ function Assignment({
 												letter: i === 0 ? "A" : "B",
 											})}
 										</span>
-									) : points.length > 1 ? (
+									) : assignedPoints && points.length > 1 ? (
 										<span>
 											{t("liveSend.pointN", { n: i + 1 })} {points[i]?.name}
 										</span>

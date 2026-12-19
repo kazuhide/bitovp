@@ -1,5 +1,6 @@
 import { webcrypto } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
+import { ApiError } from "./api";
 import { createSubmissionClient } from "./creation-submission";
 
 const send = vi.fn();
@@ -18,6 +19,72 @@ beforeEach(() => {
 	sessionStorage.clear();
 	vi.clearAllMocks();
 	send.mockRejectedValue(new Error("response lost"));
+});
+
+const studio = ["org", "user", "live", "wizard:studio"];
+const studioSubmit = { reservedLive: true, currentLiveWizard: true } as const;
+const channel = { id: "febaf8de-8eae-4e20-908b-dd31a405766b" };
+
+it.each([
+	"wizard:new",
+	"template:123:1",
+])("recovers only the previous Live request when the key becomes busy (%s)", async (context) => {
+	const reload = () => client(["org", "user", "live", context]);
+	await expect(
+		reload().submit(
+			body,
+			({ nonce }) => ({ plan: { ...body.plan, nonce } }),
+			studioSubmit,
+		),
+	).rejects.toThrow("response lost");
+	expect(reload().needsReservationLookup()).toBe(true);
+	expect(client().needsReservationLookup()).toBe(false);
+	expect(JSON.stringify(sessionStorage)).not.toContain("SECRET");
+	await expect(
+		reload().submit({ plan: { name: "different" } }),
+	).rejects.toThrow("pendingReservation");
+	expect(send).toHaveBeenCalledTimes(1);
+	send.mockResolvedValueOnce(channel);
+	expect(await reload().recoverReservedLive()).toEqual(channel);
+	expect(key(1)).toBe(key(0));
+	const wire = JSON.parse(request(1).body as string);
+	expect(wire).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+	});
+	expect(reload().needsReservationLookup()).toBe(false);
+	expect(sessionStorage.length).toBe(0);
+});
+it("does not rotate an uncertain reservation after a missing receipt", async () => {
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("response lost");
+	send.mockRejectedValueOnce(
+		new ApiError(404, "pending", { code: "CREATE_REQUEST_NOT_FOUND" }),
+	);
+	await expect(client(studio).recoverReservedLive()).rejects.toThrow(
+		"pendingReservation",
+	);
+	await expect(
+		client(studio).submit({ plan: {} }, undefined, studioSubmit),
+	).rejects.toThrow("pendingReservation");
+	send.mockResolvedValueOnce(channel);
+	expect(await client(studio).submit(body, undefined, studioSubmit)).toEqual(
+		channel,
+	);
+	expect(key(2)).toBe(key(0));
+	expect(request(2).body).toBe(request(0).body);
+});
+it("permits another key after an explicit rejection of the first create", async () => {
+	send.mockRejectedValueOnce(new ApiError(409, "key busy"));
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("key busy");
+	send.mockResolvedValueOnce(channel);
+	expect(
+		await client(studio).submit({ plan: {} }, undefined, studioSubmit),
+	).toEqual(channel);
+	expect(key(1)).not.toBe(key(0));
 });
 
 it("keeps the same request after a lost response, manual retry and reload", async () => {

@@ -1,4 +1,9 @@
-import { feederError } from "@bitovp/core";
+import {
+	compileLiveRunStepLog,
+	feederError,
+	type LiveStreamKeyMetadata,
+	liveChannelPlanSchema,
+} from "@bitovp/core";
 import {
 	type AppPrismaClient,
 	DB_NULL,
@@ -1196,7 +1201,7 @@ function makeSweep(
 }
 
 describe("scheduled Live reservation admission", () => {
-	function setupReservation(status: string) {
+	function setupReservation(status: string, now?: () => Date) {
 		const plan = sweepPlan();
 		plan.liveInput = {
 			key: "main",
@@ -1209,7 +1214,14 @@ describe("scheduled Live reservation admission", () => {
 				},
 			],
 		};
-		const store = makeStore([makeRow()], [makeChannel({ status, plan })]);
+		const stepLog = compileLiveRunStepLog(liveChannelPlanSchema.parse(plan), {
+			seq: 1,
+			runId: ROW_ID,
+		}).entries;
+		const store = makeStore(
+			[makeRow()],
+			[makeChannel({ status, plan, stepLog })],
+		);
 		Object.assign(store.prisma, {
 			bitmovinAccount: {
 				findUnique: async () => ({
@@ -1218,30 +1230,38 @@ describe("scheduled Live reservation admission", () => {
 				}),
 			},
 		});
-		const get = vi.fn(async (id: string) => ({
-			id,
-			status: "ASSIGNED" as const,
-			encodingId: "different-encoder",
-		}));
+		const get = vi.fn(
+			async (id: string): Promise<LiveStreamKeyMetadata> => ({
+				id,
+				status: "ASSIGNED" as const,
+				encodingId: "different-encoder",
+			}),
+		);
 		return {
 			store,
 			get,
 			...makeSweep(store, {
+				now,
 				readLiveStreamKeys: async () => ({ version: ROW_ID, get }),
 			}),
 		};
 	}
-	it("leaves the stopped channel untouched and records a scheduled conflict with no queue dispatch", async () => {
-		const h = setupReservation("STOPPED");
+	it.each([
+		"CREATED",
+		"ERROR",
+		"STOPPED",
+	])("rejects %s with a compiled log and no run when a key is busy", async (status) => {
+		const h = setupReservation(status);
 		await h.sweep();
 		expect(h.get).toHaveBeenCalledWith(CONTENT_ID);
 		expect(h.store.rows[0]).toMatchObject({
 			status: "ERROR",
 			error: "LIVE_STREAM_KEY_IN_USE",
 		});
-		expect(h.store.channels[0]?.status).toBe("STOPPED");
+		expect(h.store.channels[0]?.status).toBe(status);
 		expect(h.store.runs).toEqual([]);
 		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).toHaveBeenCalledOnce();
 		expect(h.emitEvent).toHaveBeenCalledWith(
 			expect.objectContaining({
 				kind: "SCHEDULE_MISSED",
@@ -1249,14 +1269,244 @@ describe("scheduled Live reservation admission", () => {
 			}),
 		);
 	});
-	it("keeps an unavailable lookup pending within the grace period", async () => {
-		const h = setupReservation("STOPPED");
+	it.each([
+		"CREATED",
+		"ERROR",
+		"STOPPED",
+	])("keeps %s with a compiled log and no run pending when the lookup fails", async (status) => {
+		const h = setupReservation(status);
 		h.get.mockRejectedValueOnce(new Error("synthetic-secret"));
 		await h.sweep();
 		expect(h.get).toHaveBeenCalledOnce();
 		expect(h.store.rows[0]?.status).toBe("ARMED");
 		expect(h.store.runs).toEqual([]);
 		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).not.toHaveBeenCalled();
+	});
+	it.each([
+		"CREATED",
+		"STOPPED",
+	])("does not report a %s reservation conflict after cancellation wins the schedule claim", async (status) => {
+		const h = setupReservation(status);
+		h.get.mockImplementationOnce(async (id) => {
+			const row = h.store.rows[0];
+			if (row) row.status = "CANCELED";
+			return { id, status: "ASSIGNED", encodingId: "different-encoder" };
+		});
+		await h.sweep();
+		expect(h.store.rows[0]?.status).toBe("CANCELED");
+		expect(h.store.runs).toEqual([]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).not.toHaveBeenCalled();
+	});
+	it.each([
+		"metadata",
+		"outbox lock",
+	])("never commits a START when %s crosses grace", async (wait) => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const row = h.store.rows[0];
+		if (!row) throw new Error("Missing schedule");
+		row.fireAt = new Date(now - 597_000);
+		h.get.mockImplementationOnce(async (id) => {
+			if (wait === "metadata") now += 9500;
+			return { id, status: "UNASSIGNED" };
+		});
+		if (wait === "outbox lock") {
+			const update = h.store.prisma.liveSchedule.updateMany;
+			const original = update.getMockImplementation();
+			if (!original) throw new Error("Missing schedule mock");
+			update.mockImplementation(async (args) => {
+				const result = await original(args);
+				if (args.data.status === "FIRED") now += 9500;
+				return result;
+			});
+		}
+		const stats = await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(stats.missed).toBe(1);
+		expect(h.store.rows[0]?.status).toBe("MISSED");
+		expect(h.store.channels[0]?.status).toBe("CREATED");
+		expect(h.store.runs).toHaveLength(0);
+		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).toHaveBeenCalledOnce();
+	});
+	it("bounds reservation concurrency and expires a queued START against the current clock", async () => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const source = h.store.channels[0];
+		if (!source) throw new Error("Missing channel");
+		h.store.rows.length = 0;
+		h.store.channels.length = 0;
+		for (let index = 0; index < 5; index++) {
+			const id = `11111111-1111-4111-8111-11111111111${index}`;
+			h.store.channels.push({ ...source, id });
+			h.store.rows.push(
+				makeRow({
+					id,
+					liveChannelId: id,
+					fireAt: new Date(now - 597_000),
+					...(index < 4
+						? { autoLeadTime: true, airAt: new Date(now + 1_000) }
+						: {}),
+				}),
+			);
+		}
+		let active = 0,
+			peak = 0;
+		h.get.mockImplementation(async () => {
+			peak = Math.max(++active, peak);
+			await new Promise((resolve) => setImmediate(resolve));
+			active--;
+			now = 2_009_500;
+			throw new Error("lookup unavailable");
+		});
+		await h.sweep();
+		expect(peak).toBe(4);
+		expect(h.get).toHaveBeenCalledTimes(4);
+		expect(h.store.rows.map((r) => r.status)).toEqual([
+			"ARMED",
+			"ARMED",
+			"ARMED",
+			"ARMED",
+			"MISSED",
+		]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("keeps the same channel's STOP behind its earlier START", async () => {
+		const h = setupReservation("CREATED");
+		h.store.rows.push(
+			makeRow({ id: CONTENT_ID, action: "STOP", fireAt: new Date(2_000_000) }),
+		);
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.store.channels[0]?.status).toBe("PROVISIONING");
+		expect(h.store.rows.map((r) => r.status)).toEqual(["FIRED", "ARMED"]);
+	});
+	it("sends unrelated due STOPs and runtime caps before any slow reservation lookup", async () => {
+		const now = 2_000_000;
+		const h = setupReservation("CREATED");
+		const stop = "11111111-1111-4111-8111-111111111112";
+		const cap = "11111111-1111-4111-8111-111111111113";
+		h.store.rows.push(
+			makeRow({
+				id: CONTENT_ID,
+				liveChannelId: stop,
+				action: "STOP",
+				fireAt: new Date(now),
+			}),
+		);
+		for (const id of [stop, cap]) {
+			h.store.channels.push(
+				makeChannel({
+					id,
+					status: "RUNNING",
+					bitmovinEncodingId: id,
+					...(id === cap
+						? { runningSince: new Date(now - 120_000), maxRunMinutes: 1 }
+						: {}),
+				}),
+			);
+			h.store.runs.push({
+				id,
+				liveChannelId: id,
+				seq: 1,
+				status: "RUNNING",
+				bitmovinEncodingId: id,
+			});
+		}
+		let stopStates: string[] = [];
+		h.get.mockImplementationOnce(async (id) => {
+			stopStates = h.store.channels.slice(1).map((c) => c.status);
+			return { id, status: "ASSIGNED", encodingId: "another" };
+		});
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(stopStates).toEqual(["STOPPING", "STOPPING"]);
+		expect(h.enqueue).toHaveBeenCalledTimes(2);
+	});
+	it("resumes only polling for the same accepted START without reading keys", async () => {
+		const h = setupReservation("ERROR");
+		const channel = h.store.channels[0];
+		if (!channel) throw new Error("Missing channel");
+		const log = compileLiveRunStepLog(
+			liveChannelPlanSchema.parse(channel.plan),
+			{ seq: 1, runId: ROW_ID },
+		).entries;
+		for (const e of log) {
+			e.status = e.kind === "AWAIT_LIVE_RUNNING" ? "FAILED" : "DONE";
+			if (e.kind === "CREATE_ENCODING") e.resourceId = "accepted";
+			if (e.kind === "CREATE_INPUT_REDUNDANT_RTMP") e.resourceId = "fixed";
+		}
+		channel.stepLog = log;
+		channel.bitmovinEncodingId = "accepted";
+		h.store.runs.push({
+			id: ROW_ID,
+			liveChannelId: CH,
+			seq: 1,
+			status: "ERROR",
+			bitmovinEncodingId: "accepted",
+			stepLog: log,
+		});
+		await h.sweep();
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.store.rows[0]).toMatchObject({
+			status: "FIRED",
+			liveChannelRunId: ROW_ID,
+		});
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
+	it("admits a first start from the existing log and records its account scope", async () => {
+		const h = setupReservation("CREATED");
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.store.rows[0]?.status).toBe("FIRED");
+		expect(h.store.runs).toHaveLength(1);
+		expect(h.store.channels[0]?.stepLog).toContainEqual(
+			expect.objectContaining({
+				kind: "CREATE_INPUT_REDUNDANT_RTMP",
+				resourceAccount: expect.objectContaining({ version: ROW_ID }),
+			}),
+		);
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
+	it("does not turn a first claim into a join when a run appears during metadata lookup", async () => {
+		const h = setupReservation("CREATED");
+		h.get.mockImplementationOnce(async (id) => {
+			h.store.runs.push({ id: ROW_ID, seq: 1, status: "PROVISIONING" });
+			return { id, status: "UNASSIGNED" };
+		});
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.channels[0]?.status).toBe("CREATED");
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("does not transfer an earlier admission if the run changes before locking", async () => {
+		const h = setupReservation("ERROR");
+		h.store.runs.push({ id: ROW_ID, seq: 1, status: "PROVISIONING" });
+		const transaction = h.store.prisma.$transaction;
+		h.store.prisma.$transaction = async (fn) => {
+			h.store.runs.splice(0, 1, { id: CH, seq: 1, status: "PROVISIONING" });
+			return transaction(fn);
+		};
+		await h.sweep();
+		expect(h.store.runs[0]?.id).toBe(CH);
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.channels[0]?.status).toBe("ERROR");
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("keeps a stranded provisioning run on its original admission", async () => {
+		const h = setupReservation("ERROR");
+		h.store.runs.push({ id: ROW_ID, seq: 1, status: "PROVISIONING" });
+		await h.sweep();
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.store.rows[0]).toMatchObject({
+			status: "FIRED",
+			liveChannelRunId: ROW_ID,
+		});
+		expect(h.enqueue).toHaveBeenCalledOnce();
 	});
 	it.each([
 		"RUNNING",

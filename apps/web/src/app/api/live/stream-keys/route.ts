@@ -15,6 +15,7 @@ import {
 import {
 	auditedBitmovinCall,
 	bitmovinClientForAccount,
+	bitmovinClientFromBinding,
 	bitmovinProxyError,
 } from "@/lib/server/bitmovin";
 import { getServerContext } from "@/lib/server/context";
@@ -35,6 +36,12 @@ import {
  * GET — list (C6 paging) with the SDK's type/status/assignedEncodingId filters.
  */
 export async function GET(req: Request) {
+	const response = await listStreamKeys(req);
+	response.headers.set("Cache-Control", "no-store");
+	return response;
+}
+
+async function listStreamKeys(req: Request) {
 	const url = new URL(req.url);
 	const query = listQuerySchema.safeParse({
 		bitmovinAccountId: url.searchParams.get("bitmovinAccountId") ?? undefined,
@@ -54,13 +61,11 @@ export async function GET(req: Request) {
 	}
 	try {
 		const ctx = await getServerContext();
-		const api = await bitmovinClientForAccount(
-			ctx,
+		const binding = await ctx.bitmovinAccounts.revealForEncoding(
 			query.data.bitmovinAccountId,
 		);
-		if (!api) {
-			return jsonError(404, "Bitmovin account not found");
-		}
+		if (!binding) return jsonError(404, "Bitmovin account not found");
+		const { api, quotaResponse } = metadataClient(binding);
 		try {
 			const page = await api.encoding.live.streamKeys.list({
 				offset: query.data.offset,
@@ -70,7 +75,7 @@ export async function GET(req: Request) {
 			// LIST withholds `value` — revealing is a per-key GET (review M6).
 			return NextResponse.json(sanitizePage(page, sanitizeStreamKeyListItem));
 		} catch (apiErr) {
-			return bitmovinProxyError(apiErr);
+			return quotaResponse(apiErr) ?? bitmovinProxyError(apiErr);
 		}
 	} catch (err) {
 		return routeError(err);
@@ -113,23 +118,54 @@ function upstreamStatus(error: unknown) {
 		: 502;
 }
 
+// Bind the API key and organization to the same account snapshot. Do not
+// automatically follow redirects or retry a reservation on an ambiguous result.
+function metadataClient(
+	binding: Parameters<typeof bitmovinClientFromBinding>[0],
+) {
+	let retryAfter: string | null = null;
+	let throttled = false;
+	let sent = false;
+	const api = bitmovinClientFromBinding(
+		binding,
+		AbortSignal.timeout(15_000),
+		async (_, response) => {
+			if (response.status === 429) {
+				throttled = true;
+				retryAfter = response.headers.get("Retry-After");
+			}
+		},
+		() => {
+			if (sent) throw new Error("Duplicate stream key request");
+			sent = true;
+		},
+		"error",
+	);
+	return {
+		api,
+		quotaResponse(error: unknown) {
+			if (!throttled && upstreamStatus(error) !== 429) return null;
+			const response = jsonError(429, "Stream key check rate limited");
+			if (
+				retryAfter &&
+				(/^\d+$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))
+			)
+				response.headers.set("Retry-After", retryAfter);
+			return response;
+		},
+	};
+}
+
 async function wizardResponse(
 	req: Request,
 	body: z.infer<typeof wizardSchema>,
 ) {
 	const { bitmovinAccountId } = body;
 	const ctx = await getServerContext();
-	let retryAfter: string | null = null;
-	const api = await bitmovinClientForAccount(
-		ctx,
-		bitmovinAccountId,
-		AbortSignal.timeout(15000),
-		async (_, response) => {
-			if (response.status === 429)
-				retryAfter = response.headers.get("Retry-After");
-		},
-	);
-	if (!api) return jsonError(404, "Bitmovin account not found");
+	const binding =
+		await ctx.bitmovinAccounts.revealForEncoding(bitmovinAccountId);
+	if (!binding) return jsonError(404, "Bitmovin account not found");
+	const { api, quotaResponse } = metadataClient(binding);
 	const keys = api.encoding.live.streamKeys;
 	if (body.mode === "inspectForLive") {
 		try {
@@ -138,14 +174,13 @@ async function wizardResponse(
 				return jsonError(502, "Stream key not confirmed");
 			return NextResponse.json(data);
 		} catch (error) {
-			const status = upstreamStatus(error);
-			const res = jsonError(
-				status === 404 || status === 429 ? status : 502,
-				"Unable to confirm stream key",
+			return (
+				quotaResponse(error) ??
+				jsonError(
+					upstreamStatus(error) === 404 ? 404 : 502,
+					"Unable to confirm stream key",
+				)
 			);
-			if (status === 429 && retryAfter)
-				res.headers.set("Retry-After", retryAfter);
-			return res;
 		}
 	}
 	const request = { name: body.name, type: "RESERVED" as StreamKeyType };
@@ -203,10 +238,11 @@ export async function POST(req: Request) {
 	const input = await readJson(req);
 	if (input && typeof input === "object" && "mode" in input) {
 		const form = wizardSchema.safeParse(input);
-		if (!form.success) return jsonError(400, "Invalid stream key operation");
 		let response: NextResponse;
 		try {
-			response = await wizardResponse(req, form.data);
+			response = form.success
+				? await wizardResponse(req, form.data)
+				: jsonError(400, "Invalid stream key operation");
 		} catch (error) {
 			response = routeError(error);
 		}

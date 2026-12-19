@@ -2070,6 +2070,42 @@ describe("ordinary GUI create retries", () => {
 			body: JSON.stringify(body),
 		});
 	}
+	it("inspects the accepted digest without checking or creating a second input", async () => {
+		const body = { plan: assignedPlan(PRESET_ID) };
+		const { canonicalCreateRequestJson } = await import(
+			"@/lib/creation-submission-contract"
+		);
+		const { createHash } = await import("node:crypto");
+		const probe = {
+			mode: "inspectLiveCreation",
+			requestDigest: createHash("sha256")
+				.update(canonicalCreateRequestJson(body))
+				.digest("hex"),
+		};
+		const missing = await POST(keyedRequest(probe));
+		expect(missing.status).toBe(404);
+		expect(missing.headers.get("cache-control")).toBe("no-store");
+		expect((await POST(keyedRequest({ ...body, ...probe }))).status).toBe(400);
+		expect(create).not.toHaveBeenCalled();
+		expect(reservationGet).not.toHaveBeenCalled();
+		reservationGet.mockResolvedValue({
+			id: PRESET_ID,
+			type: "RESERVED",
+			status: "UNASSIGNED",
+		});
+		queryRaw.mockResolvedValueOnce([{ id: ACCOUNT_ID }]);
+		expect((await POST(keyedRequest(body))).status).toBe(201);
+		findUnique.mockResolvedValue({ id: CHANNEL_ID, plan: body.plan });
+		const confirmed = await POST(keyedRequest(probe));
+		expect(confirmed.status).toBe(200);
+		expect(await confirmed.json()).toEqual({ id: CHANNEL_ID });
+		expect(
+			(await POST(keyedRequest({ ...probe, requestDigest: "0".repeat(64) })))
+				.status,
+		).toBe(409);
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(reservationGet).toHaveBeenCalledTimes(1);
+	});
 	it("replays before any lookup and re-reads a concurrent receipt after a reservation collision", async () => {
 		const body = { plan: assignedPlan(PRESET_ID.toUpperCase()) };
 		reservationGet.mockResolvedValue({

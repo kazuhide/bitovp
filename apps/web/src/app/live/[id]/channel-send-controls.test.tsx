@@ -110,7 +110,9 @@ describe("external send controls", () => {
 		await screen.findByRole("button", { name: show });
 		expect(screen.getByText(cpu)).toBeInTheDocument();
 		expect(screen.getByText(id)).toBeInTheDocument();
-		fireEvent.click(button("Copy ID"));
+		await act(async () => {
+			fireEvent.click(button("Copy ID"));
+		});
 		expect(writeText).toHaveBeenCalledWith(id);
 		fireEvent.click(button(open));
 		expect(screen.getByText("OBS Studio (recommended)")).toBeInTheDocument();
@@ -137,7 +139,9 @@ describe("external send controls", () => {
 		fireEvent.change(screen.getByLabelText("Test pattern"), {
 			target: { value: "testsrc" },
 		});
-		fireEvent.click(button(template));
+		await act(async () => {
+			fireEvent.click(button(template));
+		});
 		expect(writeText).toHaveBeenLastCalledWith(
 			expect.stringContaining("-t 120"),
 		);
@@ -227,6 +231,63 @@ describe("external send controls", () => {
 		);
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(fetchData).not.toHaveBeenCalled();
+	});
+	it("drops a revealed reservation on new point evidence and blocks a same-encoding swap", async () => {
+		const plan = withInput({
+			...fixed,
+			staticIngestPoints: [
+				{
+					name: "primary",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId: id },
+				},
+				{
+					name: "backup",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId: other },
+				},
+			],
+		});
+		const assigned = { ...metadata, type: "RESERVED" };
+		const first = { ...assigned, assignedIngestPointId: "pointB" };
+		const second = { ...assigned, id: other };
+		fetchData.mockImplementation(async (_path, opts) =>
+			Response.json(JSON.parse(opts.body).streamKeyId === id ? first : second),
+		);
+		reveal.mockResolvedValue({ ...first, value });
+		const view = renderWithQuery(
+			<ChannelSendControls {...props} plan={plan} />,
+		);
+		const buttons = await screen.findAllByRole("button", { name: show });
+		expect(buttons).toHaveLength(2);
+		expect(screen.queryByText(/primary|backup/)).toBeNull();
+		fireEvent.click(buttons[0] as HTMLElement);
+		await screen.findByDisplayValue(value);
+		view.rerender(
+			<ChannelSendControls
+				{...props}
+				plan={plan}
+				assignedPoints={{ [id]: "pointA", [other]: "pointB" }}
+			/>,
+		);
+		expect(screen.queryByDisplayValue(value)).toBeNull();
+		await screen.findByText(/Check the account and encoding/);
+		expect(screen.queryByRole("button", { name: show })).toBeNull();
+		expect(screen.queryByText(cpu)).toBeNull();
+		expect(writeText).not.toHaveBeenCalled();
+		view.rerender(
+			<ChannelSendControls
+				{...props}
+				plan={plan}
+				assignedPoints={{ [id]: "pointB", [other]: "pointA" }}
+			/>,
+		);
+		await screen.findByText("Input 1 primary");
+		expect(screen.getByText("Input 2 backup")).toBeInTheDocument();
+		view.rerender(
+			<ChannelSendControls {...props} plan={plan} assignedPoints={null} />,
+		);
+		await screen.findByText(/Check the account and encoding/);
+		expect(screen.queryByRole("button", { name: show })).toBeNull();
+		expect(reveal).toHaveBeenCalledOnce();
 	});
 	it("never assigns A and B by the order of two temporary keys", async () => {
 		const plan = withInput({

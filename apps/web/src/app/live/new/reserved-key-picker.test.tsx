@@ -51,15 +51,21 @@ const picker = (account = acct, point = main) => (
 function Review({
 	account = acct,
 	keyId = id(2),
+	point = 0,
+	name = "primary",
+	source = "json",
 }: {
+	point?: number;
+	name?: string;
+	source?: string;
 	account?: string;
 	keyId?: string;
 }) {
 	const review = useReservationReview(
 		account,
-		[{ name: "primary", id: keyId }],
+		[{ name, point, id: keyId }],
 		true,
-		"json",
+		source,
 	);
 	return (
 		<>
@@ -105,7 +111,9 @@ describe("Reserved input keys", () => {
 	it("preserves the policy, never the selected reservation on duplicate or mode switch", () => {
 		const s = state();
 		const cleared = clearReservedKeySelection(s);
-		expect(selectedKeys(cleared)).toEqual([{ name: "primary", id: "" }]);
+		expect(selectedKeys(cleared)).toEqual([
+			{ point: 0, name: "primary", id: "" },
+		]);
 		expect(selectedKeys(s)[0]?.id).toBe(id(2));
 		const onPatch = vi.fn();
 		const { container } = renderWithQuery(
@@ -136,7 +144,9 @@ describe("Reserved input keys", () => {
 		expect(JSON.stringify(copy)).not.toContain(id(2));
 		expect(JSON.stringify(copy)).toContain("GENERATE");
 		expect(JSON.stringify(plan)).toBe(original);
-		expect(reservations(plan)).toEqual([{ id: id(2), name: "primary" }]);
+		expect(reservations(plan)).toEqual([
+			{ point: 0, id: id(2), name: "primary" },
+		]);
 	});
 	it("only accepts definitely free reserved keys", () => {
 		expect(isAvailable(row(2))).toBe(true);
@@ -230,6 +240,20 @@ describe("Reserved input keys", () => {
 		view.rerender(<Review account={id(8)} />);
 		expect(screen.getByText("Send")).toBeDisabled();
 		expect(await screen.findByRole("checkbox")).not.toBeChecked();
+	});
+	it.each([
+		{ point: 1 },
+		{ name: "backup" },
+		{ source: "json:2" },
+	])("rechecks the same ID after a change of assignment or file %o", async (next) => {
+		const view = renderWithQuery(<Review />);
+		fireEvent.click(await screen.findByRole("checkbox"));
+		expect(screen.getByText("Send")).toBeEnabled();
+		const calls = inspect.mock.calls.length;
+		view.rerender(<Review {...next} />);
+		expect(screen.getByText("Send")).toBeDisabled();
+		expect(await screen.findByRole("checkbox")).not.toBeChecked();
+		expect(inspect).toHaveBeenCalledTimes(calls + 1);
 	});
 	it("rejects mismatched identities even with matching labels", async () => {
 		inspect.mockResolvedValueOnce(Response.json(row(9)));

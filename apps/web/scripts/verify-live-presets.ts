@@ -16,7 +16,10 @@ import {
 	buildLiveChannelPlan,
 	type LiveWizardState,
 } from "../src/app/live/new/build-live-plan";
-import { isEvaluationPreset } from "../src/app/live/new/evaluation-presets";
+import {
+	isEvaluationPreset,
+	isStorageLivePreset,
+} from "../src/app/live/new/evaluation-presets";
 import { evaluateLiveWizardState } from "../src/app/live/new/live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "../src/app/live/new/live-plan-to-wizard";
 import {
@@ -190,6 +193,10 @@ function validateOperations(
 
 	const muxings = match("CREATE_MUXING_");
 	const manifests = match("CREATE_MANIFEST_");
+	if (isStorageLivePreset(preset)) {
+		for (const op of [...muxings, ...manifests])
+			assert.equal(op.payload.acl, "PRIVATE", "private AWS delivery");
+	}
 	const segments = muxings.filter((m) =>
 		["CREATE_MUXING_FMP4", "CREATE_MUXING_CMAF", "CREATE_MUXING_TS"].includes(
 			m.kind,
@@ -308,7 +315,13 @@ function validateOperations(
 		});
 	}
 	if (preset === "low-latency-fmp4") {
-		assert.equal(start.liveEncodingMode, "SINGLE_PASS", "start mode");
+		assert.ok(!("liveEncodingMode" in start), "start mode");
+		assert.ok(
+			videos.every(
+				(v) => v.payload.presetConfiguration === "LIVE_VERYLOW_LATENCY",
+			),
+			"short-segment preset",
+		);
 		assert.ok(
 			videos.every((v) => !("encodingMode" in v.payload)),
 			"codec mode",
@@ -408,10 +421,13 @@ for (const preset of presets) {
 		for (const address of [null, "192.0.2.1"])
 			assert.equal(deriveFeederRtmpTarget(plan, null, address).ok, false);
 		for (const seq of [1, 2]) {
-			const { entries, outputPrefix } = compileLiveRunStepLog(plan, {
-				seq,
-				runId: "21abcd12-1234-4567-8000-123456789012",
-			});
+			const { entries, outputPrefix } = compileLiveRunStepLog(
+				liveChannelPlanSchema.parse(plan),
+				{
+					seq,
+					runId: "21abcd12-1234-4567-8000-123456789012",
+				},
+			);
 			const op = one(
 				entries.filter((op) => op.kind === "CREATE_INPUT_REDUNDANT_RTMP"),
 				"fixed run input",
@@ -506,6 +522,16 @@ counterexample("scte35-ad-dvr", "CREATE_MUXING_FMP4", 1)(
 const archive = counterexample("live-archive-mp4", "CREATE_MUXING_MP4");
 archive("refs.additionalStreamIds", [], "archive audio");
 archive("duplicate", null, "archive count");
+for (const op of [
+	"CREATE_MUXING_FMP4",
+	"CREATE_MANIFEST_HLS",
+	"CREATE_MUXING_MP4",
+] as const)
+	counterexample("live-archive-mp4", op)(
+		"payload.acl",
+		undefined,
+		"private AWS delivery",
+	);
 counterexample("ott-1080p-abr", "CREATE_CODEC_H264", -1)(
 	"payload.maxGop",
 	121,
@@ -546,8 +572,13 @@ dvr("payload.autoRestartConfiguration.restartOnEncoderError", false, "restart");
 dvr("payload.hlsManifests.hls.insertProgramDateTime", false, "program date");
 counterexample("low-latency-fmp4", start)(
 	"payload.liveEncodingMode",
-	undefined,
+	"SINGLE_PASS",
 	"start mode",
+);
+counterexample("low-latency-fmp4", "CREATE_CODEC_H264")(
+	"payload.presetConfiguration",
+	"LIVE_STANDARD",
+	"short-segment preset",
 );
 counterexample("low-latency-fmp4", "CREATE_CODEC_H264")(
 	"payload.encodingMode",
@@ -574,7 +605,7 @@ for (const preset of ["cmaf-abr", "moq"] as const)
 		fixed,
 		"input kind/count",
 	);
-assert.equal(rejected, 36);
+assert.equal(rejected, 40);
 console.log(
-	"Live ingest: 24 fixed-input variants checked on both runs, 36 counterexamples rejected at the intended assertions",
+	"Live ingest: 24 fixed-input variants checked on both runs, 40 counterexamples rejected at the intended assertions",
 );

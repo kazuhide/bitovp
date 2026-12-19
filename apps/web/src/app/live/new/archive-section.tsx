@@ -21,6 +21,7 @@ import {
 } from "./build-live-plan";
 import {
 	automaticArchivePath,
+	liveArchiveDestination,
 	liveMirrorEntries,
 	liveOutputEntries,
 	liveOutputOptionLabel,
@@ -418,16 +419,20 @@ export function LiveArchiveSection({
 					<Field label={t("liveArchive.access")} htmlFor="lw-archive-access">
 						<SelectNative
 							id="lw-archive-access"
-							value={archive.muxing.destination.acl ?? ""}
+							value={liveArchiveDestination(state, archive).acl ?? ""}
 							onChange={(e) =>
-								patchMuxing({
-									destination: {
-										...archive.muxing.destination,
-										acl:
-											e.target.value === "PRIVATE" ||
-											e.target.value === "PUBLIC_READ"
-												? e.target.value
-												: undefined,
+								patch({
+									privateOnS3: undefined,
+									muxing: {
+										...archive.muxing,
+										destination: {
+											...archive.muxing.destination,
+											acl:
+												e.target.value === "PRIVATE" ||
+												e.target.value === "PUBLIC_READ"
+													? e.target.value
+													: undefined,
+										},
 									},
 								})
 							}

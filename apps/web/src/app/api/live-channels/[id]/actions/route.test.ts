@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
 	compileAisaManagedLiveChannel,
+	compileLiveChannel,
 	initStepLog,
 	liveChannelJobSchema,
 	liveChannelPlanSchema,
@@ -1065,7 +1066,12 @@ afterEach(() => {
 });
 
 describe("manual Live reservation admission", () => {
-	it("requires a free key on re-air even if the old encoder is still its owner", async () => {
+	type Receipt = "unsent" | "inFlight" | "reseeded" | "done" | "missing";
+	function stopped(
+		channelReceipt: Receipt,
+		runReceipt: Receipt,
+		owner: string | null = null,
+	) {
 		const plan = liveChannelPlanSchema.parse(reairPlan());
 		plan.liveInput = {
 			kind: "REDUNDANT_RTMP",
@@ -1078,18 +1084,39 @@ describe("manual Live reservation admission", () => {
 				},
 			],
 		};
+		function journal(receipt: Receipt) {
+			if (receipt === "missing") return [];
+			const entries = initStepLog(compileLiveChannel(plan));
+			const input = entries.find(
+				(e) => e.kind === "CREATE_INPUT_REDUNDANT_RTMP",
+			);
+			if (!input) throw new Error("Missing reservation");
+			if (receipt !== "unsent") input.startedAt = "2026-12-01T00:00:00.000Z";
+			if (receipt === "inFlight") input.status = "RUNNING";
+			if (receipt === "done") {
+				input.status = "DONE";
+				input.resourceId = "confirmed-input";
+			}
+			return entries;
+		}
 		const saved = channel({
 			status: "STOPPED",
 			plan,
-			bitmovinEncodingId: null,
+			error: null,
+			stepLog: journal(channelReceipt),
+			bitmovinEncodingId: owner,
 		});
 		findUnique.mockResolvedValue(saved);
-		runFindFirst.mockResolvedValue({
+		const run = {
 			id: RUN_ID,
 			seq: 1,
 			status: "STOPPED",
-			bitmovinEncodingId: "old",
-		});
+			error: null,
+			cancelRequested: true,
+			stepLog: journal(runReceipt),
+			bitmovinEncodingId: owner,
+		};
+		runFindFirst.mockResolvedValue(run);
 		lockRows.mockImplementation(async (sql: TemplateStringsArray) => {
 			if (sql[0]?.includes('FROM "BitmovinAccount"'))
 				return [{ id: plan.bitmovin.accountId }];
@@ -1099,26 +1126,105 @@ describe("manual Live reservation admission", () => {
 			return [];
 		});
 		channelArchives.mockResolvedValueOnce([
-			{
-				...saved,
-				runs: [
-					{
-						id: RUN_ID,
-						status: "STOPPED",
-						stepLog: [],
-						bitmovinEncodingId: "old",
-					},
-				],
-				effectClaims: [],
-			},
+			{ ...saved, runs: [run], effectClaims: [] },
 		]);
 		reservationGet.mockResolvedValueOnce({
 			id: REQUEST_ID,
 			type: "RESERVED",
-			status: "ASSIGNED",
-			assignedEncodingId: "old",
+			...(owner
+				? { status: "ASSIGNED", assignedEncodingId: owner }
+				: { status: "UNASSIGNED" }),
 			streamKey: "synthetic-secret",
 		});
+	}
+	it.each([
+		["inFlight", "unsent"],
+		["unsent", "inFlight"],
+		["reseeded", "unsent"],
+		["missing", "missing"],
+	] as const)("holds a canceled run without a settled input receipt (channel %s, run %s)", async (channelReceipt, runReceipt) => {
+		stopped(channelReceipt, runReceipt);
+		const response = await postAction({ action: "start" });
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({
+			error: "LIVE_STREAM_KEY_CHECK_PENDING",
+		});
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(runCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it.each([
+		"unsent",
+		"done",
+	] as const)("allows a stopped %s reservation when the key is free", async (receipt) => {
+		stopped(receipt, receipt);
+		const response = await postAction({ action: "start" });
+		expect(response.ok).toBe(true);
+		expect(runCreate).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
+	it.each([
+		"poll",
+		"mutation",
+		"changed",
+	] as const)("isolates same-run status recovery from a reservation outage (%s)", async (scenario) => {
+		const plan = liveChannelPlanSchema.parse(reairPlan());
+		plan.liveInput = {
+			kind: "REDUNDANT_RTMP",
+			key: "main",
+			name: "fixed",
+			staticIngestPoints: [
+				{
+					name: "primary",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId: REQUEST_ID },
+				},
+			],
+		};
+		const entries = initStepLog(compileLiveChannel(plan));
+		for (const entry of entries) {
+			entry.status = entry.kind === "AWAIT_LIVE_RUNNING" ? "FAILED" : "DONE";
+			if (entry.kind === "CREATE_INPUT_REDUNDANT_RTMP")
+				entry.resourceId = "fixed";
+			if (entry.kind === "CREATE_ENCODING") entry.resourceId = "accepted";
+			if (scenario === "mutation" && entry.kind === "START_LIVE_ENCODING")
+				entry.status = "PENDING";
+		}
+		const run = {
+			id: RUN_ID,
+			seq: 1,
+			status: "ERROR",
+			bitmovinEncodingId: "accepted",
+			stepLog: entries,
+		};
+		const row = channel({
+			status: "ERROR",
+			bitmovinEncodingId: "accepted",
+			stepLog: entries,
+			plan,
+			runs: [run],
+		});
+		findUnique.mockResolvedValue(row);
+		runFindFirst.mockResolvedValue({
+			...run,
+			...(scenario === "changed" ? { id: REQUEST_ID } : {}),
+		});
+		reservationGet.mockRejectedValue(new Error("temporary outage"));
+		const response = await postAction({ action: "start" });
+		if (scenario === "poll") {
+			expect(response.ok).toBe(true);
+			expect(reservationGet).not.toHaveBeenCalled();
+			expect(queueAdd).toHaveBeenCalledOnce();
+			expect(runCreate).not.toHaveBeenCalled();
+		} else {
+			expect(response.status).toBe(503);
+			expect(queueAdd).not.toHaveBeenCalled();
+			expect(updateMany).not.toHaveBeenCalled();
+			if (scenario === "mutation")
+				expect(reservationGet).toHaveBeenCalledOnce();
+		}
+	});
+	it("requires a free key on re-air even if the old encoder is still its owner", async () => {
+		stopped("done", "done", "old");
 		const response = await postAction({ action: "start" });
 		expect(await response.json()).toEqual({
 			error: "LIVE_STREAM_KEY_IN_USE",

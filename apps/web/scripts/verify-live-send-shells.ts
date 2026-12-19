@@ -53,6 +53,16 @@ $ErrorActionPreference = 'Stop'
 $legacy = ${windows ? "$true" : "$false"}
 if ($legacy) {
     if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Expected Windows PowerShell 5.1' }
+    # Only Windows PowerShell 5.1's Add-Type supports ConsoleApplication.
+    # The PowerShell 7 check runs second and uses the same executable.
+    Add-Type -OutputAssembly (Join-Path $PSScriptRoot 'ffmpeg.exe') -OutputType ConsoleApplication -TypeDefinition @'
+public static class ArgumentRecorder {
+    public static void Main(string[] args) {
+        System.Console.WriteLine("ffmpeg");
+        foreach (string arg in args) System.Console.WriteLine(arg);
+    }
+}
+'@
 } elseif ($PSVersionTable.PSVersion.Major -lt 7 -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -lt 1)) { throw 'Expected PowerShell 7.1 or later' }
 
 function Read-Host([string]$Prompt, [switch]$AsSecureString, [switch]$MaskInput) {
@@ -66,12 +76,11 @@ function Read-Host([string]$Prompt, [switch]$AsSecureString, [switch]$MaskInput)
     return $script:issued
 }
 
-function ffmpeg {
-    $script:invocations++
-    $script:received = @($args)
-}
-
-if ((Get-Command ffmpeg).CommandType -ne 'Function' -or (Get-Command Read-Host).CommandType -ne 'Function') { throw 'Missing test doubles' }
+# A PowerShell function would bind options like -c:v as PowerShell
+# parameters. Exercise the shell's native argv handling with a local recorder.
+$env:PATH = $PSScriptRoot
+$sender = Get-Command ffmpeg
+if ($sender.CommandType -ne 'Application' -or $sender.Path -ne (Join-Path $PSScriptRoot 'ffmpeg.exe') -or (Get-Command Read-Host).CommandType -ne 'Function') { throw 'Missing test doubles' }
 
 function Invoke-Generated([string]$scenario) {
     switch ($scenario) {
@@ -88,11 +97,10 @@ function Test-Case([string]$scenario, [string]$entry, [string]$expected, [bool]$
     $script:interrupt = $cancel
     $script:issued = $null
     $script:prompts = 0
-    $script:invocations = 0
-    $script:received = @()
+    $received = @()
     $script:expectedPrompt = if ($scenario -eq 'encrypted') { 'SRT passphrase' } else { 'Stream key' }
     $interrupted = $false
-    try { Invoke-Generated $scenario }
+    try { Invoke-Generated $scenario | ForEach-Object { $received += $_ } }
     catch [OperationCanceledException] { $interrupted = $true }
     if ($interrupted -ne $cancel) { throw 'Cancellation was swallowed' }
     if ($script:prompts -ne [int]($scenario -ne 'srt')) { throw 'Wrong prompt count' }
@@ -103,14 +111,14 @@ function Test-Case([string]$scenario, [string]$entry, [string]$expected, [bool]$
         if (-not $disposed) { throw 'Secure input was retained' }
     }
     if (-not $expected) {
-        if ($script:invocations -ne 0) { throw 'Rejected or interrupted input reached the sender' }
+        if ($received.Count -ne 0) { throw 'Rejected or interrupted input reached the sender' }
         return
     }
     $muxer = if ($scenario -eq 'rtmp') { 'flv' } else { 'mpegts' }
-    $wanted = $prefix + @($muxer,$expected)
-    if ($script:invocations -ne 1 -or $script:received.Count -ne $wanted.Count) { throw 'Wrong invocation or argument count' }
+    $wanted = @('ffmpeg') + $prefix + @($muxer,$expected)
+    if ($received.Count -ne $wanted.Count) { throw "Expected $($wanted.Count) command tokens for $scenario, got $($received.Count)" }
     for ($i = 0; $i -lt $wanted.Count; $i++) {
-        if ([string]($script:received[$i]) -cne $wanted[$i]) { throw "Argument boundary mismatch at index $i" }
+        if ($received[$i] -cne $wanted[$i]) { throw "Argument boundary mismatch for $scenario at index $i" }
     }
 }
 

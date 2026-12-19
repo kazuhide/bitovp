@@ -229,3 +229,43 @@ it("rejects old independent archive and mirror picks after reopening or refreshi
 		expect(result.current.accept(selection)?.bucket).toBe("new");
 	});
 });
+
+it("keeps the exact ACL bytes of older drafts and round-trips the new private defaults", () => {
+	for (const legacy of [false, true]) {
+		const state = initial();
+		if (legacy) {
+			delete state.output.privateOnS3;
+			delete state.archive.privateOnS3;
+		}
+		const before = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+		writeWizardDraft("recording", "live", state, 3);
+		const draft = readWizardDraft("recording", "live");
+		if (!draft) throw new Error("Draft missing");
+		const restored = restoreLiveWizardDraft(
+			newLiveState("live-archive-mp4", parent),
+			draft,
+		);
+		const after = liveChannelPlanSchema.parse(buildLiveChannelPlan(restored));
+		expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+		expect(JSON.stringify(after)).not.toContain("privateOnS3");
+		for (const item of [...after.muxings, ...after.liveManifests])
+			expect(item.destination?.acl).toBe(legacy ? undefined : "PRIVATE");
+	}
+});
+
+it("resolves recording ACL from the selected target independently of the main destination", () => {
+	const state = initial();
+	state.output.kind = "GCS";
+	state.archive.muxing.destination.outputKey = "recording";
+	state.archive.output = { ...state.output, kind: "S3", bucket: "recordings" };
+	const acl = () =>
+		buildLiveChannelPlan(state).muxings.find((row) => row.kind === "MP4")
+			?.destination?.acl;
+	expect(acl()).toBe("PRIVATE");
+	state.archive.output.kind = "GCS";
+	state.output.kind = "S3";
+	expect(acl()).toBeUndefined();
+	state.archive.muxing.destination.acl = "PUBLIC_READ";
+	state.archive.output.kind = "S3";
+	expect(acl()).toBe("PUBLIC_READ");
+});

@@ -1,9 +1,11 @@
 import {
 	deriveProviderLifecycle,
+	isRuntimeRecordKind,
 	LiveStreamKeyError,
 	type LiveStreamKeyMetadata,
 	liveStreamKeyIds,
 	requireLiveStreamKeys,
+	restoreLiveProvisionEvidence,
 	type StepLogEntry,
 	stepLogSchema,
 } from "@bitovp/core";
@@ -121,20 +123,131 @@ function knownPoints(input: StepLogEntry, ids: readonly string[]) {
 	}
 	return result;
 }
+function unsent(entry: StepLogEntry) {
+	return (
+		entry.status === "PENDING" &&
+		!entry.startedAt &&
+		!entry.finishedAt &&
+		!entry.resourceId &&
+		!entry.response &&
+		!entry.request &&
+		!entry.error
+	);
+}
+
 function noDispatch(log: unknown) {
 	const entries = stepLogSchema.safeParse(log);
 	return (
-		entries.success &&
-		entries.data.length > 0 &&
-		entries.data.every(
-			(e) =>
-				e.status === "PENDING" &&
-				!e.startedAt &&
-				!e.finishedAt &&
-				!e.resourceId &&
-				!e.response,
-		)
+		entries.success && entries.data.length > 0 && entries.data.every(unsent)
 	);
+}
+
+function inputReservationIds(input: StepLogEntry) {
+	return liveStreamKeyIds({
+		liveInput: { ...input.payload, kind: "REDUNDANT_RTMP" },
+	});
+}
+
+// Status recovery for an already accepted START is a read. Check both
+// journals before deciding whether to look up reservations, then repeat
+// under the channel lock with the actual graph being handed to the worker.
+export function pollingLiveStreamEncoding(
+	channel: {
+		status: string;
+		plan: unknown;
+		stepLog: unknown;
+		bitmovinEncodingId: string | null;
+	} | null,
+	run:
+		| ({
+				status: string;
+				stepLog: unknown;
+				bitmovinEncodingId: string | null;
+		  } & NonNullable<Parameters<typeof deriveProviderLifecycle>[0]>)
+		| undefined
+		| null,
+	nowMs: number,
+	projected?: unknown,
+) {
+	if (
+		channel?.status !== "ERROR" ||
+		run?.status !== "ERROR" ||
+		!run.bitmovinEncodingId ||
+		(channel.bitmovinEncodingId &&
+			channel.bitmovinEncodingId !== run.bitmovinEncodingId) ||
+		deriveProviderLifecycle(run, nowMs) === "TERMINAL"
+	)
+		return;
+	const ids = liveStreamKeyIds(channel.plan);
+	if (!ids.length) return;
+	const encodingId = run.bitmovinEncodingId;
+	const saved = restoreLiveProvisionEvidence(
+		channel.stepLog,
+		run.stepLog,
+		encodingId,
+		true,
+	);
+	if (!saved) return;
+	function polling(entries: StepLogEntry[]) {
+		const steps = entries.filter((e) => !isRuntimeRecordKind(e.kind));
+		function unique(kind: StepLogEntry["kind"]) {
+			const matches = steps.filter((step) => step.kind === kind);
+			return matches.length === 1 ? matches[0] : undefined;
+		}
+		const encoding = unique("CREATE_ENCODING");
+		const input = unique("CREATE_INPUT_REDUNDANT_RTMP");
+		const start = unique("START_LIVE_ENCODING");
+		const awaitLive = unique("AWAIT_LIVE_RUNNING");
+		return (
+			!!input?.resourceId &&
+			JSON.stringify(inputReservationIds(input)) === JSON.stringify(ids) &&
+			encoding?.resourceId === encodingId &&
+			start?.refs.encodingId === encoding.step &&
+			awaitLive?.refs.encodingId === encoding.step &&
+			steps.every((e) => e === awaitLive || e.status === "DONE")
+		);
+	}
+	if (!polling(saved)) return;
+	if (projected !== undefined) {
+		const parsed = stepLogSchema.safeParse(projected);
+		if (!parsed.success || !polling(parsed.data)) return;
+	}
+	return encodingId;
+}
+
+// A canceled airing can be STOPPED before it ever had an encoder. Retirement
+// of encoders cannot settle a prior input POST. Either mirror can retain the
+// only evidence of dispatch, including a reseeded PENDING step with timing.
+function requireSettledInput(ids: readonly string[], ...logs: unknown[]) {
+	let witnessed = false;
+	let receipt: string | undefined;
+	for (const log of logs) {
+		const parsed = stepLogSchema.safeParse(log);
+		if (!parsed.success) throw pending();
+		const inputs = parsed.data.filter(
+			(e) => e.kind === "CREATE_INPUT_REDUNDANT_RTMP",
+		);
+		if (!inputs.length) continue;
+		const [input] = inputs;
+		if (!input || inputs.length !== 1) throw pending();
+		let assigned: string[];
+		try {
+			assigned = inputReservationIds(input);
+		} catch {
+			throw pending();
+		}
+		if (!assigned.some((id) => ids.includes(id))) throw pending();
+		witnessed = true;
+		if (unsent(input)) continue;
+		if (
+			input.status !== "DONE" ||
+			!input.resourceId?.trim() ||
+			(receipt && receipt !== input.resourceId)
+		)
+			throw pending();
+		receipt = input.resourceId;
+	}
+	if (!witnessed) throw pending();
 }
 
 /** Called after the target channel lock (if any) and before writing a claim.
@@ -156,11 +269,7 @@ export async function admitLiveStreamKeys(
 		if (
 			!input ||
 			inputs.length !== 1 ||
-			JSON.stringify(
-				liveStreamKeyIds({
-					liveInput: { ...input.payload, kind: "REDUNDANT_RTMP" },
-				}),
-			) !== JSON.stringify(ids)
+			JSON.stringify(inputReservationIds(input)) !== JSON.stringify(ids)
 		)
 			throw pending();
 		if (
@@ -311,10 +420,13 @@ export async function admitLiveStreamKeys(
 				)
 			)
 				throw inUse();
+			if (!latest && !first) requireSettledInput(ids, peer.stepLog);
 			for (const run of peer.runs) {
 				if (continuing && run.id === latest.id) continue;
 				if (run.status !== "STOPPED" && run.status !== "ERROR") throw inUse();
 				const current = run.id === latest?.id;
+				if (current) requireSettledInput(ids, run.stepLog, peer.stepLog);
+				else requireSettledInput(ids, run.stepLog);
 				const history = peer.effectClaims.filter(
 					(c) => c.liveChannelRunId === run.id,
 				);

@@ -1,4 +1,9 @@
 export const liveKeys = {
+	fixedRoot:
+		"Each run publishes at the relay root (/). Use a separate publishing point for each simultaneous broadcast.",
+	checkReceipt: "Check previous submission",
+	pendingReceipt:
+		"The previous submission is unconfirmed. Retry with the same settings and reserved keys.",
 	recommended: "Fixed RTMPS · recommended",
 	automatic:
 		"After setup, open the channel to get a new key for this run. Update OBS each time.",

@@ -847,6 +847,29 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/jso
   "https://ovp.example.com/api/live-channels/<id>/insertable-content"
 ```
 
+### Recover a lost Live creation response
+
+If the original request used an `Idempotency-Key`, send the same header in
+the same organization to `POST /api/live-channels` with only this body.
+The lookup neither creates a channel nor starts provisioning.
+
+```json
+{"mode":"inspectLiveCreation","requestDigest":"<64 lowercase hexadecimal digits>"}
+```
+
+Compute `requestDigest` as the SHA-256 of the UTF-8 bytes of the accepted
+creation body, including the `plan` wrapper and any schedule or template
+fields. Use [`canonicalCreateRequestJson`](../apps/web/src/lib/creation-submission-contract.ts)
+to sort object keys recursively, keep arrays in order and omit formatting
+whitespace.
+
+A match returns 200 with `{"id":"<channelId>"}` and `Cache-Control: no-store`,
+even if the stream key is now assigned. A 404 with `CREATE_REQUEST_NOT_FOUND`
+means no receipt is visible yet. The original request may still be running.
+Check again before changing reservations or submitting a new request.
+A 409 with `CREATE_REQUEST_CONFLICT` indicates a different request digest.
+A 410 with `CREATE_REQUEST_GONE` means the original channel was deleted.
+
 ### Reserved keys for static RTMPS inputs
 
 Use `GET /api/live/stream-keys?bitmovinAccountId=<uuid>&type=RESERVED&status=UNASSIGNED`
@@ -861,6 +884,8 @@ An OPERATOR can send either of these complete JSON bodies to
 | `{"mode":"inspectForLive","bitmovinAccountId":"<uuid>","streamKeyId":"<uuid>"}` | 200 with the current assignment, including the encoding and ingest point IDs when available |
 
 Use one mode per request. Unknown modes and mixed request shapes return 400.
+If listing keys or inspecting a key returns 429, wait until the time or delay
+in `Retry-After` has elapsed before checking again.
 If a reservation response is lost, check the list before requesting another
 key. A second reservation can create a second key. The original POST form
 with a `streamKey` object and the individual OPERATOR GET at
@@ -887,8 +912,10 @@ Read `details.code` on refusal.
 
 A reservation can change after acceptance. The worker checks again before
 creating the input and sending a new START. Inspect the current run if either
-check fails. Stopping a broadcast leaves the reservation available for later
-use once the provider reports `UNASSIGNED`.
+check fails. Reuse a reservation once the previous broadcast has stopped
+and the provider reports `UNASSIGNED`. If cancellation interrupted input
+creation, the channel can be `STOPPED` while the input request is still
+unconfirmed. Resolve that request before reusing the reservation.
 
 ## Workflow 3 — VMAF results and exports
 

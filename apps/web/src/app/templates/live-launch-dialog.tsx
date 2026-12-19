@@ -1,6 +1,7 @@
 "use client";
 
 import {
+	isDedicatedLiveIngestRoot,
 	liveChannelPlanSchema,
 	rebaseDestinations,
 	renderTemplateOutputPrefix,
@@ -120,6 +121,8 @@ export function LiveLaunchDialog({
 	);
 	const launch = useWizardSubmission(
 		() => {
+			if (creation.needsReservationLookup)
+				return () => creation.recoverReservedLive();
 			if (!keyReview.ready || !detail.data || !plan || !creation.seed) {
 				throw new Error("not loaded");
 			}
@@ -132,14 +135,15 @@ export function LiveLaunchDialog({
 			// template's own destinations verbatim, so launching twice wrote
 			// the same origin paths (corrupted timeline / silent overwrite).
 			// Same shared rebase as VOD and watch (#87's rule): every
-			// destination under a per-launch prefix, empty prefix refused.
+			// storage destination needs a per-launch prefix. A dedicated relay
+			// has an immutable publishing root, just as on subsequent runs.
 			const prefix = renderTemplateOutputPrefix(prefixTemplate, {
 				objectKey: "",
 				templateName: detail.data.name,
 				now: new Date(creation.seed.createdAt),
 				uuid: "xxxxxxxx",
 			});
-			if (prefix === "") {
+			if (!isDedicatedLiveIngestRoot(plan) && prefix === "") {
 				setPrefixError(t("templates.livePrefixEmpty"));
 				return async () => null;
 			}
@@ -155,27 +159,33 @@ export function LiveLaunchDialog({
 				renderedAt: creation.seed.createdAt,
 			};
 			return () =>
-				creation.submit<{ id: string }>(intent, (seed, snapshot) => {
-					const frozen = snapshot as typeof intent;
-					const stablePrefix = renderTemplateOutputPrefix(
-						frozen.prefixTemplate,
-						{
-							objectKey: "",
-							templateName: frozen.templateName,
-							now: new Date(frozen.renderedAt),
-							uuid: seed.nonce,
-						},
-					);
-					const rebased = liveChannelPlanSchema.parse(
-						rebaseDestinations(frozen.plan, stablePrefix),
-					);
-					return {
-						plan: { ...rebased, name: frozen.name },
-						...(frozen.schedule ? { schedule: frozen.schedule } : {}),
-						presetId: frozen.presetId,
-						presetRevision: frozen.presetRevision,
-					};
-				});
+				creation.submit<{ id: string }>(
+					intent,
+					(seed, snapshot) => {
+						const frozen = snapshot as typeof intent;
+						const stablePrefix = renderTemplateOutputPrefix(
+							frozen.prefixTemplate,
+							{
+								objectKey: "",
+								templateName: frozen.templateName,
+								now: new Date(frozen.renderedAt),
+								uuid: seed.nonce,
+							},
+						);
+						const rebased = liveChannelPlanSchema.parse(
+							isDedicatedLiveIngestRoot(frozen.plan)
+								? frozen.plan
+								: rebaseDestinations(frozen.plan, stablePrefix),
+						);
+						return {
+							plan: { ...rebased, name: frozen.name },
+							...(frozen.schedule ? { schedule: frozen.schedule } : {}),
+							presetId: frozen.presetId,
+							presetRevision: frozen.presetRevision,
+						};
+					},
+					keyReview.required ? { reservedLive: true } : undefined,
+				);
 		},
 		() => undefined,
 		(channel) => {
@@ -227,18 +237,22 @@ export function LiveLaunchDialog({
 						/>
 					</Field>
 
-					<Field
-						htmlFor="tpl-live-prefix"
-						label={t("templates.outputPrefix")}
-						hint={t("templates.outputPrefixPreview", { preview })}
-						{...(prefixError ? { error: prefixError } : {})}
-					>
-						<Input
-							id="tpl-live-prefix"
-							value={prefixTemplate}
-							onChange={(e) => setPrefixTemplate(e.target.value)}
-						/>
-					</Field>
+					{isDedicatedLiveIngestRoot(plan) ? (
+						<p className="text-zinc-400 text-xs">{t("liveKeys.fixedRoot")}</p>
+					) : (
+						<Field
+							htmlFor="tpl-live-prefix"
+							label={t("templates.outputPrefix")}
+							hint={t("templates.outputPrefixPreview", { preview })}
+							{...(prefixError ? { error: prefixError } : {})}
+						>
+							<Input
+								id="tpl-live-prefix"
+								value={prefixTemplate}
+								onChange={(e) => setPrefixTemplate(e.target.value)}
+							/>
+						</Field>
+					)}
 
 					<ScheduleSection
 						draft={scheduleDraft}
@@ -259,16 +273,20 @@ export function LiveLaunchDialog({
 					<div className="flex justify-end pt-2">
 						<Button
 							disabled={
-								!keyReview.ready ||
-								launch.isPending ||
-								name.trim() === "" ||
-								!creation.seed
+								creation.needsReservationLookup
+									? launch.isPending
+									: !keyReview.ready ||
+										launch.isPending ||
+										name.trim() === "" ||
+										!creation.seed
 							}
 							onClick={() => launch.mutate()}
 						>
-							{launch.isPending
-								? t("templates.creating")
-								: t("templates.createChannel")}
+							{creation.needsReservationLookup
+								? t("liveKeys.checkReceipt")
+								: launch.isPending
+									? t("templates.creating")
+									: t("templates.createChannel")}
 						</Button>
 					</div>
 				</div>

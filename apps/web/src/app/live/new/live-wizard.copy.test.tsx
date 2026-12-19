@@ -700,6 +700,62 @@ it.each([
 	} else if (previous) expect(post).toEqual(previous);
 });
 
+it.each([
+	"file",
+	"copy",
+	"missing account",
+	"edited",
+	"with audio",
+] as const)("reuses a released MP4 creation receipt only for unchanged plans (%s)", async (scenario) => {
+	const duplicateFrom = scenario === "copy" ? sourceChannelId : undefined;
+	const raw = rtmpCopyPlan();
+	raw.muxings.push({
+		key: "archive",
+		kind: "MP4",
+		streamKey: "v1080",
+		...(scenario === "with audio" && { additionalStreamKeys: ["a128"] }),
+		filename: "archive.mp4",
+		destination: {
+			outputKey: "origin",
+			path: "output/live-rtmp-simple/archive",
+		},
+	});
+	// Explicit schema defaults survive the released JSON editor. Its form
+	// already handled archives with audio and omitted those same defaults.
+	const original = liveChannelPlanSchema.parse(raw);
+	const rebuilt = rebuiltCopy(original);
+	expect(liveChannelPlanSchema.parse(rebuilt)).toEqual(original);
+	expect(JSON.parse(JSON.stringify(rebuilt))).not.toEqual(original);
+	const prior = await lostRequest(
+		scenario === "with audio" ? rebuilt : original,
+		{
+			duplicateFrom,
+			currentForm: true,
+		},
+	);
+	const source = structuredClone(original);
+	if (scenario === "missing account") delete source.bitmovin.accountId;
+	await openCopy(source, duplicateFrom);
+	const name = await screen.findByLabelText("Channel name");
+	expect(name).toHaveValue(source.name);
+	if (scenario === "missing account")
+		fireEvent.change(
+			screen.getByRole("combobox", { name: /Bitmovin account/i }),
+			{
+				target: { value: fixtureAccountId },
+			},
+		);
+	if (scenario === "edited")
+		fireEvent.change(name, { target: { value: "Edited archive" } });
+	const post = await createChannel("form");
+	if (scenario === "edited") {
+		expect(JSON.parse(post?.[1].body).plan.name).toBe("Edited archive");
+		expect(new Headers(post?.[1].headers).get("Idempotency-Key")).not.toBe(
+			new Headers(prior[1].headers).get("Idempotency-Key"),
+		);
+	} else expect(post).toEqual(prior);
+});
+
 it("records the current editor on an actual lost submission and reopens its form with the same key", async () => {
 	const plan = hlsCopyPlan();
 	const view = await openCopy(plan);

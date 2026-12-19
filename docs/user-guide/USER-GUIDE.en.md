@@ -822,7 +822,11 @@ You can send video from OBS Studio or FFmpeg on a computer without a local GPU. 
 
 **Before creating the channel**, open “1080p · Four-rendition ABR” in the samples gallery. Check the account, region, storage path and runtime limit. Cloud provisioning starts when you create the channel. Charges can begin before you send any media.
 
+New storage evaluation presets request private writes (`PRIVATE`) on AWS S3 for both delivery and recording. If you select a separate recording destination, check its write permission too. Keep the bucket private.
+
 For the first test, choose automatic generation. To reuse a configured sender, select a separate reserved key for each input. Reservations survive cancellation and channel stops. Delete unused test reservations in Stream Keys.
+
+If the connection drops during creation, return to the same form and select **Check previous submission**. You can recover the channel even if its key is already in use. Keep the original settings and reserved keys until the outcome is known.
 
 1. When the channel is ready, check the current input on its detail page. In OBS, open Settings → Stream, set Service to Custom and paste the server address above. An operator can copy the current stream key into the separate Stream Key field. A key ID cannot send video.
 2. Start streaming in OBS. Check that received bytes increase and that both video and audio play. On a new run, replace any generated key. Verify the current assignment before reusing a reservation.

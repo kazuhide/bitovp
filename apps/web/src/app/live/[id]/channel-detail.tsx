@@ -119,6 +119,7 @@ import {
 import { LiveSectionNav } from "./section-nav";
 import { SlateReservationsPanel } from "./slate-reservations-panel";
 import { StatusStrip } from "./status-strip";
+import { recordedAssignments } from "./stream-key-metadata";
 
 /**
  * Live channel operator console: status + actions, copyable ingest
@@ -819,6 +820,17 @@ function ChannelConsole({
 	};
 	const needsIp = liveInput ? needsEncoderIp(liveInput) : false;
 	const currentTarget = currentSendTarget(sendReadback, needsIp, anchoredNowMs);
+	// Only the running input receipt can establish reserved key roles.
+	// effectiveStepLog can fall back to a previous airing on the channel.
+	const assignedPoints =
+		currentTarget.state === "ready" &&
+		liveInput?.kind === "REDUNDANT_RTMP" &&
+		liveInput.staticIngestPoints?.length &&
+		run?.stepLog != null
+			? entries.success
+				? recordedAssignments(entries.data)
+				: null
+			: undefined;
 	// Re-read the clock and cache on the actual click. A refetch or a delayed
 	// callback can invalidate a copy even before React paints a new snapshot.
 	const sendIsCurrent = () => {
@@ -995,6 +1007,7 @@ function ChannelConsole({
 				<ChannelSendControls
 					plan={plan.data}
 					airing={currentTarget}
+					assignedPoints={assignedPoints}
 					cpuOnly={!canStartFeeder}
 					selected={
 						sendSelection?.run === ingestRunKey

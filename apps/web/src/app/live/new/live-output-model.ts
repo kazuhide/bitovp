@@ -57,6 +57,31 @@ export function liveOutputEntries(state: LiveWizardState) {
 	];
 }
 
+/** A recording can target the origin, a mirror, or independent storage.
+ * Only resolve the preset default on its own destination. */
+export function liveArchiveDestination(
+	state: LiveWizardState,
+	archive: NonNullable<LiveWizardState["archive"]>,
+) {
+	const { destination } = archive.muxing;
+	return archive.privateOnS3
+		? privateS3Destination(state, destination)
+		: destination;
+}
+
+export function privateS3Destination(
+	state: LiveWizardState,
+	destination: NonNullable<LiveWizardState["manifests"]["hls"]["destination"]>,
+) {
+	if (destination.acl) return destination;
+	const output = liveOutputEntries(state).find(
+		(entry) => entry.key === destination.outputKey,
+	)?.output;
+	return output?.kind === "S3" && output.credentialId
+		? { ...destination, acl: "PRIVATE" as const }
+		: destination;
+}
+
 export function liveOutputHasAcl(
 	outputs: ReturnType<typeof liveOutputEntries>,
 	key: string,

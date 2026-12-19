@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { apiFetch } from "./api";
+import { ApiError, apiFetch } from "./api";
 import {
 	CREATE_REQUEST_DIGEST_HEADER,
 	CREATE_REQUEST_NOT_FOUND,
@@ -13,6 +13,7 @@ export type CreationSeed = { createdAt: number; nonce: string };
 export type CreationBody = (seed: CreationSeed, snapshot: unknown) => unknown;
 export type CreationCompatibility = {
 	currentLiveWizard?: true;
+	reservedLive?: boolean;
 	legacy?: {
 		intent: unknown;
 		request(seed: CreationSeed): {
@@ -25,7 +26,12 @@ export type CreationCompatibility = {
 };
 export class CreationSubmissionError extends Error {
 	constructor(
-		readonly reason: "storage" | "pendingLimit" | "response" | "legacyReceipt",
+		readonly reason:
+			| "storage"
+			| "pendingLimit"
+			| "response"
+			| "legacyReceipt"
+			| "pendingReservation",
 	) {
 		super(reason);
 	}
@@ -38,6 +44,13 @@ const pendingSchema = baseSchema.extend({
 	requestKey: z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/),
 	format: z.literal("effective-template").optional(),
 	currentLiveWizard: z.literal(true).optional(),
+	// A digest of the final wire request (after template expansion) is enough
+	// to retrieve the original channel even if the draft or key status changed.
+	reservedDigest: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
+	lookupMiss: z.literal(true).optional(),
 });
 const stateSchema = z.object({
 	version: z.literal(1),
@@ -106,7 +119,69 @@ export function createSubmissionClient(
 			...(replayOnly ? { cache: "no-store" } : { body: JSON.stringify(body) }),
 		});
 	}
+	function reservedReceipt() {
+		return scope[2] === "live"
+			? read().pending.find((item) => item.reservedDigest)
+			: undefined;
+	}
+	function forgetReservation(receipt: PendingCreation, accepted: boolean) {
+		const current = read();
+		const item = current.pending.find(
+			(entry) => entry.requestKey === receipt.requestKey,
+		);
+		if (!item || item.reservedDigest !== receipt.reservedDigest) return;
+		if (accepted) {
+			current.pending = current.pending.filter((entry) => entry !== item);
+			if (current.pending.length === 0) {
+				storage.removeItem(storageKey);
+				return;
+			}
+		} else {
+			delete item.reservedDigest;
+			delete item.lookupMiss;
+		}
+		write(current);
+	}
 	return {
+		needsReservationLookup() {
+			const receipt = reservedReceipt();
+			return Boolean(receipt && !receipt.lookupMiss);
+		},
+		async recoverReservedLive() {
+			const receipt = reservedReceipt();
+			if (!receipt) throw new CreationSubmissionError("response");
+			beforeSend?.();
+			try {
+				const result = z.object({ id: z.uuid() }).safeParse(
+					await send(endpoint, {
+						method: "POST",
+						headers: { ...headers, "Idempotency-Key": receipt.requestKey },
+						body: JSON.stringify({
+							mode: "inspectLiveCreation",
+							requestDigest: receipt.reservedDigest,
+						}),
+					}),
+				);
+				if (!result.success) throw new CreationSubmissionError("response");
+				forgetReservation(receipt, true);
+				return result.data;
+			} catch (error) {
+				// A miss can race the initial commit. Permit only an identical,
+				// reviewed retry with the original request key.
+				if (creationErrorCode(error) === CREATE_REQUEST_NOT_FOUND) {
+					const current = read();
+					const item = current.pending.find(
+						(entry) => entry.requestKey === receipt.requestKey,
+					);
+					if (item && item.reservedDigest === receipt.reservedDigest) {
+						item.lookupMiss = true;
+						write(current);
+					}
+					throw new CreationSubmissionError("pendingReservation");
+				}
+				throw error;
+			}
+		},
 		hasPendingLegacyLiveRequest(): boolean {
 			return read().pending.some((receipt) => !receipt.currentLiveWizard);
 		},
@@ -148,6 +223,14 @@ export function createSubmissionClient(
 				const base = initial.base;
 				const operation = (async () => {
 					const digest = await sha256(serialized);
+					const outstanding = reservedReceipt();
+					if (
+						outstanding &&
+						(outstanding.digest !== digest ||
+							!compatibility?.reservedLive ||
+							!outstanding.lookupMiss)
+					)
+						throw new CreationSubmissionError("pendingReservation");
 					let current = read();
 					let pending = current.pending.find(
 						(entry) => entry.digest === digest,
@@ -225,9 +308,45 @@ export function createSubmissionClient(
 						const payload = build
 							? build(pending, JSON.parse(serialized))
 							: JSON.parse(serialized);
+						const reserved = scope[2] === "live" && compatibility?.reservedLive;
+						if (reserved) {
+							const fingerprint = await sha256(
+								canonicalCreateRequestJson(payload),
+							);
+							const state = read();
+							const pendingKey = pending.requestKey;
+							const target = state.pending.find(
+								(item) => item.requestKey === pendingKey,
+							);
+							if (
+								!target ||
+								state.pending.some(
+									(item) =>
+										item.reservedDigest &&
+										(item !== target ||
+											item.reservedDigest !== fingerprint ||
+											!item.lookupMiss),
+								)
+							)
+								throw new CreationSubmissionError("pendingReservation");
+							target.reservedDigest = fingerprint;
+							delete target.lookupMiss;
+							write(state);
+							pending = target;
+						}
 						try {
 							result = await sendRequest(pending, payload, replayOnly);
 						} catch (error) {
+							// Only an explicit rejection of the initial request is conclusive.
+							// Disconnects and provider timeouts retain the receipt.
+							if (
+								reserved &&
+								!outstanding &&
+								error instanceof ApiError &&
+								[400, 403, 404, 409, 422].includes(error.status) &&
+								creationErrorCode(error) !== "CREATE_REQUEST_CONFLICT"
+							)
+								forgetReservation(pending, false);
 							if (
 								replayOnly &&
 								creationErrorCode(error) === CREATE_REQUEST_NOT_FOUND

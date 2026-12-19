@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildLiveChannelPlan } from "@/app/live/new/build-live-plan";
+import { newLiveState } from "@/app/live/new/live-presets";
 import { renderWithOperatorSession as renderWithQuery } from "@/test/render";
 import { LiveLaunchDialog } from "./live-launch-dialog";
 
@@ -286,6 +288,31 @@ describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
 		}
 	});
 
+	it("keeps the dedicated 30fps relay root on template launch", async () => {
+		const state = newLiveState("cmaf-abr-30fps");
+		state.accountId = ID;
+		state.output.credentialId = ID;
+		const body = buildLiveChannelPlan(state);
+		apiFetch.mockImplementation(async (url: string) =>
+			url === `/api/presets/${ID}`
+				? { id: ID, name: "relay", body, revision: 3 }
+				: { id: ID },
+		);
+		renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		expect(await screen.findByText(/relay root/)).toBeVisible();
+		expect(document.getElementById("tpl-live-prefix")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: /Create channel/i }));
+		await waitFor(() => expect(routerPush).toHaveBeenCalled());
+		const sent = apiFetch.mock.calls.find(
+			([url]) => url === "/api/live-channels",
+		);
+		const plan = JSON.parse(sent?.[1].body).plan;
+		expect(
+			plan.muxings.map(
+				(m: { destination: { path: string } }) => m.destination.path,
+			),
+		).toEqual(["/", "/", "/", "/"]);
+	});
 	it("refuses a body that is not a live plan", async () => {
 		apiFetch.mockImplementation(async (url: string) => {
 			if (url === `/api/presets/${ID}`) {

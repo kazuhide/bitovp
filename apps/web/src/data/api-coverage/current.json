@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-19T14:41:19.553Z",
-		"sourceCommit": "07027aaededc879d6e899db4b411d7a3924c6947",
-		"sourceFingerprint": "e6d2bad7491879849c075524a8f87160ef861ddbc1f93752376760acab96fb04",
+		"generatedAt": "2026-12-19T15:11:43.734Z",
+		"sourceCommit": "9c35d14bcf2876deaa48a93f7848a970331fda1a",
+		"sourceFingerprint": "bbc286fbbb711bc797a39d46c246c47b640aa79b182571e2bb840e5143f91513",
 		"sdkVersion": "1.292.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "dabcfc036695e2e4b5714376ab5fec08ccbbed67070852f6d381ded0a611c257",
@@ -12722,11 +12722,11 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
-					"line": 161
+					"line": 196
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
-					"line": 236
+					"line": 272
 				}
 			]
 		},
@@ -12766,7 +12766,7 @@
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
-					"line": 136
+					"line": 172
 				},
 				{
 					"file": "apps/web/src/lib/server/live-stream-key-admission.ts",
@@ -12792,7 +12792,7 @@
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
-					"line": 65
+					"line": 70
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",

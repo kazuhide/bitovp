@@ -54,7 +54,7 @@ const TERMINAL = new Set(["STOPPED", "ERROR"]);
 export function createRunMirror(
 	prisma: Pick<AppPrismaClient, "liveChannelRun" | "$executeRaw">,
 ) {
-	async function latestRun(liveChannelId: string) {
+	async function latestRun(liveChannelId: string, withJournal = false) {
 		return prisma.liveChannelRun.findFirst({
 			where: { liveChannelId },
 			orderBy: { seq: "desc" },
@@ -62,6 +62,8 @@ export function createRunMirror(
 				id: true,
 				seq: true,
 				status: true,
+				stepLog: withJournal,
+				bitmovinEncodingId: withJournal,
 				providerStatus: true,
 				providerStatusObservedAt: true,
 				providerUnknownSince: true,
@@ -79,8 +81,8 @@ export function createRunMirror(
 		 * N2), so a failed run write rolls the claim back instead of
 		 * committing an orphan step log.
 		 */
-		async latest(liveChannelId: string) {
-			return latestRun(liveChannelId);
+		async latest(liveChannelId: string, withJournal = false) {
+			return latestRun(liveChannelId, withJournal);
 		},
 
 		/**

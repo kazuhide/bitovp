@@ -9,8 +9,14 @@ import { expect, it } from "vitest";
 import { relaySourcePrefix } from "@/lib/live-delivery";
 import { liveOutputName } from "@/lib/output-path";
 import { buildLiveChannelPlan } from "./build-live-plan";
-import { withEvaluationFolder } from "./evaluation-output";
-import { isStorageLivePreset } from "./evaluation-presets";
+import {
+	withEvaluationFolder,
+	withEvaluationStorage,
+} from "./evaluation-output";
+import {
+	isStorageLivePreset,
+	STORAGE_LIVE_PRESETS,
+} from "./evaluation-presets";
 import { evaluateLiveWizardState } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import {
@@ -386,4 +392,58 @@ it.each([
 	expect(
 		relaySourcePrefix(liveChannelPlanSchema.parse(buildLiveChannelPlan(moved))),
 	).toBe("events/replay");
+});
+
+it.each(
+	STORAGE_LIVE_PRESETS,
+)("defaults only fresh %s AWS storage to PRIVATE after direct or browser selection", (preset) => {
+	fc.assert(
+		fc.property(
+			fc.constantFrom(
+				"GENERIC_S3",
+				"GCS_HMAC",
+				"GCS_SERVICE_ACCOUNT",
+				"AKAMAI_OBJECT_STORAGE",
+				"OCI_OBJECT_STORAGE",
+				"AZURE_BLOB",
+			),
+			fc.boolean(),
+			fc.boolean(),
+			prefix,
+			(provider, pick, isPublic, folder) => {
+				let state = channel(preset);
+				state.output.publicRead = isPublic;
+				const id = state.output.credentialId;
+				for (const current of [provider, "AWS_S3", provider]) {
+					state = withEvaluationStorage(
+						state,
+						[{ id, provider: current }],
+						id,
+						pick && current !== "AZURE_BLOB"
+							? { bucket: "events", path: folder }
+							: undefined,
+					);
+					state.output.bucket = "events";
+					const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+					const delivery = compileLiveChannel(plan).filter(
+						(op) =>
+							op.kind.startsWith("CREATE_MUXING_") ||
+							op.kind.startsWith("CREATE_MANIFEST_"),
+					);
+					expect(delivery).toHaveLength(
+						plan.muxings.length + plan.liveManifests.length,
+					);
+					for (const op of delivery) {
+						const value = current === "AWS_S3" ? "PRIVATE" : undefined;
+						expect(op.payload.acl).toBe(
+							op.kind !== "CREATE_MUXING_MP4" && isPublic
+								? "PUBLIC_READ"
+								: value,
+						);
+					}
+				}
+			},
+		),
+		{ numRuns: 12, seed: 20261219 },
+	);
 });

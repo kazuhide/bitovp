@@ -47,7 +47,16 @@ export function useReservationReview(
 		names?: Record<string, string>;
 	}>();
 	const ids = JSON.stringify(keys.map((k) => k.id));
-	const scope = JSON.stringify([access?.scope, source, account, ids, retry]);
+	// Consent belongs to this ordered assignment, including gaps occupied
+	// by generated inputs. Reusing the same reservation on a different
+	// sender (or importing a new document) requires a fresh inspection.
+	const scope = JSON.stringify([
+		access?.scope,
+		source,
+		account,
+		keys.map((k) => [k.point, k.name, k.id]),
+		retry,
+	]);
 	const required = keys.length > 0;
 	const valid =
 		Boolean(access) &&
@@ -119,5 +128,5 @@ export function useReservationReview(
 			) : null}
 		</div>
 	);
-	return { ready, status, panel, names: names ?? {} };
+	return { required, ready, status, panel, names: names ?? {} };
 }

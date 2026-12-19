@@ -64,6 +64,9 @@ async function docker() {
 		const config = "deploy/local-cpu-eval/config.mjs";
 		const start = args.indexOf(config);
 		assert.ok(start > 0);
+		if (args[start + 1] === "init") record("config init");
+		// Never access any real key path, not even on a failed preflight.
+		if (args[start + 1] === "cert") return record("config cert");
 		const { run } = await import(`../${config}`);
 		try {
 			process.stdout.write(run(args.slice(start + 1)));
@@ -78,6 +81,7 @@ async function docker() {
 	const env = read(".env");
 	const project = /^COMPOSE_PROJECT_NAME=(.+)$/m.exec(env)[1];
 	const quick = env.includes("INGRESS_MODE=quick-tunnel\n");
+	if (args[0] === "volume") return record("volume");
 	if (args[0] === "ps") {
 		assert.ok(args.includes(`label=com.docker.compose.project=${project}`));
 		const target = services.find((s) =>
@@ -93,6 +97,12 @@ async function docker() {
 				(fail === "extra-late" && events().includes("rescan"))
 			)
 				console.log("f".repeat(64));
+			return;
+		}
+		if (fail === `ps-error-${target}` || fail === `ps-many-${target}`) {
+			record(`ps ${target}`);
+			if (fail.startsWith("ps-error-")) process.exitCode = 1;
+			else console.log(`${id(target)}\n${"f".repeat(64)}`);
 			return;
 		}
 		if (running.includes(target)) console.log(id(target));
@@ -120,6 +130,10 @@ async function docker() {
 	if (args[0] === "inspect") {
 		assert.ok(service);
 		if (args.some((arg) => arg.includes("State.Running"))) {
+			if (service === "ingress" && fail === "ingress-restarting") {
+				record("wait for restarting ingress");
+				return console.log("stopped");
+			}
 			assert.ok(running.includes(service));
 			return console.log(service === "ingress" ? "running" : "healthy");
 		}
@@ -173,6 +187,12 @@ async function docker() {
 			lan,
 		);
 		if (lan) selected.push("lan-gateway");
+		if (quick && fail.startsWith("startup-")) {
+			process.exitCode = 1;
+			if (fail === "startup-no-tunnel")
+				return save(selected.filter((s) => s !== "ingress"));
+			return save(selected.filter((s) => s !== "worker"));
+		}
 		return save(selected);
 	}
 	assert.ok(
@@ -251,9 +271,11 @@ const source = resolve(import.meta.dirname, "../..");
 const local = ["postgres", "redis", "web", "worker"];
 const quick = [...local, "ingress"];
 
-function project(t, profile = "local") {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "bitovp bash ")));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+function project(t, profile = "local", badStat = false) {
+	const temporary = realpathSync(mkdtempSync(join(tmpdir(), "bitovp bash ")));
+	t.after(() => rmSync(temporary, { recursive: true, force: true }));
+	const dir = join(temporary, "checkout");
+	mkdirSync(dir);
 	const file = (p) => join(dir, p);
 	const read = (p) => readFileSync(file(p), "utf8");
 	const write = (p, text) => writeFileSync(file(p), text);
@@ -281,9 +303,23 @@ function project(t, profile = "local") {
 	// Allow only the fake CLI, Node and the shell utilities used by the wrapper.
 	// No installed Docker CLI can be found even if the fixture breaks.
 	mkdirSync(file("bin"));
-	for (const command of "bash dirname env grep sed stat uname awk mkfifo mkdir chmod ln cat tr rm rmdir cp mv date tail sort paste wc".split(
+	for (const command of "bash dirname basename env grep sed stat uname awk mkfifo mkdir chmod ln cat tr rm rmdir cp mv date tail sort paste wc".split(
 		" ",
 	)) {
+		if (command === "stat" && badStat) {
+			writeFileSync(
+				file("bin/stat"),
+				`#!/bin/sh
+case "$1 $2" in "-f %Lp"|"-c %a") ;; *) exit 2 ;; esac
+[ ! -d "$3" ] || { echo 700; exit; }
+echo stat >>events
+[ -f "$3" ] && [ ! -s "$3" ] || { echo nonempty >>events; exit 2; }
+${badStat === "error" ? "exit 1" : "echo 666"}
+`,
+				{ mode: 0o700 },
+			);
+			continue;
+		}
 		const path = ["/usr/bin", "/bin"]
 			.map((p) => join(p, command))
 			.find(existsSync);
@@ -302,6 +338,8 @@ function project(t, profile = "local") {
 	let running = [];
 	let secrets = [];
 	function run(command, fail = "") {
+		if (fail === "ingress-missing")
+			running = running.filter((s) => s !== "ingress");
 		write("scenario", JSON.stringify({ running, fail }));
 		write("events", "");
 		const result = spawnSync(
@@ -341,6 +379,7 @@ function project(t, profile = "local") {
 			code: result.status,
 		};
 	}
+	if (badStat) return { run, file };
 	const lan = profile === "lan-tls";
 	if (lan) {
 		for (const [name, line] of [
@@ -586,5 +625,104 @@ test(
 			"down",
 		]);
 		assert.deepEqual(down.running, []);
+	},
+);
+
+test(
+	"Bash rejects a failed or ambiguous service lookup before building or replacing certificates",
+	options,
+	(t) => {
+		for (const service of ["worker", "lan-gateway"]) {
+			const lan = service === "lan-gateway";
+			const { run, read, write, original } = project(
+				t,
+				lan ? "lan-tls" : "local",
+			);
+			if (lan) {
+				write("../chain.pem", "synthetic certificate");
+				write("../key.pem", "synthetic key");
+			}
+			for (const problem of ["error", "many"]) {
+				const command = lan
+					? "lan-cert import ../chain.pem ../key.pem"
+					: "up --build";
+				const result = run(command, `ps-${problem}-${service}`);
+				assert.notEqual(result.code, 0);
+				assert.deepEqual(result.events, [`ps ${service}`]);
+				assert.deepEqual(result.running, []);
+				assert.ok(read(".env") === original);
+			}
+		}
+	},
+);
+
+test(
+	"Bash requires a successful 0600 check on an empty file before generating secrets",
+	options,
+	(t) => {
+		for (const badStat of ["mode", "error"]) {
+			const { run, file } = project(t, "local", badStat);
+			const result = run("init");
+			assert.notEqual(result.code, 0);
+			assert.deepEqual(result.events, ["stat"]);
+			assert.ok(!existsSync(file(".env")));
+			assert.ok(!existsSync(file(".env.migrate")));
+		}
+	},
+);
+
+test(
+	"initial Compose failure falls back to polling only for an isolated tunnel failure",
+	options,
+	(t) => {
+		for (const state of ["startup-no-tunnel", "startup-no-worker"]) {
+			const { run, read, original } = project(t, "quick-tunnel");
+			const result = run("up --build", state);
+			assert.equal(result.code, 1, result.output);
+			if (state === "startup-no-worker") {
+				assert.deepEqual(result.events, ["build", "up tunnel"]);
+				assert.ok(read(".env") === original);
+				continue;
+			}
+			assert.deepEqual(result.events, [
+				"build",
+				"up tunnel",
+				"fence",
+				"stop web",
+				"stop worker",
+				"rescan",
+				"up local",
+				"remove ingress",
+				"off",
+			]);
+			assert.deepEqual(result.running, [...local].sort());
+			assert.match(result.output, /Using polling/);
+			assert.ok(read(".env").includes("INGRESS_MODE=none\n"));
+		}
+	},
+);
+
+test(
+	"Webhook disable fences an otherwise healthy installation when the tunnel has exited or is restarting",
+	options,
+	(t) => {
+		for (const state of ["ingress-missing", "ingress-restarting"]) {
+			const { run, read } = project(t, "quick-tunnel");
+			assert.equal(run("up").code, 0);
+			const result = run("webhook disable", state);
+			assert.equal(result.code, 0, result.output);
+			assert.deepEqual(result.events, [
+				"fence",
+				"stop web",
+				"stop worker",
+				...(state === "ingress-restarting" ? ["stop ingress"] : []),
+				"rescan",
+				"up local",
+				"remove ingress",
+				"off",
+			]);
+			assert.deepEqual(result.running, [...local].sort());
+			assert.ok(read(".env").includes("INGRESS_MODE=none\n"));
+		}
 	},
 );

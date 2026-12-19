@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	copyFileSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -100,23 +102,37 @@ async function mockDocker() {
 			assert.equal(args.at(-1), "ingress");
 			return;
 		}
-		for (const service of state.running)
+		for (const service of state.running) {
+			const ingress = service === "ingress";
+			const restarting = ingress && /^(restart|wait|wrong)/.test(state.fail);
+			const unhealthy =
+				state.fail === `unhealthy-${service}` ||
+				(state.fail === "wait-unhealthy" && service === "worker");
 			console.log(
 				JSON.stringify({
-					ID: id(service),
-					Project: arg("-p"),
+					ID: ingress && state.fail === "wrong-id" ? "bad-id" : id(service),
+					Project:
+						ingress && state.fail === "wrong-project" ? "other" : arg("-p"),
 					Service: service,
-					State: "running",
-					Health: "healthy",
+					State:
+						restarting ||
+						(service === "worker" && state.fail === "worker-restart")
+							? "restarting"
+							: "running",
+					Health: unhealthy ? "unhealthy" : "healthy",
 				}),
 			);
+		}
 		return;
 	}
 	if (args.includes("up")) {
 		assert.ok(args.includes("--no-build") && args.includes("--wait"));
 		const quick = args.includes("--profile");
+		if (quick && state.fail.startsWith("wait")) process.exitCode = 1;
 		record(quick ? "up quick" : "up local");
-		return save(quick ? services : services.slice(0, 4));
+		return save(
+			quick && state.fail !== "wait-missing" ? services : services.slice(0, 4),
+		);
 	}
 	if (args.includes("down")) {
 		assert.ok(!args.includes("--volumes"));
@@ -135,7 +151,7 @@ async function mockDocker() {
 		args.includes("run") && args.includes("--no-deps") && args.includes("-T"),
 	);
 	if (args.at(-2) === "probe") {
-		if (state.fail === "probe" || state.fail === "probe-busy") {
+		if (["probe", "probe-busy", "restart-probe"].includes(state.fail)) {
 			process.exitCode = 1;
 			return console.log("ERROR PUBLIC_HEALTH_FAILED");
 		}
@@ -181,9 +197,8 @@ const shell =
 	process.platform === "win32"
 		? null
 		: spawnSync("which", ["pwsh"], { encoding: "utf8" }).stdout?.trim();
-test("PowerShell 7 isolates settings, rolls back failed switches and gates down on clean exits and a final rescan", {
-	skip: !shell && "requires pwsh and a POSIX mock executable",
-}, (t) => {
+const options = { skip: !shell && "requires pwsh and a POSIX mock executable" };
+function fixture(t) {
 	const dir = mkdtempSync(join(import.meta.dirname, ".env.cli test "));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const file = (p) => join(dir, p);
@@ -230,59 +245,158 @@ test("PowerShell 7 isolates settings, rolls back failed switches and gates down 
 		);
 		assert.equal(result.status, status, result.stderr);
 		state = JSON.parse(read("state"));
-		return { stdout: result.stdout, events: read("events").trim().split("\n") };
+		return {
+			stdout: result.stdout,
+			stderr: result.stderr,
+			events: read("events").trim().split("\n"),
+		};
 	}
-	run("init --port 3750");
-	const original = read(".env");
-	assert.ok(/^PUBLIC_BASE_URL=http:\/\/localhost:3750$/m.test(original));
-	for (const name of [".env", ".env.migrate"]) {
-		assert.equal(statSync(file(name)).mode & 0o777, 0o600);
-		assert.doesNotMatch(read(name), /\r|\uFEFF/);
-	}
-	run("init", 1);
-	writeFileSync(file(".env"), `${original}COMPOSE_PROFILES=quick-tunnel\n`);
-	run("doctor", 1);
-	writeFileSync(file(".env"), original);
-	mkdirSync(file(".env.local-cpu.lock"));
-	run("up", 1);
-	rmSync(file(".env.local-cpu.lock"), { recursive: true });
-	assert.deepEqual(run("up -Build").events, ["remove ingress", "up local"]);
-	assert.equal(run("setup-code").stdout.trim(), "example");
-	run("webhook enable", 1, "probe");
-	assert.ok(read(".env") === original);
-	assert.deepEqual(state.running, ["postgres", "redis", "web", "worker"]);
-	run("webhook enable");
-	assert.deepEqual(run("webhook enable").events, [""]);
-	assert.deepEqual(run("down", 3, "busy").events, [""]);
-	assert.deepEqual(run("down", 1, "lock-lost").events, ["stop web", "restore"]);
-	assert.deepEqual(run("down", 1, "exit").events, [
-		"stop web",
-		"stop worker",
-		"restore",
-	]);
-	assert.deepEqual(run("down", 3, "rescan").events, [
-		"stop web",
-		"stop worker",
-		"stop ingress",
-		"rescan",
-		"restore",
-	]);
-	assert.deepEqual(run("webhook disable").events, [
-		"stop web",
-		"stop worker",
-		"stop ingress",
-		"rescan",
-		"remove ingress",
-		"up local",
-	]);
-	assert.deepEqual(run("down").events, [
-		"stop web",
-		"stop worker",
-		"rescan",
-		"down",
-	]);
-	run("up");
-	run("webhook enable", 3, "probe-busy");
-	assert.ok(read(".env.local-cpu.recovery") === original);
-	assert.ok(state.running.includes("ingress"));
-});
+	return { run, read, file, active: () => state.running };
+}
+test(
+	"PowerShell 7 isolates settings, rolls back failed switches and gates down on clean exits and a final rescan",
+	options,
+	(t) => {
+		const { run, file, read, active } = fixture(t);
+		run("init --port 3750");
+		const original = read(".env");
+		assert.ok(/^PUBLIC_BASE_URL=http:\/\/localhost:3750$/m.test(original));
+		for (const name of [".env", ".env.migrate"]) {
+			assert.equal(statSync(file(name)).mode & 0o777, 0o600);
+			assert.doesNotMatch(read(name), /\r|\uFEFF/);
+		}
+		run("init", 1);
+		writeFileSync(file(".env"), `${original}COMPOSE_PROFILES=quick-tunnel\n`);
+		run("doctor", 1);
+		writeFileSync(file(".env"), original);
+		mkdirSync(file(".env.local-cpu.lock"));
+		run("up", 1);
+		rmSync(file(".env.local-cpu.lock"), { recursive: true });
+		assert.deepEqual(run("up -Build").events, ["remove ingress", "up local"]);
+		assert.equal(run("setup-code").stdout.trim(), "example");
+		run("webhook enable", 1, "probe");
+		assert.ok(read(".env") === original);
+		assert.deepEqual(active(), ["postgres", "redis", "web", "worker"]);
+		run("webhook enable");
+		assert.deepEqual(run("webhook enable").events, [""]);
+		assert.deepEqual(run("down", 3, "busy").events, [""]);
+		assert.deepEqual(run("down", 1, "lock-lost").events, [
+			"stop web",
+			"restore",
+		]);
+		assert.deepEqual(run("down", 1, "exit").events, [
+			"stop web",
+			"stop worker",
+			"restore",
+		]);
+		assert.deepEqual(run("down", 3, "rescan").events, [
+			"stop web",
+			"stop worker",
+			"stop ingress",
+			"rescan",
+			"restore",
+		]);
+		assert.deepEqual(run("webhook disable").events, [
+			"stop web",
+			"stop worker",
+			"stop ingress",
+			"rescan",
+			"remove ingress",
+			"up local",
+		]);
+		assert.deepEqual(run("down").events, [
+			"stop web",
+			"stop worker",
+			"rescan",
+			"down",
+		]);
+		run("up");
+		run("webhook enable", 3, "probe-busy");
+		assert.ok(read(".env.local-cpu.recovery") === original);
+		assert.ok(active().includes("ingress"));
+	},
+);
+
+test(
+	"PowerShell 7 refuses an unprotected checkout before publishing credentials or using existing files",
+	options,
+	(t) => {
+		const { run, file, read } = fixture(t);
+		const script = file("scripts/local-cpu.ps1");
+		const original = read("scripts/local-cpu.ps1");
+		// Simulate a filesystem where chmod reports success without enforcing 0600.
+		writeFileSync(script, original.replace("@('600', $tmp)", "@('644', $tmp)"));
+		assert.match(run("init", 1).stderr, /600/);
+		assert.ok(!existsSync(file(".env")) && !existsSync(file(".env.migrate")));
+		// Keep all writes in the fixture. Only pass the simulated path to the guard.
+		writeFileSync(
+			script,
+			original.replace(
+				"Assert-ProjectPath $Platform $Root",
+				"Assert-ProjectPath 'wsl' '/mnt/C/project'",
+			),
+		);
+		assert.match(run("init", 1).stderr, /WSL home/);
+		assert.ok(!existsSync(file(".env")) && !existsSync(file(".env.migrate")));
+		writeFileSync(script, original);
+		run("init");
+		for (const name of [".env", ".env.migrate"]) {
+			chmodSync(file(name), 0o640);
+			assert.match(run("up", 1).stderr, /600/);
+			chmodSync(file(name), 0o600);
+		}
+	},
+);
+test(
+	"PowerShell 7 guards unhealthy services but lets a restarting tunnel be stopped, rolled back or disabled",
+	options,
+	(t) => {
+		const { run, active } = fixture(t);
+		run("init");
+		run("up");
+		for (const fail of [
+			"unhealthy-web",
+			"unhealthy-worker",
+			"worker-restart",
+		]) {
+			assert.deepEqual(run("webhook enable", 1, fail).events, [""]);
+		}
+		assert.deepEqual(
+			run("webhook enable", 1, "restart-probe").events.slice(-3),
+			["rescan", "remove ingress", "up local"],
+		);
+		run("webhook enable");
+		for (const fail of ["wrong-project", "wrong-id"]) {
+			assert.deepEqual(run("down", 1, fail).events, [""]);
+		}
+		assert.ok(
+			run("webhook disable", 0, "restart").events.includes("stop ingress"),
+		);
+		run("webhook enable");
+		assert.ok(run("down", 0, "restart").events.includes("stop ingress"));
+		assert.deepEqual(active(), []);
+		const incomplete = run("up", 1, "wait-unhealthy");
+		assert.deepEqual(incomplete.events, ["up quick"]);
+		run("down", 0, "restart");
+		assert.deepEqual(run("up", 1, "wait-missing").events, [
+			"up quick",
+			"stop web",
+			"stop worker",
+			"rescan",
+			"remove ingress",
+			"up local",
+		]);
+		run("webhook enable");
+		run("down");
+		assert.deepEqual(run("up", 1, "wait").events, [
+			"up quick",
+			"stop web",
+			"stop worker",
+			"stop ingress",
+			"rescan",
+			"remove ingress",
+			"up local",
+		]);
+		assert.deepEqual(active(), ["postgres", "redis", "web", "worker"]);
+	},
+);

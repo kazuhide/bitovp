@@ -55,6 +55,8 @@ http {
       proxy_pass $backend;
     }
     location / {
+      # VOD input verification alone can take 120 seconds before enqueue.
+      proxy_read_timeout 180s;
       proxy_pass $backend;
     }
   }

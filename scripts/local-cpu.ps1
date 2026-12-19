@@ -5,6 +5,9 @@ $ErrorActionPreference = 'Stop'
 $Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $AppFile = Join-Path $Root '.env'
 $MigrationFile = Join-Path $Root '.env.migrate'
+$Platform = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'darwin' }
+    elseif ($env:WSL_DISTRO_NAME -or ([IO.File]::Exists('/proc/version') -and [IO.File]::ReadAllText('/proc/version') -match 'microsoft')) { 'wsl' }
+    else { 'linux' }
 $CommandLock = Join-Path $Root '.env.local-cpu.lock'
 $Tools = 'deploy/local-cpu-eval'
 $NodeImage = 'node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54'
@@ -71,9 +74,6 @@ function Initialize-Engine {
     $script:Docker = (Get-Command -Name $(if ($IsWindows) { 'docker.exe' } else { 'docker' }) -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $endpoint = (Invoke-LocalTool @('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}') -Capture).Trim()
     if ($endpoint -cnotmatch '^(unix:///|npipe:////\./pipe/)') { throw 'Select a local Docker context (unix socket or Windows named pipe).' }
-    $script:Platform = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'darwin' }
-        elseif ($env:WSL_DISTRO_NAME -or ([IO.File]::Exists('/proc/version') -and [IO.File]::ReadAllText('/proc/version') -match 'microsoft')) { 'wsl' }
-        else { 'linux' }
     $format = '{"OperatingSystem":{{json .OperatingSystem}},"SecurityOptions":{{json .SecurityOptions}},"OSType":{{json .OSType}},"Architecture":{{json .Architecture}},"ServerVersion":{{json .ServerVersion}},"MemTotal":{{json .MemTotal}}}'
     $script:Engine = (Invoke-LocalTool @('info', '--format', $format) -Capture).Trim()
     $script:ComposeVersion = (Invoke-LocalTool @('compose', 'version', '--short') -Capture).Trim()
@@ -94,6 +94,23 @@ function Invoke-Config([string]$Action, [string[]]$Options = @(), [string[]]$Mou
     Invoke-LocalTool ($runner + @($NodeImage, 'node', "$Tools/config.mjs", $Action, $Root, $Platform, $Engine, $ComposeVersion) + $Options) -Capture
 }
 
+function Assert-ProjectPath([string]$System, [string]$Directory) {
+    if ($System -eq 'wsl' -and $Directory -match '^/mnt/[a-z](/|$)') {
+        throw 'Use a checkout in your WSL home or run PowerShell 7 directly on Windows.'
+    }
+}
+
+function Assert-PrivateFile([string]$Path) {
+    if (![IO.File]::Exists($Path) -or ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected a regular private file: $Path"
+    }
+    if (!$IsWindows) {
+        $options = if ($IsMacOS) { @('-f', '%Lp', $Path) } else { @('-c', '%a', $Path) }
+        $mode = (Invoke-LocalTool $options -File '/usr/bin/stat' -Capture).Trim()
+        if ($mode -cne '600') { throw "File mode 600 is required. Restrict permissions or use a private filesystem: $Path" }
+    }
+}
+
 # Only an empty file ever inherits the containing directory's ACL. Publish the
 # protected file on the same volume after all bytes have been written.
 function Write-PrivateFile([string]$Path, [string]$Text, [switch]$Replace) {
@@ -108,6 +125,7 @@ function Write-PrivateFile([string]$Path, [string]$Text, [switch]$Replace) {
         } else {
             Invoke-LocalTool @('600', $tmp) -File '/bin/chmod'
         }
+        Assert-PrivateFile $tmp
         [IO.File]::WriteAllText($tmp, $Text, $Utf8)
         [IO.File]::Move($tmp, $Path, $Replace.IsPresent)
     } finally { [IO.File]::Delete($tmp) }
@@ -125,6 +143,8 @@ function Initialize-LocalConfig([string[]]$Options) {
 }
 
 function Read-LocalConfig {
+    Assert-PrivateFile $AppFile
+    Assert-PrivateFile $MigrationFile
     $null = Invoke-Config validate
     $script:Settings = @{}
     foreach ($line in [IO.File]::ReadLines($AppFile, $Utf8)) {
@@ -187,14 +207,25 @@ function Get-RunningInventory {
         if (!$line.Trim()) { continue }
         foreach ($row in (ConvertFrom-Json -InputObject $line)) {
             if ($row.State -in 'exited', 'created') { continue }
-            if ($row.State -ne 'running' -or $row.Project -cne $Project -or $row.ID -cnotmatch '^[0-9a-f]{64}$' -or
-                $row.Service -notin 'web', 'worker', 'postgres', 'redis', 'ingress', 'lan-gateway' -or $running.ContainsKey($row.Service)) {
+            # A broken tunnel must remain stoppable without relaxing checks for any other service.
+            $restartingTunnel = $row.Service -ceq 'ingress' -and $row.State -ceq 'restarting'
+            if ((!$restartingTunnel -and $row.State -cne 'running') -or $row.Project -cne $Project -or $row.ID -cnotmatch '^[0-9a-f]{64}$' -or
+                $row.Service -cnotin 'web', 'worker', 'postgres', 'redis', 'ingress', 'lan-gateway' -or $running.ContainsKey($row.Service)) {
                 throw 'Unexpected project state. Run status and inspect the affected containers.'
             }
             $running[$row.Service] = $row
         }
     }
     return $running
+}
+
+function Test-ApplicationReady($Running) {
+    $required = @('web', 'worker', 'postgres', 'redis')
+    if ($Lan) { $required += 'lan-gateway' }
+    foreach ($service in $required) {
+        if (!$Running.ContainsKey($service) -or $Running[$service].Health -cne 'healthy') { return $false }
+    }
+    return $true
 }
 
 function Invoke-Fence([Diagnostics.Process]$Session, [string]$Expected, [string]$Request = '') {
@@ -257,7 +288,9 @@ function Restore-Inventory($Rows) {
         $healthy = $true
         foreach ($row in $Rows) {
             $current = $running[$row.Service]
-            if (!$current -or $current.ID -cne $row.ID -or ($row.Service -ne 'ingress' -and $current.Health -cne 'healthy')) {
+            if (!$current -or $current.ID -cne $row.ID -or
+                ($current.State -cne 'running' -and $row.State -ceq 'running') -or
+                ($row.Service -ne 'ingress' -and $current.Health -cne 'healthy')) {
                 $healthy = $false
             }
         }
@@ -328,12 +361,13 @@ function Invoke-ApplicationStartup {
     else { Invoke-IngressRemoval }
     Invoke-LocalTool ($Compose + @('up', '-d', '--no-build', '--no-deps', '--force-recreate',
         '--wait', '--wait-timeout', '240') + $services)
+    if (!(Test-ApplicationReady (Get-RunningInventory))) { throw 'Application services did not become healthy.' }
 }
 
 function Invoke-WebhookSwitch([string]$Mode, [switch]$Force) {
     Assert-LanAddress
     $running = Get-RunningInventory
-    if (!$running.ContainsKey('web') -or !$running.ContainsKey('worker')) { throw 'Start web and worker with up first.' }
+    if (!(Test-ApplicationReady $running)) { throw 'Start the application and wait for healthy services before switching.' }
     if (($Mode -eq 'enable') -eq $Quick) {
         if (!$Quick) { Invoke-IngressRemoval }
         Test-WebhookRoute ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
@@ -365,6 +399,7 @@ function Invoke-WebhookSwitch([string]$Mode, [switch]$Force) {
         [Console]::Error.WriteLine('Switch failed. Trying to restore .env.local-cpu.recovery.')
         $current = Get-RunningInventory
         if ($current.ContainsKey('web') -or $current.ContainsKey('worker')) { Invoke-GuardedStop $current }
+        Assert-PrivateFile $backup
         [IO.File]::Move($backup, $AppFile, $true)
         Read-LocalConfig
         $before = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -393,14 +428,22 @@ function Invoke-Deployment([string[]]$Options) {
     else { Invoke-LocalTool ($Compose + @('pull', 'web', 'worker', 'migrate')) }
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     if (!$Quick) { Invoke-IngressRemoval }
-    Invoke-LocalTool ($Compose + @('up', '-d', '--wait', '--wait-timeout', '240', '--no-build'))
-    if ($Quick) {
-        try { Test-WebhookRoute $since }
-        catch {
-            [Console]::Error.WriteLine('Quick Tunnel unavailable. Attempting a guarded switch to polling.')
-            Invoke-WebhookSwitch disable
-            throw 'Quick Tunnel unavailable. Polling is active.'
+    $started = $false
+    try {
+        Invoke-LocalTool ($Compose + @('up', '-d', '--wait', '--wait-timeout', '240', '--no-build'))
+        $started = $true
+        if ($Quick) { Test-WebhookRoute $since }
+    } catch {
+        if (!$Quick) { throw }
+        if (!$started) {
+            # A failed Compose wait is only a tunnel failure when the other
+            # services are healthy and ingress is absent, exited or restarting.
+            $after = Get-RunningInventory
+            if (!(Test-ApplicationReady $after) -or ($after.ContainsKey('ingress') -and $after.ingress.State -ceq 'running')) { throw }
         }
+        [Console]::Error.WriteLine('Quick Tunnel unavailable. Attempting a guarded switch to polling.')
+        Invoke-WebhookSwitch disable
+        throw 'Quick Tunnel unavailable. Polling is active.'
     }
     "Open $($Settings.PUBLIC_BASE_URL)/setup, then run setup-code."
 }
@@ -475,6 +518,7 @@ if ($args[0] -notin 'init', 'up', 'doctor', 'setup-code', 'status', 'lan-cert', 
     exit 2
 }
 try {
+    Assert-ProjectPath $Platform $Root
     # Shared with the Bash wrapper. Never remove another process's lock.
     try {
         if ($IsWindows) {

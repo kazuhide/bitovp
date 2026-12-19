@@ -40,6 +40,9 @@ case "$(uname -s)" in
   Linux) if grep -qi microsoft /proc/version; then os=wsl; fi ;;
   *) fail 'Use Bash on macOS/Linux/WSL 2, or scripts/local-cpu.ps1 on Windows.' ;;
 esac
+if [[ $os == wsl && $root == /mnt/[A-Za-z]/* ]]; then
+  fail 'Use a checkout inside your WSL home, or use native PowerShell on Windows.'
+fi
 version=$(engine compose version --short)
 info=$(engine info --format '{"OperatingSystem":{{json .OperatingSystem}},"SecurityOptions":{{json .SecurityOptions}},"OSType":{{json .OSType}},"Architecture":{{json .Architecture}},"ServerVersion":{{json .ServerVersion}},"MemTotal":{{json .MemTotal}}}')
 mounts=(-v "$root:/src:ro")
@@ -90,6 +93,15 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP PIPE
 
+check_private() {
+  local perms
+  if [[ $os == darwin ]]; then perms=$(stat -f %Lp "$1"); else perms=$(stat -c %a "$1"); fi
+  [[ $perms == 600 ]] || fail "Restrict $1 to mode 600. In WSL use your Linux home, or run PowerShell on Windows."
+}
+# Check the effective umask on this filesystem before writing any secrets.
+: >"$lock/initial"
+check_private "$lock/initial"
+
 check_nic() {
   local address
   address=$(value LAN_BIND_IP "$1")
@@ -114,6 +126,8 @@ if [[ $command_name == init ]]; then
   [[ -s $lock/admin && -s $lock/new ]] || fail "Missing settings."
   check_nic "$lock/new"
   chmod 600 "$lock/new" "$lock/admin"
+  check_private "$lock/new"
+  check_private "$lock/admin"
   # Hard links create the files exclusively without overwriting a racing init.
   ln "$lock/admin" .env.migrate
   ln "$lock/new" .env
@@ -123,10 +137,7 @@ if [[ $command_name == init ]]; then
 fi
 for file in .env .env.migrate; do
   [[ -f $file && ! -L $file ]] || fail "Missing $file. Run init in a fresh checkout."
-  if [[ $os != wsl || $root != /mnt/* ]]; then
-    if [[ $os == darwin ]]; then perms=$(stat -f %Lp "$file"); else perms=$(stat -c %a "$file"); fi
-    [[ $perms == 600 ]] || fail "Restrict $file permissions to your account."
-  fi
+  check_private "$file"
 done
 config validate
 project=$(value COMPOSE_PROJECT_NAME)
@@ -181,7 +192,7 @@ wait_running() {
 }
 running_apps() {
   local service id
-  for service in "${apps[@]}"; do
+  for service in "$@"; do
     id=$(container_id "$service") || return 1
     [[ -n $id ]] && wait_running "$id" || return 1
   done
@@ -277,7 +288,7 @@ safe_stop() {
 }
 start_apps() {
   compose up -d --no-build --no-deps --wait --wait-timeout 210 "${apps[@]}" || return 1
-  running_apps
+  running_apps "${apps[@]}"
 }
 remove_ingress() {
   compose --profile quick-tunnel rm -s -f ingress || return 1
@@ -314,7 +325,8 @@ activate_switch() {
 change_webhook() {
   local action=$1 force=$2 started
   [[ ! -e .env.local-cpu.recovery ]] || fail "Review .env.local-cpu.recovery from the interrupted switch before retrying."
-  running_apps || fail "Start the environment before switching."
+  # A failed or missing tunnel must never be a prerequisite for disabling it.
+  running_apps web worker || fail "Start web and worker before switching."
   if [[ $action == enable && $mode == quick-tunnel ]]; then helper probe "$(date +%s)"; return; fi
   if [[ $action == disable && $mode == none ]]; then remove_ingress; helper off "$(date +%s)"; return; fi
   config switch "$action" >"$lock/new"
@@ -353,7 +365,8 @@ case $command_name in
     [[ $# == 0 ]] || fail "Usage: status"
     echo "$project $base_url, CPU only, Webhook $mode"
     compose ps --all
-    if [[ -n $(container_id worker) ]]; then helper status; fi ;;
+    worker_id=$(container_id worker) || fail "Cannot identify the worker."
+    if [[ -n $worker_id ]]; then helper status; fi ;;
   setup-code)
     [[ $# == 0 ]] || fail "Usage: setup-code"
     show_setup ;;
@@ -361,7 +374,8 @@ case $command_name in
     [[ $# == 3 && $1 == import && $profile == lan-tls && -f $2 && -f $3 ]] || fail "Use lan-cert import <fullchain.pem> <privkey.pem> in a LAN profile."
     key_path=$(cd "$(dirname "$3")" && pwd -P)/$(basename "$3")
     [[ $key_path != "$root/"* && ! -L $3 ]] || fail "Keep the private key outside the Docker build context."
-    [[ -z $(container_id lan-gateway) ]] || fail "Run down before replacing the certificate."
+    gateway_id=$(container_id lan-gateway) || fail "Cannot identify the LAN gateway."
+    [[ -z $gateway_id ]] || fail "Run down before replacing the certificate."
     volume=${project}_lan-tls
     engine volume create --label "com.docker.compose.project=$project" --label com.docker.compose.volume=lan-tls "$volume" >/dev/null
     mounts+=(-v "$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2"):/cert:ro" -v "$key_path:/key:ro" -v "$volume:/tls")
@@ -377,7 +391,9 @@ case $command_name in
         images=$2 ;;
       *) fail 'Usage: up [--build | --prebuilt output/verified-images.yml]' ;;
     esac
-    [[ -z $(container_id web) && -z $(container_id worker) ]] || fail "Already running. Use status or safely run down first."
+    web_id=$(container_id web) || fail "Cannot identify the web container."
+    worker_id=$(container_id worker) || fail "Cannot identify the worker."
+    [[ -z $web_id$worker_id ]] || fail "Already running. Use status or safely run down first."
     if [[ $(value LOCAL_CPU_IMAGES) != "$images" ]]; then
       config images "$images" >"$lock/new"
       mv "$lock/new" .env
@@ -390,14 +406,25 @@ case $command_name in
       compose pull web worker migrate
     fi
     started=$(date +%s)
-    compose up -d --no-build --wait --wait-timeout 240
-    running_apps || fail 'Not all services are healthy. Check status.'
-    if [[ $mode == quick-tunnel ]]; then
-      if ! helper probe "$started"; then
-        echo 'Tunnel unavailable. Trying local polling mode.' >&2
-        change_webhook disable ''
-        fail "Using polling. Check the network and try webhook enable."
+    ready=1
+    compose up -d --no-build --wait --wait-timeout 240 || ready=0
+    running_apps web worker postgres redis || fail 'Not all services are healthy. Check status.'
+    if [[ $profile == lan-tls ]]; then running_apps lan-gateway || fail 'Check the LAN gateway.'; fi
+    if [[ $ready == 0 ]]; then
+      # A failed Compose wait only warrants fallback when the tunnel alone failed.
+      [[ $mode == quick-tunnel ]] || fail 'Startup failed. Check status.'
+      id=$(container_id ingress) || fail 'Cannot identify the tunnel.'
+      if [[ -n $id ]]; then
+        state=$(engine inspect -f '{{.State.Status}}' "$id")
+        [[ $state == restarting || $state == exited ]] || fail 'Startup failed. Check status.'
       fi
+    elif [[ $mode == quick-tunnel ]]; then
+      if ! running_apps ingress || ! helper probe "$started"; then ready=0; fi
+    fi
+    if [[ $ready == 0 ]]; then
+      echo 'Tunnel unavailable. Trying local polling mode.' >&2
+      change_webhook disable ''
+      fail "Using polling. Check the network and try webhook enable."
     fi
     echo "Open $base_url/setup for first use, then run scripts/local-cpu.sh setup-code." ;;
   webhook)

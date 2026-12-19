@@ -14,7 +14,7 @@ export type CreationBody = (seed: CreationSeed, snapshot: unknown) => unknown;
 export type CreationCompatibility = {
 	currentLiveWizard?: true;
 	reservedLive?: boolean;
-	dedicatedRelay?: "launch" | "retry";
+	dedicatedRelay?: "launch" | "retry" | "separate";
 	/** Only when both forms normalize to exactly the same Live plan. */
 	equivalentLiveRequest?: unknown;
 	generatedParent?: string;
@@ -29,6 +29,11 @@ export type CreationCompatibility = {
 		lookupWithheldPreset?: boolean;
 	};
 };
+export type LiveReceiptMetadata = {
+	generatedParent?: string;
+	draftDigest?: string;
+	matchesLegacyWizard?: boolean;
+};
 export class CreationSubmissionError extends Error {
 	constructor(
 		readonly reason:
@@ -39,6 +44,7 @@ export class CreationSubmissionError extends Error {
 			| "legacyRelay"
 			| "removedReceipt"
 			| "pendingReservation",
+		readonly removed?: LiveReceiptMetadata,
 	) {
 		super(reason);
 	}
@@ -77,6 +83,7 @@ const pendingSchema = baseSchema.extend({
 		.regex(/^[a-f0-9]{64}$/)
 		.optional(),
 	lookupMiss: z.literal(true).optional(),
+	relayRejected: z.literal(true).optional(),
 });
 const stateSchema = z.object({
 	version: z.literal(1),
@@ -164,7 +171,23 @@ export function createSubmissionClient(
 			? read().pending.find((item) => item.reservedDigest && !item.spent)
 			: undefined;
 	}
-	function recordDeletion(receipt: PendingCreation, error: unknown) {
+	function metadata(
+		receipt: PendingCreation,
+		matchesLegacyWizard = false,
+	): LiveReceiptMetadata {
+		return {
+			...(matchesLegacyWizard && { matchesLegacyWizard: true }),
+			...(receipt.generatedParent && {
+				generatedParent: receipt.generatedParent,
+			}),
+			...(receipt.draftDigest && { draftDigest: receipt.draftDigest }),
+		};
+	}
+	function recordDeletion(
+		receipt: PendingCreation,
+		error: unknown,
+		matchesLegacyWizard = false,
+	) {
 		// A missing receipt can race creation. Only the server's positive
 		// deletion acknowledgment retires a key, and it stays spent on reload.
 		if (
@@ -185,15 +208,23 @@ export function createSubmissionClient(
 			delete item.reservedDigest;
 			delete item.lookupMiss;
 			delete item.relayRetryDigest;
-			delete item.generatedParent;
-			delete item.draftDigest;
+			delete item.relayRejected;
+			// A channel deletion leaves objects in storage. Keep the submitted
+			// folder and draft binding alongside the spent request key.
 			write(current);
 		}
-		throw new CreationSubmissionError("removedReceipt");
+		throw new CreationSubmissionError(
+			"removedReceipt",
+			metadata(receipt, matchesLegacyWizard),
+		);
 	}
 	// A confirmed lookup ends the same creation as a successful POST.
 	// Other pending or spent receipts retain their own original keys.
-	function retireCreation(state: SubmissionState, receipt: PendingCreation) {
+	function retireCreation(
+		state: SubmissionState,
+		receipt: PendingCreation,
+		recovered = false,
+	) {
 		const active = [...(inFlight.get(storage)?.keys() ?? [])].some((key) =>
 			key.startsWith(`${storageKey}:`),
 		);
@@ -202,7 +233,10 @@ export function createSubmissionClient(
 				entry.digest !== receipt.digest ||
 				entry.requestKey !== receipt.requestKey,
 		);
-		if (!active && state.base?.id === receipt.id) delete state.base;
+		// Another client may have verified the receipt before the POST
+		// returned. A reload must not derive this already accepted key again.
+		if ((recovered || !active) && state.base?.id === receipt.id)
+			delete state.base;
 		if (!active && state.pending.length === 0) delete state.formSeed;
 		if (state.pending.length === 0 && !state.base)
 			storage.removeItem(storageKey);
@@ -215,12 +249,23 @@ export function createSubmissionClient(
 		);
 		if (!item || item.spent || item.reservedDigest !== receipt.reservedDigest)
 			return;
-		if (accepted) return retireCreation(current, item);
+		if (accepted) return retireCreation(current, item, true);
 		delete item.reservedDigest;
 		delete item.lookupMiss;
 		write(current);
 	}
 	return {
+		canInspectSingleLegacyWizard() {
+			return Boolean(wizard && legacyLiveReceipts(read().pending).length === 1);
+		},
+		canStartSeparateRelay() {
+			const previous = legacyLiveReceipts(read().pending);
+			return Boolean(
+				template &&
+					previous.length &&
+					previous.every((item) => item.relayRejected),
+			);
+		},
 		canRetryLegacyRelay() {
 			return (
 				!!template &&
@@ -329,16 +374,9 @@ export function createSubmissionClient(
 				);
 				if (!result.success) throw new CreationSubmissionError("response");
 				forgetReservation(receipt, true);
-				return {
-					...result.data,
-					...(matchesLegacyWizard && { matchesLegacyWizard: true }),
-					...(receipt.generatedParent && {
-						generatedParent: receipt.generatedParent,
-					}),
-					...(receipt.draftDigest && { draftDigest: receipt.draftDigest }),
-				};
+				return { ...result.data, ...metadata(receipt, matchesLegacyWizard) };
 			} catch (error) {
-				recordDeletion(receipt, error);
+				recordDeletion(receipt, error, matchesLegacyWizard);
 				// A miss can race the initial commit. Permit only an identical,
 				// reviewed retry with the original request key.
 				if (
@@ -444,7 +482,10 @@ export function createSubmissionClient(
 						(entry) => entry.digest === digest,
 					);
 					if (pending?.spent)
-						throw new CreationSubmissionError("removedReceipt");
+						throw new CreationSubmissionError(
+							"removedReceipt",
+							metadata(pending),
+						);
 					const relayRetry =
 						template && compatibility?.dedicatedRelay === "retry";
 					if (template) {
@@ -452,9 +493,26 @@ export function createSubmissionClient(
 						if (relayRetry) {
 							if (!pending?.lookupMiss || !previous.includes(pending))
 								throw new CreationSubmissionError("legacyRelay");
+						} else if (compatibility?.dedicatedRelay === "separate") {
+							// A rejected relay retains its inspection key. A prefix-only
+							// change cannot create a separate intent at the same root.
+							const first = previous[0];
+							if (
+								!buildBody ||
+								!first ||
+								previous.some((entry) => !entry.relayRejected) ||
+								(pending && previous.includes(pending))
+							)
+								throw new CreationSubmissionError("legacyRelay");
+							const next = await sha256(
+								canonicalCreateRequestJson(buildBody(first, JSON.parse(wire))),
+							);
+							if (previous.some((entry) => entry.relayRetryDigest === next))
+								throw new CreationSubmissionError("legacyRelay");
 						} else if (
 							previous.length &&
-							(compatibility?.dedicatedRelay ||
+							((compatibility?.dedicatedRelay &&
+								!pending?.currentLiveReceipt) ||
 								(compatibility?.reservedLive && !pending))
 						) {
 							throw new CreationSubmissionError("legacyRelay");
@@ -582,7 +640,32 @@ export function createSubmissionClient(
 						try {
 							result = await sendRequest(pending, payload, replayOnly);
 						} catch (error) {
-							if (reserved || relayRetry) recordDeletion(pending, error);
+							if (reserved || relayRetry)
+								recordDeletion(
+									pending,
+									error,
+									Boolean(wizard && !pending.currentLiveReceipt),
+								);
+							// A schedule validation failure is returned before dispatch.
+							// Keep the old identity available for inspection or retry.
+							if (
+								relayRetry &&
+								error instanceof ApiError &&
+								error.status === 422
+							) {
+								const state = read();
+								const key = pending.requestKey;
+								const previous = legacyLiveReceipts(state.pending).find(
+									(item) => item.requestKey === key,
+								);
+								if (
+									previous &&
+									previous.relayRetryDigest === pending.relayRetryDigest
+								) {
+									previous.relayRejected = true;
+									write(state);
+								}
+							}
 							// Only an explicit rejection of the initial request is conclusive.
 							// Disconnects and provider timeouts retain the receipt.
 							if (

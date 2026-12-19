@@ -156,6 +156,40 @@ it.each([
 	).rejects.toThrow("removedReceipt");
 });
 
+it("retires the recovered base before a delayed POST settles, retaining the next request on reload", async () => {
+	let complete!: (value: unknown) => void;
+	send.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				complete = resolve;
+			}),
+	);
+	const delayed = client(studio).submit(body, undefined, studioSubmit);
+	await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+	send.mockResolvedValueOnce(channel);
+	expect(await client(studio).recoverReservedLive()).toEqual(channel);
+	// Same persistent storage, fresh in-memory flight map after a reload.
+	const reloaded = createSubmissionClient(studio, {
+		storage: {
+			getItem: (key) => sessionStorage.getItem(key),
+			setItem: (key, value) => sessionStorage.setItem(key, value),
+			removeItem: (key) => sessionStorage.removeItem(key),
+		},
+		send,
+	});
+	await expect(reloaded.submit(body, undefined, studioSubmit)).rejects.toThrow(
+		"response lost",
+	);
+	complete(channel);
+	await delayed;
+	expect(key(1)).toEqual(key(0));
+	expect(key(2)).not.toEqual(key(0));
+	expect(reloaded.needsReservationLookup()).toBe(true);
+	send.mockResolvedValueOnce({ id: crypto.randomUUID() });
+	await reloaded.recoverReservedLive();
+	expect(key(3)).toEqual(key(2));
+});
+
 it("retires a recovered creation base even if a spent receipt remains", async () => {
 	const next = { plan: { name: "Other channel" } };
 	await expect(
@@ -231,6 +265,48 @@ it("will not convert a stale relay inspection to a create, or a stale create to 
 		"response lost",
 	);
 	expect(reload().hasLegacyLiveReceipt()).toBe(false);
+});
+
+it.each([
+	409, 422, 503,
+])("allows a separate relay only for a rejected retry and a distinct wire (%i)", async (status) => {
+	const reload = () => client(["org", "user", "live", "template:relay:1"]);
+	const old = { name: "original", prefixTemplate: "custom" };
+	const root = () => ({ plan: { name: old.name, path: "/" } });
+	const changed = () => ({ plan: { name: "edited", path: "/" } });
+	const separate = { dedicatedRelay: "separate" } as const;
+	await expect(reload().submit(old, () => body)).rejects.toThrow(
+		"response lost",
+	);
+	downgradeReceipts();
+	send.mockRejectedValueOnce(
+		new ApiError(404, "pending", { code: "CREATE_REQUEST_NOT_FOUND" }),
+	);
+	await expect(reload().recoverReservedLive(old, () => body)).rejects.toThrow(
+		"pendingReservation",
+	);
+	send.mockRejectedValueOnce(new ApiError(status, "rejected"));
+	await expect(
+		reload().submit(old, root, { dedicatedRelay: "retry" }),
+	).rejects.toThrow("rejected");
+	expect(reload().canStartSeparateRelay()).toBe(status === 422);
+	await expect(
+		reload().submit({ ...old, prefixTemplate: "default" }, root, separate),
+	).rejects.toThrow("legacyRelay");
+	expect(send).toHaveBeenCalledTimes(3);
+	if (status === 422) {
+		send.mockResolvedValueOnce(channel);
+		expect(
+			await reload().submit({ name: "edited" }, changed, separate),
+		).toEqual(channel);
+		expect(key(3)).not.toEqual(key(0));
+	} else
+		await expect(
+			reload().submit({ name: "edited" }, changed, separate),
+		).rejects.toThrow("legacyRelay");
+	send.mockResolvedValueOnce(channel);
+	expect(await reload().recoverReservedLive(old, () => body)).toEqual(channel);
+	expect(key(send.mock.calls.length - 1)).toBe(key(0));
 });
 
 it("can inspect a lost corrected relay retry without losing the pre-upgrade receipt", async () => {

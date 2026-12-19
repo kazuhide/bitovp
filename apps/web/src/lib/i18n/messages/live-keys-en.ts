@@ -1,4 +1,6 @@
 export const liveKeys = {
+	separateRelay:
+		"The retry was rejected. Create a separate channel at the relay root (/) with a different name or schedule. Clear this option to check the previous submission.",
 	retryRelay: "Retry at the relay root",
 	retryRelayHint:
 		"A retry requires the same settings and will use the relay root (/) without the previous prefix.",

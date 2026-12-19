@@ -57,6 +57,7 @@ export function LiveLaunchDialog({
 	const { t } = useT();
 	const router = useRouter();
 	const [name, setName] = useState("");
+	const [startSeparate, setStartSeparate] = useState(false);
 	const [prefixTemplate, setPrefixTemplate] = useState(DEFAULT_PREFIX_TEMPLATE);
 	const [prefixError, setPrefixError] = useState<string | null>(null);
 	const [scheduleDraft, setScheduleDraft] =
@@ -93,6 +94,7 @@ export function LiveLaunchDialog({
 		setSeededFor(`${detail.data.id}:${creation.seed.nonce}`);
 		setScheduleDraft(EMPTY_SCHEDULE_DRAFT);
 		setPrefixTemplate(DEFAULT_PREFIX_TEMPLATE);
+		setStartSeparate(false);
 		setPrefixError(null);
 		setName(
 			renderTemplateOutputPrefix(DEFAULT_NAME_TEMPLATE, {
@@ -125,7 +127,10 @@ export function LiveLaunchDialog({
 		!creation.hasReservationReceipt &&
 		creation.hasLegacyLiveReceipt &&
 		(dedicated || keyReview.required);
-	const legacyRelay = dedicated && legacyTemplate;
+	const allowSeparate =
+		dedicated && legacyTemplate && creation.canStartSeparateRelay;
+	const separate = allowSeparate && startSeparate;
+	const legacyRelay = dedicated && legacyTemplate && !separate;
 	const canRetryRelay = legacyRelay && creation.canRetryLegacyRelay;
 
 	function prepareRequest() {
@@ -135,7 +140,10 @@ export function LiveLaunchDialog({
 		const intent = {
 			plan,
 			name,
-			prefixTemplate,
+			// A hidden prefix has no effect on a dedicated relay's output.
+			// It must not change the creation key when the dialog is reopened.
+			prefixTemplate:
+				dedicated && !legacyRelay ? DEFAULT_PREFIX_TEMPLATE : prefixTemplate,
 			templateName: detail.data.name,
 			schedule: verdict.schedule,
 			presetId: detail.data.id,
@@ -202,7 +210,11 @@ export function LiveLaunchDialog({
 			return () =>
 				creation.submit<{ id: string }>(intent, build, {
 					...(dedicated && {
-						dedicatedRelay: canRetryRelay ? "retry" : "launch",
+						dedicatedRelay: separate
+							? "separate"
+							: canRetryRelay
+								? "retry"
+								: "launch",
 					}),
 					...(keyReview.required && { reservedLive: true }),
 				});
@@ -260,6 +272,17 @@ export function LiveLaunchDialog({
 						/>
 					</Field>
 
+					{allowSeparate && (
+						<label className="flex items-start gap-2 text-sm">
+							<input
+								type="checkbox"
+								checked={separate}
+								disabled={launch.isPending || recovery.isPending}
+								onChange={(event) => setStartSeparate(event.target.checked)}
+							/>
+							{t("liveKeys.separateRelay")}
+						</label>
+					)}
 					{dedicated && !legacyRelay ? (
 						<p className="text-zinc-400 text-xs">{t("liveKeys.fixedRoot")}</p>
 					) : (
@@ -303,19 +326,20 @@ export function LiveLaunchDialog({
 					) : null}
 
 					<div className="flex justify-end pt-2">
-						{(creation.hasReservationReceipt || legacyTemplate) && (
-							<Button
-								disabled={
-									recovery.isPending ||
-									launch.isPending ||
-									(legacyTemplate && !creation.seed)
-								}
-								onClick={() => recovery.mutate()}
-							>
-								{t("liveKeys.checkReceipt")}
-							</Button>
-						)}
-						{recovery.isError && (
+						{!separate &&
+							(creation.hasReservationReceipt || legacyTemplate) && (
+								<Button
+									disabled={
+										recovery.isPending ||
+										launch.isPending ||
+										(legacyTemplate && !creation.seed)
+									}
+									onClick={() => recovery.mutate()}
+								>
+									{t("liveKeys.checkReceipt")}
+								</Button>
+							)}
+						{!separate && recovery.isError && (
 							<p role="alert">
 								{t(
 									recovery.error instanceof ApiError &&

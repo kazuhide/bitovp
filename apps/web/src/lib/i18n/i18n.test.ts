@@ -191,7 +191,7 @@ describe("catalogue parity", () => {
 		// Includes the help for manifest receipts sent directly by the encoder.
 		// Live evaluation, reserved inputs and external test-signal guidance (measured).
 		// Includes Live launch receipt inspection and recovery guidance.
-		pinWithDriftAid(long.length, 2086, "long");
+		pinWithDriftAid(long.length, 2087, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

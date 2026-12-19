@@ -716,6 +716,60 @@ function archiveCopyPlan(withAudio = false) {
 	return raw;
 }
 
+it.each([
+	1, 2,
+])("offers receipt-only inspection without reimporting exactly one old plan (%i receipts)", async (count) => {
+	const raw = archiveCopyPlan();
+	raw.liveInput = {
+		kind: "REDUNDANT_RTMP",
+		key: "main",
+		name: "Fixed",
+		staticIngestPoints: [
+			{
+				name: "primary",
+				streamKeyConfiguration: {
+					type: "ASSIGN",
+					streamKeyId: "11111111-1111-4111-8111-1111111111aa",
+				},
+			},
+		],
+	};
+	const previous = await lostRequest(raw);
+	if (count === 2) await lostRequest({ ...raw, name: "different" });
+	const slot = 'bitovp.creation-intent:["org","user","live","wizard:new"]';
+	const state = JSON.parse(sessionStorage.getItem(slot) ?? "");
+	for (const entry of state.pending) delete entry.currentLiveReceipt;
+	sessionStorage.setItem(slot, JSON.stringify(state));
+	mockChannelCopy(raw);
+	renderWithQuery(<LiveWizard />);
+	await screen.findByRole("option", { name: "Test Bitmovin account" });
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	const posts = () =>
+		apiFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+	expect(posts()).toHaveLength(0);
+	if (count === 2) {
+		expect(
+			screen.queryByRole("button", { name: "Check previous submission" }),
+		).toBeNull();
+		return;
+	}
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Check previous submission" }),
+	);
+	await waitFor(() =>
+		expect(push).toHaveBeenCalledWith(`/live/${newChannelId}`),
+	);
+	expect(posts()).toHaveLength(1);
+	const call = posts()[0]?.[1];
+	expect(new Headers(call.headers).get("Idempotency-Key")).toBe(
+		new Headers(previous[1].headers).get("Idempotency-Key"),
+	);
+	expect(JSON.parse(call.body)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: state.pending[0].digest,
+	});
+});
+
 it("inspects the rebuilt receipt of an imported MP4 after its reservation becomes occupied", async ({
 	onTestFinished,
 }) => {

@@ -298,11 +298,10 @@ describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
 		}
 	});
 
-	it.each([
-		["cmaf-abr", "{template}/{date}-{uuid}"],
-		["cmaf-abr", "my-prefix/{uuid}"],
-		["ott-1080p-abr", "events/{uuid}"],
-	] as const)("recovers a pre-upgrade %s launch using its original prefix %s without resubmitting", async (preset, prefixTemplate) => {
+	async function legacyLaunch(
+		preset: "cmaf-abr" | "ott-1080p-abr",
+		prefixTemplate: string,
+	) {
 		const relay = preset === "cmaf-abr";
 		const state = relay
 			? newLiveState("cmaf-abr")
@@ -372,6 +371,99 @@ describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
 		const original = send.mock.calls[0]?.[1];
 		const digest = await sha256(
 			canonicalCreateRequestJson(JSON.parse(original.body)),
+		);
+		return { plan, original, digest };
+	}
+	it.each([
+		"deleted",
+		"rejected",
+	] as const)("keeps the same new relay key across a reload after the old custom prefix was %s", async (scenario) => {
+		const prefix = "my-prefix/{uuid}";
+		const { plan, original } = await legacyLaunch("cmaf-abr", prefix);
+		const calls = () =>
+			apiFetch.mock.calls.filter(([url]) => url === "/api/live-channels");
+		const requestKey = (init: RequestInit) =>
+			new Headers(init.headers).get("Idempotency-Key");
+		const creates: RequestInit[] = [];
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === `/api/presets/${ID}`)
+				return { id: ID, name: "relay", body: plan, revision: 3 };
+			if (!init) return [];
+			if (JSON.parse(String(init.body)).mode === "inspectLiveCreation") {
+				if (scenario === "deleted")
+					throw new ApiError(410, "deleted", { code: "CREATE_REQUEST_GONE" });
+				throw new ApiError(404, "missing", {
+					code: "CREATE_REQUEST_NOT_FOUND",
+				});
+			}
+			if (requestKey(init) === requestKey(original))
+				throw new ApiError(422, "expired schedule");
+			creates.push(init);
+			if (creates.length === 1) throw new Error("response lost");
+			return { id: ID };
+		});
+		const open = () =>
+			renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const first = open();
+		const field = await screen.findByLabelText(/Output prefix/);
+		fireEvent.change(field, { target: { value: prefix } });
+		fireEvent.click(
+			screen.getByRole("button", { name: "Check previous submission" }),
+		);
+		const separate = () =>
+			screen.findByRole("checkbox", { name: /separate channel/i });
+		if (scenario === "rejected") {
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Retry at the relay root" }),
+			);
+			fireEvent.click(await separate());
+			expect(calls()).toHaveLength(2);
+			expect(creates).toHaveLength(0);
+		}
+		await waitFor(() =>
+			expect(screen.queryByLabelText(/Output prefix/)).toBeNull(),
+		);
+		const launch = async () => {
+			const name = await screen.findByLabelText(/Channel name/i);
+			await waitFor(() => expect(name).not.toHaveValue(""));
+			fireEvent.change(name, { target: { value: "next broadcast" } });
+			fireEvent.click(screen.getByRole("button", { name: "Create channel" }));
+		};
+		await launch();
+		await waitFor(() => expect(creates).toHaveLength(1));
+		first.unmount();
+		open();
+		if (scenario === "rejected") {
+			expect(
+				await screen.findByRole("button", {
+					name: "Check previous submission",
+				}),
+			).toBeVisible();
+			fireEvent.click(await separate());
+		}
+		await launch();
+		await waitFor(() => expect(routerPush).toHaveBeenCalledWith(`/live/${ID}`));
+		expect(creates).toHaveLength(2);
+		expect(creates[0]?.body).toBe(creates[1]?.body);
+		expect(requestKey(creates[0] as RequestInit)).not.toBe(
+			requestKey(original),
+		);
+		expect(requestKey(creates[0] as RequestInit)).toBe(
+			requestKey(creates[1] as RequestInit),
+		);
+		if (scenario === "rejected")
+			expect(JSON.stringify(sessionStorage)).toContain(requestKey(original));
+	});
+
+	it.each([
+		["cmaf-abr", "{template}/{date}-{uuid}"],
+		["cmaf-abr", "my-prefix/{uuid}"],
+		["ott-1080p-abr", "events/{uuid}"],
+	] as const)("recovers a pre-upgrade %s launch using its original prefix %s without resubmitting", async (preset, prefixTemplate) => {
+		const relay = preset === "cmaf-abr";
+		const { plan, original, digest } = await legacyLaunch(
+			preset,
+			prefixTemplate,
 		);
 		const calls = () =>
 			apiFetch.mock.calls.filter(([url]) => url === "/api/live-channels");

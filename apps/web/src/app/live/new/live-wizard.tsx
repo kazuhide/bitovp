@@ -54,6 +54,7 @@ import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { RoleAccess } from "@/lib/auth/use-role-access";
+import type { LiveReceiptMetadata } from "@/lib/creation-submission";
 import {
 	type LiveWizardReceiptStatus,
 	useCreationSubmission,
@@ -181,6 +182,12 @@ class LocalizedWizardError extends Error {
 }
 
 function wizardSubmitError(t: Translator, error: unknown): string {
+	if (
+		error instanceof ApiError &&
+		error.status === 410 &&
+		error.message === t("liveKeys.removedReceipt")
+	)
+		return error.message;
 	return error instanceof LocalizedWizardError
 		? error.customerMessage
 		: localizedCustomerError(t, error, "ui.createFailed");
@@ -421,6 +428,8 @@ export function LiveWizard({
 	const creation = useCreationSubmission(
 		"live",
 		`wizard:${duplicateFrom ?? newDraftContext}`,
+		false,
+		finishLiveReceipt,
 	);
 	const duplicate = useQuery({
 		queryKey: ["live-channel-duplicate", duplicateFrom],
@@ -736,16 +745,16 @@ export function LiveWizard({
 		scheduleDraft,
 		submittedAutoShutdown,
 	);
+	const liveDraftContext =
+		duplicateFrom === undefined
+			? newDraftContext
+			: appliedDuplicate === duplicateFrom && !duplicateError
+				? appliedDraftContext
+				: null;
 	const draft = useWizardDraft({
 		kind: "live",
-		context:
-			imported || importLoadedForEditing
-				? null
-				: duplicateFrom === undefined
-					? newDraftContext
-					: appliedDuplicate === duplicateFrom && !duplicateError
-						? appliedDraftContext
-						: null,
+		context: imported || importLoadedForEditing ? null : liveDraftContext,
+		liveRecoveryContext: liveDraftContext,
 		value: { ...state, schedule: scheduleDraft },
 		step,
 		onRestore: (saved) => {
@@ -759,7 +768,22 @@ export function LiveWizard({
 			setStep(saved.step === PREVIOUS_SCHEDULE_STEP ? 0 : saved.step);
 		},
 	});
-	const legacyReservation = creation.hasLegacyLiveReceipt && keyReview.required;
+	async function finishLiveReceipt(receipt: LiveReceiptMetadata) {
+		const originalParent =
+			receipt.generatedParent ??
+			(receipt.matchesLegacyWizard ? parent : undefined);
+		if (originalParent) {
+			markParentUsed(originalParent);
+			if (originalParent === parent) setUsedParent(originalParent);
+		}
+		// Two form snapshots can produce the same wire payload. A legacy
+		// receipt cannot authorize clearing a draft without its original digest.
+		if (receipt.draftDigest)
+			await draft.finishRecoveredLive(receipt.draftDigest);
+	}
+	const legacyReservation =
+		creation.canInspectSingleLegacyWizard ||
+		(creation.hasLegacyLiveReceipt && keyReview.required);
 	const recovery = useWizardSubmission(
 		() => {
 			const legacy =
@@ -782,17 +806,7 @@ export function LiveWizard({
 					undefined,
 					legacy?.equivalentLiveRequest,
 				);
-				const verifiedLegacy = legacy && channel.matchesLegacyWizard;
-				const originalParent =
-					channel.generatedParent ?? (verifiedLegacy ? parent : undefined);
-				if (originalParent) {
-					markParentUsed(originalParent);
-					if (originalParent === parent) setUsedParent(originalParent);
-				}
-				const digest =
-					channel.draftDigest ??
-					(verifiedLegacy ? await draft.liveSubmissionDigest() : undefined);
-				if (digest) await draft.finishRecoveredLive(digest);
+				await finishLiveReceipt(channel);
 				return channel;
 			};
 		},

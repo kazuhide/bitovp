@@ -30,6 +30,7 @@ function matchesDraft(
 export function useWizardDraft({
 	kind,
 	context,
+	liveRecoveryContext = context,
 	legacyCopiedJobId,
 	value,
 	step,
@@ -38,6 +39,7 @@ export function useWizardDraft({
 }: {
 	kind: WizardDraftKind;
 	context: string | null;
+	liveRecoveryContext?: string | null;
 	legacyCopiedJobId?: string;
 	value: unknown;
 	step: number;
@@ -97,13 +99,24 @@ export function useWizardDraft({
 	// An in-flight submission may finish while the same bound user refreshes.
 	// This scope is used only for completing that submission's local draft.
 	const completionKey = useRef<string | null>(null);
-	const completionContext =
+	const completionIdentity =
 		session.status === "success" &&
 		cachedIdentity &&
-		JSON.stringify(cachedIdentity) === boundIdentity.current &&
-		context !== null
-			? draftKey(cachedIdentity, kind, context)
+		JSON.stringify(cachedIdentity) === boundIdentity.current
+			? cachedIdentity
 			: null;
+	const completionContext =
+		completionIdentity && context !== null
+			? draftKey(completionIdentity, kind, context)
+			: null;
+	// Importing a document suspends autosave. The original wizard slot
+	// remains available only for authenticated, digest-bound cleanup.
+	const recoveryKey =
+		kind === "live" && completionIdentity && liveRecoveryContext !== null
+			? draftKey(completionIdentity, kind, liveRecoveryContext)
+			: null;
+	const currentRecoveryKey = useRef(recoveryKey);
+	currentRecoveryKey.current = recoveryKey;
 	completionKey.current = legacyCopiedJobId
 		? copySlot?.canonicalKey === completionContext
 			? copySlot.key
@@ -262,26 +275,35 @@ export function useWizardDraft({
 				: undefined;
 		},
 		async finishRecoveredLive(digest: string) {
-			if (!key || kind !== "live" || key !== completionKey.current) return;
+			if (
+				!recoveryKey ||
+				kind !== "live" ||
+				recoveryKey !== currentRecoveryKey.current
+			)
+				return;
 			const matchesCurrent =
-				(await creationIntentDigest([key, JSON.parse(serialized).value])) ===
-				digest;
+				key === recoveryKey &&
+				(await creationIntentDigest([
+					recoveryKey,
+					JSON.parse(serialized).value,
+				])) === digest;
 			const matching: string[] = [];
 			const copies = new Map<string, string>();
-			for (const slot of [key, `${key}:working`]) {
+			for (const slot of [recoveryKey, `${recoveryKey}:working`]) {
 				const existing = readWizardDraftRecord(slot, kind);
 				if (
 					existing &&
-					(await creationIntentDigest([key, existing.draft.value])) === digest
+					(await creationIntentDigest([recoveryKey, existing.draft.value])) ===
+						digest
 				) {
 					matching.push(slot);
 					copies.set(slot, existing.serialized);
 				}
 			}
-			await withWizardDraftLock(key, () => {
-				if (key !== completionKey.current) return;
+			await withWizardDraftLock(recoveryKey, () => {
+				if (recoveryKey !== currentRecoveryKey.current) return;
 				if (matchesCurrent && form.current === serialized)
-					completed.current = key;
+					completed.current = recoveryKey;
 				for (const slot of matching) {
 					// A sibling tab may have updated this slot while hashing.
 					if (matchesDraft(slot, copies.get(slot))) discardWizardDraft(slot);

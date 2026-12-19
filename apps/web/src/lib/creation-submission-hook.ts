@@ -8,6 +8,7 @@ import {
 	type CreationSeed,
 	CreationSubmissionError,
 	createSubmissionClient,
+	type LiveReceiptMetadata,
 } from "./creation-submission";
 import {
 	CREATE_SESSION_CHANGED,
@@ -37,6 +38,7 @@ export function useCreationSubmission(
 	kind: WizardDraftKind,
 	context: string,
 	prepareSeed = false,
+	onRemoved?: (receipt: LiveReceiptMetadata) => Promise<void>,
 ) {
 	const { t } = useT();
 	const { session, scopeKey, authorize } = useVerifiedCreationScope(
@@ -100,6 +102,9 @@ export function useCreationSubmission(
 			const client = reservationClient();
 			return {
 				hasLegacyLiveReceipt: client?.hasLegacyLiveReceipt() ?? false,
+				canInspectSingleLegacyWizard:
+					client?.canInspectSingleLegacyWizard() ?? false,
+				canStartSeparateRelay: client?.canStartSeparateRelay() ?? false,
 				canRetryLegacyRelay: client?.canRetryLegacyRelay() ?? false,
 				hasReservationReceipt: client?.hasReservationReceipt() ?? false,
 				needsReservationLookup: client?.needsReservationLookup() ?? false,
@@ -108,6 +113,8 @@ export function useCreationSubmission(
 			// The normal submit path reports inaccessible or damaged storage.
 			return {
 				hasLegacyLiveReceipt: false,
+				canInspectSingleLegacyWizard: false,
+				canStartSeparateRelay: false,
 				canRetryLegacyRelay: false,
 				hasReservationReceipt: false,
 				needsReservationLookup: false,
@@ -138,8 +145,10 @@ export function useCreationSubmission(
 				if (
 					error instanceof CreationSubmissionError &&
 					error.reason === "removedReceipt"
-				)
+				) {
+					if (error.removed) await onRemoved?.(error.removed);
 					throw new ApiError(410, t("liveKeys.removedReceipt"));
+				}
 				if (
 					error instanceof CreationSubmissionError &&
 					error.reason === "legacyRelay"
@@ -172,6 +181,8 @@ export function useCreationSubmission(
 			} catch (error) {
 				if (creationErrorCode(error) === CREATE_SESSION_CHANGED)
 					throw new ApiError(409, t("creationSubmission.sessionUnavailable"));
+				if (error instanceof CreationSubmissionError && error.removed)
+					await onRemoved?.(error.removed);
 				if (error instanceof CreationSubmissionError)
 					throw new ApiError(
 						error.reason === "removedReceipt" ? 410 : 409,

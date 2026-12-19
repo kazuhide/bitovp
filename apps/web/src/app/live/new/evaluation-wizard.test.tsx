@@ -10,6 +10,7 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { StoragePickerSelection } from "@/components/storage-picker";
+import { ApiError } from "@/lib/api";
 import { LocaleProvider } from "@/lib/i18n/context";
 import { messagesFor } from "@/lib/i18n/messages";
 import { liveOutputName } from "@/lib/output-path";
@@ -212,11 +213,24 @@ it.for([
 	"current-edited",
 	"old-exact",
 	"old-edited",
+	"deleted-inspection",
+	"deleted-retry",
+	"imported",
 ] as const)("applies only verified folder and draft metadata after a lost reserved-key creation (%s)", async (scenario, {
 	onTestFinished,
 }) => {
-	const previous = scenario !== "current-edited";
-	const original = `live/${id(previous ? (scenario === "old-exact" ? 64 : 65) : 50)}`;
+	const previous = scenario.startsWith("old-");
+	const deleted = scenario.startsWith("deleted-");
+	const edited = scenario.endsWith("-edited");
+	const parentId = {
+		"current-edited": 50,
+		"old-exact": 64,
+		"old-edited": 65,
+		"deleted-inspection": 71,
+		"deleted-retry": 72,
+		imported: 73,
+	}[scenario];
+	const original = `live/${id(parentId)}`;
 	const draft = draftKey(["org", "user"], "live", "preset:ott-1080p-abr");
 	const replacement = `live/${id(51)}`;
 	const key = {
@@ -232,6 +246,18 @@ it.for([
 			return { items: [key], totalCount: 1 };
 		if (url === "/api/live-channels" && init?.method === "POST") {
 			const body = JSON.parse(String(init.body));
+			if (
+				deleted &&
+				(body.mode === "inspectLiveCreation" ||
+					apiFetch.mock.calls.filter(([u]) => u === "/api/live-channels")
+						.length === 3)
+			) {
+				if (scenario === "deleted-retry" && body.mode === "inspectLiveCreation")
+					throw new ApiError(404, "pending", {
+						code: "CREATE_REQUEST_NOT_FOUND",
+					});
+				throw new ApiError(410, "deleted", { code: "CREATE_REQUEST_GONE" });
+			}
 			if (body.mode === "inspectLiveCreation") return { id: id(53) };
 			throw new Error("Response lost");
 		}
@@ -272,20 +298,54 @@ it.for([
 		delete saved.pending[0].currentLiveReceipt;
 		sessionStorage.setItem(slot, JSON.stringify(saved));
 	}
+	const editedTime = "2032-09-01T20:45";
+	if (scenario === "old-exact") {
+		// Disabled schedule fields survive in a draft but are absent from the wire.
+		step("1. Basics");
+		const toggle = screen.getByRole("checkbox", {
+			name: /planned input feed, program and stop times/i,
+		});
+		fireEvent.click(toggle);
+		const field = document.getElementById("sch-up");
+		if (!field) throw new Error("Missing schedule");
+		fireEvent.change(field, { target: { value: editedTime } });
+		fireEvent.click(toggle);
+	}
 	step("4. Output");
-	if (scenario !== "old-exact") change("out-base", replacement);
+	if (edited) change("out-base", replacement);
 	step("8. Review");
-	if (previous)
+	if (scenario !== "current-edited")
 		await waitFor(
 			() =>
 				expect(localStorage.getItem(draft)).toContain(
-					scenario === "old-exact" ? original : replacement,
+					edited
+						? replacement
+						: scenario === "old-exact"
+							? editedTime
+							: original,
 				),
 			{ timeout: 2000 },
 		);
+	if (scenario === "imported") {
+		const plan = JSON.parse(
+			apiFetch.mock.calls.find(([u]) => u === "/api/live-channels")?.[1].body,
+		).plan;
+		fireEvent.click(screen.getByRole("button", { name: /Import plan JSON/i }));
+		fireEvent.change(screen.getByLabelText("Live channel plan JSON"), {
+			target: { value: JSON.stringify({ ...plan, name: "Another plan" }) },
+		});
+		step("Load plan");
+		await screen.findByDisplayValue("Another plan");
+		step("8. Review");
+	}
 	fireEvent.click(
 		await screen.findByRole("button", { name: "Check previous submission" }),
 	);
+	if (scenario === "deleted-retry") {
+		await waitFor(() => expect(submit()).toBeEnabled());
+		fireEvent.click(submit());
+	}
+
 	await waitFor(() =>
 		expect(
 			screen.queryByRole("button", { name: "Check previous submission" }),
@@ -297,18 +357,28 @@ it.for([
 		expect(localStorage.getItem(draft)).toContain(replacement);
 	} else {
 		await waitFor(() => expect(parentAlreadyUsed(original)).toBe(true));
-		if (previous)
+		if (previous) expect(localStorage.getItem(draft)).toContain(editedTime);
+		else if (scenario !== "current-edited")
 			await waitFor(() => expect(localStorage.getItem(draft)).toBeNull());
 	}
 	const posts = apiFetch.mock.calls.filter(
 		([url, init]) => url === "/api/live-channels" && init?.method === "POST",
 	);
-	expect(posts).toHaveLength(2);
+	expect(posts).toHaveLength(scenario === "deleted-retry" ? 3 : 2);
 	expect(JSON.parse(posts[1]?.[1].body).mode).toBe("inspectLiveCreation");
 	expect(new Headers(posts[0]?.[1].headers).get("Idempotency-Key")).toBe(
 		new Headers(posts[1]?.[1].headers).get("Idempotency-Key"),
 	);
-	if (scenario === "old-edited") return;
+	if (scenario === "old-edited" || scenario === "imported") return;
+	if (deleted) {
+		expect(
+			await screen.findByText(/previous channel was deleted/i),
+		).toBeVisible();
+		if (scenario === "deleted-retry")
+			expect(new Headers(posts[2]?.[1].headers).get("Idempotency-Key")).toBe(
+				new Headers(posts[0]?.[1].headers).get("Idempotency-Key"),
+			);
+	}
 	step("4. Output");
 	change("out-base", original);
 	step("8. Review");

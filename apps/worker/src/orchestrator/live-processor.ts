@@ -32,6 +32,7 @@ import {
 	type LiveResetTimeshiftParams,
 	type LiveRtmpIngestParams,
 	type LiveScte35Params,
+	LiveStreamKeyError,
 	liveAutoShutdownFingerprint,
 	liveAutoShutdownUpdateParamsSchema,
 	liveAutoShutdownUpdateReceiptSchema,
@@ -46,6 +47,7 @@ import {
 	liveRtmpIngestParamsSchema,
 	liveScte35ParamsSchema,
 	liveStartupCancelParamsSchema,
+	liveStreamKeyIds,
 	liveToVodParamsSchema,
 	MIN_SLATE_FIRE_SECONDS,
 	moqTrackNamespaceSchema,
@@ -72,6 +74,7 @@ import type {
 	Prisma,
 } from "@bitovp/db";
 import {
+	admitLiveStreamKeys,
 	appendLiveChannelStepLogEntry,
 	appendLiveEffectStepLogEntry,
 	assertLiveEffectCurrent,
@@ -79,15 +82,18 @@ import {
 	bindLiveEffectTarget,
 	claimLiveStopSend,
 	LIVE_EFFECT_OPEN_STATES,
+	type LiveStreamKeyReader,
 	liveChannelAccountId,
 	liveEffectSendUncertainty,
 	liveStopFeederWhere,
 	liveStopLogEncodings,
 	liveStopRunOwnsEncoding,
+	liveStreamKeyTransaction,
 	markLiveEffectAcked,
 	markLiveEffectAmbiguous,
 	markLiveEffectFailed,
 	mergeRtmpRetirementEvidence,
+	observeLiveStreamKeys,
 	outstandingLiveStopTargets,
 	ownedLiveStopEncoders,
 	type RtmpRetirementReceipt,
@@ -4698,6 +4704,7 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 		let stampAdopt = false;
 		let cancelRecovery = false;
 		let activeEntry: StepLogEntry | undefined;
+		let readReservations: LiveStreamKeyReader | undefined;
 		let isVerificationRun = false;
 		let isChannelStart = false;
 		let fallbackError: string | undefined;
@@ -4765,7 +4772,34 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 			resourceAccount = account.resourceScopeVersion
 				? { id: accountId, version: account.resourceScopeVersion }
 				: undefined;
+			if (
+				!cancelling &&
+				(liveStreamKeyIds(plan).length ||
+					entries.some(
+						(e) =>
+							e.kind === "CREATE_INPUT_REDUNDANT_RTMP" &&
+							liveStreamKeyIds({
+								liveInput: { ...e.payload, kind: "REDUNDANT_RTMP" },
+							}).length,
+					))
+			) {
+				// Use the dispatch binding and an independent deadline for each group
+				// of GETs. A replacement binding cannot authorize this worker's SDK.
+				readReservations = async (id) => {
+					if (id !== accountId.toLowerCase()) return null;
+					const queries = deps.makeSdk({
+						...account,
+						bitmovinAccountId: id,
+						reservationSignal: AbortSignal.timeout(10_000),
+					});
+					return {
+						version: account.resourceScopeVersion,
+						get: (key) => queries.getLiveStreamKeyMetadata(key),
+					};
+				};
+			}
 			sdk = deps.makeSdk({
+				...(readReservations ? { withholdProviderDetails: true as const } : {}),
 				...(isAisaManagedLivePlan(plan)
 					? {
 							aisaLive: {
@@ -4847,6 +4881,17 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 						}
 					: {}),
 				startControl: {
+					...(readReservations
+						? {
+								beforeSend: async (attempted: boolean) => {
+									// Even a transient response cannot authorize a second START.
+									if (attempted)
+										throw new LiveStreamKeyError(
+											"LIVE_STREAM_KEY_CHECK_PENDING",
+										);
+								},
+							}
+						: {}),
 					check: async (attempted) => {
 						if (activeLeaseTicker?.lost)
 							throw new ProvisionLeaseLostError(liveChannelId);
@@ -4865,9 +4910,28 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 				bitmovinAccountId: accountId,
 				stamp: {
 					jobId: liveChannelId,
+					// Recheck at the wire and disable the transport's silent POST retry.
+					...(readReservations
+						? {
+								beforeMutation: async () => {
+									if (cancelRecovery || !activeEntry) return;
+									if (activeLeaseTicker?.lost || !(await renewLease()))
+										throw new ProvisionLeaseLostError(liveChannelId);
+									if (await shouldCancel())
+										throw new CancelRequested(activeEntry.step, true);
+								},
+							}
+						: {}),
 					currentStep: () => stampStep,
 					adoptWindow: () => stampAdopt,
-					allowCreate: () => !cancelRecovery && !activeEntry?.adoptExistingOnly,
+					allowCreate: () =>
+						!cancelRecovery &&
+						!activeEntry?.adoptExistingOnly &&
+						!(
+							readReservations &&
+							stampAdopt &&
+							activeEntry?.kind === "CREATE_ENCODING"
+						),
 					childCreateJournal: () => {
 						const entry = activeEntry;
 						if (!entry?.childCreateDispatch || !isStampedLiveChild(entry))
@@ -5366,11 +5430,65 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 			}
 		}
 
+		const checkReservations = async (encodingId: string | null) => {
+			const observed = await observeLiveStreamKeys(
+				deps.prisma,
+				row,
+				readReservations,
+			);
+			if (!observed)
+				throw new LiveStreamKeyError("LIVE_STREAM_KEY_CHECK_PENDING");
+			try {
+				await deps.prisma.$transaction(
+					(tx) =>
+						admitLiveStreamKeys(tx, observed, entries, {
+							channelId: liveChannelId,
+							resumeRunId: currentRunId,
+							dispatchEncodingId: encodingId,
+						}),
+					liveStreamKeyTransaction,
+				);
+			} catch (error) {
+				if (error instanceof LiveStreamKeyError) throw error;
+				throw new LiveStreamKeyError("LIVE_STREAM_KEY_CHECK_PENDING");
+			}
+			if (activeLeaseTicker?.lost || !(await renewLease()))
+				throw new ProvisionLeaseLostError(liveChannelId);
+			if (await shouldCancel())
+				throw new CancelRequested(stampStep ?? "input", true);
+		};
+		const markRunning = async (entry: StepLogEntry) => {
+			entry.status = "RUNNING";
+			if (!readReservations || !entry.startedAt) entry.startedAt = deps.now();
+			entry.error = undefined;
+			await persist(entries);
+		};
 		const ctx = {
 			sdk,
 			ids,
 			outputKinds,
 			liveStartError,
+			...(readReservations
+				? {
+						beforeLiveStart: async (encodingId: string) => {
+							const entry = activeEntry;
+							if (
+								entry?.kind !== "START_LIVE_ENCODING" ||
+								nativeProvisionMayHaveSent(entry) ||
+								!entries.some(
+									(e) =>
+										e.kind === "CREATE_INPUT_REDUNDANT_RTMP" &&
+										e.status === "DONE" &&
+										e.resourceId,
+								)
+							)
+								throw new LiveStreamKeyError("LIVE_STREAM_KEY_CHECK_PENDING");
+							await checkReservations(encodingId);
+							// Write the intent only after positive admission and before sending.
+							await markRunning(entry);
+						},
+					}
+				: {}),
 			resolveCredential: deps.resolveCredential,
 			shouldCancel,
 			poll: {
@@ -5797,7 +5915,37 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 					entries,
 					deps.resolveCredential,
 				);
+				if (
+					readReservations &&
+					entries.some(
+						(e) =>
+							e.status !== "DONE" &&
+							!isRuntimeRecordKind(e.kind) &&
+							e.kind !== "START_LIVE_ENCODING" &&
+							e.kind !== "AWAIT_LIVE_RUNNING",
+					)
+				) {
+					const input = entries.find(
+						(e) => e.kind === "CREATE_INPUT_REDUNDANT_RTMP",
+					);
+					// An interrupted input POST has no safe retry, even if the provider
+					// still shows the reservation as free. Retain the original journal.
+					if (
+						!input ||
+						(input.status !== "DONE" &&
+							(input.status !== "PENDING" ||
+								input.startedAt ||
+								input.finishedAt ||
+								input.resourceId))
+					)
+						throw new LiveStreamKeyError("LIVE_STREAM_KEY_CHECK_PENDING");
+					const encoding = entries.find(
+						(e) => e.kind === "CREATE_ENCODING" && e.status === "DONE",
+					);
+					await checkReservations(encoding?.resourceId ?? null);
+				}
 			} catch (error) {
+				if (error instanceof ProvisionLeaseLostError) throw error;
 				if (await shouldCancel()) return finishCancellation();
 				const message = publicStorageDiagnostic(
 					redactSecrets(
@@ -5876,10 +6024,8 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 						throw new ProvisionLeaseLostError(liveChannelId);
 					if (await shouldCancel()) return finishCancellation();
 				}
-				entry.status = "RUNNING";
-				entry.startedAt = deps.now();
-				entry.error = undefined;
-				await persist(entries);
+				if (!readReservations || entry.kind !== "START_LIVE_ENCODING")
+					await markRunning(entry);
 
 				try {
 					activeEntry = entry;
@@ -6043,9 +6189,11 @@ export function createLiveChannelProcessor(deps: LiveChannelDeps) {
 							compensation: err.compensation,
 						});
 					}
-					entry.status = "FAILED";
-					entry.finishedAt = deps.now();
-					entry.error = message;
+					if (!(err instanceof LiveStreamKeyError)) {
+						entry.status = "FAILED";
+						entry.finishedAt = deps.now();
+						entry.error = message;
+					}
 					// One channel = ONE encoding: no stop-siblings here (the VOD
 					// multi-encoding ladder concern does not exist for live).
 					await persist(entries, {

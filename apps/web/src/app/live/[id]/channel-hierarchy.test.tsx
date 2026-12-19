@@ -485,6 +485,93 @@ describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
 		expect(screen.queryByText(/203\.0\.113\.2/)).toBeNull();
 	});
 
+	it("never borrows a previous SRT endpoint for the OBS panel, either listener or the IP row", async () => {
+		const plan = liveChannelPlanSchema.parse({
+			...PLAN,
+			liveInput: {
+				kind: "SRT",
+				key: "main",
+				mode: "LISTENER",
+				port: 2088,
+				latency: 200,
+				backup: { srtInputs: [{ mode: "LISTENER", port: 2089, latency: 325 }] },
+			},
+		});
+		const base = {
+			plan,
+			encoderIp: "198.51.100.1",
+			serverNow: new Date(NOW).toISOString(),
+		};
+		const confirmed = {
+			encoderIp: "192.0.2.22",
+			providerStatus: "RUNNING",
+			providerStatusObservedAt: new Date(NOW).toISOString(),
+		};
+		mockChannel({
+			...base,
+			currentRun: run({ ...confirmed, encoderIp: null }),
+		});
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByRole("heading", { name: "Hierarchy channel" });
+		const ingest = document.getElementById("sec-ingest") as HTMLElement;
+		if (ingest instanceof HTMLDetailsElement) ingest.open = true;
+		const panel = within(ingest);
+		await panel.findByText(/Waiting for the IP address/);
+		expect(ingest.innerHTML).not.toContain(base.encoderIp);
+		mockChannel({ ...base, currentRun: run(confirmed) });
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await panel.findByText("srt://192.0.2.22:2088");
+		expect(panel.getByText("srt://192.0.2.22:2089")).toBeInTheDocument();
+		expect(panel.getByText("192.0.2.22")).toBeInTheDocument();
+		fireEvent.click(
+			panel.getByRole("button", {
+				name: "Open destination and sending instructions",
+			}),
+		);
+		fireEvent.change(panel.getByLabelText("Input to test"), {
+			target: { value: "1" },
+		});
+		expect(
+			panel.getByRole("textbox", { name: "Copy SRT server for OBS" }),
+		).toHaveValue("srt://192.0.2.22:2089?mode=caller&latency=325000");
+		// Advance just the wall clock, leaving the old buttons in the DOM until
+		// the next sweep. Both the original input rows and OBS must refuse.
+		const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+		const writeText = vi.fn();
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: { writeText },
+		});
+		try {
+			const copies = panel
+				.getAllByRole("button", { name: /^Copy / })
+				.filter(
+					(button) =>
+						!button.getAttribute("aria-label")?.includes("Stream key"),
+				);
+			expect(copies).toHaveLength(4);
+			vi.setSystemTime(NOW + 91_000);
+			for (const copy of copies) fireEvent.click(copy);
+			expect(writeText).not.toHaveBeenCalled();
+		} finally {
+			if (previous) Object.defineProperty(navigator, "clipboard", previous);
+			else Reflect.deleteProperty(navigator, "clipboard");
+			vi.setSystemTime(NOW);
+		}
+		mockChannel({
+			...base,
+			currentRun: run({ ...confirmed, seq: 4, encoderIp: null }),
+		});
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await waitFor(() =>
+			expect(ingest.innerHTML).not.toContain(confirmed.encoderIp),
+		);
+		expect(ingest.innerHTML).not.toContain(base.encoderIp);
+		expect(
+			panel.queryByRole("button", { name: "Copy SRT server for OBS" }),
+		).toBeNull();
+	});
+
 	it("places the redundant input selector beside its declared endpoints", async () => {
 		const channel = {
 			plan: liveChannelPlanSchema.parse({

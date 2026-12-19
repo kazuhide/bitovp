@@ -39,6 +39,12 @@ const api = vi.hoisted(() => {
 		ingestList: vi.fn(async (_id?: string, _q?: unknown) => ({
 			items: [{ id: "is-1", inputId: "bm-rtmp-default" }],
 		})),
+		keyGet: vi.fn(async (id: string) => ({
+			id,
+			type: "RESERVED",
+			status: "UNASSIGNED",
+			streamKey: "synthetic-secret",
+		})),
 		redundantCreate: resource(),
 		srtCreate: resource(),
 		zixiCreate: resource(),
@@ -92,7 +98,10 @@ vi.mock("@bitmovin/api-sdk", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@bitmovin/api-sdk")>();
 	class FakeBitmovinApi {
 		encoding = {
-			live: { encodings: { actions: { patch: api.rtmpPatch } } },
+			live: {
+				streamKeys: { get: api.keyGet },
+				encodings: { actions: { patch: api.rtmpPatch } },
+			},
 			configurations: { video: { h264: { create: api.h264Create } } },
 			outputs: {
 				akamaiMsl: { create: api.akamaiMslCreate },
@@ -148,6 +157,19 @@ beforeEach(() => {
 });
 
 describe("live sdk-ops facade", () => {
+	it("projects a reservation GET without exposing the provider key or failure body to the audit recorder", async () => {
+		const { ops, audits } = setup();
+		await expect(ops.getLiveStreamKeyMetadata("id")).resolves.toStrictEqual({
+			id: "id",
+			status: "UNASSIGNED",
+		});
+		expect(api.keyGet).toHaveBeenCalledWith("id");
+		api.keyGet.mockRejectedValueOnce(new Error("synthetic-secret"));
+		await expect(ops.getLiveStreamKeyMetadata("id")).rejects.toMatchObject({
+			message: "LIVE_STREAM_KEY_CHECK_PENDING",
+		});
+		expect(audits).toEqual([]);
+	});
 	it("preserves explicit H264 width in the real SDK model and audit", async () => {
 		const { ops, audits } = setup();
 		await ops.createH264Config({ width: 1280, height: 720, rate: 30 });
@@ -485,6 +507,39 @@ describe("live sdk-ops facade", () => {
 		});
 	});
 
+	it("records only explicit reservation-to-point IDs from an input, regardless of response order", async () => {
+		const { ops, audits } = setup();
+		const streamKeyId = "ab000000-0000-4000-a000-000000000001";
+		const pointId = "ab000000-0000-4000-a000-000000000002";
+		const response = {
+			id: "input",
+			staticIngestPoints: [
+				{ id: "unknown", name: "primary", value: "synthetic-secret" },
+				{
+					id: pointId,
+					name: "backup",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId },
+					value: "synthetic-secret",
+				},
+			],
+		};
+		api.redundantCreate.mockResolvedValueOnce(response);
+		const result = await ops.createRedundantRtmpInput({
+			name: "fixed",
+			staticIngestPoints: [
+				{
+					name: "primary",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId },
+				},
+				{ name: "backup", streamKeyConfiguration: { type: "GENERATE" } },
+			],
+		});
+		expect(result).toStrictEqual({
+			id: "input",
+			assignedPoints: { [streamKeyId]: pointId },
+		});
+		expect(JSON.stringify(audits)).not.toContain("synthetic-secret");
+	});
 	it("maps redundant RTMP stream-key configurations through the enum", async () => {
 		const { ops, audits } = setup();
 		await ops.createRedundantRtmpInput({

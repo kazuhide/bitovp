@@ -700,6 +700,200 @@ it.each([
 	} else if (previous) expect(post).toEqual(previous);
 });
 
+function archiveCopyPlan(withAudio = false) {
+	const raw = rtmpCopyPlan();
+	raw.muxings.push({
+		key: "archive",
+		kind: "MP4",
+		streamKey: "v1080",
+		...(withAudio && { additionalStreamKeys: ["a128"] }),
+		filename: "archive.mp4",
+		destination: {
+			outputKey: "origin",
+			path: "output/live-rtmp-simple/archive",
+		},
+	});
+	return raw;
+}
+
+it.each([
+	1, 2,
+])("offers receipt-only inspection without reimporting exactly one old plan (%i receipts)", async (count) => {
+	const raw = archiveCopyPlan();
+	raw.liveInput = {
+		kind: "REDUNDANT_RTMP",
+		key: "main",
+		name: "Fixed",
+		staticIngestPoints: [
+			{
+				name: "primary",
+				streamKeyConfiguration: {
+					type: "ASSIGN",
+					streamKeyId: "11111111-1111-4111-8111-1111111111aa",
+				},
+			},
+		],
+	};
+	const previous = await lostRequest(raw);
+	if (count === 2) await lostRequest({ ...raw, name: "different" });
+	const slot = 'bitovp.creation-intent:["org","user","live","wizard:new"]';
+	const state = JSON.parse(sessionStorage.getItem(slot) ?? "");
+	for (const entry of state.pending) delete entry.currentLiveReceipt;
+	sessionStorage.setItem(slot, JSON.stringify(state));
+	mockChannelCopy(raw);
+	renderWithQuery(<LiveWizard />);
+	await screen.findByRole("option", { name: "Test Bitmovin account" });
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	const posts = () =>
+		apiFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+	expect(posts()).toHaveLength(0);
+	if (count === 2) {
+		expect(
+			screen.queryByRole("button", { name: "Check previous submission" }),
+		).toBeNull();
+		return;
+	}
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Check previous submission" }),
+	);
+	await waitFor(() =>
+		expect(push).toHaveBeenCalledWith(`/live/${newChannelId}`),
+	);
+	expect(posts()).toHaveLength(1);
+	const call = posts()[0]?.[1];
+	expect(new Headers(call.headers).get("Idempotency-Key")).toBe(
+		new Headers(previous[1].headers).get("Idempotency-Key"),
+	);
+	expect(JSON.parse(call.body)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: state.pending[0].digest,
+	});
+});
+
+it("inspects the rebuilt receipt of an imported MP4 after its reservation becomes occupied", async ({
+	onTestFinished,
+}) => {
+	const raw = archiveCopyPlan();
+	const streamKeyId = "11111111-1111-4111-8111-1111111111aa";
+	raw.liveInput = {
+		kind: "REDUNDANT_RTMP",
+		key: "main",
+		name: "Fixed",
+		staticIngestPoints: [
+			{
+				name: "primary",
+				streamKeyConfiguration: { type: "ASSIGN", streamKeyId },
+			},
+		],
+	};
+	const original = liveChannelPlanSchema.parse(raw);
+	const rebuilt = rebuiltCopy(original);
+	expect(JSON.parse(JSON.stringify(rebuilt))).not.toEqual(original);
+	// Two pending receipts rule out a fallback to a lone unrelated intent.
+	await lostRequest(
+		{ ...rebuilt, name: "Different broadcast" },
+		{ currentForm: true },
+	);
+	const previous = await lostRequest(rebuilt, { currentForm: true });
+	// The earlier wizard had no receipt-type marker or reserved wire digest.
+	const scope = 'bitovp.creation-intent:["org","user","live","wizard:new"]';
+	const state = JSON.parse(sessionStorage.getItem(scope) ?? "");
+	for (const entry of state.pending) delete entry.currentLiveReceipt;
+	sessionStorage.setItem(scope, JSON.stringify(state));
+	const inspect = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+		Response.json({
+			id: streamKeyId,
+			type: "RESERVED",
+			status: "ASSIGNED",
+		}),
+	);
+	onTestFinished(() => inspect.mockRestore());
+	await openCopy(original);
+	expect(await screen.findByLabelText("Channel name")).toHaveValue(
+		original.name,
+	);
+	fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	expect(
+		screen.getByRole("button", { name: "Create live channel" }),
+	).toBeDisabled();
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Check previous submission" }),
+	);
+	await waitFor(() =>
+		expect(push).toHaveBeenCalledWith(`/live/${newChannelId}`),
+	);
+	const posts = apiFetch.mock.calls.filter(
+		([, init]) => init?.method === "POST",
+	);
+	expect(posts).toHaveLength(1);
+	const call = posts[0]?.[1];
+	expect(new Headers(call.headers).get("Idempotency-Key")).toBe(
+		new Headers(previous[1].headers).get("Idempotency-Key"),
+	);
+	expect(JSON.parse(call.body)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: state.pending[1].digest,
+	});
+	expect(JSON.parse(sessionStorage.getItem(scope) ?? "").pending).toEqual([
+		state.pending[0],
+	]);
+});
+
+it.each([
+	"file",
+	"copy",
+	"rebuilt file",
+	"rebuilt copy",
+	"rebuilt with changed account",
+	"missing account",
+	"edited",
+	"with audio",
+] as const)("reuses an earlier MP4 creation receipt only for unchanged plans (%s)", async (scenario) => {
+	const duplicateFrom = scenario.endsWith("copy") ? sourceChannelId : undefined;
+	const raw = archiveCopyPlan(scenario === "with audio");
+	// Explicit schema defaults survive the released JSON editor. Its form
+	// already handled archives with audio. Interim video-only form receipts
+	// also used the rebuilt plan and must keep their own request keys.
+	const original = liveChannelPlanSchema.parse(raw);
+	const rebuilt = rebuiltCopy(original);
+	expect(liveChannelPlanSchema.parse(rebuilt)).toEqual(original);
+	expect(JSON.parse(JSON.stringify(rebuilt))).not.toEqual(original);
+	const prior = await lostRequest(
+		scenario === "with audio" || scenario.startsWith("rebuilt")
+			? rebuilt
+			: original,
+		{
+			duplicateFrom,
+			currentForm: true,
+		},
+	);
+	const source = structuredClone(original);
+	if (scenario === "missing account") delete source.bitmovin.accountId;
+	await openCopy(source, duplicateFrom);
+	const name = await screen.findByLabelText("Channel name");
+	expect(name).toHaveValue(source.name);
+	const changeAccount = scenario === "rebuilt with changed account";
+	if (scenario === "missing account" || changeAccount)
+		fireEvent.change(
+			screen.getByRole("combobox", { name: /Bitmovin account/i }),
+			{
+				target: { value: changeAccount ? otherAccountId : fixtureAccountId },
+			},
+		);
+	if (scenario === "edited")
+		fireEvent.change(name, { target: { value: "Edited archive" } });
+	const post = await createChannel("form");
+	if (scenario === "edited" || changeAccount) {
+		const submitted = JSON.parse(post?.[1].body).plan;
+		if (changeAccount)
+			expect(submitted.bitmovin.accountId).toBe(otherAccountId);
+		else expect(submitted.name).toBe("Edited archive");
+		expect(new Headers(post?.[1].headers).get("Idempotency-Key")).not.toBe(
+			new Headers(prior[1].headers).get("Idempotency-Key"),
+		);
+	} else expect(post).toEqual(prior);
+});
+
 it("records the current editor on an actual lost submission and reopens its form with the same key", async () => {
 	const plan = hlsCopyPlan();
 	const view = await openCopy(plan);

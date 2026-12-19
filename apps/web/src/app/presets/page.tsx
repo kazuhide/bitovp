@@ -1,11 +1,13 @@
 import { DELIVERY_SPECS } from "@bitovp/core";
 import { SAMPLE_PRESET_FAMILIES, SAMPLE_PRESETS } from "@bitovp/core/presets";
-import { localizedTitle } from "@/lib/i18n/metadata";
+import { messagesFor } from "@/lib/i18n/messages";
+import { localizedTitle, requestLocale } from "@/lib/i18n/metadata";
 import { TemplatesClient } from "../templates/templates-client";
 import { DeliveryGallery } from "./delivery-gallery";
 import { MyPresets } from "./my-presets";
 import { PresetGallery } from "./preset-gallery";
 import { PresetHubNavigation } from "./preset-hub-navigation";
+import { sampleSearchTerms } from "./sample-search";
 
 export const generateMetadata = localizedTitle("pageTitles.presets");
 
@@ -41,6 +43,10 @@ export default async function PresetsPage({
 				</div>
 			) : (
 				<PresetGallery
+					alternativeTerms={sampleSearchTerms(
+						SAMPLE_PRESETS,
+						messagesFor((await requestLocale()) === "ja" ? "en" : "ja"),
+					)}
 					families={SAMPLE_PRESET_FAMILIES}
 					presets={SAMPLE_PRESETS}
 				/>

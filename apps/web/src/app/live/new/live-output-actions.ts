@@ -1,9 +1,9 @@
 import {
+	authoredLiveManifestDestination,
 	buildLiveChannelPlan,
 	DEFAULT_LIVE_WIZARD_STATE,
 	type LiveWizardState,
 	liveBasePath,
-	liveManifestDestination,
 } from "./build-live-plan";
 import { liveMirrorEntries, liveOutputEntries } from "./live-output-model";
 
@@ -59,7 +59,7 @@ export function addLiveManifest(
 		n++;
 	const key = `${prefix}-${n}`;
 	const destination = {
-		...liveManifestDestination(state),
+		...authoredLiveManifestDestination(state),
 		path: `${liveBasePath(state)}/${key}`,
 	};
 	const manifests = state.manifests;

@@ -8,7 +8,10 @@ const redirect = vi.hoisted(() =>
 	}),
 );
 vi.mock("next/navigation", () => ({ redirect }));
-vi.mock("@/lib/i18n/metadata", () => ({ localizedTitle: vi.fn() }));
+vi.mock("@/lib/i18n/metadata", () => ({
+	localizedTitle: vi.fn(),
+	requestLocale: async () => "en",
+}));
 vi.mock("../templates/templates-client", () => ({
 	TemplatesClient: () => <h2>Saved templates</h2>,
 }));

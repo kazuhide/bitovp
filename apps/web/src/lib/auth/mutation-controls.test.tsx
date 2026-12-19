@@ -54,7 +54,9 @@ const FULL_PAGE_WRITE_SOURCES = {
 		writeCalls: 1,
 		page: "/change-password",
 	},
-	"app/live/new/live-wizard.tsx": { writeCalls: 1, page: "/live/new" },
+	"app/live/new/reserved-key-picker.tsx": { writeCalls: 1, page: "/live/new" },
+	// The receipt lookup is read-only on the server, but remains an OPERATOR POST.
+	"app/live/new/live-wizard.tsx": { writeCalls: 2, page: "/live/new" },
 	"app/settings/reset/reset-client.tsx": {
 		// Reconciliation runs internally; this page only posts the selected reset.
 		writeCalls: 1,
@@ -262,6 +264,102 @@ function descendants(node: ts.Node): ts.Node[] {
 	return rows;
 }
 
+/** Only the strict receipt body has read-only semantics. In particular, a
+ * plan or a spread must never turn this into another creation transport. */
+function isLiveReceiptLookup(call: ts.CallExpression, file: ts.SourceFile) {
+	// A corrected relay can require two different digest checks. Their
+	// shared inspector must re-authorize every HTTP request, not just the
+	// outer recovery attempt. No arbitrary nested callback gets this role.
+	const sender = ts.findAncestor(call, ts.isFunctionLike);
+	if (
+		!sender ||
+		!(ts.isMethodDeclaration(sender) || ts.isArrowFunction(sender))
+	)
+		return false;
+	const nested = ts.isArrowFunction(sender);
+	if (
+		nested &&
+		(!ts.isVariableDeclaration(sender.parent) ||
+			sender.parent.name.getText(file) !== "inspect" ||
+			sender.parameters.length !== 1 ||
+			sender.parameters[0]?.name.getText(file) !== "digest")
+	)
+		return false;
+	const owner = nested
+		? ts.findAncestor(sender.parent, ts.isFunctionLike)
+		: sender;
+	if (!sender.body || !ts.isBlock(sender.body)) return false;
+	const { statements } = sender.body;
+	const position = statements.findIndex(
+		(statement) => statement.pos <= call.pos && statement.end >= call.end,
+	);
+	const guard = statements[position - 1];
+	if (
+		!guard ||
+		!ts.isExpressionStatement(guard) ||
+		guard.expression.getText(file) !== "beforeSend?.()"
+	)
+		return false;
+	const options = call.arguments[1];
+	if (
+		!owner ||
+		!ts.isMethodDeclaration(owner) ||
+		owner.name.getText(file) !== "recoverReservedLive" ||
+		!options ||
+		!ts.isObjectLiteralExpression(options) ||
+		options.properties.length !== 3
+	)
+		return false;
+	const [method, headers, body] = options.properties;
+	if (
+		!method ||
+		!ts.isPropertyAssignment(method) ||
+		method.name.getText(file) !== "method" ||
+		!ts.isStringLiteral(method.initializer) ||
+		method.initializer.text !== "POST" ||
+		!headers ||
+		!ts.isPropertyAssignment(headers) ||
+		headers.name.getText(file) !== "headers" ||
+		!ts.isObjectLiteralExpression(headers.initializer) ||
+		!body ||
+		!ts.isPropertyAssignment(body) ||
+		body.name.getText(file) !== "body" ||
+		!ts.isCallExpression(body.initializer) ||
+		body.initializer.expression.getText(file) !== "JSON.stringify" ||
+		body.initializer.arguments.length !== 1
+	)
+		return false;
+	const [forwarded, key] = headers.initializer.properties;
+	const payload = body.initializer.arguments[0];
+	if (!payload || !ts.isObjectLiteralExpression(payload)) return false;
+	const [mode, digest] = payload.properties;
+	return (
+		headers.initializer.properties.length === 2 &&
+		forwarded &&
+		ts.isSpreadAssignment(forwarded) &&
+		forwarded.expression.getText(file) === "headers" &&
+		key &&
+		ts.isPropertyAssignment(key) &&
+		ts.isStringLiteral(key.name) &&
+		key.name.text === "Idempotency-Key" &&
+		key.initializer.getText(file) ===
+			(nested ? "previous.requestKey" : "receipt.requestKey") &&
+		payload.properties.length === 2 &&
+		mode &&
+		ts.isPropertyAssignment(mode) &&
+		mode.name.getText(file) === "mode" &&
+		ts.isStringLiteral(mode.initializer) &&
+		mode.initializer.text === "inspectLiveCreation" &&
+		digest &&
+		(nested
+			? ts.isPropertyAssignment(digest) &&
+				digest.name.getText(file) === "requestDigest" &&
+				digest.initializer.getText(file) === "digest"
+			: ts.isShorthandPropertyAssignment(digest) &&
+				digest.name.text === "requestDigest")
+	);
+}
+
 /** Read the shared transport, rather than granting a hook-name exemption. */
 function creationTransportEndpoints(
 	client = parseSource("lib/creation-submission.ts"),
@@ -275,7 +373,15 @@ function creationTransportEndpoints(
 	);
 	const endpoint = client.declarations.get("endpoint")?.[0];
 	const conditional = endpoint?.initializer;
-	const options = sends[0]?.arguments[1];
+	const create = sends.find((call) => {
+		const owner = ts.findAncestor(call, ts.isFunctionLike);
+		return (
+			owner &&
+			ts.isFunctionDeclaration(owner) &&
+			owner.name?.text === "sendRequest"
+		);
+	});
+	const options = create?.arguments[1];
 	const method =
 		options && ts.isObjectLiteralExpression(options)
 			? options.properties.find(
@@ -306,14 +412,19 @@ function creationTransportEndpoints(
 	);
 	if (
 		!defaultSend ||
-		sends.length !== 1 ||
+		sends.length !== 2 ||
 		!replayOrCreate ||
-		sends[0]?.arguments[0]?.getText(client.file) !== "endpoint" ||
+		!sends.some((call) => isLiveReceiptLookup(call, client.file)) ||
+		sends.some(
+			(call) =>
+				call.arguments.length !== 2 ||
+				call.arguments[0]?.getText(client.file) !== "endpoint",
+		) ||
 		!conditional ||
 		!ts.isConditionalExpression(conditional)
 	) {
 		throw new Error(
-			"Creation transport must expose one classified POST with an optional read-only receipt lookup through its apiFetch-backed send",
+			"Creation transport must expose one classified POST/GET and one strict live read-only receipt lookup through its apiFetch-backed send",
 		);
 	}
 	if (
@@ -343,35 +454,48 @@ function creationTransportEndpoints(
 			"Creation transport endpoint must resolve from its exact kind slot",
 		);
 	}
-	const forwards = descendants(hook.file)
-		.filter(ts.isCallExpression)
-		.filter(
+	const hookCalls = descendants(hook.file).filter(ts.isCallExpression);
+	for (const method of ["submit", "recoverReservedLive"]) {
+		const forwards = hookCalls.filter(
 			(call) =>
 				ts.isPropertyAccessExpression(call.expression) &&
-				call.expression.name.text === "submit" &&
+				call.expression.name.text === method &&
 				ts.isCallExpression(call.expression.expression) &&
 				call.expression.expression.expression.getText(hook.file) ===
 					"createSubmissionClient",
 		);
-	const forward = forwards[0]?.expression;
-	const scope =
-		forward &&
-		ts.isPropertyAccessExpression(forward) &&
-		ts.isCallExpression(forward.expression)
-			? forward.expression.arguments[0]
-			: undefined;
-	if (
-		forwards.length !== 1 ||
-		!scope ||
-		!ts.isArrayLiteralExpression(scope) ||
-		scope.elements.length !== 3 ||
-		!ts.isSpreadElement(scope.elements[0] as ts.Node) ||
-		scope.elements[1]?.getText(hook.file) !== "kind" ||
-		scope.elements[2]?.getText(hook.file) !== "context"
-	) {
-		throw new Error(
-			"Creation hook must forward its kind to the classified submit transport",
-		);
+		const forward = forwards[0]?.expression;
+		const factory =
+			forward &&
+			ts.isPropertyAccessExpression(forward) &&
+			ts.isCallExpression(forward.expression)
+				? forward.expression
+				: undefined;
+		const scope = factory?.arguments[0];
+		const opts = factory?.arguments[1];
+		const owner = factory && ts.findAncestor(factory, ts.isFunctionLike);
+		if (
+			forwards.length !== 1 ||
+			!owner ||
+			!ts.isMethodDeclaration(owner) ||
+			owner.name.getText(hook.file) !== method ||
+			!scope ||
+			!ts.isArrayLiteralExpression(scope) ||
+			scope.elements.length !== 3 ||
+			scope.elements[0]?.getText(hook.file) !== "...identity" ||
+			scope.elements[1]?.getText(hook.file) !== "kind" ||
+			scope.elements[2]?.getText(hook.file) !== "context" ||
+			!opts ||
+			!ts.isObjectLiteralExpression(opts) ||
+			opts.properties.length !== 3 ||
+			opts.properties[0]?.getText(hook.file) !== "storage: sessionStorage" ||
+			opts.properties[1]?.getText(hook.file) !== "headers" ||
+			opts.properties[2]?.getText(hook.file) !== "beforeSend"
+		) {
+			throw new Error(
+				`Creation hook must forward the authorized scope to the classified ${method} transport`,
+			);
+		}
 	}
 	return { live: conditional.whenTrue.text, vod: conditional.whenFalse.text };
 }
@@ -610,7 +734,7 @@ function apiCallsFromParsed(parsed: ParsedSource): ApiCall[] {
 		if (
 			ts.isCallExpression(node) &&
 			ts.isPropertyAccessExpression(node.expression) &&
-			node.expression.name.text === "submit" &&
+			["submit", "recoverReservedLive"].includes(node.expression.name.text) &&
 			ts.isIdentifier(node.expression.expression)
 		) {
 			const endpoint = creationEndpoint(node.expression.expression, parsed);
@@ -943,7 +1067,9 @@ function enclosingMutationName(
 	for (let cursor = node.parent; cursor; cursor = cursor.parent) {
 		if (
 			!ts.isCallExpression(cursor) ||
-			cursor.expression.getText(file) !== "useMutation"
+			!["useMutation", "useWizardSubmission"].includes(
+				cursor.expression.getText(file),
+			)
 		) {
 			continue;
 		}
@@ -1353,6 +1479,115 @@ describe("mixed-page mutation control contract", () => {
 				),
 			),
 		).toThrow(/unclassified direct HTTP/);
+	});
+
+	it("refuses an extra plan, altered mode, or another destination on the Live receipt transport", () => {
+		const source = "lib/creation-submission.ts";
+		const client = readFileSync(join(SRC_DIR, source), "utf8");
+		for (const invalid of [
+			client.replace(
+				'mode: "inspectLiveCreation"',
+				'mode: "inspectLiveCreation", plan: {}',
+			),
+			client.replace('mode: "inspectLiveCreation"', 'mode: "create"'),
+			client.replace(
+				/return send\(endpoint,(?=\s*\{\s*method: "POST")/,
+				'return send("/api/settings/features",',
+			),
+			client.replace(
+				"requestDigest: digest,",
+				"requestDigest: previous.digest,",
+			),
+			client.replace(
+				'"Idempotency-Key": previous.requestKey',
+				'"Idempotency-Key": newKey',
+			),
+			client.replace(
+				/beforeSend\?\.\(\);(?=\s*return send\(endpoint,\s*\{\s*method: "POST")/,
+				"",
+			),
+			client.replace('method: "POST"', 'method: "PATCH"'),
+		]) {
+			expect(() =>
+				creationTransportEndpoints(parseSourceText(source, invalid)),
+			).toThrow(/read-only receipt lookup/);
+		}
+	});
+
+	it("requires each nested receipt lookup to use the original key and its own fresh session check", () => {
+		const sender = `const inspect = (digest: string) => {
+			beforeSend?.();
+			return send(endpoint, {
+				method: "POST",
+				headers: { ...headers, "Idempotency-Key": previous.requestKey },
+				body: JSON.stringify({ mode: "inspectLiveCreation", requestDigest: digest })
+			});
+		}`;
+		const lookup = (source: string) => {
+			const { file } = parseSourceText("fixture.ts", source);
+			const call = descendants(file)
+				.filter(ts.isCallExpression)
+				.find((node) => node.expression.getText(file) === "send");
+			if (!call) throw new Error("Missing send fixture");
+			return isLiveReceiptLookup(call, file);
+		};
+		const scoped = (body: string) =>
+			`({async recoverReservedLive(){ ${body} }})`;
+		expect(lookup(scoped(sender))).toBe(true);
+		expect(lookup(sender)).toBe(false);
+		expect(lookup(scoped(sender.replace("const inspect", "const other")))).toBe(
+			false,
+		);
+		expect(
+			lookup(
+				scoped(`beforeSend?.(); ${sender.replace("beforeSend?.();", "")}`),
+			),
+		).toBe(false);
+		expect(
+			lookup(
+				scoped(`
+			beforeSend?.();
+			return send(endpoint, {
+				method: "POST", headers: { ...headers, "Idempotency-Key": receipt.requestKey },
+				body: JSON.stringify({ mode: "inspectLiveCreation", requestDigest })
+			});`),
+			),
+		).toBe(true);
+	});
+
+	it("requires session forwarding on receipt recovery independently of creation", () => {
+		const source = "lib/creation-submission-hook.ts";
+		const hook = readFileSync(join(SRC_DIR, source), "utf8").replace(
+			/(async recoverReservedLive[\s\S]*?storage: sessionStorage,\s*headers,\s*)beforeSend,/,
+			"$1beforeSend: undefined,",
+		);
+		expect(() =>
+			creationTransportEndpoints(undefined, parseSourceText(source, hook)),
+		).toThrow(/recoverReservedLive transport/);
+	});
+
+	it("attributes the Live receipt POST to its wizard trigger even without a submit call", () => {
+		const [proof] = fixtureTriggerProofs(`
+   import { useCreationSubmission } from "@/lib/creation-submission-hook";
+   function Fixture() {
+    const creation = useCreationSubmission("live", "fixture");
+    const recovery = useWizardSubmission(() => () => creation.recoverReservedLive());
+    return <button onClick={() => recovery.mutate()} />;
+   }
+  `);
+		expect(proof).toMatchObject({
+			handler: "recovery.mutate",
+			control: null,
+			component: "Fixture",
+			writes: ["POST /api/live-channels"],
+		});
+		expect(
+			writeOwnedByControls(
+				"app/templates/live-launch-dialog.tsx",
+				proof?.writes[0] ?? "",
+				new Set(),
+			),
+		).toBe(false);
 	});
 
 	it.each([

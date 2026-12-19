@@ -12,6 +12,17 @@ const scheduleCreateMany = vi.fn<
 >(async () => ({ count: 0 }));
 const scheduleFindMany = vi.fn(async () => []);
 const getAccount = vi.fn();
+const keyScope = {
+	organizationId: "org",
+	resourceScopeVersion: "00000000-0000-4000-8000-0000000000cd",
+};
+const keyAccount = vi.fn(async () => keyScope);
+const reservationGet = vi.fn();
+vi.mock("@/lib/server/bitmovin", () => ({
+	bitmovinClientFromBinding: () => ({
+		encoding: { live: { streamKeys: { get: reservationGet } } },
+	}),
+}));
 const aisaOwnerId = "00000000-0000-4000-8000-0000000000a2";
 const queueAdd = vi.fn();
 // review-223 F4: the slate credential is checked at CREATION (422), not
@@ -77,6 +88,7 @@ const createRequestCreate = vi.fn(
 	},
 );
 const prismaMock = {
+	bitmovinAccount: { findUnique: keyAccount },
 	createRequest: {
 		findFirst: createRequestFindFirst,
 		create: createRequestCreate,
@@ -112,7 +124,10 @@ vi.mock("@/lib/server/context", () => ({
 			payload: verifiedUserSession ? { mode: "users" } : undefined,
 		},
 		prisma: prismaMock,
-		bitmovinAccounts: { get: getAccount },
+		bitmovinAccounts: {
+			get: getAccount,
+			revealForEncoding: async () => keyScope,
+		},
 		// : rail 3b's resolver. These five route tests are the
 		// ones whose route reaches `submitterValidationOptions`, which now
 		// REQUIRES it — the other ~85 context mocks in this app are
@@ -244,7 +259,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW_USER_ID", aisaOwnerId);
 	createRequests.clear();
-	queryRaw.mockImplementation(async () => []);
+	queryRaw.mockReset().mockImplementation(async () => []);
 	update.mockImplementation(async () => ({}));
 	updateMany.mockImplementation(async () => ({ count: 1 }));
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
@@ -270,6 +285,117 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.unstubAllEnvs();
+});
+
+function assignedPlan(...keys: string[]) {
+	const raw = rtmpPlanFixture();
+	return withAccount({
+		...raw,
+		liveInput: {
+			kind: "REDUNDANT_RTMP",
+			key: "main",
+			name: "fixed",
+			staticIngestPoints: keys.map((streamKeyId, i) => ({
+				name: i ? "backup" : "primary",
+				streamKeyConfiguration: { type: "ASSIGN", streamKeyId },
+			})),
+		},
+		start: { ...raw.start, streamKey: "autoprimary" },
+	});
+}
+describe("reserved ingress create admission", () => {
+	it("rejects duplicate UUID spellings before the first lookup", async () => {
+		const response = await POST(
+			postRequest({ plan: assignedPlan(PRESET_ID, PRESET_ID.toUpperCase()) }),
+		);
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			details: { code: "LIVE_STREAM_KEY_DUPLICATE" },
+		});
+		expect(reservationGet).not.toHaveBeenCalled();
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it.each([
+		[
+			409,
+			"LIVE_STREAM_KEY_IN_USE",
+			{
+				type: "RESERVED",
+				status: "ASSIGNED",
+				assignedEncodingId: "other-encoder",
+			},
+		],
+		[
+			409,
+			"LIVE_STREAM_KEY_RESELECT",
+			{ type: "TEMPORARY", status: "UNASSIGNED" },
+		],
+		[
+			503,
+			"LIVE_STREAM_KEY_CHECK_PENDING",
+			{
+				type: "RESERVED",
+				status: "UNASSIGNED",
+				assignedIngestPointId: "stranded",
+			},
+		],
+	] as const)("refuses the entire pair when the second reservation reports %s %s", async (status, code, metadata) => {
+		reservationGet
+			.mockResolvedValueOnce({
+				id: CHANNEL_ID,
+				type: "RESERVED",
+				status: "UNASSIGNED",
+			})
+			.mockResolvedValueOnce({
+				id: PRESET_ID,
+				...metadata,
+				streamKey: "synthetic-secret",
+			});
+		queryRaw.mockResolvedValueOnce([{ id: ACCOUNT_ID }]);
+		const response = await POST(
+			postRequest({ plan: assignedPlan(CHANNEL_ID, PRESET_ID) }),
+		);
+		expect(response.status).toBe(status);
+		expect(await response.json()).toEqual({ error: code, details: { code } });
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+		expect(scheduleCreateMany).not.toHaveBeenCalled();
+		expect(createRequestCreate).not.toHaveBeenCalled();
+	});
+	it("reports a transaction timeout as pending before any reservation write", async () => {
+		reservationGet.mockResolvedValueOnce({
+			id: PRESET_ID,
+			type: "RESERVED",
+			status: "UNASSIGNED",
+		});
+		prismaMock.$transaction.mockRejectedValueOnce({ code: "P2028" });
+		const response = await POST(postRequest({ plan: assignedPlan(PRESET_ID) }));
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({
+			details: { code: "LIVE_STREAM_KEY_CHECK_PENDING" },
+		});
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it("holds the request when a local reservation lock times out", async () => {
+		reservationGet.mockResolvedValueOnce({
+			id: PRESET_ID,
+			type: "RESERVED",
+			status: "UNASSIGNED",
+		});
+		queryRaw
+			.mockResolvedValueOnce([{ id: ACCOUNT_ID }])
+			.mockRejectedValueOnce(new Error("lock timeout"));
+		const response = await POST(postRequest({ plan: assignedPlan(PRESET_ID) }));
+		expect(response.status).toBe(503);
+		expect(queryRaw).toHaveBeenCalledTimes(2);
+		expect(await response.json()).toMatchObject({
+			details: { code: "LIVE_STREAM_KEY_CHECK_PENDING" },
+		});
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
 });
 
 describe("POST /api/live-channels", () => {
@@ -1944,6 +2070,89 @@ describe("ordinary GUI create retries", () => {
 			body: JSON.stringify(body),
 		});
 	}
+	it("inspects the accepted digest without checking or creating a second input", async () => {
+		const body = { plan: assignedPlan(PRESET_ID) };
+		const { canonicalCreateRequestJson } = await import(
+			"@/lib/creation-submission-contract"
+		);
+		const { createHash } = await import("node:crypto");
+		const probe = {
+			mode: "inspectLiveCreation",
+			requestDigest: createHash("sha256")
+				.update(canonicalCreateRequestJson(body))
+				.digest("hex"),
+		};
+		const missing = await POST(keyedRequest(probe));
+		expect(missing.status).toBe(404);
+		expect(missing.headers.get("cache-control")).toBe("no-store");
+		expect((await POST(keyedRequest({ ...body, ...probe }))).status).toBe(400);
+		expect(create).not.toHaveBeenCalled();
+		expect(reservationGet).not.toHaveBeenCalled();
+		reservationGet.mockResolvedValue({
+			id: PRESET_ID,
+			type: "RESERVED",
+			status: "UNASSIGNED",
+		});
+		queryRaw.mockResolvedValueOnce([{ id: ACCOUNT_ID }]);
+		expect((await POST(keyedRequest(body))).status).toBe(201);
+		findUnique.mockResolvedValue({ id: CHANNEL_ID, plan: body.plan });
+		const confirmed = await POST(keyedRequest(probe));
+		expect(confirmed.status).toBe(200);
+		expect(await confirmed.json()).toEqual({ id: CHANNEL_ID });
+		expect(
+			(await POST(keyedRequest({ ...probe, requestDigest: "0".repeat(64) })))
+				.status,
+		).toBe(409);
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(reservationGet).toHaveBeenCalledTimes(1);
+	});
+	it("replays before any lookup and re-reads a concurrent receipt after a reservation collision", async () => {
+		const body = { plan: assignedPlan(PRESET_ID.toUpperCase()) };
+		reservationGet.mockResolvedValue({
+			id: PRESET_ID,
+			type: "RESERVED",
+			status: "UNASSIGNED",
+			streamKey: "synthetic-secret",
+		});
+		queryRaw.mockResolvedValueOnce([{ id: ACCOUNT_ID }]);
+		expect((await POST(keyedRequest(body))).status).toBe(201);
+		const inserted = create.mock.calls[0]?.[0]?.data;
+		expect(
+			inserted.plan.liveInput.staticIngestPoints[0].streamKeyConfiguration
+				.streamKeyId,
+		).toBe(PRESET_ID.toUpperCase());
+		expect(
+			inserted.stepLog.find(
+				(e: { kind: string }) => e.kind === "CREATE_INPUT_REDUNDANT_RTMP",
+			).resourceAccount,
+		).toEqual({ id: ACCOUNT_ID, version: keyScope.resourceScopeVersion });
+		expect(JSON.stringify(inserted)).not.toContain("synthetic-secret");
+		findUnique.mockResolvedValue({
+			id: CHANNEL_ID,
+			status: "CREATED",
+			name: "existing",
+		});
+		expect((await POST(keyedRequest(body))).status).toBe(200);
+		expect(reservationGet.mock.calls).toEqual([[PRESET_ID]]);
+		createRequestFindFirst.mockResolvedValueOnce(null);
+		queryRaw
+			.mockResolvedValueOnce([{ id: ACCOUNT_ID }])
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([{ id: CHANNEL_ID }]);
+		findMany.mockResolvedValueOnce([
+			{ id: CHANNEL_ID, status: "CREATED", effectClaims: [], runs: [] },
+		]);
+		const response = await POST(keyedRequest(body));
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			id: CHANNEL_ID,
+			replayed: true,
+		});
+		expect(reservationGet).toHaveBeenCalledTimes(2);
+		expect(create).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
+		expect(createRequestCreate).toHaveBeenCalledOnce();
+	});
 	it("rejects an unbound request from a browser tab left open across the upgrade", async () => {
 		verifiedUserSession = true;
 		const response = await POST(keyedRequest({ plan: withAccount() }));

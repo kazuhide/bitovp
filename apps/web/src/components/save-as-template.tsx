@@ -1,7 +1,12 @@
 "use client";
 
+import { liveChannelPlanSchema } from "@bitovp/core";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import {
+	reservations,
+	withoutReservations,
+} from "@/app/live/new/static-key-choice";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
@@ -35,7 +40,17 @@ export function SaveAsTemplateButton({
 		sourceId,
 	);
 	const publicBody = kind === "FULL_PLAN" ? replacement.body : plan;
+	const [consent, setConsent] = useState("");
+	const parsed =
+		kind === "LIVE_PLAN" && open ? liveChannelPlanSchema.safeParse(plan) : null;
+	const live = parsed?.success ? parsed.data : null;
+	const keys = reservations(live);
+	const scope = JSON.stringify([live?.bitmovin.accountId, keys]);
+	const keep = scope === consent;
+	const savedPlan =
+		live && keys.length && !keep ? withoutReservations(live) : plan;
 	const close = () => {
+		setConsent("");
 		setOpen(false);
 		replacement.clear();
 	};
@@ -45,7 +60,7 @@ export function SaveAsTemplateButton({
 				method: "POST",
 				body: JSON.stringify(
 					kind === "LIVE_PLAN"
-						? { kind, name, plan }
+						? { kind, name, plan: savedPlan }
 						: { name, plan: publicBody },
 				),
 			}),
@@ -81,6 +96,27 @@ export function SaveAsTemplateButton({
 							onChange={(e) => setName(e.target.value)}
 						/>
 					</Field>
+					{live && keys.length > 0 ? (
+						<section className="space-y-2 break-all text-sm">
+							<p>{t("liveKeys.fresh")}</p>
+							<code>{live.bitmovin.accountId}</code>
+							{keys.map((key) => (
+								<p key={key.id}>
+									{key.name} · <code>{key.id}</code>
+								</p>
+							))}
+							<label className="flex items-center gap-2">
+								<input
+									type="checkbox"
+									disabled={!live.bitmovin.accountId}
+									checked={keep}
+									onChange={(e) => setConsent(e.target.checked ? scope : "")}
+								/>
+								{t("liveKeys.keep")}
+							</label>
+							{!savedPlan ? <p role="alert">{t("liveKeys.invalid")}</p> : null}
+						</section>
+					) : null}
 					{open && replacement.pending ? (
 						<WithheldSourceInputs
 							key={sourceId}
@@ -100,7 +136,12 @@ export function SaveAsTemplateButton({
 					) : null}
 					<div className="flex justify-end">
 						<Button
-							disabled={save.isPending || name.trim() === "" || !publicBody}
+							disabled={
+								save.isPending ||
+								name.trim() === "" ||
+								!publicBody ||
+								(kind === "LIVE_PLAN" && !savedPlan)
+							}
 							onClick={() => save.mutate()}
 						>
 							{save.isPending

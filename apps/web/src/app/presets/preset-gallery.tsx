@@ -13,30 +13,17 @@ import {
 	presetFamilyKey,
 	presetTitleKey,
 } from "@/lib/preset-copy";
-import { CMAF_ABR_PRESET } from "../live/new/cmaf-abr-preset";
 import { PresetOpsPeek } from "./preset-ops-peek";
-
-/**
- * C4's placeholder tokens, self-quoted — the catalogue value SPELLS the braces
- * (`{height}/{bitrate}/{uuid}`) and the interpolator is fed the literals, the
- * same idiom `preset-checklist.tsx` already uses for the same three tokens.
- * Passing them to every description is harmless: `t` only requires what a
- * value declares, and only one declares these.
- */
-const C4_TOKENS = {
-	height: "{height}",
-	bitrate: "{bitrate}",
-	uuid: "{uuid}",
-};
-
-const liveCmafSample = { name: CMAF_ABR_PRESET, family: "live" } as const;
+import { C4_TOKENS, liveSamples } from "./sample-search";
 
 export function PresetGallery({
 	families,
 	presets,
+	alternativeTerms,
 }: {
 	families: { id: SamplePresetFamily }[];
 	presets: SamplePreset[];
+	alternativeTerms: Record<string, string[]>;
 }) {
 	const { t } = useT();
 	const canOperate = useMutationAccess("presets.samples");
@@ -45,7 +32,7 @@ export function PresetGallery({
 
 	const filtered = useMemo(() => {
 		const needle = query.trim().toLowerCase();
-		const samples = [liveCmafSample, ...presets];
+		const samples = [...liveSamples, ...presets];
 		if (needle === "") {
 			return samples;
 		}
@@ -61,9 +48,10 @@ export function PresetGallery({
 				// must be findable — the raw id alone gave Japanese headings zero
 				// hits (「Dolby Vision & Atmos」 spans 18 presets; review finding).
 				t(presetFamilyKey(preset.family)),
+				...(alternativeTerms[preset.name] ?? []),
 			].some((text) => text.toLowerCase().includes(needle)),
 		);
-	}, [presets, query, t]);
+	}, [presets, query, t, alternativeTerms]);
 
 	return (
 		<section className="space-y-6">
@@ -78,7 +66,9 @@ export function PresetGallery({
 						</HelpOverlay>
 					</div>
 					<Badge tone="ok">
-						{t("uiX.scenariosCount", { count: presets.length + 1 })}
+						{t("uiX.scenariosCount", {
+							count: presets.length + liveSamples.length,
+						})}
 					</Badge>
 				</div>
 
@@ -101,7 +91,7 @@ export function PresetGallery({
 					{t("uiX.noPresetsMatch", { query: query.trim() })}
 				</p>
 			) : (
-				[{ id: liveCmafSample.family }, ...families].map((family) => {
+				[{ id: "live" as const }, ...families].map((family) => {
 					const members = filtered.filter(
 						(preset) => preset.family === family.id,
 					);

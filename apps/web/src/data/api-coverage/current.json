@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-15T21:56:24.966Z",
-		"sourceCommit": "fa077279ec188e46b2d67b503f9c2e446a09e34c",
-		"sourceFingerprint": "09e2f46a07b511d0d5017cb8318aed05aa59ca2f74390c142f00fa2caabd0b11",
+		"generatedAt": "2026-12-19T15:11:43.734Z",
+		"sourceCommit": "9c35d14bcf2876deaa48a93f7848a970331fda1a",
+		"sourceFingerprint": "bbc286fbbb711bc797a39d46c246c47b640aa79b182571e2bb840e5143f91513",
 		"sdkVersion": "1.292.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "dabcfc036695e2e4b5714376ab5fec08ccbbed67070852f6d381ded0a611c257",
@@ -930,7 +930,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 187
+					"line": 189
 				}
 			]
 		},
@@ -984,7 +984,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 183
+					"line": 185
 				}
 			]
 		},
@@ -1006,7 +1006,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 185
+					"line": 187
 				}
 			]
 		},
@@ -1640,7 +1640,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 206
+					"line": 208
 				}
 			]
 		},
@@ -1694,7 +1694,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 202
+					"line": 204
 				}
 			]
 		},
@@ -1716,7 +1716,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 204
+					"line": 206
 				}
 			]
 		},
@@ -2192,7 +2192,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 385
+					"line": 394
 				}
 			]
 		},
@@ -2206,7 +2206,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 808
+					"line": 817
 				}
 			]
 		},
@@ -2224,7 +2224,7 @@
 				},
 				{
 					"file": "apps/web/src/app/api/encoding-jobs/[id]/route.ts",
-					"line": 83
+					"line": 84
 				},
 				{
 					"file": "apps/web/src/lib/server/aisa-live-import.ts",
@@ -2252,15 +2252,15 @@
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 65
+					"line": 85
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 93
+					"line": 113
 				},
 				{
 					"file": "apps/worker/src/webhooks/provider.ts",
-					"line": 144
+					"line": 182
 				}
 			]
 		},
@@ -2278,7 +2278,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 680
+					"line": 689
 				}
 			]
 		},
@@ -2300,19 +2300,19 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 149
+					"line": 150
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 279
+					"line": 288
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 132
+					"line": 134
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 70
+					"line": 90
 				}
 			]
 		},
@@ -2354,7 +2354,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 503
+					"line": 512
 				}
 			]
 		},
@@ -2380,23 +2380,23 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 134
+					"line": 135
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 634
+					"line": 643
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 436
+					"line": 438
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 83
+					"line": 103
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 190
+					"line": 359
 				},
 				{
 					"file": "apps/worker/src/verify/live-archive-runtime.ts",
@@ -2414,15 +2414,15 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 662
+					"line": 671
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 802
+					"line": 811
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 99
+					"line": 119
 				}
 			]
 		},
@@ -2518,11 +2518,11 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 168
+					"line": 169
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 284
+					"line": 293
 				}
 			]
 		},
@@ -3366,7 +3366,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 434
+					"line": 443
 				}
 			]
 		},
@@ -3468,7 +3468,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 536
+					"line": 540
 				}
 			]
 		},
@@ -3482,7 +3482,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 553
+					"line": 561
 				}
 			]
 		},
@@ -3496,7 +3496,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 468
+					"line": 472
 				}
 			]
 		},
@@ -3510,7 +3510,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 212
+					"line": 214
 				}
 			]
 		},
@@ -3524,11 +3524,11 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 459
+					"line": 463
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 98
+					"line": 118
 				}
 			]
 		},
@@ -3546,7 +3546,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 550
+					"line": 558
 				}
 			]
 		},
@@ -3560,7 +3560,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 209
+					"line": 211
 				}
 			]
 		},
@@ -3592,7 +3592,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 552
+					"line": 560
 				}
 			]
 		},
@@ -3606,7 +3606,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 211
+					"line": 213
 				}
 			]
 		},
@@ -3620,7 +3620,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 559
+					"line": 567
 				}
 			]
 		},
@@ -3648,11 +3648,11 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live-channels/[id]/insertable-content/route.ts",
-					"line": 353
+					"line": 360
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 660
+					"line": 668
 				}
 			]
 		},
@@ -3666,7 +3666,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live-channels/[id]/insertable-content/route.ts",
-					"line": 75
+					"line": 77
 				},
 				{
 					"file": "apps/web/src/app/api/live-channels/[id]/schedules/route.ts",
@@ -3674,7 +3674,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 100
+					"line": 102
 				}
 			]
 		},
@@ -3692,7 +3692,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 763
+					"line": 771
 				}
 			]
 		},
@@ -3724,7 +3724,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 726
+					"line": 734
 				}
 			]
 		},
@@ -3752,7 +3752,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 588
+					"line": 596
 				}
 			]
 		},
@@ -3766,7 +3766,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 638
+					"line": 646
 				}
 			]
 		},
@@ -3780,7 +3780,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 478
+					"line": 482
 				}
 			]
 		},
@@ -3822,7 +3822,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 280
+					"line": 282
 				}
 			]
 		},
@@ -4180,7 +4180,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 381
+					"line": 383
 				}
 			]
 		},
@@ -4344,7 +4344,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 401
+					"line": 403
 				}
 			]
 		},
@@ -4508,7 +4508,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 413
+					"line": 415
 				}
 			]
 		},
@@ -4586,7 +4586,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 439
+					"line": 441
 				}
 			]
 		},
@@ -4664,7 +4664,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 455
+					"line": 457
 				}
 			]
 		},
@@ -4828,7 +4828,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 467
+					"line": 469
 				}
 			]
 		},
@@ -4920,7 +4920,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 296
+					"line": 298
 				}
 			]
 		},
@@ -5212,7 +5212,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 405
+					"line": 407
 				}
 			]
 		},
@@ -5290,7 +5290,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 417
+					"line": 419
 				}
 			]
 		},
@@ -5368,7 +5368,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 443
+					"line": 445
 				}
 			]
 		},
@@ -5532,7 +5532,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 471
+					"line": 473
 				}
 			]
 		},
@@ -5624,7 +5624,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 300
+					"line": 302
 				}
 			]
 		},
@@ -5706,7 +5706,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 304
+					"line": 306
 				}
 			]
 		},
@@ -5788,7 +5788,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 393
+					"line": 395
 				}
 			]
 		},
@@ -6070,7 +6070,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 389
+					"line": 391
 				}
 			]
 		},
@@ -6334,7 +6334,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 505
+					"line": 507
 				}
 			]
 		},
@@ -6412,7 +6412,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 517
+					"line": 519
 				}
 			]
 		},
@@ -6490,7 +6490,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 529
+					"line": 531
 				}
 			]
 		},
@@ -6958,7 +6958,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 315
+					"line": 317
 				}
 			]
 		},
@@ -7220,7 +7220,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/native-packaging.ts",
-					"line": 385
+					"line": 387
 				}
 			]
 		},
@@ -8818,7 +8818,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 461
+					"line": 470
 				}
 			]
 		},
@@ -8906,7 +8906,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-					"line": 411
+					"line": 420
 				}
 			]
 		},
@@ -11078,7 +11078,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 541
+					"line": 542
 				}
 			]
 		},
@@ -11230,7 +11230,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 352
+					"line": 353
 				}
 			]
 		},
@@ -11460,7 +11460,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 449
+					"line": 450
 				}
 			]
 		},
@@ -11538,7 +11538,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 472
+					"line": 473
 				}
 			]
 		},
@@ -11616,7 +11616,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 418
+					"line": 419
 				}
 			]
 		},
@@ -11694,7 +11694,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 171
+					"line": 173
 				}
 			]
 		},
@@ -11828,7 +11828,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 371
+					"line": 372
 				}
 			]
 		},
@@ -11976,7 +11976,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 708
+					"line": 709
 				}
 			]
 		},
@@ -12058,7 +12058,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 829
+					"line": 858
 				}
 			]
 		},
@@ -12076,7 +12076,7 @@
 				},
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 332
+					"line": 333
 				}
 			]
 		},
@@ -12154,7 +12154,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 233
+					"line": 234
 				}
 			]
 		},
@@ -12302,7 +12302,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 773
+					"line": 802
 				}
 			]
 		},
@@ -12390,7 +12390,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 808
+					"line": 837
 				}
 			]
 		},
@@ -12478,7 +12478,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/live.ts",
-					"line": 607
+					"line": 615
 				}
 			]
 		},
@@ -12722,7 +12722,11 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
-					"line": 119
+					"line": 196
+				},
+				{
+					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
+					"line": 272
 				}
 			]
 		},
@@ -12744,7 +12748,7 @@
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 123
+					"line": 143
 				}
 			]
 		},
@@ -12759,6 +12763,18 @@
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/[id]/route.ts",
 					"line": 51
+				},
+				{
+					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
+					"line": 172
+				},
+				{
+					"file": "apps/web/src/lib/server/live-stream-key-admission.ts",
+					"line": 57
+				},
+				{
+					"file": "apps/worker/src/orchestrator/ops/live.ts",
+					"line": 551
 				}
 			]
 		},
@@ -12776,11 +12792,11 @@
 				},
 				{
 					"file": "apps/web/src/app/api/live/stream-keys/route.ts",
-					"line": 65
+					"line": 70
 				},
 				{
 					"file": "apps/worker/src/reset/provider.ts",
-					"line": 110
+					"line": 130
 				}
 			]
 		},
@@ -15296,7 +15312,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 651
+					"line": 652
 				}
 			]
 		},
@@ -15370,7 +15386,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 558
+					"line": 559
 				}
 			]
 		},
@@ -15444,7 +15460,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 521
+					"line": 522
 				}
 			]
 		},
@@ -15550,7 +15566,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 615
+					"line": 616
 				}
 			]
 		},
@@ -15624,7 +15640,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 684
+					"line": 685
 				}
 			]
 		},
@@ -15698,7 +15714,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 584
+					"line": 585
 				}
 			]
 		},
@@ -15776,7 +15792,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 310
+					"line": 311
 				}
 			]
 		},
@@ -15924,7 +15940,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 284
+					"line": 285
 				}
 			]
 		},
@@ -15998,7 +16014,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 494
+					"line": 495
 				}
 			]
 		},
@@ -16080,7 +16096,7 @@
 			"evidence": [
 				{
 					"file": "apps/worker/src/orchestrator/ops/io.ts",
-					"line": 236
+					"line": 237
 				}
 			]
 		},
@@ -24370,8 +24386,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 440,
-								"callLine": 434
+								"line": 449,
+								"callLine": 443
 							}
 						]
 					},
@@ -24386,8 +24402,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 441,
-								"callLine": 434
+								"line": 450,
+								"callLine": 443
 							}
 						]
 					},
@@ -24412,8 +24428,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 439,
-								"callLine": 434
+								"line": 448,
+								"callLine": 443
 							}
 						]
 					},
@@ -24428,8 +24444,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 437,
-								"callLine": 434
+								"line": 446,
+								"callLine": 443
 							}
 						]
 					},
@@ -24444,8 +24460,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 438,
-								"callLine": 434
+								"line": 447,
+								"callLine": 443
 							}
 						]
 					},
@@ -24460,8 +24476,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 443,
-								"callLine": 434
+								"line": 452,
+								"callLine": 443
 							}
 						]
 					},
@@ -24476,8 +24492,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 442,
-								"callLine": 434
+								"line": 451,
+								"callLine": 443
 							}
 						]
 					}
@@ -25068,8 +25084,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 767,
-								"callLine": 763
+								"line": 775,
+								"callLine": 771
 							}
 						]
 					},
@@ -25114,8 +25130,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 768,
-								"callLine": 763
+								"line": 776,
+								"callLine": 771
 							}
 						]
 					},
@@ -25270,8 +25286,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 641,
-								"callLine": 638
+								"line": 649,
+								"callLine": 646
 							}
 						]
 					},
@@ -25296,8 +25312,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 642,
-								"callLine": 638
+								"line": 650,
+								"callLine": 646
 							}
 						]
 					}
@@ -34146,8 +34162,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 465,
-								"callLine": 461
+								"line": 474,
+								"callLine": 470
 							}
 						]
 					},
@@ -34182,8 +34198,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 477,
-								"callLine": 461
+								"line": 486,
+								"callLine": 470
 							}
 						]
 					},
@@ -34198,8 +34214,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 471,
-								"callLine": 461
+								"line": 480,
+								"callLine": 470
 							}
 						]
 					},
@@ -34214,8 +34230,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 472,
-								"callLine": 461
+								"line": 481,
+								"callLine": 470
 							}
 						]
 					},
@@ -34230,8 +34246,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/encoding.ts",
-								"line": 466,
-								"callLine": 461
+								"line": 475,
+								"callLine": 470
 							}
 						]
 					}
@@ -37632,8 +37648,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 544,
-								"callLine": 541
+								"line": 545,
+								"callLine": 542
 							}
 						]
 					},
@@ -37668,8 +37684,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 543,
-								"callLine": 541
+								"line": 544,
+								"callLine": 542
 							}
 						]
 					},
@@ -37684,8 +37700,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 546,
-								"callLine": 541
+								"line": 547,
+								"callLine": 542
 							}
 						]
 					},
@@ -37700,8 +37716,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 545,
-								"callLine": 541
+								"line": 546,
+								"callLine": 542
 							}
 						]
 					}
@@ -37876,8 +37892,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 357,
-								"callLine": 352
+								"line": 358,
+								"callLine": 353
 							}
 						]
 					},
@@ -37892,8 +37908,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 356,
-								"callLine": 352
+								"line": 357,
+								"callLine": 353
 							}
 						]
 					},
@@ -37908,8 +37924,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 355,
-								"callLine": 352
+								"line": 356,
+								"callLine": 353
 							}
 						]
 					},
@@ -37974,8 +37990,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 354,
-								"callLine": 352
+								"line": 355,
+								"callLine": 353
 							}
 						]
 					},
@@ -37990,8 +38006,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 358,
-								"callLine": 352
+								"line": 359,
+								"callLine": 353
 							}
 						]
 					}
@@ -38237,8 +38253,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 458,
-								"callLine": 449
+								"line": 459,
+								"callLine": 450
 							}
 						]
 					},
@@ -38258,8 +38274,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 452,
-								"callLine": 449
+								"line": 453,
+								"callLine": 450
 							}
 						]
 					},
@@ -38274,8 +38290,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 453,
-								"callLine": 449
+								"line": 454,
+								"callLine": 450
 							}
 						]
 					},
@@ -38345,8 +38361,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 451,
-								"callLine": 449
+								"line": 452,
+								"callLine": 450
 							}
 						]
 					},
@@ -38366,8 +38382,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 459,
-								"callLine": 449
+								"line": 460,
+								"callLine": 450
 							}
 						]
 					}
@@ -38392,8 +38408,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 475,
-								"callLine": 472
+								"line": 476,
+								"callLine": 473
 							}
 						]
 					},
@@ -38408,8 +38424,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 476,
-								"callLine": 472
+								"line": 477,
+								"callLine": 473
 							}
 						]
 					},
@@ -38474,8 +38490,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 474,
-								"callLine": 472
+								"line": 475,
+								"callLine": 473
 							}
 						]
 					},
@@ -38490,8 +38506,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 481,
-								"callLine": 472
+								"line": 482,
+								"callLine": 473
 							}
 						]
 					}
@@ -38516,8 +38532,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 436,
-								"callLine": 418
+								"line": 437,
+								"callLine": 419
 							}
 						]
 					},
@@ -38532,8 +38548,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 425,
-								"callLine": 418
+								"line": 426,
+								"callLine": 419
 							}
 						]
 					},
@@ -38548,8 +38564,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 421,
-								"callLine": 418
+								"line": 422,
+								"callLine": 419
 							}
 						]
 					},
@@ -38594,8 +38610,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 422,
-								"callLine": 418
+								"line": 423,
+								"callLine": 419
 							}
 						]
 					},
@@ -38630,8 +38646,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 420,
-								"callLine": 418
+								"line": 421,
+								"callLine": 419
 							}
 						]
 					},
@@ -38646,8 +38662,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 423,
-								"callLine": 418
+								"line": 424,
+								"callLine": 419
 							}
 						]
 					},
@@ -38662,8 +38678,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 437,
-								"callLine": 418
+								"line": 438,
+								"callLine": 419
 							}
 						]
 					},
@@ -38678,8 +38694,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 431,
-								"callLine": 418
+								"line": 432,
+								"callLine": 419
 							}
 						]
 					},
@@ -38694,8 +38710,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 430,
-								"callLine": 418
+								"line": 431,
+								"callLine": 419
 							}
 						]
 					},
@@ -38710,8 +38726,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 424,
-								"callLine": 418
+								"line": 425,
+								"callLine": 419
 							}
 						]
 					}
@@ -38736,8 +38752,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 175,
-								"callLine": 171
+								"line": 177,
+								"callLine": 173
 							}
 						]
 					},
@@ -38802,8 +38818,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 173,
-								"callLine": 171
+								"line": 175,
+								"callLine": 173
 							}
 						]
 					},
@@ -38818,8 +38834,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 174,
-								"callLine": 171
+								"line": 176,
+								"callLine": 173
 							}
 						]
 					}
@@ -39176,8 +39192,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 711,
-								"callLine": 708
+								"line": 712,
+								"callLine": 709
 							}
 						]
 					},
@@ -39212,8 +39228,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 712,
-								"callLine": 708
+								"line": 713,
+								"callLine": 709
 							}
 						]
 					},
@@ -39238,8 +39254,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 710,
-								"callLine": 708
+								"line": 711,
+								"callLine": 709
 							}
 						]
 					},
@@ -39254,8 +39270,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 715,
-								"callLine": 708
+								"line": 716,
+								"callLine": 709
 							}
 						]
 					}
@@ -39285,8 +39301,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 337,
-								"callLine": 332
+								"line": 338,
+								"callLine": 333
 							}
 						]
 					},
@@ -39306,8 +39322,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 335,
-								"callLine": 332
+								"line": 336,
+								"callLine": 333
 							}
 						]
 					},
@@ -39327,8 +39343,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 336,
-								"callLine": 332
+								"line": 337,
+								"callLine": 333
 							}
 						]
 					},
@@ -39398,8 +39414,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 334,
-								"callLine": 332
+								"line": 335,
+								"callLine": 333
 							}
 						]
 					},
@@ -39419,8 +39435,8 @@
 							},
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 338,
-								"callLine": 332
+								"line": 339,
+								"callLine": 333
 							}
 						]
 					}
@@ -39855,8 +39871,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 818,
-								"callLine": 808
+								"line": 847,
+								"callLine": 837
 							}
 						]
 					},
@@ -39871,8 +39887,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 817,
-								"callLine": 808
+								"line": 846,
+								"callLine": 837
 							}
 						]
 					},
@@ -39897,8 +39913,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 811,
-								"callLine": 808
+								"line": 840,
+								"callLine": 837
 							}
 						]
 					},
@@ -39923,8 +39939,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 815,
-								"callLine": 808
+								"line": 844,
+								"callLine": 837
 							}
 						]
 					},
@@ -39939,8 +39955,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 816,
-								"callLine": 808
+								"line": 845,
+								"callLine": 837
 							}
 						]
 					},
@@ -39965,8 +39981,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 810,
-								"callLine": 808
+								"line": 839,
+								"callLine": 837
 							}
 						]
 					},
@@ -39981,8 +39997,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 814,
-								"callLine": 808
+								"line": 843,
+								"callLine": 837
 							}
 						]
 					},
@@ -39997,8 +40013,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 812,
-								"callLine": 808
+								"line": 841,
+								"callLine": 837
 							}
 						]
 					},
@@ -40013,8 +40029,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 813,
-								"callLine": 808
+								"line": 842,
+								"callLine": 837
 							}
 						]
 					}
@@ -40039,8 +40055,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/live.ts",
-								"line": 610,
-								"callLine": 607
+								"line": 618,
+								"callLine": 615
 							}
 						]
 					}
@@ -44887,8 +44903,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 561,
-								"callLine": 558
+								"line": 562,
+								"callLine": 559
 							}
 						]
 					},
@@ -44923,8 +44939,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 560,
-								"callLine": 558
+								"line": 561,
+								"callLine": 559
 							}
 						]
 					},
@@ -44939,8 +44955,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 563,
-								"callLine": 558
+								"line": 564,
+								"callLine": 559
 							}
 						]
 					},
@@ -44955,8 +44971,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 562,
-								"callLine": 558
+								"line": 563,
+								"callLine": 559
 							}
 						]
 					}
@@ -44981,8 +44997,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 526,
-								"callLine": 521
+								"line": 527,
+								"callLine": 522
 							}
 						]
 					},
@@ -44997,8 +45013,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 525,
-								"callLine": 521
+								"line": 526,
+								"callLine": 522
 							}
 						]
 					},
@@ -45023,8 +45039,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 524,
-								"callLine": 521
+								"line": 525,
+								"callLine": 522
 							}
 						]
 					},
@@ -45089,8 +45105,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 523,
-								"callLine": 521
+								"line": 524,
+								"callLine": 522
 							}
 						]
 					},
@@ -45105,8 +45121,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 527,
-								"callLine": 521
+								"line": 528,
+								"callLine": 522
 							}
 						]
 					}
@@ -45131,8 +45147,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 624,
-								"callLine": 615
+								"line": 625,
+								"callLine": 616
 							}
 						]
 					},
@@ -45157,8 +45173,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 618,
-								"callLine": 615
+								"line": 619,
+								"callLine": 616
 							}
 						]
 					},
@@ -45173,8 +45189,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 619,
-								"callLine": 615
+								"line": 620,
+								"callLine": 616
 							}
 						]
 					},
@@ -45239,8 +45255,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 617,
-								"callLine": 615
+								"line": 618,
+								"callLine": 616
 							}
 						]
 					},
@@ -45255,8 +45271,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 625,
-								"callLine": 615
+								"line": 626,
+								"callLine": 616
 							}
 						]
 					}
@@ -45291,8 +45307,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 687,
-								"callLine": 684
+								"line": 688,
+								"callLine": 685
 							}
 						]
 					},
@@ -45307,8 +45323,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 688,
-								"callLine": 684
+								"line": 689,
+								"callLine": 685
 							}
 						]
 					},
@@ -45373,8 +45389,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 686,
-								"callLine": 684
+								"line": 687,
+								"callLine": 685
 							}
 						]
 					},
@@ -45389,8 +45405,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 693,
-								"callLine": 684
+								"line": 694,
+								"callLine": 685
 							}
 						]
 					}
@@ -45415,8 +45431,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 602,
-								"callLine": 584
+								"line": 603,
+								"callLine": 585
 							}
 						]
 					},
@@ -45431,8 +45447,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 591,
-								"callLine": 584
+								"line": 592,
+								"callLine": 585
 							}
 						]
 					},
@@ -45457,8 +45473,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 587,
-								"callLine": 584
+								"line": 588,
+								"callLine": 585
 							}
 						]
 					},
@@ -45503,8 +45519,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 588,
-								"callLine": 584
+								"line": 589,
+								"callLine": 585
 							}
 						]
 					},
@@ -45539,8 +45555,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 586,
-								"callLine": 584
+								"line": 587,
+								"callLine": 585
 							}
 						]
 					},
@@ -45555,8 +45571,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 589,
-								"callLine": 584
+								"line": 590,
+								"callLine": 585
 							}
 						]
 					},
@@ -45571,8 +45587,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 603,
-								"callLine": 584
+								"line": 604,
+								"callLine": 585
 							}
 						]
 					},
@@ -45587,8 +45603,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 597,
-								"callLine": 584
+								"line": 598,
+								"callLine": 585
 							}
 						]
 					},
@@ -45603,8 +45619,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 596,
-								"callLine": 584
+								"line": 597,
+								"callLine": 585
 							}
 						]
 					},
@@ -45619,8 +45635,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 590,
-								"callLine": 584
+								"line": 591,
+								"callLine": 585
 							}
 						]
 					}
@@ -45987,8 +46003,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 499,
-								"callLine": 494
+								"line": 500,
+								"callLine": 495
 							}
 						]
 					},
@@ -46013,8 +46029,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 497,
-								"callLine": 494
+								"line": 498,
+								"callLine": 495
 							}
 						]
 					},
@@ -46029,8 +46045,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 498,
-								"callLine": 494
+								"line": 499,
+								"callLine": 495
 							}
 						]
 					},
@@ -46085,8 +46101,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 507,
-								"callLine": 494
+								"line": 508,
+								"callLine": 495
 							}
 						]
 					},
@@ -46111,8 +46127,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 496,
-								"callLine": 494
+								"line": 497,
+								"callLine": 495
 							}
 						]
 					},
@@ -46127,8 +46143,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 500,
-								"callLine": 494
+								"line": 501,
+								"callLine": 495
 							}
 						]
 					},
@@ -46143,8 +46159,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 501,
-								"callLine": 494
+								"line": 502,
+								"callLine": 495
 							}
 						]
 					},
@@ -46159,8 +46175,8 @@
 						"evidence": [
 							{
 								"file": "apps/worker/src/orchestrator/ops/io.ts",
-								"line": 502,
-								"callLine": 494
+								"line": 503,
+								"callLine": 495
 							}
 						]
 					}

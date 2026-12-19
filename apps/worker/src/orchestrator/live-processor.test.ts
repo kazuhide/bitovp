@@ -722,6 +722,11 @@ function setup(
 				encodingId: string,
 				jobId?: string,
 			) => {
+				if (sql[0]?.includes('FROM "BitmovinAccount"'))
+					return [{ id: ACCOUNT_ID }];
+				if (sql[0]?.includes("pg_advisory_xact_lock")) return [];
+				if (sql[0]?.includes('SELECT id FROM "LiveChannel"'))
+					return [{ id: CHANNEL_ID }];
 				if (sql[0]?.includes('FROM "LiveSchedule"')) {
 					const schedule = await liveSchedule.findFirst();
 					return schedule?.id === channelId &&
@@ -1381,6 +1386,206 @@ describe("run-bound redundant RTMP ingest update", () => {
 			JSON.stringify(liveEffectMocks.markAmbiguous.mock.calls),
 		).not.toContain("secret-backup");
 		expect(liveEffectMocks.markAcked).not.toHaveBeenCalled();
+	});
+});
+
+describe("reserved static Live ingress", () => {
+	const key = "00000000-0000-4000-8000-000000000caf";
+	const version = "00000000-0000-4000-8000-000000000abc";
+	const free = { id: key, status: "UNASSIGNED" } as const;
+	const busy = { id: key, status: "ASSIGNED", encodingId: "other" } as const;
+	function makeFixture(automatic = false) {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		plan.liveInput = {
+			kind: "REDUNDANT_RTMP",
+			key: plan.liveInput.key,
+			name: "fixed",
+			staticIngestPoints: [
+				{
+					name: "primary",
+					streamKeyConfiguration: automatic
+						? { type: "GENERATE" }
+						: { type: "ASSIGN", streamKeyId: key },
+				},
+			],
+		};
+		plan.start.streamKey = "autoprimary";
+		const stepLog = initStepLog(compileLiveChannel(plan));
+		const h = setup({ plan, stepLog, bitmovinAccountId: ACCOUNT_ID });
+		h.deps.revealBitmovinAccount = vi.fn(async () => ({
+			apiKey: "fixture",
+			tenantOrgId: null,
+			resourceScopeVersion: version,
+		}));
+		const account = {
+			organizationId: CHANNEL_ID,
+			resourceScopeVersion: version,
+		};
+		const findUnique = vi.fn(async () => account);
+		Object.assign(h.deps.prisma, { bitmovinAccount: { findUnique } });
+		h.liveChannel.findMany.mockImplementation(
+			async () => [{ ...h.row, effectClaims: [], runs: h.runRows }] as never,
+		);
+		const get = vi
+			.mocked(h.sdk.getLiveStreamKeyMetadata)
+			.mockResolvedValue(free);
+		return { ...h, findUnique, get, account };
+	}
+	const job = { liveChannelId: CHANNEL_ID };
+	it("does no reservation lookups or account scope reads for a generated key", async () => {
+		const h = makeFixture(true);
+		await expect(h.process(job)).resolves.toMatchObject({ status: "RUNNING" });
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.findUnique).not.toHaveBeenCalled();
+	});
+	it("checks before input and START, allowing only a saved assignment for the current encoding", async () => {
+		const h = makeFixture();
+		h.get
+			.mockResolvedValueOnce(free)
+			.mockResolvedValueOnce({ ...busy, encodingId: "bm-live-enc" });
+		await expect(h.process(job)).resolves.toMatchObject({ status: "RUNNING" });
+		expect(h.get.mock.calls).toEqual([[key], [key]]);
+		expect(h.sdk.createRedundantRtmpInput).toHaveBeenCalledOnce();
+		expect(h.sdk.startLiveEncoding).toHaveBeenCalledOnce();
+		expect(
+			JSON.stringify(vi.mocked(h.sdk.startLiveEncoding).mock.calls),
+		).not.toContain(key);
+	});
+	it("rejects an assignment to a different known point even when the encoding matches", async () => {
+		const h = makeFixture();
+		vi.mocked(h.sdk.createRedundantRtmpInput).mockResolvedValueOnce({
+			id: "input",
+			assignedPoints: { [key]: "primary-id" },
+		});
+		h.get.mockResolvedValueOnce(free).mockResolvedValueOnce({
+			...busy,
+			encodingId: "bm-live-enc",
+			pointId: "other-id",
+		});
+		await expect(h.process(job)).rejects.toThrow("LIVE_STREAM_KEY_IN_USE");
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.row.bitmovinEncodingId).toBe("bm-live-enc");
+	});
+	it("honors cancellation requested during a reservation read without creating an input", async () => {
+		const h = makeFixture();
+		h.get.mockImplementationOnce(async () => {
+			requiredFixtureRun(h).cancelRequested = true;
+			return free;
+		});
+		await h.process(job);
+		expect(h.sdk.createRedundantRtmpInput).not.toHaveBeenCalled();
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.row.status).toBe("STOPPED");
+	});
+	it("refuses a newly occupied key before any create or intent journal", async () => {
+		const h = makeFixture();
+		h.get.mockResolvedValueOnce(busy);
+		await expect(h.process(job)).rejects.toThrow("LIVE_STREAM_KEY_IN_USE");
+		expect(h.sdk.createRedundantRtmpInput).not.toHaveBeenCalled();
+		expect(h.sdk.createEncoding).not.toHaveBeenCalled();
+		expect(
+			(h.row.stepLog as StepLogEntry[]).every(
+				(e) => e.status === "PENDING" && !e.startedAt,
+			),
+		).toBe(true);
+	});
+	it("does not invent a send when a second observation becomes unavailable", async () => {
+		const h = makeFixture();
+		h.get
+			.mockResolvedValueOnce(free)
+			.mockRejectedValueOnce(new Error("synthetic-secret"));
+		await expect(h.process(job)).rejects.toThrow(
+			"LIVE_STREAM_KEY_CHECK_PENDING",
+		);
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(h.row.bitmovinEncodingId).toBe("bm-live-enc");
+		const start = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "START_LIVE_ENCODING",
+		);
+		expect(start?.status).toBe("PENDING");
+		expect(start?.startedAt).toBeUndefined();
+		expect(JSON.stringify(h.row)).not.toContain("synthetic-secret");
+	});
+	it("disallows a changed scope and a lost lease while reading metadata", async () => {
+		const h = makeFixture();
+		h.get.mockImplementationOnce(async () => {
+			h.account.resourceScopeVersion = randomUUID();
+			return free;
+		});
+		await expect(h.process(job)).rejects.toThrow("LIVE_STREAM_KEY_RESELECT");
+		expect(h.sdk.createRedundantRtmpInput).not.toHaveBeenCalled();
+		const stale = makeFixture();
+		stale.get.mockImplementationOnce(async () => {
+			stale.row.provisionClaimedAt = new Date("2099-01-01T00:00:00Z");
+			return free;
+		});
+		await stale.process(job);
+		expect(stale.sdk.createRedundantRtmpInput).not.toHaveBeenCalled();
+		expect(stale.sdk.startLiveEncoding).not.toHaveBeenCalled();
+	});
+	it("retains the first interrupted input timestamp instead of repeating the POST", async () => {
+		const h = makeFixture();
+		const input = (h.row.stepLog as StepLogEntry[]).find(
+			(e) => e.kind === "CREATE_INPUT_REDUNDANT_RTMP",
+		);
+		if (!input) throw new Error("Missing input");
+		input.status = "PENDING";
+		input.startedAt = "2026-06-11T23:59:00.000Z";
+		await expect(h.process(job)).rejects.toThrow(
+			"LIVE_STREAM_KEY_CHECK_PENDING",
+		);
+		expect(h.sdk.createRedundantRtmpInput).not.toHaveBeenCalled();
+		expect(h.get).not.toHaveBeenCalled();
+		expect(
+			(h.row.stepLog as StepLogEntry[]).find((e) => e.kind === input.kind)
+				?.startedAt,
+		).toBe(input.startedAt);
+	});
+	it.each([
+		"RUNNING",
+		"CREATED",
+	])("reconciles a prior START against %s with no metadata read or second send", async (status) => {
+		const h = makeFixture();
+		for (const entry of h.row.stepLog as StepLogEntry[]) {
+			if (entry.kind === "START_LIVE_ENCODING") {
+				entry.status = "RUNNING";
+				entry.startedAt = "2026-06-11T23:59:00.000Z";
+				break;
+			}
+			entry.status = "DONE";
+			entry.resourceId =
+				entry.kind === "CREATE_ENCODING"
+					? "bm-live-enc"
+					: `existing-${entry.step}`;
+		}
+		Object.assign(h.row, {
+			status: "PROVISIONING",
+			bitmovinEncodingId: "bm-live-enc",
+		});
+		h.runRows.push({
+			id: LIVE_TO_VOD_RUN_ID,
+			seq: 1,
+			status: "PROVISIONING",
+			bitmovinEncodingId: "bm-live-enc",
+		});
+		vi.mocked(h.sdk.getEncodingStatus).mockResolvedValue({ status });
+		if (status === "RUNNING")
+			await expect(h.process(job)).resolves.toMatchObject({
+				status: "RUNNING",
+			});
+		else
+			await expect(h.process(job)).rejects.toThrow(
+				"LIVE_STREAM_KEY_CHECK_PENDING",
+			);
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.sdk.startLiveEncoding).not.toHaveBeenCalled();
+		expect(
+			(h.row.stepLog as StepLogEntry[]).find(
+				(e) => e.kind === "START_LIVE_ENCODING",
+			)?.startedAt,
+		).toBe("2026-06-11T23:59:00.000Z");
 	});
 });
 

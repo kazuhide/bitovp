@@ -1,3 +1,4 @@
+import { liveChannelPlanSchema } from "@bitovp/core";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
@@ -7,11 +8,14 @@ import {
 	DEFAULT_LIVE_WIZARD_STATE,
 	type LiveWizardState,
 } from "./build-live-plan";
+import { parseImportedLivePlan } from "./live-plan-import";
 import {
 	evaluateLivePlanDocument,
 	evaluateLiveWizardState,
 	LivePlanPreview,
+	LivePlanSummary,
 } from "./live-plan-preview";
+import { newLiveState } from "./live-presets";
 
 /** Fixture-equivalent state (live-rtmp-simple — 30 compiled ops; streams reference the input directly, no ingest stream). */
 const completeState: LiveWizardState = {
@@ -208,7 +212,85 @@ describe("evaluateLiveWizardState", () => {
 });
 
 describe("LivePlanPreview", () => {
-	it("displays the canonical Live JSON by default with the operation count", () => {
+	it.each([
+		"RTMP",
+		"REDUNDANT_RTMP",
+	] as const)("cannot submit a copied %s preview until every masked publishing key is supplied", async (inputKind) => {
+		const user = userEvent.setup();
+		const dynamic = inputKind === "REDUNDANT_RTMP";
+		const points = [
+			{ applicationName: "liveA", streamKey: "primaryFeed" },
+			{ applicationName: "liveB", streamKey: "backupFeed" },
+		];
+		const evaluation = evaluateLiveWizardState({
+			...completeState,
+			inputKind,
+			redundantRtmp: {
+				...completeState.redundantRtmp,
+				pointsMode: "DYNAMIC",
+				ingestPoints: points,
+				staticIngestPoints: [],
+			},
+		});
+		if (!evaluation.ok) throw Error(evaluation.zodMessage);
+		expect(evaluation.ops.length).toBeGreaterThan(0);
+		const before = JSON.stringify(evaluation);
+		renderL(<LivePlanPreview evaluation={evaluation} />);
+		await user.click(screen.getByRole("button", { name: "Copy preview" }));
+		const text = await navigator.clipboard.readText();
+		expect(text).toBe(screen.getByTestId("live-plan-json").textContent);
+		expect(text).not.toContain(completeState.start.streamKey);
+		for (const { streamKey } of points) expect(text).not.toContain(streamKey);
+
+		const copy = JSON.parse(text);
+		expect(copy.muxings).toEqual(evaluation.plan.muxings);
+		const blocked = () => {
+			expect(liveChannelPlanSchema.safeParse(copy).success).toBe(false);
+			expect(parseImportedLivePlan(JSON.stringify(copy))).toMatchObject({
+				ok: true,
+				imported: { evaluation: { ok: false } },
+			});
+			expect(evaluateLivePlanDocument(copy).ok).toBe(false);
+		};
+		blocked();
+		expect(copy.start.streamKey).toBeNull();
+		copy.start.streamKey = completeState.start.streamKey;
+		if (dynamic) {
+			for (const [index, point] of points.entries()) {
+				blocked();
+				expect(copy.liveInput.ingestPoints[index].streamKey).toBeNull();
+				copy.liveInput.ingestPoints[index].streamKey = point.streamKey;
+			}
+		}
+		expect(evaluateLivePlanDocument(copy)).toEqual(evaluation);
+		expect(JSON.stringify(evaluation)).toBe(before);
+	});
+	it("displays the verified reservation name for each channel even when its UUID was uppercase", () => {
+		const state = newLiveState("redundant-rtmps-dvr", "live/sample");
+		state.accountId = completeState.accountId;
+		state.output.credentialId = completeState.output.credentialId;
+		state.output.bucket = "events";
+		const id = "11111111-1111-4111-8111-1111111111aa";
+		state.redundantRtmp.staticIngestPoints[0] = {
+			name: "primary",
+			streamKeyType: "ASSIGN",
+			streamKeyId: id.toUpperCase(),
+		};
+		const evaluation = evaluateLiveWizardState(state);
+		if (!evaluation.ok) throw Error(evaluation.zodMessage);
+		renderL(
+			<LivePlanSummary
+				plan={evaluation.plan}
+				ops={evaluation.ops}
+				reservationNames={{ [id]: "West station" }}
+			/>,
+		);
+		expect(screen.getByText(/primary · West station · Reuse/)).toBeVisible();
+		expect(screen.getByText(/backup · Update the sender/)).toBeVisible();
+		expect(document.body.textContent).not.toContain("autoprimary");
+		expect(document.body.textContent).not.toContain(state.output.credentialId);
+	});
+	it("displays the Live JSON preview by default with the operation count", () => {
 		renderL(
 			<LivePlanPreview evaluation={evaluateLiveWizardState(completeState)} />,
 		);
@@ -386,4 +468,43 @@ it("leaves a video codec error visible when an earlier retired track shares its 
 	if (!original) throw Error("missing video codec mismatch");
 	renderL(<LivePlanPreview evaluation={evaluation} />);
 	expect(screen.getByText(original.message, { exact: false })).toBeVisible();
+});
+
+it.each([
+	"recording-only",
+	"mirror-1",
+])("lists every target once when the recording goes to %s", (recordingKey) => {
+	const state = newLiveState("live-archive-mp4", "live/show");
+	state.accountId = completeState.accountId;
+	state.output.credentialId = completeState.output.credentialId;
+	state.output.bucket = "origin";
+	const output = (bucket: string) => ({ ...state.output, bucket });
+	state.mirror = output("mirror-1");
+	state.additionalMirrors = [{ key: "mirror-2", output: output("mirror-2") }];
+	if (!state.archive) throw Error("Missing recording");
+	if (recordingKey === "recording-only")
+		state.archive.output = output(recordingKey);
+	state.archive.muxing.destination.outputKey = recordingKey;
+	const evaluation = evaluateLiveWizardState(state);
+	if (!evaluation.ok) throw Error(evaluation.zodMessage);
+	expect(evaluation.issues.filter((i) => i.level === "error")).toEqual([]);
+	renderL(<LivePlanSummary plan={evaluation.plan} ops={evaluation.ops} />);
+	for (const bucket of ["origin", "mirror-1", "mirror-2"]) {
+		for (const mux of evaluation.plan.muxings) {
+			if (mux.kind !== "MP4" && mux.destination)
+				expect(
+					screen.getByText(`${bucket} · ${mux.destination.path}`),
+				).toBeVisible();
+		}
+		for (const manifest of evaluation.plan.liveManifests)
+			expect(
+				screen.getByText(
+					`${bucket} · ${manifest.destination.path}/${manifest.manifestName}`,
+				),
+			).toBeVisible();
+	}
+	const file = `${state.archive.muxing.destination.path}/archive.mp4`;
+	for (const target of new Set([recordingKey, "mirror-1", "mirror-2"]))
+		expect(screen.getByText(`${target} · ${file}`)).toBeVisible();
+	expect(screen.queryByText(`origin · ${file}`)).toBeNull();
 });

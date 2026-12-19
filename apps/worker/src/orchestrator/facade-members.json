@@ -130,6 +130,7 @@
 	"getLiveHeartbeat",
 	"getLiveInsertableContent",
 	"getLiveStartRequest",
+	"getLiveStreamKeyMetadata",
 	"getManifestRoleAcl",
 	"getSmoothManifestStatus",
 	"getStreamContext",

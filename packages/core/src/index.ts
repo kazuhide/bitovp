@@ -696,6 +696,7 @@ export {
 	compileLiveRunStepLog,
 	effectiveLivePlanForRun,
 	hasMsl5Marker,
+	isDedicatedLiveIngestRoot,
 	liveRunSegment,
 	outputHasMsl5Marker,
 	PROVISION_LEASE_RELEASE,
@@ -812,6 +813,15 @@ export {
 	SCHEDULE_LEAD_MARGIN_SECONDS,
 	startupProfile,
 } from "./live/startup";
+export {
+	LiveStreamKeyError,
+	type LiveStreamKeyMetadata,
+	type LiveStreamKeyPhase,
+	liveStreamKeyIds,
+	maySendLiveStreamKey,
+	readLiveStreamKeyMetadata,
+	requireLiveStreamKeys,
+} from "./live/stream-key-admission";
 export {
 	type LiveUploadOutlier,
 	liveUploadOutliers,

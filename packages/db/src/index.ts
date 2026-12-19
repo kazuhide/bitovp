@@ -246,6 +246,13 @@ export {
 	settleExhaustedStopSchedules,
 } from "./live-stop-delivery";
 export {
+	admitLiveStreamKeys,
+	type LiveStreamKeyReader,
+	liveStreamKeyTransaction,
+	observeLiveStreamKeys,
+	pollingLiveStreamEncoding,
+} from "./live-stream-key-admission";
+export {
 	claimLiveToVodAttempt,
 	LiveToVodFenceError,
 	persistLiveToVodAttempt,

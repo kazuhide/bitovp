@@ -7,7 +7,16 @@ import {
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import { relaySourcePrefix } from "@/lib/live-delivery";
+import { liveOutputName } from "@/lib/output-path";
 import { buildLiveChannelPlan } from "./build-live-plan";
+import {
+	withEvaluationFolder,
+	withEvaluationStorage,
+} from "./evaluation-output";
+import {
+	isStorageLivePreset,
+	STORAGE_LIVE_PRESETS,
+} from "./evaluation-presets";
 import { evaluateLiveWizardState } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import {
@@ -35,7 +44,8 @@ function channel(preset: LivePreset | undefined) {
 	state.accountId = "00000000-0000-4000-8000-000000000001";
 	state.output.credentialId = "00000000-0000-4000-8000-000000000002";
 	state.output.bucket = "sample-bucket";
-	if (state.inputKind === "RTMP") state.start.streamKey = "demo";
+	if (state.inputKind === "RTMP" || state.inputKind === "SRT")
+		state.start.streamKey = "demo";
 	return state;
 }
 
@@ -47,11 +57,36 @@ it.each([
 		fc.property(
 			prefix,
 			fc.integer({ min: 500_000, max: 3_000_000 }),
-			(folder, bitrate) => {
+			fc.constantFrom(960, 900, 864),
+			fc.constantFrom(96000, 160000, 192000),
+			fc.integer({ min: 20, max: 70 }),
+			(folder, bitrate, height, audioRate, windowSegments) => {
 				const base = channel(preset);
-				const state =
+				let state =
 					preset === "mediapackage-v1" ? relayPrefixState(base, folder) : base;
 				state.name = `配信 ${folder}`;
+				if (isStorageLivePreset(preset)) {
+					state = withEvaluationFolder(state, folder);
+					expect(state.output.basePath).toBe(
+						[folder, liveOutputName(state.name)].join("/"),
+					);
+					// Ladder edits first freeze the original keys, including the recording references.
+					const high = state.videos[0],
+						audio = state.audios[0];
+					if (!high || !audio) throw new Error("Preset is missing a track");
+					high.extras = { ...high.extras, key: "v1080" };
+					high.height = height;
+
+					audio.extras = { key: `a${audio.bitrate / 1000}` };
+					audio.bitrate = audioRate;
+					state.manifests.hls.timeshift = windowSegments * state.segmentLength;
+					state.manifests.dash.timeshift = windowSegments * state.segmentLength;
+					if (preset === "live-archive-mp4")
+						expect(state.archive?.muxing.destination.path).toBe(
+							[state.output.basePath, "archive"].join("/"),
+						);
+					else expect(state.archive).toBeUndefined();
+				}
 				for (const row of state.videos)
 					row.bitrate = bitrate + (row.height ?? 0);
 				const evaluated = evaluateLiveWizardState(state);
@@ -357,4 +392,58 @@ it.each([
 	expect(
 		relaySourcePrefix(liveChannelPlanSchema.parse(buildLiveChannelPlan(moved))),
 	).toBe("events/replay");
+});
+
+it.each(
+	STORAGE_LIVE_PRESETS,
+)("defaults only fresh %s AWS storage to PRIVATE after direct or browser selection", (preset) => {
+	fc.assert(
+		fc.property(
+			fc.constantFrom(
+				"GENERIC_S3",
+				"GCS_HMAC",
+				"GCS_SERVICE_ACCOUNT",
+				"AKAMAI_OBJECT_STORAGE",
+				"OCI_OBJECT_STORAGE",
+				"AZURE_BLOB",
+			),
+			fc.boolean(),
+			fc.boolean(),
+			prefix,
+			(provider, pick, isPublic, folder) => {
+				let state = channel(preset);
+				state.output.publicRead = isPublic;
+				const id = state.output.credentialId;
+				for (const current of [provider, "AWS_S3", provider]) {
+					state = withEvaluationStorage(
+						state,
+						[{ id, provider: current }],
+						id,
+						pick && current !== "AZURE_BLOB"
+							? { bucket: "events", path: folder }
+							: undefined,
+					);
+					state.output.bucket = "events";
+					const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+					const delivery = compileLiveChannel(plan).filter(
+						(op) =>
+							op.kind.startsWith("CREATE_MUXING_") ||
+							op.kind.startsWith("CREATE_MANIFEST_"),
+					);
+					expect(delivery).toHaveLength(
+						plan.muxings.length + plan.liveManifests.length,
+					);
+					for (const op of delivery) {
+						const value = current === "AWS_S3" ? "PRIVATE" : undefined;
+						expect(op.payload.acl).toBe(
+							op.kind !== "CREATE_MUXING_MP4" && isPublic
+								? "PUBLIC_READ"
+								: value,
+						);
+					}
+				}
+			},
+		),
+		{ numRuns: 12, seed: 20261219 },
+	);
 });

@@ -219,6 +219,13 @@ function optionFor(
 	return option;
 }
 
+function parseMaskedPreview(text: string | null) {
+	const raw = JSON.parse(text ?? "");
+	expect(raw.start.streamKey).toBeNull();
+	raw.start.streamKey = "synthetic";
+	return liveChannelPlanSchema.parse(raw);
+}
+
 it("uses an ASCII channel folder for both storage selection and manual folder entry", async () => {
 	const credentialId = "44444444-4444-4444-8444-444444444444";
 	const title = "Grafana Live Heartbeat Test • 2026-12-09";
@@ -256,8 +263,8 @@ it("uses an ASCII channel folder for both storage selection and manual folder en
 	);
 	async function previewPlan() {
 		await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
-		const plan = liveChannelPlanSchema.parse(
-			JSON.parse(screen.getByTestId("live-plan-json").textContent ?? ""),
+		const plan = parseMaskedPreview(
+			screen.getByTestId("live-plan-json").textContent,
 		);
 		await userEvent.keyboard("{Escape}");
 		return plan;
@@ -356,7 +363,7 @@ it("switches to a manifest-free MoQ plan and keeps storage ACL and name-based fo
 	expect(screen.getByRole("note", customLive)).toHaveTextContent(
 		"The selected output protocol uses Custom Live.",
 	);
-	const plan = liveChannelPlanSchema.parse(JSON.parse(json ?? "null"));
+	const plan = parseMaskedPreview(json);
 	expect(plan.outputs).toEqual([
 		expect.objectContaining({
 			kind: "MOQ",
@@ -761,8 +768,8 @@ describe("live wizard — Origin credential transitions", () => {
 	async function previewPlan() {
 		await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
 		await userEvent.click(screen.getByRole("button", { name: "Plan JSON" }));
-		const plan = liveChannelPlanSchema.parse(
-			JSON.parse(screen.getByTestId("live-plan-json").textContent ?? ""),
+		const plan = parseMaskedPreview(
+			screen.getByTestId("live-plan-json").textContent,
 		);
 		await userEvent.keyboard("{Escape}");
 		return plan;

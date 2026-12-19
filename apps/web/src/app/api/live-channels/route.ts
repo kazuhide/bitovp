@@ -9,9 +9,11 @@ import {
 	isFeederSupportedProvider,
 	isLocalGpuEnabled,
 	isSlateSupportedProvider,
+	LiveStreamKeyError,
 	liveChannelPlanSchema,
 	liveProgramScheduleSchema,
 	liveRunWindow,
+	liveStreamKeyIds,
 	masterKeyFromEnv,
 	type PlanIssue,
 	planHasErrors,
@@ -30,7 +32,7 @@ import {
 	verificationRequestBodySha256,
 } from "@bitovp/core";
 import { localGpuAllows } from "@bitovp/core/local-gpu";
-import type { Prisma } from "@bitovp/db";
+import { admitLiveStreamKeys, type Prisma } from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -62,6 +64,10 @@ import {
 } from "@/lib/server/http";
 import { latestRunsFor } from "@/lib/server/latest-runs";
 import { deliveryWhere } from "@/lib/server/live-delivery-filter";
+import {
+	observeChannelKeys,
+	writeLiveStart,
+} from "@/lib/server/live-stream-key-admission";
 import {
 	publicMoqListErrors,
 	publicScheduleOutcome,
@@ -513,6 +519,49 @@ async function ordinaryCreateReplay(
 	);
 }
 
+// A missing creation response can leave the reserved key ASSIGNED. This
+// strictly distinct body never reaches provisioning, even on an older server
+// (no plan). Return just the destination ID, after the normal tenant checks.
+const receiptQuery = z.strictObject({
+	mode: z.literal("inspectLiveCreation"),
+	requestDigest: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
+async function inspectLiveCreation(req: Request, raw: unknown) {
+	const query = receiptQuery.safeParse(raw);
+	const requestKey = req.headers.get("Idempotency-Key");
+	if (
+		!query.success ||
+		!requestKey ||
+		!/^[A-Za-z0-9._:-]{1,200}$/.test(requestKey)
+	)
+		return jsonError(400, "Invalid creation receipt");
+	try {
+		const ctx = await getServerContext();
+		const changed = changedCreationSession(req, ctx.tenant);
+		if (changed) return changed;
+		const receipt = await lookupCreateRequest(ctx.prisma, "LIVE_CHANNEL", {
+			requestKey,
+			requestSha256: query.data.requestDigest,
+		});
+		if (receipt.kind === "conflict") return createRequestConflictResponse();
+		if (receipt.kind === "none")
+			return jsonError(404, "Creation not confirmed", {
+				code: "CREATE_REQUEST_NOT_FOUND",
+			});
+		const row = await ctx.prisma.liveChannel.findUnique({
+			where: { id: receipt.resourceId },
+			select: { id: true, plan: true },
+		});
+		if (!row) return createRequestGoneResponse();
+		if (isAisaManagedLivePlan(row.plan) && !aisaLiveAccessAllowed(ctx.tenant))
+			return jsonError(404, "Not found");
+		return NextResponse.json({ id: row.id });
+	} catch (error) {
+		return routeError(error);
+	}
+}
+
 /**
  * Creates a live channel: parse plan (strict), run the live constraint
  * validator (error-level rails reject), compile, persist the parsed plan +
@@ -522,6 +571,11 @@ async function ordinaryCreateReplay(
  */
 export async function POST(req: Request) {
 	const rawBody = await readJson(req);
+	if (rawBody && typeof rawBody === "object" && "mode" in rawBody) {
+		const response = await inspectLiveCreation(req, rawBody);
+		response.headers.set("Cache-Control", "no-store");
+		return response;
+	}
 	const body = bodySchema.safeParse(rawBody);
 	if (!body.success) {
 		return validationError(body.error);
@@ -640,8 +694,11 @@ export async function POST(req: Request) {
 			bitmovinAccountId: plan.bitmovin.accountId,
 			actor: actorFrom(req),
 		});
+		const reserved = liveStreamKeyIds(plan);
 		const account = await ctx.bitmovinAccounts.get(plan.bitmovin.accountId);
 		if (!account) {
+			if (reserved.length)
+				throw new LiveStreamKeyError("LIVE_STREAM_KEY_RESELECT");
 			return jsonError(400, "Bitmovin account does not exist");
 		}
 		if (body.data.presetId !== undefined) {
@@ -814,9 +871,12 @@ export async function POST(req: Request) {
 				? compileAisaManagedLiveChannel(plan)
 				: compileLiveChannel(plan),
 		);
+		const observed = reserved.length
+			? await observeChannelKeys(ctx, { plan })
+			: null;
 		// One transaction: a channel with half its schedule rows would fire a
 		// START with no STOP — worse than either failing whole.
-		const created = await ctx.prisma.$transaction(async (tx) => {
+		const created = await writeLiveStart(ctx, !!observed, async (tx) => {
 			if (
 				verificationKey !== undefined &&
 				requestSha256 !== undefined &&
@@ -829,6 +889,7 @@ export async function POST(req: Request) {
 					requestSha256,
 				});
 			}
+			if (observed) await admitLiveStreamKeys(tx, observed, stepLog);
 			const { originPlayback, ...encoderPlan } = plan;
 			const row = await tx.liveChannel.create({
 				data: {
@@ -956,7 +1017,12 @@ export async function POST(req: Request) {
 			{ status: 201 },
 		);
 	} catch (err) {
-		if (ordinaryIdentity && isCreateRequestUniqueConflict(err)) {
+		// A concurrent receipt may have committed during the upstream lookup
+		// or the wait for the reservation lock. Its original response wins.
+		if (
+			ordinaryIdentity &&
+			(isCreateRequestUniqueConflict(err) || err instanceof LiveStreamKeyError)
+		) {
 			try {
 				const replay = await ordinaryCreateReplay(ctx.prisma, ordinaryIdentity);
 				if (replay) return replay;
@@ -977,7 +1043,7 @@ export async function POST(req: Request) {
 		if (
 			verificationKey !== undefined &&
 			requestSha256 !== undefined &&
-			isVerificationKeyConflict(err)
+			(isVerificationKeyConflict(err) || err instanceof LiveStreamKeyError)
 		) {
 			// EV-01: two sends of one key raced past the pre-check; the loser's
 			// insert hit the unique key (the transaction rolled back, so no
@@ -995,6 +1061,8 @@ export async function POST(req: Request) {
 				return routeError(lookupErr);
 			}
 		}
+		if (err instanceof LiveStreamKeyError)
+			return jsonError(err.status, err.code, { code: err.code });
 		return routeError(err);
 	}
 }

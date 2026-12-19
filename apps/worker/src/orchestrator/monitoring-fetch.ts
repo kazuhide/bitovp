@@ -2,8 +2,15 @@ import type { SdkFetch } from "./retrying-fetch";
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
-/** Monitoring GETs only. The caller's deadline covers headers and the full body. */
-export function createMonitoringFetch(deadline: AbortSignal): SdkFetch {
+/** Read-only, disjoint endpoint sets. The deadline covers headers and the full body. */
+export function createMonitoringFetch(
+	deadline: AbortSignal,
+	purpose: "monitoring" | "reservation" = "monitoring",
+): SdkFetch {
+	const allowed =
+		purpose === "reservation"
+			? /^\/v1\/encoding\/live\/stream-keys\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
+			: /^\/v1\/encoding\/encodings\/[^/]+\/(status|live\/heartbeat)$/;
 	return async (url, init) => {
 		const target = new URL(url);
 		const request = (init ?? {}) as RequestInit;
@@ -12,9 +19,7 @@ export function createMonitoringFetch(deadline: AbortSignal): SdkFetch {
 			target.search ||
 			target.hash ||
 			(request.method ?? "GET").toUpperCase() !== "GET" ||
-			!/^\/v1\/encoding\/encodings\/[^/]+\/(status|live\/heartbeat)$/.test(
-				target.pathname,
-			)
+			!allowed.test(target.pathname)
 		) {
 			throw new Error(
 				"Monitoring transport refuses unrelated provider operation",

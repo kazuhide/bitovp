@@ -1,7 +1,6 @@
 "use client";
 
 import type { CredentialSummaryWire } from "@bitovp/core";
-import { useState } from "react";
 import { audioKeys, videoKeys } from "@/app/vod/new/build-plan";
 import { StreamConditionsModeField } from "@/app/vod/new/packaging-compatibility-fields";
 import {
@@ -19,14 +18,16 @@ import { useT } from "@/lib/i18n/context";
 import {
 	DEFAULT_LIVE_WIZARD_STATE,
 	type LiveWizardState,
-	liveBasePath,
 } from "./build-live-plan";
 import {
+	automaticArchivePath,
+	liveArchiveDestination,
 	liveMirrorEntries,
 	liveOutputEntries,
 	liveOutputOptionLabel,
 } from "./live-output-model";
 import { liveStorageKind as storageKind } from "./mirror-model";
+import { useLiveStoragePicker } from "./use-live-storage-picker";
 
 type Archive = NonNullable<LiveWizardState["archive"]>;
 
@@ -44,8 +45,9 @@ export function LiveArchiveSection({
 	//  (owner): the archive-only storage's bucket AND folder are
 	// picked in the storage browser; the picked prefix becomes the archive
 	// path (without its trailing slash — the path field never carries one).
-	const [browse, setBrowse] = useState(false);
+
 	const output = archive?.output;
+	const browser = useLiveStoragePicker(output, credentials);
 	const vKeys = videoKeys(state.videos);
 	const aKeys = audioKeys(state.audios);
 	const videos = state.videos.flatMap((v, i) =>
@@ -125,7 +127,7 @@ export function LiveArchiveSection({
 												filename: "archive.mp4",
 												destination: {
 													outputKey: separateKey,
-													path: `${liveBasePath(state)}/archive`,
+													path: automaticArchivePath(state),
 													acl: "PRIVATE",
 												},
 											},
@@ -174,10 +176,14 @@ export function LiveArchiveSection({
 								id="lw-archive-audio"
 								value={archive.muxing.additionalStreamKeys?.[0] ?? ""}
 								onChange={(e) =>
-									patchMuxing({ additionalStreamKeys: [e.target.value] })
+									patchMuxing({
+										additionalStreamKeys: e.target.value
+											? [e.target.value]
+											: undefined,
+									})
 								}
 							>
-								<option value="">{t("liveArchive.selectStream")}</option>
+								<option value="">{t("liveEvaluation.noAudio")}</option>
 								{archive.muxing.additionalStreamKeys?.[0] &&
 								!audios.some(
 									(a) => a.key === archive.muxing.additionalStreamKeys?.[0],
@@ -221,6 +227,7 @@ export function LiveArchiveSection({
 							value={archive.muxing.destination.outputKey}
 							onChange={(e) =>
 								patch({
+									pathMode: "manual",
 									output:
 										e.target.value === separateKey ? newOutput() : undefined,
 									muxing: {
@@ -271,25 +278,8 @@ export function LiveArchiveSection({
 										id="lw-archive-credential"
 										value={output.credentialId}
 										onChange={(e) => {
-											if (!e.target.value) {
-												patch({
-													output: { ...output, credentialId: "" },
-												});
-												return;
-											}
-											const kind = liveOutputKindForProvider(
-												credentials.find((c) => c.id === e.target.value)
-													?.provider,
-											);
-											if (storageKind(kind) && kind)
-												patch({
-													output: {
-														...output,
-														kind,
-														credentialId: e.target.value,
-														bucket: "",
-													},
-												});
+											const next = browser.select(e.target.value);
+											if (next) patch({ output: next });
 										}}
 									>
 										<option value="">{t("ui.selectCredential")}</option>
@@ -335,7 +325,7 @@ export function LiveArchiveSection({
 										<Button
 											variant="secondary"
 											size="sm"
-											onClick={() => setBrowse(true)}
+											onClick={browser.show}
 										>
 											{t("ui.browse")}
 										</Button>
@@ -343,29 +333,26 @@ export function LiveArchiveSection({
 								</div>
 							</Field>
 							<StoragePicker
-								open={browse}
+								open={browser.open}
 								mode="prefix"
 								providers={[...BROWSABLE_STORAGE_PROVIDERS]}
 								initialCredentialId={output.credentialId}
 								initialBucket={output.bucket}
-								onClose={() => setBrowse(false)}
-								onSelect={({ credentialId, bucket, path }) => {
-									const kind = liveOutputKindForProvider(
-										credentials.find((c) => c.id === credentialId)?.provider,
-									);
-									if (kind && storageKind(kind)) {
+								onClose={browser.close}
+								onSelect={(selection) => {
+									const next = browser.accept(selection);
+									if (next)
 										patch({
-											output: { ...output, kind, credentialId, bucket },
+											pathMode: "manual",
+											output: next,
 											muxing: {
 												...archive.muxing,
 												destination: {
 													...archive.muxing.destination,
-													path: path.replace(/\/+$/, ""),
+													path: selection.path.replace(/\/+$/, ""),
 												},
 											},
 										});
-									}
-									setBrowse(false);
 								}}
 							/>
 						</div>
@@ -373,6 +360,31 @@ export function LiveArchiveSection({
 					<div className="grid gap-3 sm:grid-cols-2">
 						<Field
 							label={t("liveArchive.path")}
+							trailing={
+								storageKind(state.output.kind) &&
+								!archive.output &&
+								archive.muxing.destination.outputKey === "origin" &&
+								archive.pathMode !== "auto" ? (
+									<Button
+										size="sm"
+										variant="secondary"
+										onClick={() =>
+											patch({
+												pathMode: "auto",
+												muxing: {
+													...archive.muxing,
+													destination: {
+														...archive.muxing.destination,
+														path: automaticArchivePath(state),
+													},
+												},
+											})
+										}
+									>
+										{t("liveEvaluation.followOutput")}
+									</Button>
+								) : undefined
+							}
 							htmlFor="lw-archive-path"
 							help={t("liveArchive.pathHelp")}
 						>
@@ -380,10 +392,14 @@ export function LiveArchiveSection({
 								id="lw-archive-path"
 								value={archive.muxing.destination.path}
 								onChange={(e) =>
-									patchMuxing({
-										destination: {
-											...archive.muxing.destination,
-											path: e.target.value,
+									patch({
+										pathMode: "manual",
+										muxing: {
+											...archive.muxing,
+											destination: {
+												...archive.muxing.destination,
+												path: e.target.value,
+											},
 										},
 									})
 								}
@@ -403,16 +419,20 @@ export function LiveArchiveSection({
 					<Field label={t("liveArchive.access")} htmlFor="lw-archive-access">
 						<SelectNative
 							id="lw-archive-access"
-							value={archive.muxing.destination.acl ?? ""}
+							value={liveArchiveDestination(state, archive).acl ?? ""}
 							onChange={(e) =>
-								patchMuxing({
-									destination: {
-										...archive.muxing.destination,
-										acl:
-											e.target.value === "PRIVATE" ||
-											e.target.value === "PUBLIC_READ"
-												? e.target.value
-												: undefined,
+								patch({
+									privateOnS3: undefined,
+									muxing: {
+										...archive.muxing,
+										destination: {
+											...archive.muxing.destination,
+											acl:
+												e.target.value === "PRIVATE" ||
+												e.target.value === "PUBLIC_READ"
+													? e.target.value
+													: undefined,
+										},
 									},
 								})
 							}

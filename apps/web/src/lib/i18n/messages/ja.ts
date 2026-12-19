@@ -1,10 +1,20 @@
 import type { Messages } from "./en";
+import {
+	liveEvaluation,
+	liveEvaluationGallery,
+	liveEvaluationSetup,
+} from "./live-evaluation-ja";
+import { liveKeys } from "./live-keys-ja";
+import { liveSend } from "./live-send-ja";
 
 /* Japanese catalog. `satisfies Messages` checks complete key coverage without widening literal values. Keep wire identifiers verbatim, localize prose consistently, and share the provisioning clause so scheduling hints cannot contradict each other. Callers supply punctuation. */
 const PROVISIONS_AT_CREATE =
 	"チャンネルは作成後すぐに起動準備を始めます。Live Encoding の料金プランによっては、入力送出予定時刻より前にも料金が発生する場合があります";
 
 export const ja = {
+	liveEvaluation,
+	liveSend,
+	liveKeys,
 	localGpu: {
 		timelineHelp:
 			"素材を選んで使用範囲を指定したり、クリップを差し替えたりできます。MP4 プレビューを生成せずに CPU で素材を準備できます。",
@@ -2296,6 +2306,13 @@ export const ja = {
 			"{count} 件の編集用メディアと履歴を保護しています。これらがある間は、コンテンツライブラリと関連する認証情報をリセットできません。ほかのデータをリセットする場合は、コンテンツライブラリの選択を外してください。",
 		resetCmafOperationPending:
 			"設定の「Encoding リソース」で保留中の CMAF 操作を確認してください。結果が確定すると Bitmovin アカウントをリセットできます。",
+		streamKeyDuplicate: "主系と予備系に別の予約キーを選んでください。",
+		streamKeyInUse:
+			"使用中の予約キーです。別のキーを選ぶか、先行する配信の終了を待ってください。",
+		streamKeyReselect:
+			"このキーを使用できません。アカウントを確認し、一覧から選び直してください。",
+		streamKeyCheckPending:
+			"予約キーの状態を確認できません。しばらく待ってから再確認してください。",
 		liveNotStartable:
 			"チャンネルの状態は {status} です。CREATED、ERROR、STOPPED のときに開始できます。画面を更新し、現在の状態を確認してください。",
 		liveRunAlreadyActive:
@@ -4575,6 +4592,7 @@ export const ja = {
 		retiredOutput:
 			"SFTP 出力では配信を開始できません。「設定をコピーして編集」で出力先を変更してください。",
 		setup: {
+			...liveEvaluationSetup,
 			missing: "未入力・要確認",
 			preset: "配信プリセット",
 			standard: "通常のライブ配信",
@@ -9015,6 +9033,7 @@ export const ja = {
 			"Bitmovin がこの Zixi ブロードキャスタから取得します。保存済みの認証情報を使います",
 	},
 	presetGallery: {
+		...liveEvaluationGallery,
 		// Family labels + one title/description pair per SAMPLE_PRESETS name
 		// (keys ARE the stable preset names — : core is UI-free, the
 		// copy lives here; the gallery's totality test fails on a missing pair).

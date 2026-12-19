@@ -54,6 +54,9 @@ export type LiveChannelDeps = {
 		 */
 		stamp?: CreateStamp;
 		monitoringSignal?: AbortSignal;
+		/** Only individual Live stream-key GETs, with a new deadline per observation. */
+		reservationSignal?: AbortSignal;
+		withholdProviderDetails?: true;
 		startControl?: StartRetryControl;
 		aisaLive?: AisaLiveControl;
 	}): SdkOps;

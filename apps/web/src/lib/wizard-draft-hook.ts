@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "./auth/use-session";
+import { creationIntentDigest } from "./creation-submission-digest";
 import {
 	copiedJobDraftSlot,
 	discardWizardDraft,
@@ -29,6 +30,7 @@ function matchesDraft(
 export function useWizardDraft({
 	kind,
 	context,
+	liveRecoveryContext = context,
 	legacyCopiedJobId,
 	value,
 	step,
@@ -37,6 +39,7 @@ export function useWizardDraft({
 }: {
 	kind: WizardDraftKind;
 	context: string | null;
+	liveRecoveryContext?: string | null;
 	legacyCopiedJobId?: string;
 	value: unknown;
 	step: number;
@@ -96,13 +99,24 @@ export function useWizardDraft({
 	// An in-flight submission may finish while the same bound user refreshes.
 	// This scope is used only for completing that submission's local draft.
 	const completionKey = useRef<string | null>(null);
-	const completionContext =
+	const completionIdentity =
 		session.status === "success" &&
 		cachedIdentity &&
-		JSON.stringify(cachedIdentity) === boundIdentity.current &&
-		context !== null
-			? draftKey(cachedIdentity, kind, context)
+		JSON.stringify(cachedIdentity) === boundIdentity.current
+			? cachedIdentity
 			: null;
+	const completionContext =
+		completionIdentity && context !== null
+			? draftKey(completionIdentity, kind, context)
+			: null;
+	// Importing a document suspends autosave. The original wizard slot
+	// remains available only for authenticated, digest-bound cleanup.
+	const recoveryKey =
+		kind === "live" && completionIdentity && liveRecoveryContext !== null
+			? draftKey(completionIdentity, kind, liveRecoveryContext)
+			: null;
+	const currentRecoveryKey = useRef(recoveryKey);
+	currentRecoveryKey.current = recoveryKey;
 	completionKey.current = legacyCopiedJobId
 		? copySlot?.canonicalKey === completionContext
 			? copySlot.key
@@ -133,6 +147,9 @@ export function useWizardDraft({
 		retained: WizardDraft | null;
 		pending: WizardDraft | null;
 		baseline: string;
+		// A receipt check can leave the editor mounted (e.g. a deleted
+		// channel). Ignore step navigation, but save the next actual edit.
+		recoveredValue?: string;
 	}>();
 	const latest = useRef<typeof loaded>(undefined);
 	const present = useCallback((next: NonNullable<typeof loaded>) => {
@@ -228,7 +245,9 @@ export function useWizardDraft({
 			loaded?.key !== key ||
 			loaded.pending ||
 			completed.current === key ||
-			serialized === loaded.baseline
+			serialized === loaded.baseline ||
+			(loaded.recoveredValue !== undefined &&
+				JSON.stringify(JSON.parse(serialized).value) === loaded.recoveredValue)
 		)
 			return;
 		let active = true;
@@ -237,6 +256,7 @@ export function useWizardDraft({
 				withWizardDraftLock(key, () => {
 					if (
 						!active ||
+						latest.current !== loaded ||
 						currentKey.current !== key ||
 						completed.current === key
 					)
@@ -253,6 +273,76 @@ export function useWizardDraft({
 	const available = key !== null && loaded?.key === key && !!loaded.pending;
 	return {
 		available,
+		// Store only the digest of the already projected form, bound to the
+		// original account and draft slot. Never persist an unredacted plan.
+		liveSubmissionDigest() {
+			return kind === "live" && key
+				? creationIntentDigest([key, JSON.parse(serialized).value])
+				: undefined;
+		},
+		async finishRecoveredLive(digest: string) {
+			if (
+				!recoveryKey ||
+				kind !== "live" ||
+				recoveryKey !== currentRecoveryKey.current
+			)
+				return;
+			const matchesCurrent =
+				key === recoveryKey &&
+				(await creationIntentDigest([
+					recoveryKey,
+					JSON.parse(serialized).value,
+				])) === digest;
+			const offered =
+				latest.current?.key === recoveryKey ? latest.current.pending : null;
+			const matchesOffer =
+				offered &&
+				(await creationIntentDigest([recoveryKey, offered.value])) === digest;
+			const matching: string[] = [];
+			const copies = new Map<string, string>();
+			for (const slot of [recoveryKey, `${recoveryKey}:working`]) {
+				const existing = readWizardDraftRecord(slot, kind);
+				if (
+					existing &&
+					(await creationIntentDigest([recoveryKey, existing.draft.value])) ===
+						digest
+				) {
+					matching.push(slot);
+					copies.set(slot, existing.serialized);
+				}
+			}
+			await withWizardDraftLock(recoveryKey, () => {
+				if (recoveryKey !== currentRecoveryKey.current) return;
+				for (const slot of matching) {
+					// A sibling tab may have updated this slot while hashing.
+					if (!matchesDraft(slot, copies.get(slot))) continue;
+					discardWizardDraft(slot);
+					observed.current.set(slot, null);
+					accepted.current.delete(slot);
+					lastWritten.current.delete(slot);
+				}
+				const active = latest.current;
+				if (!mounted.current || active?.key !== recoveryKey) return;
+				const removeOffer = matchesOffer && active.pending === offered;
+				if (!matchesCurrent && !removeOffer) return;
+				// Clearing a not-yet-restored offer leaves the original empty form
+				// on screen. Do not turn that default into a new saved draft.
+				const baseline = matchesCurrent ? serialized : active.baseline;
+				const next = {
+					...active,
+					baseline,
+					recoveredValue: JSON.stringify(JSON.parse(baseline).value),
+					pending: removeOffer ? null : active.pending,
+				};
+				if (
+					removeOffer &&
+					(offerChangedDraft(next, `${recoveryKey}:working`) ||
+						offerChangedDraft(next, recoveryKey))
+				)
+					return;
+				present(next);
+			});
+		},
 		pending: available ? loaded?.pending : null,
 		retained: key && key === loaded?.key ? loaded.retained : null,
 		restore(retainOriginal = false) {

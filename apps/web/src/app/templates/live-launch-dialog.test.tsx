@@ -1,7 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+	liveChannelPlanSchema,
+	rebaseDestinations,
+	renderTemplateOutputPrefix,
+} from "@bitovp/core";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildLiveChannelPlan } from "@/app/live/new/build-live-plan";
+import { newLiveState } from "@/app/live/new/live-presets";
+import { ApiError } from "@/lib/api";
+import { createSubmissionClient } from "@/lib/creation-submission";
+import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+import { sha256 } from "@/lib/creation-submission-digest";
 import { renderWithOperatorSession as renderWithQuery } from "@/test/render";
 import { LiveLaunchDialog } from "./live-launch-dialog";
 
@@ -23,6 +34,7 @@ afterEach(() => {
 	apiFetch.mockReset();
 	routerPush.mockReset();
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 });
 
 const ID = "11111111-2222-4333-8444-555555555555";
@@ -286,6 +298,352 @@ describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
 		}
 	});
 
+	async function legacyLaunch(
+		preset: "cmaf-abr" | "ott-1080p-abr",
+		prefixTemplate: string,
+	) {
+		const relay = preset === "cmaf-abr";
+		const state = relay
+			? newLiveState("cmaf-abr")
+			: newLiveState("ott-1080p-abr", "live/sample");
+		state.accountId = ID;
+		state.output.credentialId = ID;
+		if (relay) {
+			state.start.streamKey = "synthetic";
+		} else {
+			state.output.bucket = "example";
+			state.redundantRtmp.staticIngestPoints = [
+				{ name: "primary", streamKeyType: "ASSIGN", streamKeyId: ID },
+			];
+			vi.stubGlobal(
+				"fetch",
+				vi
+					.fn()
+					.mockImplementation(async () =>
+						Response.json({ id: ID, status: "ASSIGNED", type: "RESERVED" }),
+					),
+			);
+		}
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+		const send = vi.fn().mockRejectedValue(new Error("response lost"));
+		const old = createSubmissionClient(
+			["org", "user", "live", `template:${ID}:3`],
+			{ storage: sessionStorage, send },
+		);
+		const seed = old.getSeed();
+		const render = (text: string, uuid: string) =>
+			renderTemplateOutputPrefix(text, {
+				objectKey: "",
+				templateName: "relay",
+				now: new Date(seed.createdAt),
+				uuid,
+			});
+		const name = render("{template} {date}", seed.nonce);
+		const version = { presetId: ID, presetRevision: 3 };
+		await expect(
+			old.submit(
+				{
+					plan,
+					name,
+					schedule: null,
+					prefixTemplate,
+					templateName: "relay",
+					...version,
+					renderedAt: seed.createdAt,
+				},
+				({ nonce }) => ({
+					plan: {
+						...liveChannelPlanSchema.parse(
+							rebaseDestinations(plan, render(prefixTemplate, nonce)),
+						),
+						name,
+					},
+					...version,
+				}),
+			),
+		).rejects.toThrow("response lost");
+		// Before the upgrade the template retained only intent metadata.
+		const storageKey = sessionStorage.key(0);
+		if (!storageKey) throw new Error("Missing receipt");
+		const stored = JSON.parse(sessionStorage.getItem(storageKey) || "");
+		delete stored.pending[0].currentLiveReceipt;
+		sessionStorage.setItem(storageKey, JSON.stringify(stored));
+		const original = send.mock.calls[0]?.[1];
+		const digest = await sha256(
+			canonicalCreateRequestJson(JSON.parse(original.body)),
+		);
+		return { plan, original, digest };
+	}
+	it.each([
+		"deleted",
+		"rejected",
+	] as const)("keeps the same new relay key across a reload after the old custom prefix was %s", async (scenario) => {
+		const prefix = "my-prefix/{uuid}";
+		const { plan, original } = await legacyLaunch("cmaf-abr", prefix);
+		const calls = () =>
+			apiFetch.mock.calls.filter(([url]) => url === "/api/live-channels");
+		const requestKey = (init: RequestInit) =>
+			new Headers(init.headers).get("Idempotency-Key");
+		const creates: RequestInit[] = [];
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === `/api/presets/${ID}`)
+				return { id: ID, name: "relay", body: plan, revision: 3 };
+			if (!init) return [];
+			if (JSON.parse(String(init.body)).mode === "inspectLiveCreation") {
+				if (scenario === "deleted")
+					throw new ApiError(410, "deleted", { code: "CREATE_REQUEST_GONE" });
+				throw new ApiError(404, "missing", {
+					code: "CREATE_REQUEST_NOT_FOUND",
+				});
+			}
+			if (requestKey(init) === requestKey(original))
+				throw new ApiError(422, "expired schedule");
+			creates.push(init);
+			if (creates.length === 1) throw new Error("response lost");
+			return { id: ID };
+		});
+		const open = () =>
+			renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const first = open();
+		const field = await screen.findByLabelText(/Output prefix/);
+		fireEvent.change(field, { target: { value: prefix } });
+		fireEvent.click(
+			screen.getByRole("button", { name: "Check previous submission" }),
+		);
+		const separate = () =>
+			screen.findByRole("checkbox", { name: /separate channel/i });
+		if (scenario === "rejected") {
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Retry at the relay root" }),
+			);
+			fireEvent.click(await separate());
+			expect(calls()).toHaveLength(2);
+			expect(creates).toHaveLength(0);
+		}
+		await waitFor(() =>
+			expect(screen.queryByLabelText(/Output prefix/)).toBeNull(),
+		);
+		const launch = async () => {
+			const name = await screen.findByLabelText(/Channel name/i);
+			await waitFor(() => expect(name).not.toHaveValue(""));
+			fireEvent.change(name, { target: { value: "next broadcast" } });
+			fireEvent.click(screen.getByRole("button", { name: "Create channel" }));
+		};
+		await launch();
+		await waitFor(() => expect(creates).toHaveLength(1));
+		first.unmount();
+		open();
+		if (scenario === "rejected") {
+			expect(
+				await screen.findByRole("button", {
+					name: "Check previous submission",
+				}),
+			).toBeVisible();
+			fireEvent.click(await separate());
+		}
+		await launch();
+		await waitFor(() => expect(routerPush).toHaveBeenCalledWith(`/live/${ID}`));
+		expect(creates).toHaveLength(2);
+		expect(creates[0]?.body).toBe(creates[1]?.body);
+		expect(requestKey(creates[0] as RequestInit)).not.toBe(
+			requestKey(original),
+		);
+		expect(requestKey(creates[0] as RequestInit)).toBe(
+			requestKey(creates[1] as RequestInit),
+		);
+		if (scenario === "rejected")
+			expect(JSON.stringify(sessionStorage)).toContain(requestKey(original));
+	});
+
+	it.each([
+		["cmaf-abr", "{template}/{date}-{uuid}"],
+		["cmaf-abr", "my-prefix/{uuid}"],
+		["ott-1080p-abr", "events/{uuid}"],
+	] as const)("recovers a pre-upgrade %s launch using its original prefix %s without resubmitting", async (preset, prefixTemplate) => {
+		const relay = preset === "cmaf-abr";
+		const { plan, original, digest } = await legacyLaunch(
+			preset,
+			prefixTemplate,
+		);
+		const calls = () =>
+			apiFetch.mock.calls.filter(([url]) => url === "/api/live-channels");
+		apiFetch.mockImplementation(async (url: string) => {
+			if (url === `/api/presets/${ID}`)
+				return { id: ID, name: "relay", body: plan, revision: 3 };
+			if (prefixTemplate === "my-prefix/{uuid}" && calls().length === 2)
+				throw new ApiError(409, "conflict", {
+					code: "CREATE_REQUEST_CONFLICT",
+				});
+			if (calls().length === 1)
+				throw new ApiError(404, "pending", {
+					code: "CREATE_REQUEST_NOT_FOUND",
+				});
+			return { id: ID };
+		});
+		renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const field = await screen.findByLabelText(/Output prefix/);
+		const action = () =>
+			screen.getByRole("button", { name: "Check previous submission" });
+		if (relay)
+			expect(
+				screen.queryByRole("button", { name: /Create channel/i }),
+			).toBeNull();
+		else
+			expect(
+				screen.getByRole("button", { name: /Create channel/i }),
+			).toBeDisabled();
+		expect(
+			screen.queryByRole("button", { name: "Retry at the relay root" }),
+		).toBeNull();
+		fireEvent.change(field, { target: { value: "different" } });
+		fireEvent.click(action());
+		await screen.findByText(/Match the previous/);
+		expect(calls()).toHaveLength(0);
+		fireEvent.change(field, { target: { value: prefixTemplate } });
+		fireEvent.click(action());
+		await waitFor(() => expect(calls()).toHaveLength(1));
+		await waitFor(() => expect(action()).toBeEnabled());
+		if (relay)
+			expect(
+				screen.queryByRole("button", { name: /Create channel/i }),
+			).toBeNull();
+		else
+			expect(
+				screen.getByRole("button", { name: /Create channel/i }),
+			).toBeDisabled();
+		const retry = prefixTemplate === "my-prefix/{uuid}";
+		if (retry) {
+			// A previous request committed in the interval after the miss.
+			// The explicit corrected retry must retain the old lookup on conflict.
+			const button = screen.getByRole("button", {
+				name: "Retry at the relay root",
+			});
+			expect(screen.getByText(/will use the relay root/)).toBeVisible();
+			expect(calls()).toHaveLength(1);
+			fireEvent.click(button);
+			await waitFor(() => expect(calls()).toHaveLength(2));
+			const root = JSON.parse(calls()[1]?.[1].body).plan;
+			expect(collectDestinations(root).length).toBeGreaterThan(0);
+			expect(collectDestinations(root).every((path) => path === "/")).toBe(
+				true,
+			);
+			expect(field).toHaveValue(prefixTemplate);
+			await waitFor(() => expect(action()).toBeEnabled());
+		}
+		fireEvent.click(action());
+		await waitFor(() => expect(routerPush).toHaveBeenCalledWith(`/live/${ID}`));
+		expect(calls()).toHaveLength(retry ? 3 : 2);
+		for (const [, init] of calls()) {
+			expect(init.method).toBe("POST");
+			expect(new Headers(init.headers).get("Idempotency-Key")).toBe(
+				new Headers(original.headers).get("Idempotency-Key"),
+			);
+			expect(new Headers(init.headers).get("x-bitovp-create-session")).toBe(
+				JSON.stringify(["org", "user"]),
+			);
+			if (retry && init === calls()[1]?.[1]) continue;
+			expect(JSON.parse(init.body)).toEqual({
+				mode: "inspectLiveCreation",
+				requestDigest: digest,
+			});
+		}
+	});
+	it.each([
+		[409, "CREATE_REQUEST_CONFLICT", true],
+		[409, "CREATE_SESSION_CHANGED", false],
+		[503, "CREATE_REQUEST_CONFLICT", false],
+	] as const)("inspects an unmarked fixed-root relay receipt only on a strict digest conflict (%i, %s)", async (status, code, shouldRecover) => {
+		const state = newLiveState("cmaf-abr-30fps");
+		state.accountId = ID;
+		state.output.credentialId = ID;
+		const body = buildLiveChannelPlan(state);
+		const calls = () =>
+			apiFetch.mock.calls.filter(([path]) => path === "/api/live-channels");
+		apiFetch.mockImplementation(async (url: string) => {
+			if (url === `/api/presets/${ID}`)
+				return { id: ID, name: "relay", body, revision: 3 };
+			if (calls().length === 1) throw new Error("response lost");
+			if (calls().length === 2)
+				throw new ApiError(status, "unconfirmed", { code });
+			return { id: ID };
+		});
+		const open = () =>
+			renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const first = open();
+		await screen.findByText(/relay root/);
+		fireEvent.click(screen.getByRole("button", { name: "Create channel" }));
+		await waitFor(() => expect(calls()).toHaveLength(1));
+		first.unmount();
+		// The first fixed-root version kept just the old intent digest and key.
+		const slot = sessionStorage.key(0);
+		if (!slot) throw new Error("Missing receipt");
+		const saved = JSON.parse(sessionStorage.getItem(slot) || "");
+		delete saved.pending[0].currentLiveReceipt;
+		delete saved.pending[0].format;
+		expect(saved.pending[0].reservedDigest).toBeUndefined();
+		expect(saved.pending[0].relayRetryDigest).toBeUndefined();
+		sessionStorage.setItem(slot, JSON.stringify(saved));
+		open();
+		const action = await screen.findByRole("button", {
+			name: "Check previous submission",
+		});
+		await waitFor(() => expect(action).toBeEnabled());
+		fireEvent.click(action);
+		await waitFor(() => expect(calls()).toHaveLength(shouldRecover ? 3 : 2));
+		if (shouldRecover)
+			await waitFor(() =>
+				expect(routerPush).toHaveBeenCalledWith(`/live/${ID}`),
+			);
+		else {
+			await waitFor(() => expect(action).toBeEnabled());
+			expect(routerPush).not.toHaveBeenCalled();
+			expect(calls()).toHaveLength(2);
+			expect(sessionStorage.getItem(slot)).toBeTruthy();
+		}
+		const firstRequest = calls()[0]?.[1];
+		const rootDigest = await sha256(
+			canonicalCreateRequestJson(JSON.parse(firstRequest.body)),
+		);
+		for (const [, init] of calls().slice(1)) {
+			expect(init.method).toBe("POST");
+			expect(new Headers(init.headers).get("Idempotency-Key")).toBe(
+				new Headers(firstRequest.headers).get("Idempotency-Key"),
+			);
+			expect(JSON.parse(init.body)).toEqual({
+				mode: "inspectLiveCreation",
+				requestDigest:
+					init === calls()[1]?.[1]
+						? expect.not.stringMatching(rootDigest)
+						: rootDigest,
+			});
+		}
+	});
+
+	it("keeps the dedicated 30fps relay root on template launch", async () => {
+		const state = newLiveState("cmaf-abr-30fps");
+		state.accountId = ID;
+		state.output.credentialId = ID;
+		const body = buildLiveChannelPlan(state);
+		apiFetch.mockImplementation(async (url: string) =>
+			url === `/api/presets/${ID}`
+				? { id: ID, name: "relay", body, revision: 3 }
+				: { id: ID },
+		);
+		renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		expect(await screen.findByText(/relay root/)).toBeVisible();
+		expect(document.getElementById("tpl-live-prefix")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: /Create channel/i }));
+		await waitFor(() => expect(routerPush).toHaveBeenCalled());
+		const sent = apiFetch.mock.calls.find(
+			([url]) => url === "/api/live-channels",
+		);
+		const plan = JSON.parse(sent?.[1].body).plan;
+		expect(
+			plan.muxings.map(
+				(m: { destination: { path: string } }) => m.destination.path,
+			),
+		).toEqual(["/", "/", "/", "/"]);
+	});
 	it("refuses a body that is not a live plan", async () => {
 		apiFetch.mockImplementation(async (url: string) => {
 			if (url === `/api/presets/${ID}`) {

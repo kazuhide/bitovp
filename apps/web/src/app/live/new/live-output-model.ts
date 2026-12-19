@@ -1,6 +1,38 @@
 import { outputKindHasAcl } from "@bitovp/core";
 import type { LiveWizardState } from "./build-live-plan";
 
+export function liveBasePath(state: LiveWizardState) {
+	const raw = state.output.basePath;
+	return raw.endsWith("/") ? raw.slice(0, -1) : raw;
+}
+
+export function automaticArchivePath(state: LiveWizardState) {
+	const base = liveBasePath(state);
+	return base ? `${base}/archive` : "archive";
+}
+
+// Only a wizard-generated archive follows the primary prefix. Imports and
+// manually selected destinations are always preserved, even at the same path.
+export function syncArchivePath<T extends LiveWizardState>(state: T): T {
+	const archive = state.archive;
+	if (
+		archive?.pathMode !== "auto" ||
+		archive.output ||
+		archive.muxing.destination.outputKey !== "origin"
+	)
+		return state;
+	const path = automaticArchivePath(state);
+	const { muxing } = archive;
+	if (muxing.destination.path === path) return state;
+	return {
+		...state,
+		archive: {
+			...archive,
+			muxing: { ...muxing, destination: { ...muxing.destination, path } },
+		},
+	};
+}
+
 export function liveMirrorEntries(state: LiveWizardState) {
 	return [
 		...(state.mirror
@@ -23,6 +55,31 @@ export function liveOutputEntries(state: LiveWizardState) {
 				]
 			: []),
 	];
+}
+
+/** A recording can target the origin, a mirror, or independent storage.
+ * Only resolve the preset default on its own destination. */
+export function liveArchiveDestination(
+	state: LiveWizardState,
+	archive: NonNullable<LiveWizardState["archive"]>,
+) {
+	const { destination } = archive.muxing;
+	return archive.privateOnS3
+		? privateS3Destination(state, destination)
+		: destination;
+}
+
+export function privateS3Destination(
+	state: LiveWizardState,
+	destination: NonNullable<LiveWizardState["manifests"]["hls"]["destination"]>,
+) {
+	if (destination.acl) return destination;
+	const output = liveOutputEntries(state).find(
+		(entry) => entry.key === destination.outputKey,
+	)?.output;
+	return output?.kind === "S3" && output.credentialId
+		? { ...destination, acl: "PRIVATE" as const }
+		: destination;
 }
 
 export function liveOutputHasAcl(

@@ -68,6 +68,7 @@ import type {
 import { DeliveryGallery } from "@/app/presets/delivery-gallery";
 import { MyPresets } from "@/app/presets/my-presets";
 import { PresetGallery } from "@/app/presets/preset-gallery";
+import { sampleSearchTerms } from "@/app/presets/sample-search";
 import { CompareClient } from "@/app/qc/compare/compare-client";
 import { VmafLabClient } from "@/app/qc/vmaf-lab-client";
 import type { VmafJobListItem } from "@/app/qc/vmaf-shared";
@@ -568,6 +569,10 @@ describe("customer copy gate — render arm", () => {
 						<MyPresets />
 						<DeliveryGallery specs={[...DELIVERY_SPECS]} />
 						<PresetGallery
+							alternativeTerms={sampleSearchTerms(
+								SAMPLE_PRESETS,
+								messagesFor(locale === "ja" ? "en" : "ja"),
+							)}
 							families={SAMPLE_PRESET_FAMILIES}
 							presets={SAMPLE_PRESETS}
 						/>

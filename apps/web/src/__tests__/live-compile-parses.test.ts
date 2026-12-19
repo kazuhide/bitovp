@@ -89,6 +89,7 @@ describe("every live-run compile parses its plan first", () => {
 	 */
 	const DECLARED = {
 		"apps/site/src/demo/fixtures.ts": 1,
+		"apps/web/scripts/verify-live-presets.ts": 1,
 		"apps/web/src/app/api/live-channels/[id]/actions/route.ts": 1,
 		"apps/worker/src/scheduler/sweep.ts": 2,
 	} as const;

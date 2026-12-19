@@ -90,33 +90,84 @@ export async function probeIngress(
 		}
 		throw new Error(failure);
 	}
+	async function readTunnel(ms) {
+		const body = await getJson(request, metrics, 200, ms);
+		if (typeof body?.hostname !== "string") return null;
+		const origin = `https://${body.hostname}`;
+		return tunnel.test(origin) ? origin : null;
+	}
+
 	const off = mode === "off";
 	const url = off
 		? null
-		: await poll(30000, 1000, "TUNNEL_UNAVAILABLE", async (ms) => {
-				const body = await getJson(request, metrics, 200, ms);
-				if (typeof body?.hostname !== "string") return null;
-				const origin = `https://${body.hostname}`;
-				return tunnel.test(origin) ? origin : null;
-			});
+		: await poll(30000, 1000, "TUNNEL_UNAVAILABLE", readTunnel);
+	let freshUntil = 0;
 	// observedAt intentionally survives a tick with an unchanged URL.
-	await poll(45000, 1000, "INGRESS_NOT_READY", async () => {
+	async function matchesSnapshot() {
 		const row = await snapshot();
 		const checked = Date.parse(row?.checkedAt);
 		const current = now();
 		if (!(checked >= Math.max(started, current - 45000) && checked <= current))
 			return false;
+		freshUntil = checked + 45000;
 		return off
 			? row.mode === "none" && row.current === null
 			: row.mode === "quick-tunnel" &&
 					row.current?.source === "cloudflared-quicktunnel" &&
 					row.current.baseUrl === url;
-	});
+	}
+	await poll(45000, 1000, "INGRESS_NOT_READY", matchesSnapshot);
 	if (off) return "OFF_OK";
-	await poll(20000, 3000, "PUBLIC_HEALTH_FAILED", async (ms) => {
-		const health = await getJson(request, `${url}/api/health`, 200, ms);
-		return health?.status === "ok" && health.service === "bitovp-web";
-	});
+
+	// Never follow a replacement tunnel or rely on a stale DB check while
+	// the first DNS record propagates through a negative resolver cache.
+	let waitedForDns = false;
+	async function revalidate(ms) {
+		if (!waitedForDns && now() <= freshUntil) return;
+		if ((await readTunnel(ms).catch(() => null)) !== url)
+			throw new Error("TUNNEL_UNAVAILABLE");
+		if (!(await matchesSnapshot().catch(() => false)))
+			throw new Error("INGRESS_NOT_READY");
+	}
+
+	// Only an unbroken sequence of initial DNS errors gets the longer
+	// window. The first HTTP response or any other error starts the usual
+	// 20-second budget, and subsequent DNS failures cannot extend it.
+	const dnsEnd = now() + 300_000;
+	let httpEnd;
+	for (;;) {
+		const before = now();
+		const end = httpEnd ?? dnsEnd;
+		if (before >= end) throw new Error("PUBLIC_HEALTH_FAILED");
+		await revalidate(Math.min(3000, end - before));
+		const remaining = end - now();
+		if (remaining <= 0) throw new Error("PUBLIC_HEALTH_FAILED");
+		let health;
+		let dnsError = false;
+		try {
+			health = await getJson(
+				request,
+				`${url}/api/health`,
+				200,
+				Math.min(3000, remaining),
+			);
+		} catch (error) {
+			const code = error?.cause?.code;
+			dnsError = code === "ENOTFOUND" || code === "EAI_AGAIN";
+		}
+		if (
+			health?.status === "ok" &&
+			health.service === "bitovp-web" &&
+			now() <= end
+		)
+			break;
+		if (dnsError && httpEnd === undefined) waitedForDns = true;
+		else httpEnd ??= before + 20_000;
+		await pause(
+			Math.max(0, Math.min(before + 3000, httpEnd ?? dnsEnd) - now()),
+		);
+	}
+	await revalidate(3000);
 	const root = await getJson(request, `${url}/`, 403, 3000).catch(() => null);
 	if (root?.error !== "This host serves only the webhook receiver")
 		throw new Error("PUBLIC_UI_NOT_BLOCKED");

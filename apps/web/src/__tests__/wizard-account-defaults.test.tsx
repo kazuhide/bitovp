@@ -1,6 +1,10 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_LIVE_WIZARD_STATE } from "@/app/live/new/build-live-plan";
+import {
+	buildLiveChannelPlan,
+	DEFAULT_LIVE_WIZARD_STATE,
+} from "@/app/live/new/build-live-plan";
+import { newLiveState } from "@/app/live/new/live-presets";
 import { LiveWizard } from "@/app/live/new/live-wizard";
 import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
 import { DEFAULT_WIZARD_STATE } from "@/app/vod/new/build-plan";
@@ -144,4 +148,83 @@ it.each([
 	expect(screen.getByLabelText("Pinned encoder version")).toHaveValue(
 		"2.291.0",
 	);
+});
+
+it("applies partial evaluation account defaults independently and preserves manual settings on refresh", async () => {
+	const list = [
+		{ ...accounts[0], defaults: { cloudRegion: "AWS_AP_NORTHEAST_1" } },
+		{ ...accounts[1], defaults: { encoderVersion: "BETA" } },
+		accounts[2],
+	];
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/bitmovin-accounts" ? list : [],
+	);
+	const { client } = renderWithQuery(
+		<LiveWizard
+			initialPreset="ott-1080p-abr"
+			initialOutputPrefix="live/prefix"
+		/>,
+	);
+	await screen.findByRole("option", { name: "Tokyo" });
+	const region = screen.getByLabelText("Cloud region");
+	const version = screen.getByLabelText("Encoder version");
+	const select = (index: number) =>
+		fireEvent.change(screen.getByLabelText("Bitmovin account"), {
+			target: { value: accounts[index]?.id },
+		});
+	select(0);
+	expect(region).toHaveValue("AWS_AP_NORTHEAST_1");
+	expect(version).toHaveValue("STABLE");
+	select(1);
+	expect(region).toHaveValue("AUTO");
+	expect(version).toHaveValue("BETA");
+	select(2);
+	expect(region).toHaveValue("AUTO");
+	expect(version).toHaveValue("STABLE");
+	fireEvent.change(region, { target: { value: "AWS_EU_WEST_1" } });
+	fireEvent.change(version, { target: { value: "BETA" } });
+	await act(() => client.refetchQueries({ queryKey: ["bitmovin-accounts"] }));
+	expect(region).toHaveValue("AWS_EU_WEST_1");
+	expect(version).toHaveValue("BETA");
+});
+
+it.each([
+	"draft",
+	"duplicate",
+])("preserves edited evaluation account settings on %s", async (source) => {
+	const preset = "live-archive-mp4";
+	const state = newLiveState(preset, "live/original");
+	state.accountId = accounts[0]?.id ?? "";
+	state.output.credentialId = "00000000-0000-4000-8000-000000000002";
+	state.output.bucket = "events";
+	state.cloudRegion = "AWS_EU_WEST_1";
+	state.encoderVersion = "2.280.0";
+	const channel = "00000000-0000-4000-8000-000000000003";
+	if (source === "draft") {
+		writeWizardDraft(
+			draftKey(["org", "user"], "live", `preset:${preset}`),
+			"live",
+			state,
+			0,
+		);
+		renderWithQuery(
+			<LiveWizard initialPreset={preset} initialOutputPrefix="live/fresh" />,
+		);
+		fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	} else {
+		apiFetch.mockImplementation(async (url: string) =>
+			url === `/api/live-channels/${channel}`
+				? { name: state.name, plan: buildLiveChannelPlan(state) }
+				: url === "/api/bitmovin-accounts"
+					? accounts
+					: [],
+		);
+		renderWithQuery(<LiveWizard duplicateFrom={channel} />);
+	}
+	expect(await screen.findByLabelText("Pinned encoder version")).toHaveValue(
+		"2.280.0",
+	);
+	expect(screen.getByLabelText("Cloud region")).toHaveValue("AWS_EU_WEST_1");
+	fireEvent.click(screen.getByRole("button", { name: "4. Output" }));
+	expect(document.getElementById("lw-out-base")).toHaveValue("live/original");
 });

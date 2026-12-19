@@ -4,10 +4,10 @@ Use the **SCTE-35 ad markers** sample in Live. Pick a separate output prefix, de
 
 | What you want to test | How to produce the signal | What to inspect |
 |---|---|---|
-| An operator calls a 15-second break | Send OBS to fixed RTMPS. On a running broadcast, insert a cue targeted at one HLS manifest. No selection targets all manifests. | HLS media playlists before and after the call, including unselected outputs. Look for cue-out and cue-in. |
+| An operator calls a 15-second break | Send OBS to fixed RTMPS. On a running broadcast, insert a cue targeted at one HLS manifest. An empty initial selection targets all. Reconfirm targets when the broadcast or encoder changes. | HLS media playlists before and after the call, including unselected outputs. Look for cue-out and cue-in. |
 | A broadcaster sends embedded events | Transport the MPEG-TS below over SRT or use a Zixi sender. | Confirm the incoming event IDs, timing and selected output tags. Ordinary RTMPS test patterns carry no such TS track. |
 | An upstream HLS feed already has markers | Configure HLS Pull to read either the manifest or the segments. | Run a positive and a negative control for each location. |
-| An external system schedules a break | Enable ESAM media points before starting. Submit Base64 signals with optional UTC match time and relative offsets. | Check the broadcast history and published interval. Do not resend on an uncertain result. |
+| An external system schedules a break | Enable ESAM media points before starting. Use local time in the UI or UTC in the API, with Base64 signals and relative offsets. | Check the broadcast history and published interval. Do not resend on an uncertain result. |
 | A policy service processes existing cues | Configure the ESAM POIS endpoint and supply embedded events. | Correlate input, POIS decision and output. |
 | A downstream origin packages the feed | Enable SCTE-35 passthrough on Live Media Ingest. | Inspect the received metadata track and the origin's published playlists. |
 | A recorded asset needs a trigger | Register a VOD trigger on its target encoding before start. | Verify the complete splice section and the target encoding. |

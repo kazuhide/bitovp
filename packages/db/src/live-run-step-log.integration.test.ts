@@ -341,6 +341,24 @@ describe.runIf(Boolean(adminUrl && appUrl))(
 				slate,
 			]);
 			expect(await readRun(next.id)).toEqual([slate]);
+
+			// Before run-bound appends, a late response could already have been
+			// copied into this run. A clean snapshot must evict it, even if a
+			// stale creation step also polluted this run's encoder archive.
+			const archivedId = randomUUID();
+			const archived = mediaPoint(archivedId, "same-run-before-rebuild");
+			const foreign = mediaPoint(randomUUID(), "unowned");
+			await tenant.liveChannelRun.update({
+				where: { id: next.id },
+				data: {
+					bitmovinEncodingId: randomUUID(),
+					previousProviderEncodingIds: [archivedId, encodingId],
+					stepLog: JSON.parse(JSON.stringify([point, archived, foreign])),
+				},
+			});
+			await replaceLiveRunStepLogSnapshot(tenant, channel.id, next.id, [slate]);
+			expect(await readRun(next.id)).toEqual([slate, archived]);
+			expect(await readRun(run.id)).toEqual([point]);
 		}, 20_000);
 		it("requires the exact ESAM run, channel and encoder, including an explicitly runless legacy channel", async () => {
 			const { channel, run, encodingId } = await fixture();

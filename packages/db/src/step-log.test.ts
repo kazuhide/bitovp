@@ -57,6 +57,15 @@ describe("replaceLiveRunStepLogSnapshot", () => {
 		expect(sql).toContain(
 			"canonical.entry->>'kind' = 'LIVE_AUTO_SHUTDOWN_UPDATE'",
 		);
+		expect(sql).toContain(
+			"stored.entry #>> '{refs,encodingId}' = run.\"bitmovinEncodingId\"",
+		);
+		expect(sql).toContain(
+			"stored.entry #>> '{refs,encodingId}' = ANY(run.\"previousProviderEncodingIds\")",
+		);
+		expect(sql).not.toContain(
+			"stored.entry #>> '{refs,encodingId}' IS NOT NULL",
+		);
 		expect(sql).toContain("ORDER BY incoming.ord");
 		expect(sql).toContain("ORDER BY canonical.ord");
 		expect(sql).toContain('run."liveChannelId"');

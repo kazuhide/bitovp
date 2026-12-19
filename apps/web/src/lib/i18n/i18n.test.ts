@@ -191,8 +191,8 @@ describe("catalogue parity", () => {
 		// Includes the help for manifest receipts sent directly by the encoder.
 		// Live evaluation, reserved inputs and external test-signal guidance (measured).
 		// Includes Live launch receipt inspection and recovery guidance.
-		// Includes the warning for unavailable SCTE-35 cue targets.
-		pinWithDriftAid(long.length, 2088, "long");
+		// Includes SCTE-35 cue guidance for missing targets and a change of airing.
+		pinWithDriftAid(long.length, 2090, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -276,8 +276,8 @@ describe("catalogue parity", () => {
 		// Includes the separate signed trigger count in webhook comparisons.
 		// Includes the FIRED history label and direct manifest receipt states.
 		// Includes the Live receipt check and relay retry actions.
-		// Includes the action that clears unavailable SCTE-35 targets.
-		pinWithDriftAid(short.size, 4751, "short");
+		// Includes clearing unavailable SCTE-35 targets and confirming all manifests.
+		pinWithDriftAid(short.size, 4752, "short");
 	});
 
 	/**

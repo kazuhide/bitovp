@@ -45,7 +45,7 @@ describe("EsamPanel", () => {
 				bitmovinAccountId={ACCOUNT_ID}
 			/>,
 		);
-		const time = screen.getByLabelText("Match time (optional)");
+		const time = screen.getByLabelText("Match time (local time, optional)");
 		const local = "2026-08-06T16:30";
 		fireEvent.change(time, { target: { value: local } });
 		await user.click(screen.getByRole("button", { name: "Add signal" }));

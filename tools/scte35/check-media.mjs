@@ -46,7 +46,7 @@ try {
 	assert.equal(Number(video.duration), 80);
 	assert(Math.abs(Number(audio.duration) - 80) < 0.1);
 	const data = readFileSync(file);
-	assert.equal(data.length % 188, 0);
+	assert.equal(data.length % (7 * 188), 0, "incomplete SRT message");
 	const cues = [];
 	for (let p = 0; p < data.length; p += 188) {
 		assert.equal(data[p], 0x47);

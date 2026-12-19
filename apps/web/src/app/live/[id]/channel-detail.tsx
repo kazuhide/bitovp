@@ -234,6 +234,33 @@ function ChannelConsole({
 			kinds: ["channel", "heartbeat"],
 		}),
 	});
+	// Polling can skip straight to a new airing or show a pending snapshot
+	// between two running ones. Keep the first target outside the keyed forms.
+	// The first changed render already blocks sending; a later poll returning
+	// the original identifiers must not restore the implicit all-manifest choice.
+	const signalRun = channel.data?.currentRun;
+	const signalScope = JSON.stringify([
+		id,
+		signalRun?.id,
+		signalRun?.bitmovinEncodingId,
+		channel.data?.bitmovinEncodingId,
+		signalRun?.status,
+		channel.data?.status,
+	]);
+	const [cueSession, setCueSession] = useState<
+		{ initial: string } | "changed" | null
+	>(null);
+	const requireCueTarget =
+		cueSession !== null &&
+		(cueSession === "changed" || cueSession.initial !== signalScope);
+	useEffect(() => {
+		if (cueSession === null && channel.data?.status === "RUNNING") {
+			setCueSession({ initial: signalScope });
+		} else if (requireCueTarget && cueSession !== "changed") {
+			setCueSession("changed");
+		}
+	}, [channel.data?.status, cueSession, requireCueTarget, signalScope]);
+
 	const generation = channel.data?.liveEffectFenceVersion ?? 0;
 	useEffect(() => {
 		if (acknowledgedStart !== null && generation >= acknowledgedStart) {
@@ -580,9 +607,6 @@ function ChannelConsole({
 		(l) => l.reason?.code === "MSL_EDGE_URL_NOT_CONFIGURED",
 	);
 	const stepEntries = entries.success ? entries.data : [];
-	// Polling can move directly between two running broadcasts. Never carry
-	// pending ad signals or a retry ID from the previous encoder.
-	const signalScope = JSON.stringify([id, run?.id, row.bitmovinEncodingId]);
 	const moqPlayback =
 		(plan.success &&
 			plan.data.outputs.some((output) => output.kind === "MOQ")) ||
@@ -1469,6 +1493,7 @@ function ChannelConsole({
 						channelId={id}
 						runId={run?.id}
 						status={encoderStatus}
+						requireTarget={requireCueTarget}
 						stepEntries={run && run.stepLog == null ? [] : stepEntries}
 					/>
 				</SectionCard>

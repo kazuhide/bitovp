@@ -1037,7 +1037,7 @@ SCTE-35 signals boundaries such as a break start or a return to the program. Che
 **Try a manual cue over fixed RTMPS**
 
 1. Choose the SCTE-35 ad markers sample. Start sending, verify advancing audio and video, and save the HLS media playlist.
-2. As an operator or administrator, open **Insert SCTE-35 cue** on the running channel. Try 15 seconds and select one HLS manifest. **Leaving the selection empty targets all manifests.** Review the selection again after a new broadcast starts.
+2. As an operator or administrator, open **Insert SCTE-35 cue** on the running channel. Try 15 seconds and select one HLS manifest. **On first opening the page, an empty selection targets all manifests.** If the broadcast or encoder changes while the page is open, explicitly select individual outputs or confirm all manifests.
 3. Submit once. Poll the media playlists and compare `#EXT-X-CUE-OUT`, `#EXT-X-CUE-IN`, program date/time and unselected outputs. If the response is lost, check history and output before considering another action.
 
 **Carry signals in the input**
@@ -1046,7 +1046,7 @@ Before creating a channel with the same sample, switch to SRT LISTENER. Enter 3â
 
 **Schedule an out-of-band signal**
 
-Enable ESAM media point insertion before startup. While running, supply a UTC match time, a Base64 SCTE-35 payload for each signal and any relative offset. For example, `PT2S` means two seconds after the match. Configure the POIS endpoint and any required authentication separately when processing markers already present in the input.
+Enable ESAM media point insertion before startup. Enter the match time in the browserâ€™s local time zone. The form converts it to UTC. Supply a Base64 SCTE-35 payload for each signal and any relative offset. For example, `PT2S` means two seconds after the match. Configure the POIS endpoint and any required authentication separately when processing markers already present in the input.
 
 The [SCTE-35 test source](https://github.com/kazuhide/bitovp/tree/main/tools/scte35) generates an 80-second signal with five messages. Stop both the sender and the cloud encoding after the trial.
 

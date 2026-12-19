@@ -778,17 +778,22 @@ export function ChannelCueForm({
 	channelId,
 	runId,
 	status,
+	requireTarget = false,
 	stepEntries,
 }: {
 	channelId: string;
 	runId?: string;
 	status: LiveChannelStatus;
+	requireTarget?: boolean;
 	stepEntries: StepLogEntry[];
 }) {
 	const { t } = useT();
 	const queryClient = useQueryClient();
 	const [cueDuration, setCueDuration] = useState("30");
 	const [cueManifests, setCueManifests] = useState<string[]>([]);
+	const [allConfirmed, setAllConfirmed] = useState(false);
+	const targetPending =
+		requireTarget && !allConfirmed && cueManifests.length === 0;
 	const [lastError, setLastError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const announce = useAnnounce();
@@ -886,8 +891,29 @@ export function ChannelCueForm({
 			</Field>
 			<fieldset>
 				<legend className="font-medium text-xs text-zinc-300">
-					{t("live.manifestsAllHint")}
+					{requireTarget ? (
+						<span role="status" className="text-amber-300">
+							{t("live.cueTargetsChanged")}
+						</span>
+					) : (
+						t("live.manifestsAllHint")
+					)}
 				</legend>
+				{requireTarget ? (
+					<label className="mt-1 flex items-center gap-2 text-xs text-zinc-300">
+						<input
+							type="checkbox"
+							className="h-3.5 w-3.5 accent-emerald-600"
+							checked={allConfirmed}
+							disabled={missingSelection}
+							onChange={(e) => {
+								setAllConfirmed(e.target.checked);
+								setCueManifests([]);
+							}}
+						/>
+						{t("live.cueTargetAll")}
+					</label>
+				) : null}
 				{manifestResources.length > 0 ? (
 					<div className="mt-1 space-y-1">
 						{manifestResources.map((entry) => {
@@ -901,13 +927,13 @@ export function ChannelCueForm({
 										type="checkbox"
 										className="h-3.5 w-3.5 accent-emerald-600"
 										checked={cueManifests.includes(id)}
-										onChange={(e) =>
+										onChange={(e) => {
+											const checked = e.target.checked;
+											setAllConfirmed(false);
 											setCueManifests((prev) =>
-												e.target.checked
-													? [...prev, id]
-													: prev.filter((m) => m !== id),
-											)
-										}
+												checked ? [...prev, id] : prev.filter((m) => m !== id),
+											);
+										}}
 									/>
 									<span className="shrink-0 font-mono">{entry.step}</span>
 									<span title={id} className="min-w-0 truncate text-zinc-600">
@@ -917,7 +943,7 @@ export function ChannelCueForm({
 							);
 						})}
 					</div>
-				) : (
+				) : requireTarget ? null : (
 					<p className="mt-1 text-xs text-zinc-500">
 						{t("prose.cueNoManifestIds")}
 					</p>
@@ -925,7 +951,11 @@ export function ChannelCueForm({
 				{missingSelection ? (
 					<div className="mt-2 space-y-2">
 						<p role="alert" className="text-sm text-amber-300">
-							{t("live.cueManifestMissing")}
+							{t(
+								requireTarget
+									? "live.cueTargetMissing"
+									: "live.cueManifestMissing",
+							)}
 						</p>
 						<Button
 							variant="secondary"
@@ -948,6 +978,7 @@ export function ChannelCueForm({
 				disabled={
 					act.isPending ||
 					missingSelection ||
+					targetPending ||
 					cueDuration === "" ||
 					Number(cueDuration) <= 0
 				}

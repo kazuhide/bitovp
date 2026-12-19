@@ -904,7 +904,7 @@ To send an external signal, enable ESAM media point insertion in the start setti
 }
 ```
 
-Use a UTC ISO 8601 timestamp or omit `matchTime` for the earliest possible match. Each signal takes up to 4,096 Base64 characters. Its optional ISO 8601 duration is relative to the match. Here the signal is two seconds later. This is a direct request with no cue request ID. Avoid automatic retries after a lost response. Check the provider result, audit log and actual output first. Use the [test source](../tools/scte35/README.md) for embedded events and separate downstream verification.
+The web form converts local time to UTC. For direct API calls, use a UTC ISO 8601 timestamp or omit `matchTime` for the earliest possible match. Each signal takes up to 4,096 Base64 characters. Its optional ISO 8601 duration is relative to the match. Here the signal is two seconds later. This is a direct request with no cue request ID. Avoid automatic retries after a lost response. Check the provider result, audit log and actual output first. Use the [test source](../tools/scte35/README.md) for embedded events and separate downstream verification.
 
 ### Reserved keys for static RTMPS inputs
 

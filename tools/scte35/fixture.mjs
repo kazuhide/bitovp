@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const packet = 188;
+const chunk = packet * 7;
 const bytesPerSecond = 187500;
 const lead = 4;
 
@@ -124,13 +125,19 @@ function generate() {
 		],
 		{ maxBuffer: 17_000_000 },
 	);
-	return embed(raw);
+	const ts = embed(raw);
+	// srt-live-transmit pads a short final read with zeroes. Finish the
+	// 1316-byte message with valid null TS packets instead.
+	if (ts.length % chunk === 0) return ts;
+	const padding = Buffer.alloc(chunk - (ts.length % chunk), 0xff);
+	for (let i = 0; i < padding.length; i += packet)
+		padding.writeUInt32BE(0x471fff10, i);
+	return Buffer.concat([ts, padding]);
 }
 
 async function play() {
 	if (process.stdout.isTTY) throw new Error("Pipe play into srt-live-transmit");
 	const ts = generate();
-	const chunk = packet * 7;
 	const start = performance.now();
 	for (let offset = 0; offset < ts.length; offset += chunk) {
 		const due = start + (1000 * offset) / bytesPerSecond;

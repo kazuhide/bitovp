@@ -169,6 +169,10 @@ export async function appendLiveEffectStepLogEntry(
  * and append only missing copies from this run. Two successful POSTs in the
  * same millisecond can have identical redacted entries.
  *
+ * Old channel-only appends could be mirrored into another airing. An ESAM
+ * receipt cannot establish its own encoder ownership. Accept a previously
+ * indexed encoder only if no other run binds it and no sibling archives it.
+ *
  * One UPDATE reads the locked row's current receipts. It never takes a channel
  * lock after it, preserving the append helper's channel-to-run lock order.
  */
@@ -215,7 +219,19 @@ export async function replaceLiveRunStepLogSnapshot(
 					FROM jsonb_array_elements(run."stepLog") WITH ORDINALITY AS stored(entry, ord)
 					WHERE stored.entry->>'kind' = 'LIVE_AUTO_SHUTDOWN_UPDATE'
 						OR (stored.entry->>'kind' = 'ESAM_MEDIA_POINT'
-							AND stored.entry #>> '{refs,encodingId}' IS NOT NULL)
+							AND (
+								stored.entry #>> '{refs,encodingId}' = run."bitmovinEncodingId"
+								OR (
+									stored.entry #>> '{refs,encodingId}' = ANY(run."previousProviderEncodingIds")
+									AND NOT EXISTS (
+										SELECT 1 FROM "LiveChannelRun" AS other
+										WHERE other.id <> run.id
+											AND (other."bitmovinEncodingId" = stored.entry #>> '{refs,encodingId}'
+												OR (other."liveChannelId" = run."liveChannelId"
+													AND stored.entry #>> '{refs,encodingId}' = ANY(other."previousProviderEncodingIds")))
+									)
+								)
+							))
 				) AS canonical
 				LEFT JOIN (
 					SELECT entry, count(*) AS copies

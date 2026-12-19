@@ -106,6 +106,40 @@ it.for([
 		vi.unstubAllGlobals();
 	}
 });
+it.each([
+	"",
+	":working",
+])("keeps a sibling save in the Live slot '%s' during the first receipt check", async (suffix) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const liveKey = draftKey(["org", "user"], "live", "new");
+		const live = newLiveState("scte35-ad-dvr", "live/submitted");
+		const hook = renderHook(() =>
+			useWizardDraft({
+				kind: "live",
+				context: "new",
+				value: live,
+				step: 8,
+				onRestore: vi.fn(),
+			}),
+		);
+		const digest = await hook.result.current.liveSubmissionDigest();
+		if (!digest) throw new Error("missing receipt");
+		const sibling = liveKey + suffix;
+		const other = suffix ? liveKey : `${liveKey}:working`;
+		writeWizardDraft(other, "live", live, 8);
+		await act(async () => {
+			const pending = hook.result.current.finishRecoveredLive(digest);
+			// Same content in a different tab, written after recovery started.
+			writeWizardDraft(sibling, "live", live, 4);
+			await pending;
+		});
+		expect(readWizardDraft(sibling, "live")?.step).toBe(4);
+		expect(localStorage.getItem(other)).toBeNull();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
 it("removes only the submitted Live draft after recovering a reserved channel", async () => {
 	vi.stubGlobal("crypto", webcrypto);
 	try {

@@ -290,24 +290,28 @@ export function useWizardDraft({
 				recoveryKey !== currentRecoveryKey.current
 			)
 				return;
+			// Freeze both records before any asynchronous receipt check. Even a
+			// sibling save with identical fields can belong to a different step.
+			const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => ({
+				slot,
+				existing: readWizardDraftRecord(slot, kind),
+			}));
+			const offered =
+				latest.current?.key === recoveryKey ? latest.current.pending : null;
 			const matchesCurrent =
 				key === recoveryKey &&
 				(await creationIntentDigest([
 					recoveryKey,
 					JSON.parse(serialized).value,
 				])) === digest;
-			const offered =
-				latest.current?.key === recoveryKey ? latest.current.pending : null;
 			const matchesOffer =
 				offered &&
 				(await creationIntentDigest([recoveryKey, offered.value])) === digest;
-			const slots = [recoveryKey, `${recoveryKey}:working`];
 			const submittedValue = matchesCurrent
 				? canonicalJson(JSON.parse(serialized).value)
 				: null;
 			const copies = new Map<string, string>();
-			for (const slot of slots) {
-				const existing = readWizardDraftRecord(slot, kind);
+			for (const { slot, existing } of slots) {
 				if (
 					existing &&
 					(await creationIntentDigest([recoveryKey, existing.draft.value])) ===
@@ -318,7 +322,7 @@ export function useWizardDraft({
 			}
 			await withWizardDraftLock(recoveryKey, () => {
 				if (recoveryKey !== currentRecoveryKey.current) return;
-				for (const slot of slots) {
+				for (const { slot } of slots) {
 					// A pending autosave can win the lock during hashing. Accept that
 					// write only if this editor wrote the exact record still in storage
 					// and its value matches the verified receipt, independent of step.

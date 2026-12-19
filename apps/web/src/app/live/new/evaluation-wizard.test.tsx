@@ -284,6 +284,14 @@ it.for([
 	await screen.findByRole("option", { name: /Studio A/ });
 	change("rr-skid-0", key.id);
 	step("4. Output");
+	if (scenario === "deleted-inspection") {
+		// Partial autosaves already contain the generated folder before
+		// picking a bucket. Force that write even on a fast machine.
+		await waitFor(() =>
+			expect(localStorage.getItem(draft)).toContain(original),
+		);
+		expect(localStorage.getItem(draft)).not.toContain('"bucket":"event"');
+	}
 	change("out-cred", id(0));
 	pick(0);
 	expect(control("out-base")).toHaveValue(original);
@@ -323,14 +331,17 @@ it.for([
 	step("8. Review");
 	if (scenario !== "current-edited")
 		await waitFor(
-			() =>
-				expect(localStorage.getItem(draft)).toContain(
-					edited
-						? replacement
-						: scenario === "old-exact"
-							? editedTime
-							: original,
-				),
+			() => {
+				// Wait for the completed Review snapshot, not an earlier partial
+				// edit. Recovery intentionally keeps different snapshots intact.
+				const saved = localStorage.getItem(draft);
+				expect(JSON.parse(saved ?? "null")).toMatchObject({
+					step: 8,
+					value: { output: { bucket: "event", credentialId: id(0) } },
+				});
+				expect(saved).toContain(edited ? replacement : original);
+				if (scenario === "old-exact") expect(saved).toContain(editedTime);
+			},
 			{ timeout: 2000 },
 		);
 	if (scenario === "deleted-unrestored") {

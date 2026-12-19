@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Try CPU-only evaluation on a local Docker host with Bash or PowerShell. Start with localhost, add webhook delivery through a Quick Tunnel, or share the dashboard over LAN HTTPS. The [Japanese evaluation guide](docs/EVALUATION-GUIDE.ja.md) covers these options and the two AWS deployments.
+
 - Check which operations need a local GPU in the [Japanese feature guide](docs/LOCAL-GPU.ja.md). Web and Worker now share the same GPU rules, checked against an executable Lean model.
 
 - Check AWS account, DNS, bucket and network capacity before creating a CPU-only evaluation environment. Follow the [Japanese setup guide](docs/AWS-SETUP.ja.md) to deploy a dedicated VPC and register the first administrator.

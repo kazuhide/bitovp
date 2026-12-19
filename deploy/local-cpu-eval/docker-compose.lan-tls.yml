@@ -1,0 +1,87 @@
+# Merge after docker-compose.local-cpu.yml. Only the TLS listener is published.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${LAN_DOCKER_SUBNET:-172.31.0.0/24}"
+
+services:
+  web:
+    ports: !override []
+    environment:
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:?required}"
+      ALLOWED_ORIGIN_HOSTS: "${LAN_HOST:?required},web,localhost,127.0.0.1"
+      AUTH_ALLOW_INSECURE_HTTP: ""
+      TRUSTED_PROXY_HOPS: "1"
+      TRUSTED_PROXY_CIDRS: "${LAN_TRUSTED_PROXY_CIDRS:?required}"
+  worker:
+    environment:
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:?required}"
+  ingress:
+    networks:
+      default:
+        ipv4_address: "${LAN_INGRESS_IP:-172.31.0.11}"
+  lan-gateway:
+    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      default:
+        ipv4_address: "${LAN_GATEWAY_IP:-172.31.0.10}"
+    ports: ["${LAN_BIND_IP:?required}:${LAN_HTTPS_PORT:-8443}:8443"]
+    environment:
+      LAN_BIND_IP: "${LAN_BIND_IP:?required}"
+      LAN_ALLOWED_CIDRS: "${LAN_ALLOWED_CIDRS:?required}"
+      LAN_GATEWAY_CIDR_FILTER: "${LAN_GATEWAY_CIDR_FILTER:-enforce}"
+      LAN_ACL_DIRECTIVES: "${LAN_ACL_DIRECTIVES:?required}"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /var/cache/nginx:rw,noexec,nosuid,size=160m,uid=101,gid=101,mode=0700
+      - /run/nginx:rw,noexec,nosuid,size=16m,uid=101,gid=101,mode=0700
+    volumes:
+      - lan-tls:/etc/bitovp/tls:ro
+      - type: bind
+        source: ./deploy/local-cpu-eval/nginx-lan.conf.template
+        target: /etc/bitovp/nginx-lan.conf.template
+        read_only: true
+        bind:
+          create_host_path: false
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        test -r /etc/bitovp/tls/fullchain.pem
+        test -r /etc/bitovp/tls/privkey.pem
+        test "$$LAN_BIND_IP" != 0.0.0.0
+        if [ "$$LAN_GATEWAY_CIDR_FILTER" = host-fw ]; then
+          test "$$LAN_ACL_DIRECTIVES" = 'allow all;'
+        else
+          test "$$LAN_GATEWAY_CIDR_FILTER" = enforce
+          printf '%s\n' "$$LAN_ACL_DIRECTIVES" | awk '
+            NR != 1 || !/^(allow [0-9.]+\/[0-9]+; *)+deny all;$$/ { exit 1 }
+          '
+        fi
+        envsubst '$$LAN_ACL_DIRECTIVES' </etc/bitovp/nginx-lan.conf.template >/tmp/nginx.conf
+        nginx -t -c /tmp/nginx.conf
+        exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -T 4 -O - http://127.0.0.1:8081/healthz |
+          grep -q '"status":"ok","service":"bitovp-web"'
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  lan-tls:

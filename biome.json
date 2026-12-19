@@ -47,6 +47,7 @@
 			"tools/s3-watch-folder/*.mjs",
 			"scripts/aws-demo-*.mjs",
 			"deploy/aws-cpu-demo/**/*.mjs",
+			"deploy/local-cpu-eval/**/*.mjs",
 			"scripts/bombadil-*.mjs",
 			"scripts/dependency-audit*.mjs",
 			"scripts/picomatch-*.mjs",

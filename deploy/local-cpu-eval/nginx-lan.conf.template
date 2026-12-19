@@ -1,0 +1,63 @@
+# The entrypoint substitutes only LAN_ACL_DIRECTIVES.
+pid /run/nginx/nginx.pid;
+worker_processes 1;
+error_log /dev/stderr crit;
+events { worker_connections 1024; }
+
+http {
+  access_log off;
+  server_tokens off;
+  client_body_temp_path /var/cache/nginx/client;
+  proxy_temp_path /var/cache/nginx/proxy;
+  fastcgi_temp_path /var/cache/nginx/fastcgi;
+  uwsgi_temp_path /var/cache/nginx/uwsgi;
+  scgi_temp_path /var/cache/nginx/scgi;
+
+  # Docker assigns Web a new address when a tunnel switch recreates it.
+  resolver 127.0.0.11 valid=5s ipv6=off;
+  resolver_timeout 2s;
+  server {
+    listen 127.0.0.1:8081;
+    set $backend http://web:3100;
+    location = /healthz {
+      proxy_set_header Host 127.0.0.1;
+      proxy_pass $backend/api/health;
+    }
+    location / { return 404; }
+  }
+
+  server {
+    listen 8443 ssl;
+    http2 on;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate /etc/bitovp/tls/fullchain.pem;
+    ssl_certificate_key /etc/bitovp/tls/privkey.pem;
+    $LAN_ACL_DIRECTIVES
+
+    underscores_in_headers on;
+    client_max_body_size 64m;
+    set $backend http://web:3100;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Forwarded "";
+    proxy_max_temp_file_size 0;
+
+    location ^~ /api/webhooks/ {
+      client_max_body_size 2m;
+      proxy_pass $backend;
+    }
+    location = /api/activity {
+      proxy_buffering off;
+      proxy_pass $backend;
+    }
+    location / {
+      # VOD input verification alone can take 120 seconds before enqueue.
+      proxy_read_timeout 180s;
+      proxy_pass $backend;
+    }
+  }
+}

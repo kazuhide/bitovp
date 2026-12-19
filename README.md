@@ -18,6 +18,9 @@ browser; it does not run cloud encodings.
 
 ## Install and open bitovp
 
+[Choose a CPU evaluation environment](docs/EVALUATION-GUIDE.ja.md) or
+[run the local Docker evaluation without host Node.js or pnpm](docs/LOCAL-CPU-DOCKER.ja.md) (Japanese).
+
 For a CPU-only host, set `BITOVP_LOCAL_GPU_ENABLED=false` on both Web and
 Worker. Leaving the variable unset keeps the existing GPU behavior.
 See the [CPU, GPU and cloud feature matrix (Japanese)](docs/LOCAL-GPU.ja.md).

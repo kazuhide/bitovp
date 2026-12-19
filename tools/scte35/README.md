@@ -34,6 +34,23 @@ Expect 80 seconds of H.264 (640×360, 25 fps) and AAC. The PMT advertises SCTE-3
 
 Five sections are transmitted about four seconds before their intended boundaries. The final return has no separate input message. The fixed vectors follow this source's PTS clock. Do not use them as wall-clock ESAM requests.
 
+## Check local packaging with GPAC (optional)
+
+Use Node.js 24, FFmpeg with libx264 and AAC, and [GPAC](https://wiki.gpac.io/Howtos/scte35-markers/) with `gpac` on your PATH. Run from the repository root.
+
+```sh
+node tools/scte35/check-packaging.mjs
+```
+
+The check generates both a marked source and an audio/video-only control offline and removes the temporary files. Missing signals or mismatched bytes cause a nonzero exit. **Check timing separately even if the command succeeds.** Add `--require-timing` to exit with code 2 if either HLS playlist has a cue boundary at least 50 ms away from its intended time.
+
+In a local trial, GPAC 26.07.0 packaged an SRT capture of the sample. The control produced no markers.
+
+- The SCTE-35 `emsg` boxes in fMP4 preserved all five sections byte for byte. HLS `DATERANGE` in both video and audio playlists and DASH MPD `EventStream` carried only the start sections for IDs 101, 202 and 303. For segmentation ID 202, the MPD reported `Event id="0"`.
+- IDs 101 and 202 had zero duration and an immediate HLS `CUE-IN`, losing the intended 12-second breaks. ID 303 lasted eight seconds and returned at video time 72 s.
+
+Verify Bitmovin delivery end to end against the actual outputs and playback.
+
 ## Send over SRT
 
 On the sample, change the input to SRT LISTENER, port 2088, latency 200 ms, before creating the channel. Set a 3–20 letter start stream key, separate from any SRT passphrase. Use this unencrypted example only for synthetic test traffic. Wait for the current broadcast's listener. Substitute its actual address for the documentation IP. Run in Bash or zsh with SRT tools installed. On Windows use WSL for the binary pipe.

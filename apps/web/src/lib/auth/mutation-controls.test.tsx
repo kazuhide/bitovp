@@ -267,7 +267,39 @@ function descendants(node: ts.Node): ts.Node[] {
 /** Only the strict receipt body has read-only semantics. In particular, a
  * plan or a spread must never turn this into another creation transport. */
 function isLiveReceiptLookup(call: ts.CallExpression, file: ts.SourceFile) {
-	const owner = ts.findAncestor(call, ts.isFunctionLike);
+	// A corrected relay can require two different digest checks. Their
+	// shared inspector must re-authorize every HTTP request, not just the
+	// outer recovery attempt. No arbitrary nested callback gets this role.
+	const sender = ts.findAncestor(call, ts.isFunctionLike);
+	if (
+		!sender ||
+		!(ts.isMethodDeclaration(sender) || ts.isArrowFunction(sender))
+	)
+		return false;
+	const nested = ts.isArrowFunction(sender);
+	if (
+		nested &&
+		(!ts.isVariableDeclaration(sender.parent) ||
+			sender.parent.name.getText(file) !== "inspect" ||
+			sender.parameters.length !== 1 ||
+			sender.parameters[0]?.name.getText(file) !== "digest")
+	)
+		return false;
+	const owner = nested
+		? ts.findAncestor(sender.parent, ts.isFunctionLike)
+		: sender;
+	if (!sender.body || !ts.isBlock(sender.body)) return false;
+	const { statements } = sender.body;
+	const position = statements.findIndex(
+		(statement) => statement.pos <= call.pos && statement.end >= call.end,
+	);
+	const guard = statements[position - 1];
+	if (
+		!guard ||
+		!ts.isExpressionStatement(guard) ||
+		guard.expression.getText(file) !== "beforeSend?.()"
+	)
+		return false;
 	const options = call.arguments[1];
 	if (
 		!owner ||
@@ -310,7 +342,8 @@ function isLiveReceiptLookup(call: ts.CallExpression, file: ts.SourceFile) {
 		ts.isPropertyAssignment(key) &&
 		ts.isStringLiteral(key.name) &&
 		key.name.text === "Idempotency-Key" &&
-		key.initializer.getText(file) === "receipt.requestKey" &&
+		key.initializer.getText(file) ===
+			(nested ? "previous.requestKey" : "receipt.requestKey") &&
 		payload.properties.length === 2 &&
 		mode &&
 		ts.isPropertyAssignment(mode) &&
@@ -318,8 +351,12 @@ function isLiveReceiptLookup(call: ts.CallExpression, file: ts.SourceFile) {
 		ts.isStringLiteral(mode.initializer) &&
 		mode.initializer.text === "inspectLiveCreation" &&
 		digest &&
-		ts.isShorthandPropertyAssignment(digest) &&
-		digest.name.text === "requestDigest"
+		(nested
+			? ts.isPropertyAssignment(digest) &&
+				digest.name.getText(file) === "requestDigest" &&
+				digest.initializer.getText(file) === "digest"
+			: ts.isShorthandPropertyAssignment(digest) &&
+				digest.name.text === "requestDigest")
 	);
 }
 
@@ -1454,8 +1491,20 @@ describe("mixed-page mutation control contract", () => {
 			),
 			client.replace('mode: "inspectLiveCreation"', 'mode: "create"'),
 			client.replace(
-				"await send(endpoint,",
-				'await send("/api/settings/features",',
+				/return send\(endpoint,(?=\s*\{\s*method: "POST")/,
+				'return send("/api/settings/features",',
+			),
+			client.replace(
+				"requestDigest: digest,",
+				"requestDigest: previous.digest,",
+			),
+			client.replace(
+				'"Idempotency-Key": previous.requestKey',
+				'"Idempotency-Key": newKey',
+			),
+			client.replace(
+				/beforeSend\?\.\(\);(?=\s*return send\(endpoint,\s*\{\s*method: "POST")/,
+				"",
 			),
 			client.replace('method: "POST"', 'method: "PATCH"'),
 		]) {
@@ -1463,6 +1512,47 @@ describe("mixed-page mutation control contract", () => {
 				creationTransportEndpoints(parseSourceText(source, invalid)),
 			).toThrow(/read-only receipt lookup/);
 		}
+	});
+
+	it("requires each nested receipt lookup to use the original key and its own fresh session check", () => {
+		const sender = `const inspect = (digest: string) => {
+			beforeSend?.();
+			return send(endpoint, {
+				method: "POST",
+				headers: { ...headers, "Idempotency-Key": previous.requestKey },
+				body: JSON.stringify({ mode: "inspectLiveCreation", requestDigest: digest })
+			});
+		}`;
+		const lookup = (source: string) => {
+			const { file } = parseSourceText("fixture.ts", source);
+			const call = descendants(file)
+				.filter(ts.isCallExpression)
+				.find((node) => node.expression.getText(file) === "send");
+			if (!call) throw new Error("Missing send fixture");
+			return isLiveReceiptLookup(call, file);
+		};
+		const scoped = (body: string) =>
+			`({async recoverReservedLive(){ ${body} }})`;
+		expect(lookup(scoped(sender))).toBe(true);
+		expect(lookup(sender)).toBe(false);
+		expect(lookup(scoped(sender.replace("const inspect", "const other")))).toBe(
+			false,
+		);
+		expect(
+			lookup(
+				scoped(`beforeSend?.(); ${sender.replace("beforeSend?.();", "")}`),
+			),
+		).toBe(false);
+		expect(
+			lookup(
+				scoped(`
+			beforeSend?.();
+			return send(endpoint, {
+				method: "POST", headers: { ...headers, "Idempotency-Key": receipt.requestKey },
+				body: JSON.stringify({ mode: "inspectLiveCreation", requestDigest })
+			});`),
+			),
+		).toBe(true);
 	});
 
 	it("requires session forwarding on receipt recovery independently of creation", () => {

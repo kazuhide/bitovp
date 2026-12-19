@@ -456,6 +456,77 @@ describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
 			});
 		}
 	});
+	it.each([
+		[409, "CREATE_REQUEST_CONFLICT", true],
+		[409, "CREATE_SESSION_CHANGED", false],
+		[503, "CREATE_REQUEST_CONFLICT", false],
+	] as const)("inspects an unmarked fixed-root relay receipt only on a strict digest conflict (%i, %s)", async (status, code, shouldRecover) => {
+		const state = newLiveState("cmaf-abr-30fps");
+		state.accountId = ID;
+		state.output.credentialId = ID;
+		const body = buildLiveChannelPlan(state);
+		const calls = () =>
+			apiFetch.mock.calls.filter(([path]) => path === "/api/live-channels");
+		apiFetch.mockImplementation(async (url: string) => {
+			if (url === `/api/presets/${ID}`)
+				return { id: ID, name: "relay", body, revision: 3 };
+			if (calls().length === 1) throw new Error("response lost");
+			if (calls().length === 2)
+				throw new ApiError(status, "unconfirmed", { code });
+			return { id: ID };
+		});
+		const open = () =>
+			renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const first = open();
+		await screen.findByText(/relay root/);
+		fireEvent.click(screen.getByRole("button", { name: "Create channel" }));
+		await waitFor(() => expect(calls()).toHaveLength(1));
+		first.unmount();
+		// The first fixed-root version kept just the old intent digest and key.
+		const slot = sessionStorage.key(0);
+		if (!slot) throw new Error("Missing receipt");
+		const saved = JSON.parse(sessionStorage.getItem(slot) || "");
+		delete saved.pending[0].currentLiveReceipt;
+		delete saved.pending[0].format;
+		expect(saved.pending[0].reservedDigest).toBeUndefined();
+		expect(saved.pending[0].relayRetryDigest).toBeUndefined();
+		sessionStorage.setItem(slot, JSON.stringify(saved));
+		open();
+		const action = await screen.findByRole("button", {
+			name: "Check previous submission",
+		});
+		await waitFor(() => expect(action).toBeEnabled());
+		fireEvent.click(action);
+		await waitFor(() => expect(calls()).toHaveLength(shouldRecover ? 3 : 2));
+		if (shouldRecover)
+			await waitFor(() =>
+				expect(routerPush).toHaveBeenCalledWith(`/live/${ID}`),
+			);
+		else {
+			await waitFor(() => expect(action).toBeEnabled());
+			expect(routerPush).not.toHaveBeenCalled();
+			expect(calls()).toHaveLength(2);
+			expect(sessionStorage.getItem(slot)).toBeTruthy();
+		}
+		const firstRequest = calls()[0]?.[1];
+		const rootDigest = await sha256(
+			canonicalCreateRequestJson(JSON.parse(firstRequest.body)),
+		);
+		for (const [, init] of calls().slice(1)) {
+			expect(init.method).toBe("POST");
+			expect(new Headers(init.headers).get("Idempotency-Key")).toBe(
+				new Headers(firstRequest.headers).get("Idempotency-Key"),
+			);
+			expect(JSON.parse(init.body)).toEqual({
+				mode: "inspectLiveCreation",
+				requestDigest:
+					init === calls()[1]?.[1]
+						? expect.not.stringMatching(rootDigest)
+						: rootDigest,
+			});
+		}
+	});
+
 	it("keeps the dedicated 30fps relay root on template launch", async () => {
 		const state = newLiveState("cmaf-abr-30fps");
 		state.accountId = ID;

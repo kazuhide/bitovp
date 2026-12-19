@@ -120,6 +120,7 @@ export function useCreationSubmission(
 			intent?: unknown,
 			buildBody?: CreationBody,
 			equivalentLiveRequest?: unknown,
+			relayRootBuild?: CreationBody,
 		) {
 			const { identity, headers, beforeSend } = authorize();
 			try {
@@ -127,7 +128,12 @@ export function useCreationSubmission(
 					storage: sessionStorage,
 					headers,
 					beforeSend,
-				}).recoverReservedLive(intent, buildBody, equivalentLiveRequest);
+				}).recoverReservedLive(
+					intent,
+					buildBody,
+					equivalentLiveRequest,
+					relayRootBuild,
+				);
 			} catch (error) {
 				if (
 					error instanceof CreationSubmissionError &&

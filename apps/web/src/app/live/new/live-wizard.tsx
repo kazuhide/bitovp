@@ -763,7 +763,10 @@ export function LiveWizard({
 	const recovery = useWizardSubmission(
 		() => {
 			const legacy =
-				legacyReservation && evaluation.ok && scheduleVerdict.ok
+				(creation.hasLegacyLiveReceipt || creation.hasReservationReceipt) &&
+				keyReview.required &&
+				evaluation.ok &&
+				scheduleVerdict.ok
 					? liveWizardIntent(
 							state,
 							imported,
@@ -779,18 +782,16 @@ export function LiveWizard({
 					undefined,
 					legacy?.equivalentLiveRequest,
 				);
+				const verifiedLegacy = legacy && channel.matchesLegacyWizard;
 				const originalParent =
-					channel.generatedParent ??
-					(legacy && !creation.hasReservationReceipt ? parent : undefined);
+					channel.generatedParent ?? (verifiedLegacy ? parent : undefined);
 				if (originalParent) {
 					markParentUsed(originalParent);
 					if (originalParent === parent) setUsedParent(originalParent);
 				}
 				const digest =
 					channel.draftDigest ??
-					(legacy && !creation.hasReservationReceipt
-						? await draft.liveSubmissionDigest()
-						: undefined);
+					(verifiedLegacy ? await draft.liveSubmissionDigest() : undefined);
 				if (digest) await draft.finishRecoveredLive(digest);
 				return channel;
 			};

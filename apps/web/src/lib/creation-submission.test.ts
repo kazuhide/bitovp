@@ -156,6 +156,36 @@ it.each([
 	).rejects.toThrow("removedReceipt");
 });
 
+it("retires a recovered creation base even if a spent receipt remains", async () => {
+	const next = { plan: { name: "Other channel" } };
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("response lost");
+	send.mockRejectedValueOnce(
+		new ApiError(410, "deleted", { code: "CREATE_REQUEST_GONE" }),
+	);
+	await expect(client(studio).recoverReservedLive()).rejects.toThrow(
+		"removedReceipt",
+	);
+	await expect(
+		client(studio).submit(next, undefined, studioSubmit),
+	).rejects.toThrow("response lost");
+	send.mockResolvedValueOnce(channel);
+	expect(await client(studio).recoverReservedLive()).toEqual(channel);
+	expect(key(3)).toBe(key(2));
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("removedReceipt");
+	send.mockResolvedValueOnce({ id: crypto.randomUUID() });
+	await client(studio).submit(next, undefined, studioSubmit);
+	expect(request(4).body).toBe(request(2).body);
+	expect(key(4)).not.toBe(key(2));
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("removedReceipt");
+	expect(send).toHaveBeenCalledTimes(5);
+});
+
 it("keeps an ambiguous reservation if status and deletion evidence do not both match", async () => {
 	await expect(
 		client(studio).submit(body, undefined, studioSubmit),
@@ -290,13 +320,36 @@ it("requires an exact legacy intent among multiple drafts, using the original wi
 			undefined,
 			old,
 		),
-	).toEqual(channel);
+	).toEqual({ ...channel, matchesLegacyWizard: true });
 	expect(key(2)).toBe(key(1));
 	expect(JSON.parse(String(request(2).body))).toEqual({
 		mode: "inspectLiveCreation",
 		requestDigest: await sha256(canonicalCreateRequestJson(old)),
 	});
 	expect(client(studio).hasLegacyLiveReceipt()).toBe(true);
+});
+
+it("binds an old wire digest to an equivalent wizard request only after the server confirms it", async () => {
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("response lost");
+	const slot = sessionStorage.key(0);
+	if (!slot) throw new Error("Missing receipt");
+	const saved = JSON.parse(sessionStorage.getItem(slot) || "");
+	delete saved.pending[0].currentLiveReceipt;
+	sessionStorage.setItem(slot, JSON.stringify(saved));
+	send.mockResolvedValueOnce(channel);
+	const result = await client(studio).recoverReservedLive(
+		{ plan: { name: "equivalent" } },
+		undefined,
+		body,
+	);
+	expect(result).toEqual({ ...channel, matchesLegacyWizard: true });
+	expect(key(1)).toBe(key(0));
+	expect(JSON.parse(String(request(1).body))).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: saved.pending[0].reservedDigest,
+	});
 });
 
 it("preserves only the submitted parent and draft digest through a missed lookup and a retry", async () => {

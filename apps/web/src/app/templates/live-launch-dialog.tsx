@@ -128,7 +128,7 @@ export function LiveLaunchDialog({
 	const legacyRelay = dedicated && legacyTemplate;
 	const canRetryRelay = legacyRelay && creation.canRetryLegacyRelay;
 
-	function prepareRequest(inspectLegacy: boolean) {
+	function prepareRequest() {
 		if (!detail.data || !plan || !creation.seed) throw new Error("not loaded");
 		const verdict = scheduleFromDraft(scheduleDraft);
 		if (!verdict.ok) throw new ApiError(400, t(verdict.errorKey as MessageKey));
@@ -142,36 +142,44 @@ export function LiveLaunchDialog({
 			presetRevision: detail.data.revision,
 			renderedAt: creation.seed.createdAt,
 		};
-		const build: CreationBody = (seed, snapshot) => {
-			const frozen = snapshot as typeof intent;
-			const stablePrefix = renderTemplateOutputPrefix(frozen.prefixTemplate, {
-				objectKey: "",
-				templateName: frozen.templateName,
-				now: new Date(frozen.renderedAt),
-				uuid: seed.nonce,
-			});
-			// Released templates rebased every destination. Only reconstruct
-			// that body to inspect its receipt, never to dispatch the old plan.
-			const rebased = liveChannelPlanSchema.parse(
-				!inspectLegacy && isDedicatedLiveIngestRoot(frozen.plan)
-					? frozen.plan
-					: rebaseDestinations(frozen.plan, stablePrefix),
-			);
-			return {
-				plan: { ...rebased, name: frozen.name },
-				...(frozen.schedule ? { schedule: frozen.schedule } : {}),
-				presetId: frozen.presetId,
-				presetRevision: frozen.presetRevision,
+		const build =
+			(inspectLegacy: boolean): CreationBody =>
+			(seed, snapshot) => {
+				const frozen = snapshot as typeof intent;
+				const stablePrefix = renderTemplateOutputPrefix(frozen.prefixTemplate, {
+					objectKey: "",
+					templateName: frozen.templateName,
+					now: new Date(frozen.renderedAt),
+					uuid: seed.nonce,
+				});
+				// Released templates rebased every destination. Only reconstruct
+				// that body to inspect its receipt, never to dispatch the old plan.
+				const rebased = liveChannelPlanSchema.parse(
+					!inspectLegacy && isDedicatedLiveIngestRoot(frozen.plan)
+						? frozen.plan
+						: rebaseDestinations(frozen.plan, stablePrefix),
+				);
+				return {
+					plan: { ...rebased, name: frozen.name },
+					...(frozen.schedule ? { schedule: frozen.schedule } : {}),
+					presetId: frozen.presetId,
+					presetRevision: frozen.presetRevision,
+				};
 			};
-		};
-		return { intent, build };
+		return { intent, build: build(false), legacyBuild: build(true) };
 	}
 
 	const recovery = useWizardSubmission(
 		() => {
 			if (!legacyTemplate) return () => creation.recoverReservedLive();
-			const { intent, build } = prepareRequest(true);
-			return () => creation.recoverReservedLive(intent, build);
+			const { intent, build, legacyBuild } = prepareRequest();
+			return () =>
+				creation.recoverReservedLive(
+					intent,
+					legacyBuild,
+					undefined,
+					legacyRelay ? build : undefined,
+				);
 		},
 		() => undefined,
 		(channel) => {
@@ -190,7 +198,7 @@ export function LiveLaunchDialog({
 				return async () => null;
 			}
 			setPrefixError(null);
-			const { intent, build } = prepareRequest(false);
+			const { intent, build } = prepareRequest();
 			return () =>
 				creation.submit<{ id: string }>(intent, build, {
 					...(dedicated && {

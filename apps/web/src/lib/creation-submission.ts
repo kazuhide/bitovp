@@ -147,6 +147,7 @@ export function createSubmissionClient(
 	}
 	const live = scope[2] === "live";
 	const template = live && scope[3]?.startsWith("template:");
+	const wizard = live && scope[3]?.startsWith("wizard:");
 	function legacyLiveReceipts(entries: PendingCreation[]) {
 		return live
 			? entries.filter(
@@ -190,6 +191,23 @@ export function createSubmissionClient(
 		}
 		throw new CreationSubmissionError("removedReceipt");
 	}
+	// A confirmed lookup ends the same creation as a successful POST.
+	// Other pending or spent receipts retain their own original keys.
+	function retireCreation(state: SubmissionState, receipt: PendingCreation) {
+		const active = [...(inFlight.get(storage)?.keys() ?? [])].some((key) =>
+			key.startsWith(`${storageKey}:`),
+		);
+		state.pending = state.pending.filter(
+			(entry) =>
+				entry.digest !== receipt.digest ||
+				entry.requestKey !== receipt.requestKey,
+		);
+		if (!active && state.base?.id === receipt.id) delete state.base;
+		if (!active && state.pending.length === 0) delete state.formSeed;
+		if (state.pending.length === 0 && !state.base)
+			storage.removeItem(storageKey);
+		else write(state);
+	}
 	function forgetReservation(receipt: PendingCreation, accepted: boolean) {
 		const current = read();
 		const item = current.pending.find(
@@ -197,16 +215,9 @@ export function createSubmissionClient(
 		);
 		if (!item || item.spent || item.reservedDigest !== receipt.reservedDigest)
 			return;
-		if (accepted) {
-			current.pending = current.pending.filter((entry) => entry !== item);
-			if (current.pending.length === 0) {
-				storage.removeItem(storageKey);
-				return;
-			}
-		} else {
-			delete item.reservedDigest;
-			delete item.lookupMiss;
-		}
+		if (accepted) return retireCreation(current, item);
+		delete item.reservedDigest;
+		delete item.lookupMiss;
 		write(current);
 	}
 	return {
@@ -230,20 +241,34 @@ export function createSubmissionClient(
 			intent?: unknown,
 			build?: CreationBody,
 			equivalentLiveRequest?: unknown,
+			relayRootBuild?: CreationBody,
 		) {
+			let buildRoot: (() => unknown) | undefined;
+			let matchesLegacyWizard = false;
 			let receipt = reservedReceipt();
 			let requestDigest = receipt?.reservedDigest;
+			if (wizard && receipt?.reservedDigest && !receipt.currentLiveReceipt) {
+				// The first version with wire digests did not bind the generated
+				// folder or draft. Only a matching current request can supply them.
+				for (const candidate of [intent, equivalentLiveRequest]) {
+					if (candidate === undefined) continue;
+					const snapshot = JSON.parse(canonicalJson(candidate));
+					if (
+						(await sha256(canonicalCreateRequestJson(snapshot))) ===
+						receipt.reservedDigest
+					) {
+						matchesLegacyWizard = true;
+						break;
+					}
+				}
+			}
 			if (!receipt) {
 				// Older receipts retained an intent digest only. Template output
 				// expansion must use the exact matching intent and its old nonce.
 				// The wizard used its request body directly, so the server can
 				// also confirm a lone stored digest without a restored draft.
 				const older = legacyLiveReceipts(read().pending);
-				if (
-					intent === undefined &&
-					scope[3]?.startsWith("wizard:") &&
-					older.length === 1
-				) {
+				if (intent === undefined && wizard && older.length === 1) {
 					receipt = older[0];
 					requestDigest = receipt?.digest;
 				} else if (intent !== undefined && (!template || build)) {
@@ -254,7 +279,11 @@ export function createSubmissionClient(
 						receipt = older.find((item) => item.digest === digest);
 						if (!receipt) continue;
 						const snapshot = JSON.parse(serialized);
-						const wire = build ? build(receipt, snapshot) : snapshot;
+						const selected = receipt;
+						if (wizard && !build) matchesLegacyWizard = true;
+						if (template && relayRootBuild)
+							buildRoot = () => relayRootBuild(selected, snapshot);
+						const wire = build ? build(selected, snapshot) : snapshot;
 						requestDigest = await sha256(canonicalCreateRequestJson(wire));
 						break;
 					}
@@ -278,16 +307,22 @@ export function createSubmissionClient(
 			};
 			try {
 				const result = z.object({ id: z.uuid() }).safeParse(
-					await inspect(requestDigest).catch((error) => {
-						// Only a mismatching digest can mean the corrected retry won.
-						// Both requests are read-only and both recheck the active scope.
+					await inspect(requestDigest).catch(async (error) => {
+						// Some versions kept the fixed relay root without recording
+						// its wire digest. Inspect that representation only after an
+						// authenticated digest conflict, always with the original key.
 						if (
-							previous.relayRetryDigest &&
 							error instanceof ApiError &&
 							error.status === 409 &&
 							creationErrorCode(error) === "CREATE_REQUEST_CONFLICT"
 						) {
-							return inspect(previous.relayRetryDigest);
+							const rootDigest =
+								previous.relayRetryDigest ??
+								(buildRoot
+									? await sha256(canonicalCreateRequestJson(buildRoot()))
+									: undefined);
+							if (rootDigest && rootDigest !== requestDigest)
+								return inspect(rootDigest);
 						}
 						throw error;
 					}),
@@ -296,6 +331,7 @@ export function createSubmissionClient(
 				forgetReservation(receipt, true);
 				return {
 					...result.data,
+					...(matchesLegacyWizard && { matchesLegacyWizard: true }),
 					...(receipt.generatedParent && {
 						generatedParent: receipt.generatedParent,
 					}),
@@ -570,23 +606,8 @@ export function createSubmissionClient(
 							foundReplay ? "legacyReceipt" : "response",
 						);
 					flights.delete(flightKey);
-					const anotherActive = [...flights.keys()].some((key) =>
-						key.startsWith(`${storageKey}:`),
-					);
 					try {
-						const latest = read();
-						latest.pending = latest.pending.filter(
-							(entry) =>
-								entry.digest !== pending.digest ||
-								entry.requestKey !== pending.requestKey,
-						);
-						if (!anotherActive && latest.base?.id === pending.id)
-							delete latest.base;
-						if (!anotherActive && latest.pending.length === 0)
-							delete latest.formSeed;
-						if (latest.pending.length === 0 && !latest.base)
-							storage.removeItem(storageKey);
-						else write(latest);
+						retireCreation(read(), pending);
 					} catch {
 						// The create is confirmed. Keep the old receipt for a safe replay if cleanup fails.
 					}

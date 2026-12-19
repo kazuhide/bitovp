@@ -13,6 +13,7 @@ import type { StoragePickerSelection } from "@/components/storage-picker";
 import { LocaleProvider } from "@/lib/i18n/context";
 import { messagesFor } from "@/lib/i18n/messages";
 import { liveOutputName } from "@/lib/output-path";
+import { draftKey } from "@/lib/wizard-draft";
 import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
 import { parentAlreadyUsed } from "./evaluation-output";
 import { STORAGE_LIVE_PRESETS } from "./evaluation-presets";
@@ -207,10 +208,16 @@ it("reviews the actual start settings and shared recording path after a rename a
 		screen.getByRole("button", { name: "Create live channel" }),
 	).toBeEnabled();
 });
-it("protects the submitted folder when inspecting a lost reserved-key creation after editing the folder", async ({
+it.for([
+	"current-edited",
+	"old-exact",
+	"old-edited",
+] as const)("applies only verified folder and draft metadata after a lost reserved-key creation (%s)", async (scenario, {
 	onTestFinished,
 }) => {
-	const original = `live/${id(50)}`;
+	const previous = scenario !== "current-edited";
+	const original = `live/${id(previous ? (scenario === "old-exact" ? 64 : 65) : 50)}`;
+	const draft = draftKey(["org", "user"], "live", "preset:ott-1080p-abr");
 	const replacement = `live/${id(51)}`;
 	const key = {
 		id: id(52),
@@ -254,14 +261,45 @@ it("protects the submitted folder when inspecting a lost reserved-key creation a
 	fireEvent.click(submit());
 	await screen.findByRole("button", { name: "Check previous submission" });
 	expect(parentAlreadyUsed(original)).toBe(false);
+	if (previous) {
+		// This version retained the request digest but no folder or draft identity.
+		const slot =
+			'bitovp.creation-intent:["org","user","live","wizard:preset:ott-1080p-abr"]';
+		const saved = JSON.parse(sessionStorage.getItem(slot) || "");
+		expect(saved.pending[0].reservedDigest).toMatch(/^[0-9a-f]{64}$/);
+		delete saved.pending[0].generatedParent;
+		delete saved.pending[0].draftDigest;
+		delete saved.pending[0].currentLiveReceipt;
+		sessionStorage.setItem(slot, JSON.stringify(saved));
+	}
 	step("4. Output");
-	change("out-base", replacement);
+	if (scenario !== "old-exact") change("out-base", replacement);
 	step("8. Review");
+	if (previous)
+		await waitFor(
+			() =>
+				expect(localStorage.getItem(draft)).toContain(
+					scenario === "old-exact" ? original : replacement,
+				),
+			{ timeout: 2000 },
+		);
 	fireEvent.click(
 		await screen.findByRole("button", { name: "Check previous submission" }),
 	);
-	await waitFor(() => expect(parentAlreadyUsed(original)).toBe(true));
+	await waitFor(() =>
+		expect(
+			screen.queryByRole("button", { name: "Check previous submission" }),
+		).toBeNull(),
+	);
 	expect(parentAlreadyUsed(replacement)).toBe(false);
+	if (scenario === "old-edited") {
+		expect(parentAlreadyUsed(original)).toBe(false);
+		expect(localStorage.getItem(draft)).toContain(replacement);
+	} else {
+		await waitFor(() => expect(parentAlreadyUsed(original)).toBe(true));
+		if (previous)
+			await waitFor(() => expect(localStorage.getItem(draft)).toBeNull());
+	}
 	const posts = apiFetch.mock.calls.filter(
 		([url, init]) => url === "/api/live-channels" && init?.method === "POST",
 	);
@@ -270,6 +308,7 @@ it("protects the submitted folder when inspecting a lost reserved-key creation a
 	expect(new Headers(posts[0]?.[1].headers).get("Idempotency-Key")).toBe(
 		new Headers(posts[1]?.[1].headers).get("Idempotency-Key"),
 	);
+	if (scenario === "old-edited") return;
 	step("4. Output");
 	change("out-base", original);
 	step("8. Review");

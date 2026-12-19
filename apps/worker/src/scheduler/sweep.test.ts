@@ -1405,6 +1405,32 @@ describe("scheduled Live reservation admission", () => {
 		expect(h.enqueue).not.toHaveBeenCalled();
 		expect(h.emitEvent).toHaveBeenCalledOnce();
 	});
+	it("rechecks a preceding STOP that became visible during the reservation lookup", async () => {
+		const h = setupReservation("CREATED");
+		h.get.mockImplementationOnce(async (id) => {
+			h.store.rows.push(
+				makeRow({
+					id: CONTENT_ID,
+					action: "STOP",
+					fireAt: new Date(1_930_000),
+				}),
+			);
+			return { id, status: "UNASSIGNED" };
+		});
+		expect((await h.sweep()).waiting).toBe(1);
+		expect(h.store.rows.map((row) => row.status)).toEqual(["ARMED", "ARMED"]);
+		expect(h.store.channels[0]?.status).toBe("CREATED");
+		expect(h.store.runs).toHaveLength(0);
+		expect(h.enqueue).not.toHaveBeenCalled();
+
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.store.rows.map((row) => row.status)).toEqual([
+			"FIRED",
+			"COMPLETED",
+		]);
+		expect(h.enqueue).toHaveBeenCalledOnce();
+	});
 	it("bounds reservation concurrency and expires a queued START against the current clock", async () => {
 		let now = 2_000_000;
 		const h = setupReservation("CREATED", () => new Date(now));
@@ -1614,6 +1640,74 @@ describe("scheduled Live reservation admission", () => {
 		});
 		expect(h.store.rows.find((r) => r.id === next.id)?.status).toBe("ARMED");
 		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it.each([
+		"confirmed",
+		"unconfirmed",
+		"also unbound",
+	])("handles a bound STOP at row 500 followed by a START 555s overdue at row 501 (%s)", async (state) => {
+		let now = 2_000_000;
+		const h = setupReservation("STOPPING", () => new Date(now));
+		const channel = h.store.channels[0];
+		const start = h.store.rows[0];
+		if (!channel || !start) throw new Error("Missing schedule");
+		start.fireAt = new Date(now - 555_000);
+		const run = {
+			id: "prior",
+			liveChannelId: CH,
+			status: "STOPPING",
+			seq: 1,
+			stepLog: channel.stepLog,
+		};
+		h.store.runs.push(run);
+		const stop = makeRow({
+			action: "STOP",
+			id: CONTENT_ID,
+			fireAt: new Date(now - 560_000),
+			liveChannelRunId: run.id,
+		});
+		h.store.rows.push(
+			...Array.from({ length: DUE_SCAN_BUDGET - 1 }, (_, i) =>
+				makeRow({ id: `expired-${i}`, fireAt: new Date(1_000_000) }),
+			),
+			stop,
+		);
+		expect(await h.sweep()).toMatchObject({
+			missed: DUE_SCAN_BUDGET - 1,
+			waiting: 1,
+		});
+		expect(stop.status).toBe("ARMED");
+		expect(h.get).not.toHaveBeenCalled();
+
+		// The next scan starts past the STOP. A further tick would
+		// already be outside the ten-minute grace for the new airing.
+		run.status = "STOPPED";
+		channel.status = "STOPPED";
+		if (state === "unconfirmed") channel.error = "stop not confirmed";
+		if (state === "also unbound")
+			h.store.rows.push(
+				makeRow({
+					action: "STOP",
+					id: "unbound",
+					fireAt: new Date(now - 561_000),
+				}),
+			);
+		now += 30_000;
+		h.get.mockResolvedValue({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		if (state !== "confirmed") {
+			expect(start.status).toBe("ARMED");
+			expect(h.get).not.toHaveBeenCalled();
+			expect(h.enqueue).not.toHaveBeenCalled();
+			return;
+		}
+		expect(start.status).toBe("FIRED");
+		expect(h.store.runs.at(-1)?.seq).toBe(2);
+		expect(h.enqueue).toHaveBeenCalledOnce();
+		now += 30_000;
+		await h.sweep();
+		expect(stop.status).toBe("SKIPPED_STALE_GENERATION");
+		expect(h.enqueue).toHaveBeenCalledOnce();
 	});
 	it("sends unrelated due STOPs and runtime caps before any slow reservation lookup", async () => {
 		const now = 2_000_000;
@@ -2494,6 +2588,67 @@ describe("START — dispatched by CHANNEL state (review-190 C1)", () => {
 		expect(store.rows[0]?.note).toMatch(/already RUNNING/);
 		expect(enqueue).not.toHaveBeenCalled();
 		expect(emitEvent).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"STOP claim",
+		"generation",
+		"encoding",
+		"latest run",
+	])("keeps a START armed when another worker changes the %s after the RUNNING read", async (change) => {
+		const channel = makeChannel({
+			status: "RUNNING",
+			bitmovinEncodingId: "enc",
+		});
+		const store = makeStore([makeRow()], [channel]);
+		const run = {
+			id: "prior",
+			liveChannelId: CH,
+			status: "RUNNING",
+			seq: 1,
+			bitmovinEncodingId: "enc",
+		};
+		store.runs.push(run);
+		const read = store.prisma.liveChannel.findUnique;
+		const original = read.getMockImplementation();
+		if (!original) throw new Error("Missing channel mock");
+		read.mockImplementationOnce(async (args) => {
+			const snapshot = await original(args);
+			if (change === "STOP claim") {
+				// Worker B commits a preceding STOP between worker A's
+				// channel read and its lookup of still-ARMED stops.
+				store.rows.push(
+					makeRow({
+						id: CONTENT_ID,
+						action: "STOP",
+						fireAt: new Date(1_930_000),
+						status: "FIRED",
+						liveChannelRunId: run.id,
+						firedAt: new Date(2_000_000),
+						dispatchedAt: new Date(2_000_000),
+					}),
+				);
+				channel.status = "STOPPING";
+				channel.liveEffectFenceVersion += 1;
+				run.status = "STOPPING";
+			} else if (change === "generation") channel.liveEffectFenceVersion += 1;
+			else if (change === "encoding")
+				channel.bitmovinEncodingId = "replacement";
+			else store.runs.push({ ...run, id: "new", seq: 2 });
+			return snapshot;
+		});
+		const { sweep, enqueue } = makeSweep(store);
+		expect(await sweep()).toMatchObject({ completed: 0, waiting: 1 });
+		expect(store.rows[0]?.status).toBe("ARMED");
+		expect(enqueue).not.toHaveBeenCalled();
+		if (change === "STOP claim") {
+			run.status = "STOPPED";
+			channel.status = "STOPPED";
+			await sweep();
+			expect(store.rows[0]?.status).toBe("FIRED");
+			expect(store.runs.at(-1)?.seq).toBe(2);
+			expect(enqueue).toHaveBeenCalledOnce();
+		}
 	});
 
 	it("PROVISIONING waits — an in-flight provision can still FAIL (review-190 re-verify N1)", async () => {
@@ -3450,7 +3605,8 @@ describe("maxRunMinutes cap (runningSince column, atomic claim)", () => {
 		expect(store.rows[0]?.status).toBe("COMPLETED");
 		expect(store.rows[2]?.status).toBe(next ? "ARMED" : "COMPLETED");
 		expect(enqueue).toHaveBeenCalledOnce();
-		run.status = channel.status = "STOPPED";
+		run.status = "STOPPED";
+		channel.status = "STOPPED";
 		await sweep();
 		expect(store.rows[2]?.status).toBe(next ? "FIRED" : "COMPLETED");
 		expect(enqueue).toHaveBeenCalledTimes(next ? 2 : 1);

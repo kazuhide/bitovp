@@ -985,6 +985,8 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				{
 					const { channel, latest, archivesRetired } =
 						await readLockedLiveStartState(tx, liveChannelId);
+					// A preceding STOP can become visible during the provider read.
+					if (await hasPrecedingStop(tx, row, channel, latest)) return null;
 					if (hasAisaLiveBinding(channel, latest)) {
 						await tx.liveSchedule.updateMany({
 							where: {
@@ -1224,6 +1226,28 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		});
 	}
 
+	async function hasPrecedingStop(
+		store: Pick<AppPrismaClient, "liveSchedule">,
+		row: ScheduleRow,
+		channel: { status: string; error?: string | null } | null,
+		latest?: { id: string; status?: string } | null,
+	) {
+		// A STOP bound to a confirmed-ended run can only become stale on
+		// re-air. It may still be ARMED behind the cursor. Always check for
+		// unbound STOPs: they could otherwise bind to the new airing.
+		const ended =
+			channel?.status === "STOPPED" &&
+			channel.error === null &&
+			latest?.status === "STOPPED";
+		const stop = await firstDueStop(
+			store,
+			row.liveChannelId,
+			row.fireAt,
+			ended ? undefined : latest?.id,
+		);
+		return stop !== null && (stop.fireAt < row.fireAt || stop.id < row.id);
+	}
+
 	function beforeSchedule(row: { id: string; fireAt: Date }) {
 		return [
 			{ fireAt: { lt: row.fireAt } },
@@ -1241,7 +1265,12 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				status: true,
 				bitmovinEncodingId: true,
 				liveEffectFenceVersion: true,
-				runs: { orderBy: { seq: "desc" }, take: 1, select: { id: true } },
+				error: true,
+				runs: {
+					orderBy: { seq: "desc" },
+					take: 1,
+					select: { id: true, status: true },
+				},
 				bitmovinAccountId: true,
 				stepLog: true,
 				// #155: the STOPPED and empty-log arms compile the run's step
@@ -1256,31 +1285,50 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			}
 			return;
 		}
-		// A START must not overtake a deferred stop and become its target.
-		// Check before any reservation lookup or RUNNING no-op completion.
-		if (channel.status !== "PROVISIONING" && channel.status !== "STOPPING") {
-			const stop = await firstDueStop(
-				deps.prisma,
-				row.liveChannelId,
-				row.fireAt,
-				channel.runs[0]?.id,
-			);
-			if (stop && (stop.fireAt < row.fireAt || stop.id < row.id)) {
-				stats.waiting += 1;
-				return;
-			}
+		// Avoid a provider lookup when an earlier STOP is still pending.
+		// The final decision for either path is made under the channel lock.
+		if (
+			channel.status !== "RUNNING" &&
+			channel.status !== "PROVISIONING" &&
+			channel.status !== "STOPPING" &&
+			(await hasPrecedingStop(deps.prisma, row, channel, channel.runs[0]))
+		) {
+			stats.waiting += 1;
+			return;
 		}
 		switch (channel.status) {
 			case "RUNNING": {
-				// Design §3.1: already up is COMPLETED with a note — not an
-				// error, and never a duplicate provision.
-				if (
-					await rowTo(row, "COMPLETED", {
-						note: ALREADY_RUNNING_NOTE,
-					})
-				) {
-					stats.completed += 1;
-				}
+				// A competing STOP can disappear from the ARMED scan by
+				// committing STOPPING. Lock channel first, as fireStop does,
+				// and complete only against the same still-running airing.
+				const completed = await deps.prisma.$transaction(async (tx) => {
+					const [current] = await tx.$queryRaw<
+						{
+							status: string;
+							bitmovinEncodingId: string | null;
+							liveEffectFenceVersion: number;
+						}[]
+					>`SELECT status, "bitmovinEncodingId", "liveEffectFenceVersion" FROM "LiveChannel" WHERE id = ${row.liveChannelId}::uuid FOR UPDATE`;
+					if (
+						current?.status !== "RUNNING" ||
+						current.liveEffectFenceVersion !== channel.liveEffectFenceVersion ||
+						current.bitmovinEncodingId !== channel.bitmovinEncodingId
+					)
+						return false;
+					const latest = await tx.liveChannelRun.findFirst({
+						where: { liveChannelId: row.liveChannelId },
+						orderBy: { seq: "desc" },
+						select: { id: true },
+					});
+					if (
+						latest?.id !== channel.runs[0]?.id ||
+						(await hasPrecedingStop(tx, row, current, latest))
+					)
+						return false;
+					return rowTo(row, "COMPLETED", { note: ALREADY_RUNNING_NOTE }, tx);
+				});
+				if (completed) stats.completed += 1;
+				else stats.waiting += 1;
 				return;
 			}
 			case "PROVISIONING":

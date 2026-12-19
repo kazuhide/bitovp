@@ -102,17 +102,14 @@ jobs:
           path: ${{ runner.temp }}/live-sender
           merge-multiple: true
       - name: Verify pinned FFmpeg Essentials for local RTMP and SRT
-        shell: pwsh
+        shell: bash
         run: |
           # https://github.com/microsoft/winget-pkgs/blob/master/manifests/g/Gyan/FFmpeg/Essentials/8.1.1/Gyan.FFmpeg.Essentials.installer.yaml
-          $zip = Join-Path $env:RUNNER_TEMP 'live-ffmpeg.zip'
-          $dest = Join-Path $env:RUNNER_TEMP 'live-ffmpeg'
-          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 65 --output $zip 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip'
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '6F58CE889F59C311410F7D2B18895B33C03456463486F3B1EBC93D97A0F54541') {
-            throw 'FFmpeg download or SHA-256 verification failed'
-          }
-          Expand-Archive -LiteralPath $zip -DestinationPath $dest
-          "LIVE_SENDER_BIN=$(Join-Path $dest 'ffmpeg-8.1.1-essentials_build/bin')" >> $env:GITHUB_ENV
+          cd "$RUNNER_TEMP" || exit 1
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 65 --output live-ffmpeg.zip 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip'
+          echo '6f58ce889f59c311410f7d2b18895b33c03456463486f3b1ebc93d97a0f54541  live-ffmpeg.zip' | sha256sum --check -
+          pwsh.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath live-ffmpeg.zip -DestinationPath live-ffmpeg -ErrorAction Stop'
+          echo "LIVE_SENDER_BIN=$RUNNER_TEMP/live-ffmpeg/ffmpeg-8.1.1-essentials_build/bin" >> "$GITHUB_ENV"
       - name: Check masked input, arguments and loopback media on Windows PowerShell 5.1 and PowerShell 7
         shell: bash
         run: |

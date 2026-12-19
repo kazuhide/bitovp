@@ -230,7 +230,7 @@ test("a plain run may skip the tests that another job runs", () => {
 	for (const [workspace, skipped] of [
 		["@bitovp/core", 25],
 		// Includes five Live reserved-key admission and concurrency checks.
-		["@bitovp/db", 156],
+		["@bitovp/db", 159],
 		["@bitovp/worker", EXPECTED_PLAIN_WORKER_SKIPS],
 		// Includes six favorite-registry, two still-image, two archive/restore and
 		// one WebM recovery case, plus three LOCAL QC cancellation cases and the

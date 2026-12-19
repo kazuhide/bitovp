@@ -360,6 +360,141 @@ describe("compiled START through the installed SDK transport", () => {
 		expect(entry).toEqual(before);
 	});
 
+	it.each([
+		["MANIFEST", true, false],
+		["SEGMENTS", false, true],
+		[undefined, undefined, undefined],
+	] as const)("keeps HLS input source %s, relay passthrough %s and fMP4 signaling %s independent", async (adMarkersSource, scte35Passthrough, scte35) => {
+		const credentialId = "00000000-0000-4000-8000-000000000007";
+		const url = "https://origin.example.test/primary.m3u8";
+		const publishingPoint =
+			"https://relay.example.test/live.isml?token=synthetic";
+		const plan = liveChannelPlanSchema.parse({
+			...load("live", "live-rtmp-simple"),
+			liveInput: { kind: "HLS", key: "main", url, adMarkersSource },
+			outputs: [
+				{
+					kind: "LIVE_MEDIA_INGEST",
+					key: "origin",
+					credentialId,
+					scte35Passthrough,
+				},
+			],
+			liveManifests: [],
+			adMarkers: scte35 === undefined ? undefined : { scte35 },
+		});
+		expect(
+			validateLiveChannel(plan).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		const ops = compileLiveChannel(plan);
+		const ids = new Map(ops.map((op, i) => [op.step, `synthetic-${i}`]));
+		const calls: { path: string; body: Record<string, unknown> }[] = [];
+		vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+			expect(init.method).toBe("POST");
+			calls.push({
+				path: new URL(input).pathname,
+				body: JSON.parse(String(init.body)),
+			});
+			return Response.json({ data: { result: { id: "created" } } });
+		});
+		const audit = vi.fn(async () => {});
+		const sdk = createBitmovinSdkOps({ apiKey: "synthetic-only" }, audit);
+		for (const op of ops) {
+			if (
+				![
+					"CREATE_INPUT_HLS_LIVE",
+					"CREATE_OUTPUT_LIVE_MEDIA_INGEST",
+					"CREATE_MUXING_FMP4",
+				].includes(op.kind)
+			)
+				continue;
+			await executeStep(op, {
+				ids,
+				sdk,
+				resolveCredential: async (id) => {
+					expect(id).toBe(credentialId);
+					return {
+						provider: "LIVE_MEDIA_INGEST",
+						config: {},
+						secret: { publishingPoint },
+					};
+				},
+				poll: { intervalMs: 1, timeoutMs: 50, sleep: vi.fn() },
+			});
+		}
+		const input = calls.find((c) => c.path === "/v1/encoding/inputs/hls")?.body;
+		const relay = calls.find(
+			(c) => c.path === "/v1/encoding/outputs/live-media-ingest",
+		)?.body;
+		expect(input).toMatchObject({ url });
+		expect(relay).toMatchObject({ publishingPoint });
+		expect(JSON.stringify(audit.mock.calls)).not.toContain(publishingPoint);
+		if (adMarkersSource) expect(input?.adMarkersSource).toBe(adMarkersSource);
+		else expect(input).not.toHaveProperty("adMarkersSource");
+		if (scte35Passthrough === undefined)
+			expect(relay).not.toHaveProperty("scte35Passthrough");
+		else expect(relay?.scte35Passthrough).toBe(scte35Passthrough);
+		const muxings = calls.filter((c) => c.path.endsWith("/muxings/fmp4"));
+		expect(muxings).toHaveLength(plan.muxings.length);
+		for (const { body } of muxings) {
+			if (scte35) expect(body.signalScte35AsEmsg).toBe(true);
+			else expect(body).not.toHaveProperty("signalScte35AsEmsg");
+		}
+	});
+
+	it.each([
+		"off",
+		"defaults",
+		"explicit",
+	] as const)("maps SCTE-35 %s markers independently of unauthenticated ESAM through the installed SDK", async (mode) => {
+		const raw = load("live", "live-rtmp-simple");
+		const esam = {
+			poisEndpoint: "https://pois.example.test/events",
+			adAvailOffset: 0,
+		};
+		const adInsertion = { enableEsamMediaPointInsertion: false };
+		const hlsMarkerTypes = [
+			"EXT_OATCLS_SCTE35",
+			"EXT_X_SPLICEPOINT_SCTE35",
+			"EXT_X_SCTE35",
+		];
+		const plan = liveChannelPlanSchema.parse({
+			...raw,
+			start: { ...raw.start, esam, adInsertion },
+			adMarkers: {
+				scte35: mode !== "off",
+				...(mode === "defaults"
+					? {}
+					: { hlsMarkerTypes, hlsDisablePreannouncing: false }),
+			},
+		});
+		expect(
+			validateLiveChannel(plan).filter((issue) => issue.level === "error"),
+		).toEqual([]);
+		const { body, ids } = await captureStart(compileLiveChannel(plan));
+		expect(body).toMatchObject({
+			adInsertionSettings: adInsertion,
+			hlsManifests: [{ manifestId: ids.get("manifest:hls") }],
+			dashManifests: [{ manifestId: ids.get("manifest:dash") }],
+		});
+		expect(body).toHaveProperty("esamSettings", esam);
+		if (mode === "off") {
+			expect(body).not.toHaveProperty("hlsManifests.0.adMarkerSettings");
+			expect(body).not.toHaveProperty("dashManifests.0.adMarkerSettings");
+			return;
+		}
+		expect(body).toHaveProperty(
+			"hlsManifests.0.adMarkerSettings",
+			mode === "defaults"
+				? { enabledMarkerTypes: ["EXT_X_DATERANGE"] }
+				: { enabledMarkerTypes: hlsMarkerTypes, disablePreannouncing: false },
+		);
+		expect(body).toHaveProperty("dashManifests.0.adMarkerSettings", {
+			periodOption: "SINGLE_PERIOD",
+			eventStreamSignalling: "XML_BIN",
+		});
+	});
+
 	it("preserves Live manifest units, explicit null, zero and false through START", async () => {
 		const plan = liveChannelPlanSchema.parse(load("live", "live-rtmp-simple"));
 		plan.start.encodingOption = "CUSTOM";

@@ -5042,6 +5042,14 @@ export const en = {
 		cueEnqueued: "SCTE-35 cue enqueued.",
 		sending: "Sending…",
 		insertCueShort: "Insert cue",
+		cueTargetsChanged:
+			"The live run or encoder changed. Choose the targets again.",
+		cueTargetAll: "Target all manifests",
+		cueTargetMissing:
+			"A selected manifest is unavailable. Review the targets before sending.",
+		cueManifestMissing:
+			"A selected manifest is unavailable. Review the targets before sending. An empty selection sends to all manifests.",
+		cueClearMissing: "Clear unavailable selections",
 		manifestsAllHint: "Manifests (none selected = all manifests)",
 		channelWord: "channel",
 	},
@@ -5450,7 +5458,7 @@ export const en = {
 		signals: "Signals (at least one)",
 		addSignal: "Add signal",
 		hint: "ESAM media points — more information",
-		matchTime: "Match time (optional)",
+		matchTime: "Match time (local time, optional)",
 		offset: "Offset",
 		insertFailed:
 			"Insertion failed. Check the input and channel state, then try again.",

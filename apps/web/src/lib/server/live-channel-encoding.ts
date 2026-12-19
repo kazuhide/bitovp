@@ -31,6 +31,8 @@ export async function resolveLiveEncoding(options: {
 	channelId: string;
 	bitmovinAccountId: string;
 	requireRunning: boolean;
+	/** Only media-point insertion opts in. Older callers lack the UI run hint. */
+	esam?: { expectedRunId?: string };
 	/** Encoding-only mutations keep AISA available; authored-graph operations do not. */
 	mutation?: "encoding" | "graph";
 	/* Content insertion requires connected ingest: an accepted request during ingest waiting can render nothing. Keep this opt-in because ESAM and SCTE signaling follow the encoder rather than the output media timeline. */
@@ -38,7 +40,13 @@ export async function resolveLiveEncoding(options: {
 	/** Verb used in the 409 message, e.g. "ESAM media points". */
 	subject: string;
 }): Promise<
-	| { ok: true; api: BitmovinApi; encodingId: string; aisaManaged: boolean }
+	| {
+			ok: true;
+			api: BitmovinApi;
+			encodingId: string;
+			runId?: string;
+			aisaManaged: boolean;
+	  }
 	| { ok: false; response: NextResponse }
 > {
 	const { ctx, channelId, bitmovinAccountId, requireRunning, subject } =
@@ -57,6 +65,9 @@ export async function resolveLiveEncoding(options: {
 				take: 1,
 				select: {
 					...(options.mutation ? latestScheduleBinding.select : {}),
+					...(options.esam
+						? { id: true, status: true, bitmovinEncodingId: true }
+						: {}),
 					lastHeartbeat: true,
 				},
 			},
@@ -106,6 +117,28 @@ export async function resolveLiveEncoding(options: {
 				? rejectAisaGraphMutation(channel, ctx.tenant)
 				: rejectImportedAisaMutation(channel);
 		if (refusal) return { ok: false, response: refusal };
+	}
+	// A legacy client can omit expectedRunId. Still pin both the provider
+	// operation and the delayed history append to the same resolved airing.
+	const current = options.esam ? channel.runs[0] : undefined;
+	const expectedRunId = options.esam?.expectedRunId;
+	if (
+		(expectedRunId !== undefined && current?.id !== expectedRunId) ||
+		(current &&
+			(!current.id ||
+				current.status !== "RUNNING" ||
+				channel.status !== "RUNNING" ||
+				!current.bitmovinEncodingId ||
+				current.bitmovinEncodingId !== channel.bitmovinEncodingId))
+	) {
+		return {
+			ok: false,
+			response: jsonError(
+				409,
+				"The broadcast changed before media point insertion",
+				customerErrorDetails("LIVE_ACTION_STATE_CHANGED"),
+			),
+		};
 	}
 	if (requireRunning && channel.status !== "RUNNING") {
 		return {
@@ -165,6 +198,7 @@ export async function resolveLiveEncoding(options: {
 		ok: true,
 		api,
 		encodingId: channel.bitmovinEncodingId,
+		...(current ? { runId: current.id } : {}),
 		aisaManaged: managed,
 	};
 }

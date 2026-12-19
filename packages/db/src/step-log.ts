@@ -28,14 +28,56 @@ import type { LiveEffectClaimHandle } from "./live-effect-claim";
  * hard-errors. That is a bricked channel reachable from a public export, so the
  * type is the guard.
  *
- * Returns the number of rows updated: 0 means the channel was deleted
- * mid-flight, which callers treat as "nothing to record" rather than an error.
+ * Without a binding, returns the channel update count. A bound provider
+ * response belongs to the original run even after a re-air. Return that run's
+ * update count independently of its channel projection. Explicit null means
+ * the caller observed a legacy channel without any run before dispatch.
  */
 export async function appendLiveChannelStepLogEntry(
 	prisma: AppPrismaClient,
 	liveChannelId: string,
 	entry: StepLogEntry,
+	binding?: { runId: string | null; encodingId: string },
 ): Promise<number> {
+	if (binding !== undefined) {
+		const { runId, encodingId } = binding;
+		const serialised = JSON.stringify([entry]);
+		return prisma.$transaction(async (tx) => {
+			// Follow the channel → run lock order used by re-air and effect claims.
+			// Check the latest run in a fresh statement after any lock wait.
+			await tx.$queryRaw`SELECT id FROM "LiveChannel" WHERE id = ${liveChannelId}::uuid FOR UPDATE`;
+			if (runId === null) {
+				return tx.$executeRaw`
+					UPDATE "LiveChannel" AS channel
+					SET "stepLog" = channel."stepLog" || ${serialised}::jsonb
+					WHERE channel.id = ${liveChannelId}::uuid
+						AND channel."bitmovinEncodingId" = ${encodingId}
+						AND NOT EXISTS (
+							SELECT 1 FROM "LiveChannelRun" WHERE "liveChannelId" = channel.id
+						)
+				`;
+			}
+			const runUpdated = await tx.$executeRaw`
+				UPDATE "LiveChannelRun"
+				SET "stepLog" = "stepLog" || ${serialised}::jsonb
+				WHERE id = ${runId}::uuid
+					AND "liveChannelId" = ${liveChannelId}::uuid
+					AND "bitmovinEncodingId" = ${encodingId}
+			`;
+			if (runUpdated !== 1) return runUpdated;
+			await tx.$executeRaw`
+				UPDATE "LiveChannel" AS channel
+				SET "stepLog" = channel."stepLog" || ${serialised}::jsonb
+				WHERE channel.id = ${liveChannelId}::uuid
+					AND channel."bitmovinEncodingId" = ${encodingId}
+					AND ${runId}::uuid = (
+						SELECT id FROM "LiveChannelRun" WHERE "liveChannelId" = channel.id
+						ORDER BY seq DESC LIMIT 1
+					)
+			`;
+			return runUpdated;
+		});
+	}
 	const updated = await prisma.$executeRaw`
 		UPDATE "LiveChannel"
 		SET "stepLog" = "stepLog" || ${JSON.stringify([entry])}::jsonb
@@ -121,10 +163,17 @@ export async function appendLiveEffectStepLogEntry(
 
 /**
  * Replaces provisioning/runtime snapshots while retaining this run's canonical
- * automatic-stop receipts. Incoming copies are never authoritative: they may
- * be stale or belong to an earlier airing. One UPDATE reads the locked row's
- * current receipts, so a concurrent append cannot be lost between a read and
- * a replacement. This operation only locks the run; it never takes a channel
+ * automatic-stop receipts. A slate may mirror an older channel snapshot after
+ * ESAM succeeded, or even after re-air. Keep matching ESAM history in place
+ * (including legacy entries without refs), exclude foreign encoder receipts
+ * and append only missing copies from this run. Two successful POSTs in the
+ * same millisecond can have identical redacted entries.
+ *
+ * Old channel-only appends could be mirrored into another airing. An ESAM
+ * receipt cannot establish its own encoder ownership. Accept a previously
+ * indexed encoder only if no other run binds it and no sibling archives it.
+ *
+ * One UPDATE reads the locked row's current receipts. It never takes a channel
  * lock after it, preserving the append helper's channel-to-run lock order.
  */
 export async function replaceLiveRunStepLogSnapshot(
@@ -159,12 +208,40 @@ export async function replaceLiveRunStepLogSnapshot(
 				FROM jsonb_array_elements((SELECT entries FROM supplied))
 					WITH ORDINALITY AS incoming(entry, ord)
 				WHERE incoming.entry->>'kind' IS DISTINCT FROM 'LIVE_AUTO_SHUTDOWN_UPDATE'
+					AND (incoming.entry->>'kind' IS DISTINCT FROM 'ESAM_MEDIA_POINT'
+						OR incoming.entry #>> '{refs,encodingId}' IS NULL
+						OR incoming.entry #>> '{refs,encodingId}' = run."bitmovinEncodingId")
 			), '[]'::jsonb)
 			|| COALESCE((
 				SELECT jsonb_agg(canonical.entry ORDER BY canonical.ord)
-				FROM jsonb_array_elements(run."stepLog")
-					WITH ORDINALITY AS canonical(entry, ord)
+				FROM (
+					SELECT entry, ord, row_number() OVER (PARTITION BY entry ORDER BY ord) AS occurrence
+					FROM jsonb_array_elements(run."stepLog") WITH ORDINALITY AS stored(entry, ord)
+					WHERE stored.entry->>'kind' = 'LIVE_AUTO_SHUTDOWN_UPDATE'
+						OR (stored.entry->>'kind' = 'ESAM_MEDIA_POINT'
+							AND (
+								stored.entry #>> '{refs,encodingId}' = run."bitmovinEncodingId"
+								OR (
+									stored.entry #>> '{refs,encodingId}' = ANY(run."previousProviderEncodingIds")
+									AND NOT EXISTS (
+										SELECT 1 FROM "LiveChannelRun" AS other
+										WHERE other.id <> run.id
+											AND (other."bitmovinEncodingId" = stored.entry #>> '{refs,encodingId}'
+												OR (other."liveChannelId" = run."liveChannelId"
+													AND stored.entry #>> '{refs,encodingId}' = ANY(other."previousProviderEncodingIds")))
+									)
+								)
+							))
+				) AS canonical
+				LEFT JOIN (
+					SELECT entry, count(*) AS copies
+					FROM jsonb_array_elements((SELECT entries FROM supplied)) AS copied(entry)
+					WHERE copied.entry->>'kind' = 'ESAM_MEDIA_POINT'
+						AND copied.entry #>> '{refs,encodingId}' = run."bitmovinEncodingId"
+					GROUP BY entry
+				) AS supplied_esam USING (entry)
 				WHERE canonical.entry->>'kind' = 'LIVE_AUTO_SHUTDOWN_UPDATE'
+					OR canonical.occurrence > COALESCE(supplied_esam.copies, 0)
 			), '[]'::jsonb)
 		WHERE run.id = ${liveChannelRunId}::uuid
 			AND run."liveChannelId" = ${liveChannelId}::uuid

@@ -2797,6 +2797,83 @@ describe("POST /api/live-channels/[id]/actions", () => {
 		).toBe(400);
 	});
 
+	describe("SCTE-35 delivery scope", () => {
+		const cue = { action: "scte35", expectedRunId: RUN_ID, cueDuration: 8 };
+		const manifest = {
+			kind: "CREATE_MANIFEST_HLS",
+			step: "manifest:hls",
+			status: "DONE",
+			resourceId: "hls-1",
+			payload: {},
+			refs: {},
+		};
+		function current(stepLog: unknown) {
+			findUnique.mockResolvedValue(
+				channel({
+					runs: [
+						{
+							id: RUN_ID,
+							bitmovinEncodingId: "bm-live-enc",
+							status: "RUNNING",
+							stepLog,
+						},
+					],
+				}),
+			);
+		}
+		it("refuses a stale broadcast even for an all-manifest cue", async () => {
+			const res = await postAction({
+				...cue,
+				expectedRunId: crypto.randomUUID(),
+			});
+			expect(res.status).toBe(409);
+			expect(queueAdd).not.toHaveBeenCalled();
+		});
+		it("binds a manifest selection to the latest run and preserves it across reordered retries", async () => {
+			current([
+				manifest,
+				{
+					...manifest,
+					kind: "CREATE_MANIFEST_DASH",
+					step: "manifest:dash",
+					resourceId: "dash-1",
+				},
+			]);
+			const params = { cueDuration: 8, manifestIds: ["hls-1", "dash-1"] };
+			expect((await postAction({ ...cue, ...params })).status).toBe(200);
+			expect(
+				(await postAction({ ...cue, manifestIds: ["dash-1", "hls-1"] })).status,
+			).toBe(200);
+			expect(
+				(await postAction({ ...cue, manifestIds: ["hls-1"] })).status,
+			).toBe(409);
+			expect(queueAdd).toHaveBeenCalledTimes(1);
+			expect(queueAdd).toHaveBeenCalledWith(
+				"live-channel",
+				expect.objectContaining({
+					params,
+					effect: expect.objectContaining({ liveChannelRunId: RUN_ID }),
+				}),
+				expect.anything(),
+			);
+		});
+		it.each([
+			["one missing target", [manifest], ["hls-1", "gone"]],
+			[
+				"another resource kind",
+				[{ ...manifest, kind: "CREATE_ENCODING" }],
+				["hls-1"],
+			],
+			["unfinished manifest", [{ ...manifest, status: "PENDING" }], ["hls-1"]],
+			["duplicate selection", [manifest], ["hls-1", "hls-1"]],
+			["unreadable steps", [{ bad: true }], ["hls-1"]],
+		] as const)("never expands an invalid selection to all manifests (%s)", async (_case, steps, manifestIds) => {
+			current(steps);
+			expect((await postAction({ ...cue, manifestIds })).status).toBe(409);
+			expect(queueAdd).not.toHaveBeenCalled();
+		});
+	});
+
 	it("scte35: requires a positive cueDuration and a RUNNING channel", async () => {
 		const res = await postAction({ action: "scte35", cueDuration: 30 });
 		expect(res.status).toBe(200);

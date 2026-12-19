@@ -42,10 +42,12 @@ type SignalRow = { offset: string; binary: string };
  */
 export function EsamPanel({
 	channelId,
+	runId,
 	status,
 	bitmovinAccountId,
 }: {
 	channelId: string;
+	runId?: string;
 	status: LiveChannelStatus;
 	bitmovinAccountId: string | null;
 }) {
@@ -63,7 +65,11 @@ export function EsamPanel({
 				`/api/live-channels/${channelId}/esam-media-point`,
 				{
 					method: "POST",
-					body: JSON.stringify({ bitmovinAccountId, mediaPoint }),
+					body: JSON.stringify({
+						bitmovinAccountId,
+						expectedRunId: runId,
+						mediaPoint,
+					}),
 				},
 			),
 		onMutate: () => setIssues([]),

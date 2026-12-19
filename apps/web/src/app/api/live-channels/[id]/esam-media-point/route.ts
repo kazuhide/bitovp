@@ -21,6 +21,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 
 const bodySchema = z.strictObject({
 	bitmovinAccountId: z.uuid(),
+	expectedRunId: z.uuid().optional(),
 	mediaPoint: esamMediaPointCreateSchema,
 });
 
@@ -58,13 +59,14 @@ export async function POST(req: Request, { params }: RouteParams) {
 	if (!parsed.success) {
 		return validationError(parsed.error);
 	}
-	const { bitmovinAccountId, mediaPoint } = parsed.data;
+	const { bitmovinAccountId, expectedRunId, mediaPoint } = parsed.data;
 	try {
 		const ctx = await getServerContext();
 		const resolved = await resolveLiveEncoding({
 			ctx,
 			channelId: id,
 			bitmovinAccountId,
+			esam: { expectedRunId },
 			requireRunning: true,
 			mutation: "graph",
 			subject: "ESAM media points",
@@ -72,7 +74,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		if (!resolved.ok) {
 			return resolved.response;
 		}
-		const { api, encodingId } = resolved;
+		const { api, encodingId, runId } = resolved;
 		const outcome = await auditedBitmovinCall({
 			req,
 			ctx,
@@ -99,7 +101,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		}
 		const insertedAt = new Date().toISOString();
 		try {
-			await appendLiveChannelStepLogEntry(
+			const recorded = await appendLiveChannelStepLogEntry(
 				ctx.prisma,
 				id,
 				redactSecrets({
@@ -127,7 +129,13 @@ export async function POST(req: Request, { params }: RouteParams) {
 					startedAt: insertedAt,
 					finishedAt: insertedAt,
 				}),
+				{ runId: runId ?? null, encodingId },
 			);
+			if (recorded === 0) {
+				console.warn(
+					`[esam] media point inserted on ${encodingId}, but the original broadcast is no longer available for history`,
+				);
+			}
 		} catch (err) {
 			// The insertion already landed; the record is advisory. Logged rather
 			// than swallowed, because a silently missing history entry is

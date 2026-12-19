@@ -323,6 +323,99 @@ it.each(
 	expect(audit).toHaveBeenCalledOnce();
 });
 
+it.each([
+	"unique",
+	"absent",
+	"duplicate",
+	"incomplete",
+] as const)("reconciles a lost VOD SCTE-35 trigger by metadata without another POST (%s)", async (scenario) => {
+	const match = { id: "installed", base64EncodedMetadata: "AQIDBA==" };
+	const items = [
+		{ id: "other", base64EncodedMetadata: "AQIDBQ==" },
+		...(scenario === "absent" ? [] : [match]),
+		...(scenario === "duplicate" ? [{ ...match, id: "another" }] : []),
+	];
+	const plan = encodingPlanSchema.parse({
+		...loadPlan("mp4-fixed-bitrate-hls-vtt-on-aws"),
+		supplements: [
+			{
+				key: "break",
+				kind: "SCTE35_TRIGGER",
+				base64EncodedMetadata: match.base64EncodedMetadata,
+			},
+		],
+	});
+	const step = compilePlan(plan).find(
+		({ kind }) => kind === "CREATE_ENCODING_SUPPLEMENT",
+	);
+	if (!step) throw new Error("Missing VOD trigger");
+	const wire = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json({
+			status: "SUCCESS",
+			data: {
+				result: {
+					items,
+					totalCount: items.length + Number(scenario === "incomplete"),
+				},
+			},
+		}),
+	);
+	wire.mockRejectedValueOnce(new TypeError("lost create response"));
+	vi.stubGlobal("fetch", wire);
+	const audit = vi.fn(async () => {});
+	let recovering = false;
+	const context = {
+		sdk: createBitmovinSdkOps(
+			{
+				apiKey: "test-only",
+				stamp: {
+					jobId: "vod-trigger",
+					currentStep: () => step.step,
+					adoptWindow: () => recovering,
+				},
+			},
+			audit,
+		),
+		ids: new Map([["encoding", "owned"]]),
+		resolveCredential: vi.fn(),
+		poll: { intervalMs: 1, timeoutMs: 50, sleep: vi.fn() },
+	};
+	await expect(executeStep(step, context)).rejects.toThrow();
+	expect(wire).toHaveBeenCalledOnce();
+	recovering = true;
+	const resumed = executeStep(step, context);
+	if (scenario === "unique") {
+		await expect(resumed).resolves.toEqual({
+			resourceId: match.id,
+			response: { id: match.id },
+			request: { encodingId: "owned" },
+		});
+	} else {
+		await expect(resumed).rejects.toThrow(
+			"SCTE-35 trigger outcome could not be recovered",
+		);
+	}
+	const path = "/v1/encoding/encodings/owned/scte-35-triggers";
+	expect(
+		wire.mock.calls.map(([url, init]) => [init.method, new URL(url).pathname]),
+	).toEqual([
+		["POST", path],
+		["GET", path],
+	]);
+	expect(JSON.parse(String(wire.mock.calls[0]?.[1].body))).toEqual({
+		base64EncodedMetadata: match.base64EncodedMetadata,
+	});
+	expect(audit).toHaveBeenCalledWith(
+		expect.objectContaining({
+			method: "POST",
+			request: { metadataLength: match.base64EncodedMetadata.length },
+		}),
+	);
+	expect(JSON.stringify(audit.mock.calls)).not.toContain(
+		match.base64EncodedMetadata,
+	);
+});
+
 function captionTransport(ids: [string, string][]) {
 	const calls: { path: string; body: unknown }[] = [];
 	vi.stubGlobal(

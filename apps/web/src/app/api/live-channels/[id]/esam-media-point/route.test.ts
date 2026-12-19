@@ -5,13 +5,21 @@ const revealApiKey = vi.fn();
 const writeAuditLog = vi.fn();
 const findUnique = vi.fn();
 const executeRaw = vi.fn(async () => 1);
+const queryRaw = vi.fn(async () => [{ id: CHANNEL_ID }]);
+const transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
+	fn({ $queryRaw: queryRaw, $executeRaw: executeRaw }),
+);
 
 const mediaPointCreate = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		bitmovinAccounts: { get: getAccount, revealApiKey },
-		prisma: { liveChannel: { findUnique }, $executeRaw: executeRaw },
+		prisma: {
+			liveChannel: { findUnique },
+			$executeRaw: executeRaw,
+			$transaction: transaction,
+		},
 	}),
 }));
 
@@ -37,6 +45,7 @@ import { POST } from "./route";
 
 const ACCOUNT_ID = "3f1f0e8e-2c5b-4a4e-9a64-0f6f4d2c9b11";
 const CHANNEL_ID = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a";
+const RUN_ID = "dddddddd-2222-4444-8555-666677778888";
 const ENCODING_ID = "11112222-3333-4444-8555-666677778888";
 
 const params = { params: Promise.resolve({ id: CHANNEL_ID }) };
@@ -56,6 +65,7 @@ function running(stepLog: unknown[] = []) {
 		status: "RUNNING",
 		bitmovinEncodingId: ENCODING_ID,
 		bitmovinAccountId: ACCOUNT_ID,
+		runs: [],
 		stepLog,
 	});
 }
@@ -85,6 +95,152 @@ beforeEach(() => {
 });
 
 describe("POST /api/live-channels/[id]/esam-media-point", () => {
+	const activeRun = {
+		id: RUN_ID,
+		status: "RUNNING",
+		bitmovinEncodingId: ENCODING_ID,
+	};
+	const channel = {
+		status: "RUNNING",
+		bitmovinEncodingId: ENCODING_ID,
+		bitmovinAccountId: ACCOUNT_ID,
+		runs: [activeRun],
+	};
+	const scopedBody = {
+		bitmovinAccountId: ACCOUNT_ID,
+		expectedRunId: RUN_ID,
+		mediaPoint: { signals: [{ binary: BINARY }] },
+	};
+
+	it("refuses a stale channel encoding even when the client predates expectedRunId", async () => {
+		findUnique.mockResolvedValueOnce({
+			...channel,
+			bitmovinEncodingId: "other-encoding",
+		});
+		const res = await POST(
+			postRequest({
+				bitmovinAccountId: ACCOUNT_ID,
+				mediaPoint: scopedBody.mediaPoint,
+			}),
+			params,
+		);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "LIVE_ACTION_STATE_CHANGED" },
+		});
+		expect(getAccount).not.toHaveBeenCalled();
+		expect(mediaPointCreate).not.toHaveBeenCalled();
+		expect(executeRaw).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		RUN_ID,
+		undefined,
+	])("records a late response against the original airing with expectedRunId=%s", async (expectedRunId) => {
+		findUnique.mockResolvedValueOnce(channel);
+		mediaPointCreate.mockImplementationOnce(async () => {
+			findUnique.mockResolvedValue({
+				...channel,
+				bitmovinEncodingId: "next-encoding",
+				runs: [
+					{ ...activeRun, id: "next-run", bitmovinEncodingId: "next-encoding" },
+				],
+			});
+			return scopedBody.mediaPoint;
+		});
+		const res = await POST(
+			postRequest({ ...scopedBody, expectedRunId }),
+			params,
+		);
+		expect(res.status).toBe(201);
+		expect(transaction).toHaveBeenCalledTimes(1);
+		expect(executeRaw.mock.calls[0]).toEqual(
+			expect.arrayContaining([CHANNEL_ID, RUN_ID, ENCODING_ID]),
+		);
+		expect(appendedEntry()?.refs).toEqual({ encodingId: ENCODING_ID });
+		expect(JSON.stringify(appendedEntry())).not.toContain(BINARY);
+		expect(mediaPointCreate).toHaveBeenCalledTimes(1);
+	});
+
+	it("returns success without appending to a different broadcast if the original disappeared", async () => {
+		findUnique.mockResolvedValueOnce(channel);
+		mediaPointCreate.mockResolvedValueOnce(scopedBody.mediaPoint);
+		executeRaw.mockResolvedValueOnce(0);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const res = await POST(postRequest(scopedBody), params);
+			expect(res.status).toBe(201);
+			expect(mediaPointCreate).toHaveBeenCalledTimes(1);
+			expect(executeRaw).toHaveBeenCalledTimes(1);
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(JSON.stringify(warn.mock.calls)).not.toContain(BINARY);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("selects the current broadcast once and keeps expectedRunId local to the server", async () => {
+		findUnique.mockResolvedValueOnce(channel);
+		mediaPointCreate.mockResolvedValueOnce(scopedBody.mediaPoint);
+		const res = await POST(postRequest(scopedBody), params);
+		expect(res.status).toBe(201);
+		expect(findUnique).toHaveBeenCalledTimes(1);
+		expect(findUnique.mock.calls[0]?.[0]).toMatchObject({
+			where: { id: CHANNEL_ID },
+			select: {
+				runs: {
+					orderBy: { seq: "desc" },
+					take: 1,
+					select: { id: true, status: true, bitmovinEncodingId: true },
+				},
+			},
+		});
+		expect(mediaPointCreate).toHaveBeenCalledTimes(1);
+		const [target, point] = mediaPointCreate.mock.calls[0] ?? [];
+		expect(target).toBe(ENCODING_ID);
+		expect(JSON.parse(JSON.stringify(point))).toEqual(scopedBody.mediaPoint);
+	});
+
+	it.each([
+		["missing latest run", { runs: [] }],
+		[
+			"superseded airing",
+			{ runs: [{ ...activeRun, id: "dddddddd-2222-4444-8555-666677779999" }] },
+		],
+		["stopped run", { runs: [{ ...activeRun, status: "STOPPED" }] }],
+		["stopping channel", { status: "STOPPING" }],
+		["stale channel encoding", { bitmovinEncodingId: "another-encoding" }],
+		["unbound run", { runs: [{ ...activeRun, bitmovinEncodingId: null }] }],
+		[
+			"both encodings missing",
+			{
+				bitmovinEncodingId: null,
+				runs: [{ ...activeRun, bitmovinEncodingId: null }],
+			},
+		],
+	] as const)("rejects a scoped ESAM request before contacting the provider for %s", async (_case, overrides) => {
+		findUnique.mockResolvedValueOnce({ ...channel, ...overrides });
+		const res = await POST(postRequest(scopedBody), params);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			details: { code: "LIVE_ACTION_STATE_CHANGED" },
+		});
+		expect(getAccount).not.toHaveBeenCalled();
+		expect(mediaPointCreate).not.toHaveBeenCalled();
+		expect(writeAuditLog).not.toHaveBeenCalled();
+		expect(executeRaw).not.toHaveBeenCalled();
+	});
+
+	it("does not treat an invalid expectedRunId as an unscoped request", async () => {
+		const res = await POST(
+			postRequest({ ...scopedBody, expectedRunId: "" }),
+			params,
+		);
+		expect(res.status).toBe(400);
+		expect(findUnique).not.toHaveBeenCalled();
+		expect(mediaPointCreate).not.toHaveBeenCalled();
+	});
+
 	it("requires at least one signal", async () => {
 		running();
 		const res = await POST(
@@ -165,6 +321,7 @@ describe("POST /api/live-channels/[id]/esam-media-point", () => {
 
 	it("409s a channel that is not RUNNING", async () => {
 		findUnique.mockResolvedValue({
+			runs: [],
 			status: "STOPPED",
 			bitmovinEncodingId: ENCODING_ID,
 			bitmovinAccountId: ACCOUNT_ID,
@@ -427,6 +584,9 @@ describe("step-log record (ledger #20)", () => {
 		) as string;
 		expect(JSON.parse(json)).toHaveLength(1);
 		expect(JSON.stringify(json)).not.toContain("START_LIVE_ENCODING");
+		// A legacy channel without an airing still binds the write to the original encoder.
+		expect(transaction).toHaveBeenCalledTimes(1);
+		expect(values).toContain(ENCODING_ID);
 	});
 
 	it("still returns 201 when the append fails — the insertion already landed", async () => {

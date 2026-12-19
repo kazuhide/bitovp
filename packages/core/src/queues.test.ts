@@ -172,6 +172,20 @@ describe("job payload schemas", () => {
 		expect(() => liveScte35ParamsSchema.parse({ cueDuration: -1 })).toThrow();
 	});
 
+	it("distinguishes all-manifest SCTE-35 cues from an explicit non-empty subset", () => {
+		const all = { cueDuration: 29.97 };
+		const selected = { ...all, manifestIds: ["manifest-b", "manifest-a"] };
+		expect(liveScte35ParamsSchema.parse(all)).toStrictEqual(all);
+		expect(liveScte35ParamsSchema.parse(selected)).toStrictEqual(selected);
+		for (const invalid of [
+			{ cueDuration: 0 },
+			{ cueDuration: Number.POSITIVE_INFINITY },
+			{ ...all, manifestIds: [] },
+			{ ...all, manifestIds: ["manifest-b", ""] },
+		])
+			expect(liveScte35ParamsSchema.safeParse(invalid).success).toBe(false);
+	});
+
 	it("requires an unambiguous DVR reset and a valid UTC cut time", () => {
 		const cutoffDateTime = "2026-12-15T12:34:56Z";
 		const parse = (v: unknown) => liveResetTimeshiftParamsSchema.safeParse(v);

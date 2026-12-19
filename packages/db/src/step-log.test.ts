@@ -57,6 +57,15 @@ describe("replaceLiveRunStepLogSnapshot", () => {
 		expect(sql).toContain(
 			"canonical.entry->>'kind' = 'LIVE_AUTO_SHUTDOWN_UPDATE'",
 		);
+		expect(sql).toContain(
+			"stored.entry #>> '{refs,encodingId}' = run.\"bitmovinEncodingId\"",
+		);
+		expect(sql).toContain(
+			"stored.entry #>> '{refs,encodingId}' = ANY(run.\"previousProviderEncodingIds\")",
+		);
+		expect(sql).not.toContain(
+			"stored.entry #>> '{refs,encodingId}' IS NOT NULL",
+		);
 		expect(sql).toContain("ORDER BY incoming.ord");
 		expect(sql).toContain("ORDER BY canonical.ord");
 		expect(sql).toContain('run."liveChannelId"');
@@ -220,6 +229,72 @@ describe("mergeEncodingJobSnapshot", () => {
 });
 
 describe("appendLiveChannelStepLogEntry", () => {
+	it.each([
+		{ runId: "airing", runRows: 1, projectionRows: 1, result: 1 },
+		{ runId: "airing", runRows: 1, projectionRows: 0, result: 1 },
+		{ runId: "airing", runRows: 0, projectionRows: 0, result: 0 },
+		{ runId: null, runRows: 0, projectionRows: 1, result: 1 },
+		{ runId: null, runRows: 0, projectionRows: 0, result: 0 },
+	])("locks the channel and reports durable ESAM evidence for %o", async ({
+		runId,
+		runRows,
+		projectionRows,
+		result,
+	}) => {
+		const binding = { runId, encodingId: "encoder" };
+		const entry = {
+			kind: "ESAM_MEDIA_POINT" as const,
+			step: "point",
+			status: "DONE" as const,
+			refs: { encodingId: binding.encodingId },
+			payload: {},
+		};
+		const lock = vi.fn(async (..._args: unknown[]) => [{ id: "channel" }]);
+		const write = vi.fn(async (..._args: unknown[]) => projectionRows);
+		if (runId) write.mockResolvedValueOnce(runRows);
+		const tx = { $executeRaw: write, $queryRaw: lock };
+		const prisma = {
+			$transaction: async (fn: (client: typeof tx) => Promise<number>) =>
+				fn(tx),
+		} as unknown as AppPrismaClient;
+		expect(
+			await appendLiveChannelStepLogEntry(prisma, "channel", entry, binding),
+		).toBe(result);
+		expect(sqlOf(lock.mock.calls[0] ?? [])).toMatch(
+			/FROM "LiveChannel".*FOR UPDATE/s,
+		);
+		expect(lock).toHaveBeenCalledBefore(write);
+		if (runId) {
+			const call = write.mock.calls[0] ?? [];
+			expect(sqlOf(call)).toContain('UPDATE "LiveChannelRun"');
+			expect(call.slice(1)).toEqual(
+				expect.arrayContaining([
+					JSON.stringify([entry]),
+					runId,
+					"channel",
+					binding.encodingId,
+				]),
+			);
+			if (!runRows) {
+				expect(write).toHaveBeenCalledOnce();
+				return;
+			}
+		}
+		const call = write.mock.calls.at(-1) ?? [];
+		const projection = sqlOf(call);
+		expect(projection).toContain('UPDATE "LiveChannel"');
+		expect(projection).toContain('"bitmovinEncodingId"');
+		expect(projection).toContain('FROM "LiveChannelRun"');
+		expect(projection).toContain(runId ? "ORDER BY" : "NOT EXISTS");
+		expect(call.slice(1)).toEqual(
+			expect.arrayContaining([
+				JSON.stringify([entry]),
+				"channel",
+				binding.encodingId,
+			]),
+		);
+	});
+
 	it("wraps the entry in an ARRAY so `||` concatenates rather than merges", async () => {
 		// Load-bearing, per its docblock: `jsonb || jsonb` merges two objects and
 		// concatenates two arrays, so passing the bare entry would be a

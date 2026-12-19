@@ -776,17 +776,24 @@ export function ChannelRtmpIngestPoints({
  */
 export function ChannelCueForm({
 	channelId,
+	runId,
 	status,
+	requireTarget = false,
 	stepEntries,
 }: {
 	channelId: string;
+	runId?: string;
 	status: LiveChannelStatus;
+	requireTarget?: boolean;
 	stepEntries: StepLogEntry[];
 }) {
 	const { t } = useT();
 	const queryClient = useQueryClient();
 	const [cueDuration, setCueDuration] = useState("30");
 	const [cueManifests, setCueManifests] = useState<string[]>([]);
+	const [allConfirmed, setAllConfirmed] = useState(false);
+	const targetPending =
+		requireTarget && !allConfirmed && cueManifests.length === 0;
 	const [lastError, setLastError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const announce = useAnnounce();
@@ -802,6 +809,13 @@ export function ChannelCueForm({
 			entry.status === "DONE" &&
 			entry.resourceId,
 	);
+
+	// A refresh can remove selected targets. Filtering them at submit time
+	// could turn a targeted cue into a broadcast to every manifest.
+	const manifestIds = new Set(
+		manifestResources.map((entry) => entry.resourceId),
+	);
+	const missingSelection = cueManifests.some((id) => !manifestIds.has(id));
 
 	// Last inserted SCTE-35 cue (C14): the worker appends a SCTE35_CUE entry per
 	// fired cue, so the most recent one confirms the action took effect.
@@ -832,6 +846,7 @@ export function ChannelCueForm({
 				method: "POST",
 				body: JSON.stringify({
 					action: "scte35",
+					expectedRunId: runId,
 					requestId: cueRequest.current.requestId,
 					...params,
 				}),
@@ -876,8 +891,29 @@ export function ChannelCueForm({
 			</Field>
 			<fieldset>
 				<legend className="font-medium text-xs text-zinc-300">
-					{t("live.manifestsAllHint")}
+					{requireTarget ? (
+						<span role="status" className="text-amber-300">
+							{t("live.cueTargetsChanged")}
+						</span>
+					) : (
+						t("live.manifestsAllHint")
+					)}
 				</legend>
+				{requireTarget ? (
+					<label className="mt-1 flex items-center gap-2 text-xs text-zinc-300">
+						<input
+							type="checkbox"
+							className="h-3.5 w-3.5 accent-emerald-600"
+							checked={allConfirmed}
+							disabled={missingSelection}
+							onChange={(e) => {
+								setAllConfirmed(e.target.checked);
+								setCueManifests([]);
+							}}
+						/>
+						{t("live.cueTargetAll")}
+					</label>
+				) : null}
 				{manifestResources.length > 0 ? (
 					<div className="mt-1 space-y-1">
 						{manifestResources.map((entry) => {
@@ -891,13 +927,13 @@ export function ChannelCueForm({
 										type="checkbox"
 										className="h-3.5 w-3.5 accent-emerald-600"
 										checked={cueManifests.includes(id)}
-										onChange={(e) =>
+										onChange={(e) => {
+											const checked = e.target.checked;
+											setAllConfirmed(false);
 											setCueManifests((prev) =>
-												e.target.checked
-													? [...prev, id]
-													: prev.filter((m) => m !== id),
-											)
-										}
+												checked ? [...prev, id] : prev.filter((m) => m !== id),
+											);
+										}}
 									/>
 									<span className="shrink-0 font-mono">{entry.step}</span>
 									<span title={id} className="min-w-0 truncate text-zinc-600">
@@ -907,22 +943,52 @@ export function ChannelCueForm({
 							);
 						})}
 					</div>
-				) : (
+				) : requireTarget ? null : (
 					<p className="mt-1 text-xs text-zinc-500">
 						{t("prose.cueNoManifestIds")}
 					</p>
 				)}
+				{missingSelection ? (
+					<div className="mt-2 space-y-2">
+						<p role="alert" className="text-sm text-amber-300">
+							{t(
+								requireTarget
+									? "live.cueTargetMissing"
+									: "live.cueManifestMissing",
+							)}
+						</p>
+						<Button
+							variant="secondary"
+							size="sm"
+							disabled={act.isPending}
+							onClick={() =>
+								setCueManifests((prev) =>
+									prev.filter((id) => manifestIds.has(id)),
+								)
+							}
+						>
+							{t("live.cueClearMissing")}
+						</Button>
+					</div>
+				) : null}
 			</fieldset>
 			<Button
 				variant="secondary"
 				size="sm"
 				disabled={
-					act.isPending || cueDuration === "" || Number(cueDuration) <= 0
+					act.isPending ||
+					missingSelection ||
+					targetPending ||
+					cueDuration === "" ||
+					Number(cueDuration) <= 0
 				}
 				onClick={() =>
 					act.mutate({
 						cueDuration: Number(cueDuration),
-						...(cueManifests.length > 0 ? { manifestIds: cueManifests } : {}),
+						// Match the API's set ordering so a retry reuses its request ID.
+						...(cueManifests.length > 0
+							? { manifestIds: [...cueManifests].sort() }
+							: {}),
 					})
 				}
 			>

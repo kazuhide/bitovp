@@ -1,9 +1,12 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { projectWizardDraft } from "@/lib/wizard-draft";
 import { renderWithQuery as renderL } from "@/test/render";
 import type { LiveWizardState } from "./build-live-plan";
 import { DEFAULT_LIVE_WIZARD_STATE } from "./build-live-plan";
 import { InputSection } from "./input-section";
+import { evaluateLiveWizardState } from "./live-plan-preview";
+import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import { LiveManifestsSection } from "./manifests-section";
 import { LiveStartSection } from "./start-section";
 
@@ -367,6 +370,180 @@ describe("LiveManifestsSection — SCTE-35 marker knobs (gated by the toggle)", 
 			cleared,
 		);
 		expect(back.adMarkerOptions).toBeUndefined();
+	});
+});
+
+describe("embedded SCTE-35 signals from input to delivery", () => {
+	function signalingState(): LiveWizardState {
+		const state = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
+		state.name = "Fixture";
+		state.accountId = "11111111-1111-4111-8111-111111111111";
+		state.output.credentialId = "22222222-2222-4222-8222-222222222222";
+		state.output.bucket = "fixture";
+		state.output.basePath = "live/fixture";
+		state.inputKind = "HLS";
+		state.hlsIn.url = "https://example.test/live/source.m3u8";
+		state.start.streamKey = "fixture";
+		state.manifests.dash.enabled = true;
+		return state;
+	}
+	function evaluate(state: LiveWizardState) {
+		const result = evaluateLiveWizardState(state);
+		if (!result.ok) throw new Error(result.zodMessage);
+		expect(result.issues.filter((issue) => issue.level === "error")).toEqual(
+			[],
+		);
+		return result;
+	}
+
+	it.each([
+		"MANIFEST",
+		"SEGMENTS",
+	] as const)("reads HLS Pull from %s without enabling output markers", (source) => {
+		const state = signalingState();
+		const onPatch = vi.fn();
+		Object.assign(
+			state,
+			patchFrom(
+				<InputSection state={state} credentials={[]} onPatch={onPatch} />,
+				() =>
+					fireEvent.change(screen.getByLabelText("Ad markers source"), {
+						target: { value: source },
+					}),
+				onPatch,
+			),
+		);
+		const { plan, ops } = evaluate(state);
+		expect(plan.adMarkers).toBeUndefined();
+		expect(
+			ops.find((op) => op.kind === "CREATE_INPUT_HLS_LIVE")?.payload,
+		).toMatchObject({ url: state.hlsIn.url, adMarkersSource: source });
+		expect(
+			ops.find((op) => op.kind === "START_LIVE_ENCODING")?.payload,
+		).not.toHaveProperty("hlsManifests.hls.adMarkerSettings");
+		const draft = projectWizardDraft("live", state);
+		expect(draft).toMatchObject({ hlsIn: { adMarkersSource: source } });
+		expect(draft).not.toHaveProperty("hlsIn.url");
+		const copy = tryImportLiveChannelIntoWizard(plan);
+		if (!copy.ok) throw new Error(copy.reasonKey);
+		expect(copy.state.hlsIn.adMarkersSource).toBe(source);
+		const clear = vi.fn();
+		Object.assign(
+			state,
+			patchFrom(
+				<InputSection state={state} credentials={[]} onPatch={clear} />,
+				() =>
+					fireEvent.change(screen.getByLabelText("Ad markers source"), {
+						target: { value: "" },
+					}),
+				clear,
+			),
+		);
+		expect(evaluate(state).plan.liveInput).not.toHaveProperty(
+			"adMarkersSource",
+		);
+	});
+
+	it.each([
+		"LISTENER",
+		"CALLER",
+	] as const)("keeps HLS input settings off SRT %s while retaining output carriers", (mode) => {
+		const state = signalingState();
+		state.hlsIn.adMarkersSource = "SEGMENTS";
+		state.srt = {
+			...state.srt,
+			mode,
+			host: "encoder.example.test",
+			callerPort: 5030,
+		};
+		const choose = vi.fn();
+		Object.assign(
+			state,
+			patchFrom(
+				<InputSection state={state} credentials={[]} onPatch={choose} />,
+				() =>
+					fireEvent.change(screen.getByLabelText("Input kind"), {
+						target: { value: "SRT" },
+					}),
+				choose,
+			),
+		);
+		const { unmount } = renderL(
+			<InputSection state={state} credentials={[]} onPatch={vi.fn()} />,
+		);
+		expect(screen.queryByLabelText("Ad markers source")).toBeNull();
+		unmount();
+		const enable = vi.fn();
+		Object.assign(
+			state,
+			patchFrom(
+				<LiveManifestsSection state={state} onPatch={enable} />,
+				() =>
+					fireEvent.click(screen.getByLabelText("Enable SCTE-35 ad markers")),
+				enable,
+			),
+		);
+		const { plan, ops } = evaluate(state);
+		expect(plan.liveInput).toMatchObject({
+			kind: "SRT",
+			mode,
+			port: mode === "CALLER" ? 5030 : 2088,
+		});
+		expect(plan.liveInput).not.toHaveProperty("adMarkersSource");
+		const input = ops.find((op) => op.kind === "CREATE_INPUT_SRT");
+		expect(input?.payload).toMatchObject({ mode });
+		expect(input?.payload).not.toHaveProperty("adMarkersSource");
+		expect(
+			ops.find((op) => op.kind === "CREATE_MUXING_FMP4")?.payload
+				.signalScte35AsEmsg,
+		).toBe(true);
+		expect(
+			ops.find((op) => op.kind === "START_LIVE_ENCODING")?.payload,
+		).toMatchObject({
+			hlsManifests: {
+				hls: { adMarkerSettings: { enabledMarkerTypes: ["EXT_X_DATERANGE"] } },
+			},
+			dashManifests: {
+				dash: { adMarkerSettings: { eventStreamSignalling: "XML_BIN" } },
+			},
+		});
+	});
+
+	it("enables runtime ESAM insertion without a POIS endpoint and blocks conflicting clocks", () => {
+		const state = signalingState();
+		state.start.adInsertion = { clockSynchronizationMode: "SYSTEM_CLOCK" };
+		const enable = vi.fn();
+		Object.assign(
+			state,
+			patchFrom(
+				<LiveStartSection state={state} onPatch={enable} />,
+				() =>
+					fireEvent.click(
+						screen.getByLabelText(/Enable ESAM media-point insertion/),
+					),
+				enable,
+			),
+		);
+		const { ops } = evaluate(state);
+		const start = ops.find((op) => op.kind === "START_LIVE_ENCODING")?.payload;
+		expect(start).toMatchObject({
+			adInsertionSettings: {
+				enableEsamMediaPointInsertion: true,
+				clockSynchronizationMode: "SYSTEM_CLOCK",
+			},
+		});
+		expect(start).not.toHaveProperty("esamSettings");
+		state.manifests.hls.insertProgramDateTime = true;
+		state.manifests.hls.programDateTimeSettings = { source: "EMBEDDED" };
+		const rejected = evaluateLiveWizardState(state);
+		if (!rejected.ok) throw new Error(rejected.zodMessage);
+		expect(rejected.issues).toContainEqual(
+			expect.objectContaining({
+				level: "error",
+				code: "LIVE_CLOCK_SYNC_PDT_CONFLICT",
+			}),
+		);
+		expect(rejected.ops).toEqual([]);
 	});
 });
 

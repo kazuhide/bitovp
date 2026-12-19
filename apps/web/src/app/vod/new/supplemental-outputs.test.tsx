@@ -3,7 +3,7 @@ import {
 	encodingPlanSchema,
 	encodingSupplementSchema,
 } from "@bitovp/core";
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
 import { expect, it } from "vitest";
@@ -132,6 +132,59 @@ it("opens the Switching Set ID on a CMAF video track and compiles its metadata",
 	expect(
 		screen.getByRole("status", { name: "Video metadata" }),
 	).toHaveTextContent('{"switchingSetId":"video_main-1"}');
+});
+
+it("flags malformed VOD signals and removes only the selected trigger from the plan", async () => {
+	const user = userEvent.setup();
+	renderLocalized(<Harness purpose="adCues" />);
+	await user.click(
+		screen.getByText("SCTE-35 triggers", { selector: "summary" }),
+	);
+	const add = screen.getByRole("button", { name: "Add SCTE-35 trigger" });
+	await user.click(add);
+	const label = "SCTE-35 message (Base64)";
+	const message = screen.getByLabelText(label);
+	expect(message).toHaveAttribute("maxlength", "5464");
+	fireEvent.change(message, { target: { value: "not base64!" } });
+	const error = "Enter a valid Base64 SCTE-35 message.";
+	expect(screen.getByText(error)).toBeInTheDocument();
+	const draft = () =>
+		JSON.parse(screen.getByLabelText("Draft outputs").textContent ?? "null");
+	expect(encodingSupplementSchema.safeParse(draft()[0]).success).toBe(false);
+	fireEvent.change(message, { target: { value: "  /DAgAAAA  " } });
+	expect(screen.queryByText(error)).toBeNull();
+	await user.click(add);
+	const [first, second] = screen.getAllByRole("group", {
+		name: "SCTE-35 trigger",
+	});
+	if (!first || !second) throw new Error("Expected two triggers");
+	fireEvent.change(within(second).getByLabelText(label), {
+		target: { value: "/DAgAQ==" },
+	});
+	expect(
+		draft().map((item: unknown) => encodingSupplementSchema.parse(item)),
+	).toEqual([
+		{
+			kind: "SCTE35_TRIGGER",
+			key: "supplement-1",
+			base64EncodedMetadata: "/DAgAAAA",
+		},
+		{
+			kind: "SCTE35_TRIGGER",
+			key: "supplement-2",
+			base64EncodedMetadata: "/DAgAQ==",
+		},
+	]);
+	await user.click(
+		within(first).getByRole("button", { name: "Delete SCTE-35 trigger" }),
+	);
+	expect(draft()).toEqual([
+		{
+			kind: "SCTE35_TRIGGER",
+			key: "supplement-2",
+			base64EncodedMetadata: "/DAgAQ==",
+		},
+	]);
 });
 
 it("registers a VOD SCTE-35 trigger through the ordinary wizard and draft", async () => {

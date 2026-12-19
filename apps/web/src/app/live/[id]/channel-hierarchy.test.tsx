@@ -8,8 +8,9 @@ import {
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "@/app/live/new/build-live-plan";
 import { newLiveState } from "@/app/live/new/live-presets";
+import { SESSION_QUERY_KEY } from "@/lib/auth/use-session";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
-import { renderWithQuery as wrap } from "@/test/render";
+import { OPERATOR_SESSION, renderWithQuery as wrap } from "@/test/render";
 
 /**
  * Rows #248 and #249 — the live channel detail's INFORMATION HIERARCHY.
@@ -122,9 +123,15 @@ const PLAN = liveChannelPlanSchema.parse(
 
 function mockChannel(over: Over = {}, extra: Over = {}) {
 	apiFetch.mockImplementation(async (input: string, options?: RequestInit) => {
-		if (input.endsWith("/actions") && options?.method === "POST")
+		if (input.endsWith("/actions") && options?.method === "POST") {
+			if (extra.lifecycleResponse instanceof Error)
+				throw extra.lifecycleResponse;
 			return extra.lifecycleResponse;
+		}
+		if (input.endsWith("/esam-media-point") && options?.method === "POST")
+			return { insertedAt: new Date(NOW).toISOString() };
 		if (input === "/api/auth/session") {
+			if (extra.role) return { ...OPERATOR_SESSION, role: extra.role };
 			return {
 				mode: "password",
 				configured: true,
@@ -215,6 +222,28 @@ const run = (over: Over = {}) => ({
 	createdAt: "2026-08-29T10:00:00.000Z",
 	...over,
 });
+
+function airing(seq: number, encoder = seq) {
+	const bitmovinEncodingId = `enc-${encoder}`;
+	return {
+		bitmovinEncodingId,
+		currentRun: run({
+			seq,
+			id: `00000000-0000-4000-8000-00000000000${seq}`,
+			bitmovinEncodingId,
+			stepLog: [
+				{
+					kind: "CREATE_MANIFEST_HLS",
+					step: "manifest:hls",
+					status: "DONE",
+					resourceId: `hls-${encoder}`,
+					payload: {},
+					refs: {},
+				},
+			],
+		}),
+	};
+}
 
 /**
  * A section is "open" when its content is on screen: an always-visible
@@ -377,6 +406,212 @@ const PHASES = [
 ] as const;
 
 describe("live channel detail — the §5.7 hierarchy (rows #248/#249)", () => {
+	it("shows the cue and ESAM forms only to operators and above", async () => {
+		mockChannel({ currentRun: run() }, { role: "OPERATOR" });
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByLabelText(/Cue duration/, { selector: "input" });
+		expect(
+			screen.getByLabelText(/SCTE-35 binary/, { selector: "input" }),
+		).toBeInTheDocument();
+		mockChannel({ currentRun: run() }, { role: "VIEWER" });
+		await client.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
+		await waitFor(() => expect(isOpen("sec-cue")).toBe("absent"));
+		expect(isOpen("sec-esam")).toBe("absent");
+		expect(
+			screen.getByRole("heading", { name: "Hierarchy channel" }),
+		).toBeInTheDocument();
+	});
+
+	it("does not borrow a previous manifest or its last cue from the channel when the run log is unavailable", async () => {
+		mockChannel({
+			currentRun: run({ stepLog: null }),
+			stepLog: [
+				{
+					kind: "CREATE_MANIFEST_HLS",
+					step: "manifest:hls",
+					status: "DONE",
+					resourceId: "old-manifest",
+					payload: {},
+					refs: {},
+				},
+				{
+					kind: "SCTE35_CUE",
+					step: "cue:1",
+					status: "DONE",
+					payload: { cueDuration: 15, at: connected.at },
+					refs: {},
+				},
+			],
+		});
+		wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByLabelText(/Cue duration/, { selector: "input" });
+		const cues = within(document.getElementById("sec-cue") as HTMLElement);
+		expect(cues.queryByLabelText(/old-manifest/)).toBeNull();
+		expect(cues.queryByText(/Last cue inserted at/)).toBeNull();
+	});
+
+	it("does not carry pending ad signals across a change of live run between polls", async () => {
+		mockChannel(airing(1));
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		const duration = await screen.findByLabelText(/Cue duration/, {
+			selector: "input",
+		});
+		const cues = () =>
+			within(document.getElementById("sec-cue") as HTMLElement);
+		fireEvent.change(duration, { target: { value: "45" } });
+		fireEvent.click(cues().getByLabelText(/hls-1/));
+		fireEvent.change(
+			await screen.findByLabelText(/SCTE-35 binary/, { selector: "input" }),
+			{ target: { value: "/DAgAAAA" } },
+		);
+		mockChannel(airing(2));
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		expect(await cues().findByLabelText(/hls-2/)).not.toBeChecked();
+		const posts = () =>
+			apiFetch.mock.calls.filter(([, options]) => options?.method === "POST");
+		expect(posts()).toEqual([]);
+		const insert = cues().getByText("Insert cue");
+		expect(insert).toBeDisabled();
+		fireEvent.click(insert);
+		expect(posts()).toEqual([]);
+		expect(cues().getByText(/run or encoder changed/)).toBeInTheDocument();
+		expect(cues().queryByLabelText(/hls-1/)).toBeNull();
+		fireEvent.click(cues().getByLabelText(/hls-2/));
+		expect(insert).toBeEnabled();
+		fireEvent.click(insert);
+		await waitFor(() => expect(posts()).toHaveLength(1));
+		expect(JSON.parse(posts()[0]?.[1].body)).toEqual({
+			action: "scte35",
+			requestId: expect.any(String),
+			cueDuration: 30,
+			manifestIds: ["hls-2"],
+			expectedRunId: "00000000-0000-4000-8000-000000000002",
+		});
+		const binary = screen.getByLabelText(/SCTE-35 binary/, {
+			selector: "input",
+		});
+		expect(binary).toHaveValue("");
+		fireEvent.change(binary, { target: { value: "/DAgAQ==" } });
+		fireEvent.click(screen.getByText("Insert media point"));
+		await waitFor(() => expect(posts()).toHaveLength(2));
+		expect(posts()[1]?.[0]).toBe(
+			`/api/live-channels/${CHANNEL}/esam-media-point`,
+		);
+		expect(JSON.parse(posts()[1]?.[1].body)).toEqual({
+			bitmovinAccountId: "00000000-0000-4000-8000-0000000000a7",
+			expectedRunId: "00000000-0000-4000-8000-000000000002",
+			mediaPoint: { signals: [{ binary: "/DAgAQ==" }] },
+		});
+	});
+
+	it("requires an explicit all-manifests choice after a failed cue and an encoder change within the same run", async () => {
+		mockChannel(airing(1), { lifecycleResponse: new Error("lost response") });
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByLabelText(/Cue duration/, { selector: "input" });
+		const cues = () =>
+			within(document.getElementById("sec-cue") as HTMLElement);
+		const posts = () =>
+			apiFetch.mock.calls.filter(([, options]) => options?.method === "POST");
+		fireEvent.click(cues().getByLabelText(/hls-1/));
+		fireEvent.click(cues().getByText("Insert cue"));
+		await waitFor(() => expect(posts()).toHaveLength(1));
+		await waitFor(() => expect(cues().getByText("Insert cue")).toBeEnabled());
+		mockChannel(airing(1, 2));
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		const target = await cues().findByLabelText(/hls-2/);
+		const insert = cues().getByText("Insert cue");
+		expect(insert).toBeDisabled();
+		fireEvent.click(insert);
+		expect(posts()).toHaveLength(1);
+		const all = cues().getByLabelText("Target all manifests");
+		fireEvent.click(all);
+		expect(insert).toBeEnabled();
+		fireEvent.click(target);
+		expect(all).not.toBeChecked();
+		expect(insert).toBeEnabled();
+		fireEvent.click(target);
+		expect(insert).toBeDisabled();
+		fireEvent.click(all);
+		fireEvent.click(insert);
+		await waitFor(() => expect(posts()).toHaveLength(2));
+		const [first, next] = posts().map(([, options]) =>
+			JSON.parse(options.body),
+		);
+		expect(next.requestId).not.toBe(first.requestId);
+		expect(next).toEqual({
+			action: "scte35",
+			requestId: expect.any(String),
+			cueDuration: 30,
+			expectedRunId: "00000000-0000-4000-8000-000000000001",
+		});
+	});
+
+	it("keeps target confirmation pending across provisioning, including a return to the same identifiers", async () => {
+		mockChannel(airing(1));
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByLabelText(/Cue duration/, { selector: "input" });
+		const cues = () =>
+			within(document.getElementById("sec-cue") as HTMLElement);
+		expect(cues().getByText("Insert cue")).toBeEnabled();
+		fireEvent.click(cues().getByLabelText(/hls-1/));
+		mockChannel({
+			status: "PROVISIONING",
+			bitmovinEncodingId: null,
+			currentRun: run({ status: "PROVISIONING", bitmovinEncodingId: null }),
+		});
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await waitFor(() => expect(cues().queryByText("Insert cue")).toBeNull());
+		mockChannel(airing(1));
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		expect(await cues().findByLabelText(/hls-1/)).not.toBeChecked();
+		expect(cues().getByText("Insert cue")).toBeDisabled();
+		fireEvent.click(cues().getByLabelText("Target all manifests"));
+		expect(cues().getByText("Insert cue")).toBeEnabled();
+
+		// A new run must require its own choice even when the encoder ID repeats.
+		mockChannel(airing(2, 1));
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		await waitFor(() => expect(cues().getByText("Insert cue")).toBeDisabled());
+		expect(cues().getByLabelText("Target all manifests")).not.toBeChecked();
+		expect(
+			apiFetch.mock.calls.filter(([, options]) => options?.method === "POST"),
+		).toEqual([]);
+	});
+
+	it("keeps the first startup default but never substitutes all for an unavailable target after a switch", async () => {
+		mockChannel({
+			status: "PROVISIONING",
+			bitmovinEncodingId: null,
+			currentRun: run({ status: "PROVISIONING", bitmovinEncodingId: null }),
+		});
+		const { client } = wrap(<ChannelDetail id={CHANNEL} />);
+		await screen.findByRole("button", { name: "Cancel start" });
+		const cues = () =>
+			within(document.getElementById("sec-cue") as HTMLElement);
+		mockChannel(airing(1));
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		expect(await cues().findByText("Insert cue")).toBeEnabled();
+		expect(cues().queryByLabelText("Target all manifests")).toBeNull();
+
+		const next = airing(2);
+		mockChannel(next);
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		fireEvent.click(await cues().findByLabelText(/hls-2/));
+		mockChannel({ ...next, currentRun: { ...next.currentRun, stepLog: null } });
+		await client.invalidateQueries({ queryKey: ["live-channel", CHANNEL] });
+		const reset = await cues().findByText("Clear unavailable selections");
+		const all = cues().getByLabelText("Target all manifests");
+		expect(all).toBeDisabled();
+		fireEvent.click(reset);
+		expect(cues().getByText("Insert cue")).toBeDisabled();
+		expect(all).toBeEnabled();
+		fireEvent.click(all);
+		expect(cues().getByText("Insert cue")).toBeEnabled();
+		expect(
+			apiFetch.mock.calls.filter(([, options]) => options?.method === "POST"),
+		).toEqual([]);
+	});
+
 	it("hands off from startup to separate OBS fields only for the current encoder", async () => {
 		const plan = liveChannelPlanSchema.parse({
 			...PLAN,

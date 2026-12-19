@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -36,6 +36,83 @@ afterEach(() => {
 });
 
 describe("EsamPanel", () => {
+	it("converts local time to UTC, validates every signal, and clears rows only on success", async () => {
+		const user = userEvent.setup();
+		wrap(
+			<EsamPanel
+				channelId={CHANNEL_ID}
+				status="RUNNING"
+				bitmovinAccountId={ACCOUNT_ID}
+			/>,
+		);
+		const time = screen.getByLabelText("Match time (local time, optional)");
+		const local = "2026-08-06T16:30";
+		fireEvent.change(time, { target: { value: local } });
+		await user.click(screen.getByRole("button", { name: "Add signal" }));
+		const [first, second] = screen.getAllByLabelText(/SCTE-35 binary/);
+		const secondOffset = screen.getAllByLabelText("Offset")[1];
+		if (!first || !second || !secondOffset)
+			throw new Error("Expected both ESAM signals");
+		fireEvent.change(first, { target: { value: `  ${BINARY}  ` } });
+		fireEvent.change(second, { target: { value: "/DAgAQ==" } });
+		fireEvent.change(secondOffset, { target: { value: "-1.5s" } });
+		const send = screen.getByRole("button", { name: "Insert media point" });
+		await user.click(send);
+		expect(screen.getByRole("alert")).toHaveTextContent("signals.1.offset");
+		expect(apiFetch).not.toHaveBeenCalled();
+		fireEvent.change(secondOffset, { target: { value: "-PT1.500S" } });
+		apiFetch.mockRejectedValueOnce(new ApiError(422, "ESAM disabled"));
+		await user.click(send);
+		await waitFor(() =>
+			expect(screen.getByRole("alert")).not.toHaveTextContent(
+				"signals.1.offset",
+			),
+		);
+		expect(screen.queryByText(/Last media point inserted at/)).toBeNull();
+		expect(time).toHaveValue(local);
+		expect(secondOffset).toHaveValue("-PT1.500S");
+		expect(second).toHaveValue("/DAgAQ==");
+		expect(apiFetch).toHaveBeenCalledTimes(1);
+		apiFetch.mockResolvedValueOnce({ insertedAt: "2026-08-06T12:34:56.000Z" });
+		await user.click(send);
+		await screen.findByText(/Last media point inserted at/);
+		expect(apiFetch).toHaveBeenCalledTimes(2);
+		const [url, init] = apiFetch.mock.calls[1] ?? [];
+		expect(url).toBe(`/api/live-channels/${CHANNEL_ID}/esam-media-point`);
+		expect(init.method).toBe("POST");
+		expect(JSON.parse(init.body)).toEqual({
+			bitmovinAccountId: ACCOUNT_ID,
+			mediaPoint: {
+				matchTime: new Date(2026, 7, 6, 16, 30).toISOString(),
+				signals: [
+					{ binary: BINARY },
+					{ binary: "/DAgAQ==", offset: "-PT1.500S" },
+				],
+			},
+		});
+		expect(time).toHaveValue("");
+		expect(screen.getByLabelText(/SCTE-35 binary/)).toHaveValue("");
+		expect(screen.getByLabelText("Offset")).toHaveValue("");
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("does not offer insertion without the running channel's account", () => {
+		wrap(
+			<EsamPanel
+				channelId={CHANNEL_ID}
+				status="RUNNING"
+				bitmovinAccountId={null}
+			/>,
+		);
+		expect(
+			screen.getByText(/ESAM insertion is unavailable/),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Insert media point" }),
+		).toBeNull();
+		expect(apiFetch).not.toHaveBeenCalled();
+	});
+
 	it("explains the start-time prerequisite and posts a valid media point", async () => {
 		apiFetch.mockResolvedValue({ insertedAt: "2026-08-06T12:34:56.000Z" });
 		const user = userEvent.setup();
@@ -74,7 +151,7 @@ describe("EsamPanel", () => {
 			(apiFetch.mock.calls[0]?.[1] as { body: string }).body,
 		) as { bitmovinAccountId: string; mediaPoint: { signals: unknown[] } };
 		expect(body.bitmovinAccountId).toBe(ACCOUNT_ID);
-		expect(body.mediaPoint.signals).toHaveLength(1);
+		expect(body.mediaPoint).toEqual({ signals: [{ binary: BINARY }] });
 
 		expect(
 			await screen.findByText(/Last media point inserted at/),

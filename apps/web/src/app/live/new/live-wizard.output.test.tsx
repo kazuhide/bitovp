@@ -774,6 +774,42 @@ describe("live wizard — Origin credential transitions", () => {
 		await userEvent.keyboard("{Escape}");
 		return plan;
 	}
+	it("keeps Origin SCTE-35 passthrough separate from playlist markers and storage outputs", async () => {
+		const select = await mountStorageDraft();
+		const checkbox = () =>
+			screen.queryByRole("checkbox", { name: "SCTE-35 passthrough" });
+		expect(checkbox()).toBeNull();
+		await userEvent.selectOptions(select, originId);
+		expect(checkbox()).not.toBeChecked();
+		const toggle = screen.getByRole("checkbox", {
+			name: "SCTE-35 passthrough",
+		});
+		for (const enabled of [true, false]) {
+			await userEvent.click(toggle);
+			const plan = await previewPlan();
+			expect(plan.outputs[0]).toMatchObject({
+				kind: "LIVE_MEDIA_INGEST",
+				scte35Passthrough: enabled,
+			});
+			expect(plan.adMarkers).toBeUndefined();
+			expect(
+				compileLiveChannel(plan).find(
+					(op) => op.kind === "CREATE_OUTPUT_LIVE_MEDIA_INGEST",
+				)?.payload,
+			).toMatchObject({ scte35Passthrough: enabled });
+			const copy = tryImportLiveChannelIntoWizard(plan);
+			if (!copy.ok) throw new Error(copy.reasonKey);
+			expect(copy.state.output.scte35Passthrough).toBe(enabled);
+		}
+		await userEvent.click(toggle);
+		await userEvent.selectOptions(select, storageId);
+		expect(checkbox()).toBeNull();
+		await userEvent.keyboard("{Escape}");
+		expect((await previewPlan()).outputs[0]).not.toHaveProperty(
+			"scte35Passthrough",
+		);
+	});
+
 	it("offers Nielsen ID3 metadata only for Origin and leaves it off by default", async () => {
 		const select = await mountStorageDraft();
 		const checkbox = () =>

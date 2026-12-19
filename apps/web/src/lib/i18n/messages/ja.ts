@@ -4992,6 +4992,14 @@ export const ja = {
 		cueEnqueued: "SCTE-35 キューを登録しました。",
 		sending: "送信しています…",
 		insertCueShort: "キューを挿入",
+		cueTargetsChanged:
+			"配信回またはエンコーダーが変わりました。送信対象を選び直してください。",
+		cueTargetAll: "すべてのマニフェストを対象にする",
+		cueTargetMissing:
+			"選択したマニフェストが一覧にありません。送信先を確認してください。",
+		cueManifestMissing:
+			"選択したマニフェストが一覧にありません。送信先を確認してください。未選択の場合はすべてが対象です。",
+		cueClearMissing: "一覧にないマニフェストの選択を解除",
 		manifestsAllHint: "マニフェスト(未選択 = すべて)",
 		channelWord: "チャンネル",
 	},
@@ -5393,7 +5401,7 @@ export const ja = {
 		signals: "シグナル(1 件以上)",
 		addSignal: "シグナルを追加",
 		hint: "「ESAM media point」の説明",
-		matchTime: "一致時刻(任意)",
+		matchTime: "一致時刻（端末の現地時刻・任意）",
 		offset: "オフセット",
 		insertFailed:
 			"挿入に失敗しました。入力とチャンネルの状態を確認してから再実行してください。",

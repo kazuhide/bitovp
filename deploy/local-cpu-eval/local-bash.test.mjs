@@ -99,7 +99,10 @@ async function docker() {
 				console.log("f".repeat(64));
 			return;
 		}
-		if (fail === `ps-error-${target}` || fail === `ps-many-${target}`) {
+		if (
+			(fail === `ps-error-${target}` || fail === `ps-many-${target}`) &&
+			!events().includes(`ps ${target}`)
+		) {
 			record(`ps ${target}`);
 			if (fail.startsWith("ps-error-")) process.exitCode = 1;
 			else console.log(`${id(target)}\n${"f".repeat(64)}`);
@@ -340,6 +343,8 @@ ${badStat === "error" ? "exit 1" : "echo 666"}
 	function run(command, fail = "") {
 		if (fail === "ingress-missing")
 			running = running.filter((s) => s !== "ingress");
+		if (fail === "gateway-missing")
+			running = running.filter((s) => s !== "lan-gateway");
 		write("scenario", JSON.stringify({ running, fail }));
 		write("events", "");
 		const result = spawnSync(
@@ -667,6 +672,35 @@ test(
 			assert.deepEqual(result.events, ["stat"]);
 			assert.ok(!existsSync(file(".env")));
 			assert.ok(!existsSync(file(".env.migrate")));
+		}
+	},
+);
+
+test(
+	"an unavailable LAN gateway prevents switching even if the tunnel is running",
+	options,
+	(t) => {
+		const { run, read, original } = project(t, "lan-tls");
+		assert.equal(run("up").code, 0);
+		const result = run("webhook disable", "gateway-missing");
+		assert.equal(result.code, 1, result.output);
+		assert.ok(read(".env") === original);
+		assert.deepEqual(result.events, []);
+		assert.deepEqual(result.running, [...quick].sort());
+	},
+);
+
+test(
+	"one failed or ambiguous lookup cannot disable a working tunnel after startup",
+	options,
+	(t) => {
+		for (const state of ["ps-error-ingress", "ps-many-ingress"]) {
+			const { run, read, original } = project(t, "quick-tunnel");
+			const result = run("up", state);
+			assert.equal(result.code, 1, result.output);
+			assert.deepEqual(result.events, ["build", "up tunnel", "ps ingress"]);
+			assert.ok(read(".env") === original);
+			assert.deepEqual(result.running, [...quick].sort());
 		}
 	},
 );

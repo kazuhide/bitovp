@@ -197,6 +197,10 @@ running_apps() {
     [[ -n $id ]] && wait_running "$id" || return 1
   done
 }
+require_application() {
+  running_apps web worker postgres redis || fail 'Not all application services are healthy. Check status.'
+  if [[ $profile == lan-tls ]]; then running_apps lan-gateway || fail 'Check the LAN gateway.'; fi
+}
 
 read_helper() {
   local line
@@ -326,7 +330,7 @@ change_webhook() {
   local action=$1 force=$2 started
   [[ ! -e .env.local-cpu.recovery ]] || fail "Review .env.local-cpu.recovery from the interrupted switch before retrying."
   # A failed or missing tunnel must never be a prerequisite for disabling it.
-  running_apps web worker || fail "Start web and worker before switching."
+  require_application
   if [[ $action == enable && $mode == quick-tunnel ]]; then helper probe "$(date +%s)"; return; fi
   if [[ $action == disable && $mode == none ]]; then remove_ingress; helper off "$(date +%s)"; return; fi
   config switch "$action" >"$lock/new"
@@ -408,20 +412,21 @@ case $command_name in
     started=$(date +%s)
     ready=1
     compose up -d --no-build --wait --wait-timeout 240 || ready=0
-    running_apps web worker postgres redis || fail 'Not all services are healthy. Check status.'
-    if [[ $profile == lan-tls ]]; then running_apps lan-gateway || fail 'Check the LAN gateway.'; fi
-    if [[ $ready == 0 ]]; then
-      # A failed Compose wait only warrants fallback when the tunnel alone failed.
-      [[ $mode == quick-tunnel ]] || fail 'Startup failed. Check status.'
+    require_application
+    if [[ $mode == quick-tunnel ]]; then
+      # A missing tunnel permits fallback. An ambiguous inventory does not.
       id=$(container_id ingress) || fail 'Cannot identify the tunnel.'
-      if [[ -n $id ]]; then
+      if [[ -z $id ]]; then
+        ready=0
+      elif [[ $ready == 0 ]]; then
         state=$(engine inspect -f '{{.State.Status}}' "$id")
         [[ $state == restarting || $state == exited ]] || fail 'Startup failed. Check status.'
+      elif ! helper probe "$started"; then
+        ready=0
       fi
-    elif [[ $mode == quick-tunnel ]]; then
-      if ! running_apps ingress || ! helper probe "$started"; then ready=0; fi
     fi
     if [[ $ready == 0 ]]; then
+      [[ $mode == quick-tunnel ]] || fail 'Startup failed. Check status.'
       echo 'Tunnel unavailable. Trying local polling mode.' >&2
       change_webhook disable ''
       fail "Using polling. Check the network and try webhook enable."

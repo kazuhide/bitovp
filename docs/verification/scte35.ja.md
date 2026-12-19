@@ -140,6 +140,16 @@ SRT で受信した試験素材を GPAC 26.07.0 で処理したときの観測�
 - fMP4 の `emsg` では5件すべてが元の信号とバイト単位で一致しました。HLS の映像・音声プレイリストの `DATERANGE` と DASH MPD の `EventStream` には、ID 101、202、303 の開始信号だけが残りました。信号内の ID が 202 のとき、MPD の `Event` は `id="0"` でした。
 - ID 101 と 202 の長さは0秒で、HLS では開始直後に `CUE-IN` が出ました。予定の12秒間を再現できませんでした。ID 303 は指定どおり8秒間で、映像の先頭から72秒で復帰しました。
 
+**3区間とも意図した長さで再現する比較試験**には、次を使います。
+
+```sh
+node tools/scte35/check-packaging.mjs --timed-splice --require-timing
+```
+
+この比較では、3つの開始を長さ付きの `splice_insert` に統一します。ID 202 の終了も `splice_insert` になります。GPAC 26.07.0 では映像が20〜32秒、44〜56秒、64〜72秒となり、音声との境界のずれは最大11ミリ秒でした。50ミリ秒はこの試験で設けた許容値です。最初にこの条件で送出経路を確かめ、次に既定の素材を使って、長さ未指定の明示復帰や `time_signal` の扱いを比べると原因を絞り込めます。
+
+ファイルを作るときは `node tools/scte35/fixture.mjs file timed.ts --timed-splice` を使います。SRT 送出では上記のパイプの左側を `node tools/scte35/fixture.mjs play --timed-splice` に置き換えます。
+
 Bitmovin での実配信の合否は、実際の出力と再生結果で判定します。
 
 ## 6　回帰試験と記録

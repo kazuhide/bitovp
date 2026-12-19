@@ -22,6 +22,16 @@ export const signals = [
 	[64, "/DAlAAAAAAAAAP/wFAUAAAEvf+/+AFqjIP4ACvyAAS8AAAAAStSdKw=="],
 ];
 
+// A/B comparison on the same timeline. Use splice_insert with an explicit
+// break_duration for every OUT. Keep the first two matching INs as well.
+export const timedSignals = [
+	[20, "/DAlAAAAAAAAAP/wFAUAAABlf+/+AB42YP4AEHrAAGUAAAAAOmSM+w=="],
+	signals[1],
+	[44, "/DAlAAAAAAAAAP/wFAUAAADKf+/+AD8r4P4AEHrAAMoAAAAAdlxb/g=="],
+	[56, "/DAgAAAAAAAAAP/wDwUAAADKf0/+AE+moADKAAAAANbG928="],
+	signals[4],
+];
+
 // PMT for program 1, PCR and AVC on PID 256, AAC on 257. Add the CUEI
 // registration descriptor and a stream of type 0x86 on PID 500. Both tables
 // have fixed section lengths and CRCs. Keep each packet's continuity counter.
@@ -34,7 +44,8 @@ const withCues = Buffer.from(
 	"hex",
 );
 
-export function embed(ts) {
+export function embed(ts, timed = false) {
+	const schedule = timed ? timedSignals : signals;
 	let tables = 0;
 	let next = 0;
 	if (ts.length % packet) throw new Error("Truncated TS packet");
@@ -54,8 +65,8 @@ export function embed(ts) {
 			tables++;
 		}
 		// Replace stuffing only. No change to PCR, PES, or transport rate.
-		if (pid !== 0x1fff || next === signals.length) continue;
-		const [at, data] = signals[next];
+		if (pid !== 0x1fff || next === schedule.length) continue;
+		const [at, data] = schedule[next];
 		const seconds = offset / bytesPerSecond;
 		if (seconds < at - lead) continue;
 		if (seconds > at - lead + 1)
@@ -67,12 +78,12 @@ export function embed(ts) {
 		Buffer.from(data, "base64").copy(ts, offset + 5);
 		next++;
 	}
-	if (!tables || next !== signals.length)
+	if (!tables || next !== schedule.length)
 		throw new Error("Incomplete SCTE-35 fixture");
 	return ts;
 }
 
-function generate() {
+function generate(timed) {
 	const raw = execFileSync(
 		"ffmpeg",
 		[
@@ -125,7 +136,7 @@ function generate() {
 		],
 		{ maxBuffer: 17_000_000 },
 	);
-	const ts = embed(raw);
+	const ts = embed(raw, timed);
 	// srt-live-transmit pads a short final read with zeroes. Finish the
 	// 1316-byte message with valid null TS packets instead.
 	if (ts.length % chunk === 0) return ts;
@@ -135,9 +146,9 @@ function generate() {
 	return Buffer.concat([ts, padding]);
 }
 
-async function play() {
+async function play(timed) {
 	if (process.stdout.isTTY) throw new Error("Pipe play into srt-live-transmit");
-	const ts = generate();
+	const ts = generate(timed);
 	const start = performance.now();
 	for (let offset = 0; offset < ts.length; offset += chunk) {
 		const due = start + (1000 * offset) / bytesPerSecond;
@@ -152,10 +163,15 @@ if (
 	process.argv[1] &&
 	import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-	const [, , mode, path] = process.argv;
-	if (mode === "file" && path && process.argv.length === 4)
-		writeFileSync(path, generate(), { flag: "wx" });
-	else if (mode === "play" && process.argv.length === 3) await play();
+	const args = process.argv.slice(2);
+	const timed = args.at(-1) === "--timed-splice";
+	if (timed) args.pop();
+	const [mode, path] = args;
+	if (mode === "file" && path && args.length === 2)
+		writeFileSync(path, generate(timed), { flag: "wx" });
+	else if (mode === "play" && args.length === 1) await play(timed);
 	else
-		throw new Error("Usage: node tools/scte35/fixture.mjs file NEW.ts | play");
+		throw new Error(
+			"Usage: node tools/scte35/fixture.mjs (file NEW.ts | play) [--timed-splice]",
+		);
 }

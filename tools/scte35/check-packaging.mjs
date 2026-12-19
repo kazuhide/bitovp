@@ -12,10 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { signals } from "./fixture.mjs";
-
-const starts = [0, 2, 4].map((i) => signals[i][1]);
-const all = signals.map(([, binary]) => binary);
+import { signals, timedSignals } from "./fixture.mjs";
 
 // GPAC writes top-level version 1 emsg boxes. Skip each media payload by
 // its declared length; occurrences of the string "emsg" in mdat prove nothing.
@@ -64,7 +61,13 @@ export function hlsBreaks(playlist) {
 	return intervals;
 }
 
-export function verifyCarriers({ playlists, mpd, boxes }, positive) {
+export function verifyCarriers(
+	{ playlists, mpd, boxes },
+	positive,
+	timed = false,
+) {
+	const all = (timed ? timedSignals : signals).map(([, binary]) => binary);
+	const starts = [all[0], all[2], all[4]];
 	assert.equal(
 		playlists.length,
 		2,
@@ -130,7 +133,7 @@ export function matchesTiming(ranges) {
 	);
 }
 
-function rehearse(dir, positive) {
+function rehearse(dir, positive, timed = false) {
 	for (const name of ["hls", "dash", "inband"]) mkdirSync(join(dir, name));
 	const pack = (output) =>
 		execFileSync("gpac", ["-i", "input.ts", "-o", output], {
@@ -158,7 +161,7 @@ function rehearse(dir, positive) {
 	const segments = files("inband", ".m4s");
 	assert(segments.length, "No media segments");
 	const boxes = segments.flatMap(spliceBoxes);
-	const ranges = verifyCarriers({ playlists, mpd, boxes }, positive);
+	const ranges = verifyCarriers({ playlists, mpd, boxes }, positive, timed);
 	if (!positive) {
 		console.log("No SCTE-35 markers found in the A/V control.");
 		return;
@@ -181,10 +184,12 @@ if (
 	import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
 	const flags = process.argv.slice(2);
-	const strict = flags.length === 1 && flags[0] === "--require-timing";
+	const options = new Set(flags);
+	const strict = options.delete("--require-timing");
+	const timed = options.delete("--timed-splice");
 	assert(
-		strict || flags.length === 0,
-		"Usage: node tools/scte35/check-packaging.mjs [--require-timing]",
+		options.size === 0 && flags.length === Number(strict) + Number(timed),
+		"Usage: node tools/scte35/check-packaging.mjs [--timed-splice] [--require-timing]",
 	);
 	const root = mkdtempSync(join(tmpdir(), "scte35-local-"));
 	try {
@@ -196,6 +201,7 @@ if (
 				fileURLToPath(new URL("./fixture.mjs", import.meta.url)),
 				"file",
 				"input.ts",
+				...(timed ? ["--timed-splice"] : []),
 			],
 			{ cwd: root, timeout: 60000 },
 		);
@@ -218,7 +224,7 @@ if (
 			{ cwd: root, timeout: 60000 },
 		);
 		rehearse(control, false);
-		if (rehearse(root, true)) {
+		if (rehearse(root, true, timed)) {
 			console.log("HLS cue boundaries match within 50 ms.");
 		} else {
 			console.warn(

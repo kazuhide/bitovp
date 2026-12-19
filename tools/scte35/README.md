@@ -51,6 +51,16 @@ In a local trial, GPAC 26.07.0 packaged an SRT capture of the sample. The contro
 
 Verify Bitmovin delivery end to end against the actual outputs and playback.
 
+Compare the same timeline with explicit break lengths.
+
+```sh
+node tools/scte35/check-packaging.mjs --timed-splice --require-timing
+```
+
+This variant uses `splice_insert` throughout and sets 12, 12 and 8 seconds on the three starts. It keeps the same event IDs and times. With GPAC 26.07.0 the video intervals matched 20–32, 44–56 and 64–72 seconds, with audio boundaries at most 11 ms away. The 50 ms tolerance applies to this fixture. Start with that control, then compare the default source to test explicit returns without durations and `time_signal` handling.
+
+Append `--timed-splice` to `node tools/scte35/fixture.mjs file timed.ts` or to the `play` command before the pipe to use this variant.
+
 ## Send over SRT
 
 On the sample, change the input to SRT LISTENER, port 2088, latency 200 ms, before creating the channel. Set a 3–20 letter start stream key, separate from any SRT passphrase. Use this unencrypted example only for synthetic test traffic. Wait for the current broadcast's listener. Substitute its actual address for the documentation IP. Run in Bash or zsh with SRT tools installed. On Windows use WSL for the binary pipe.

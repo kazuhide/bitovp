@@ -1199,6 +1199,38 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		return true;
 	}
 
+	// The cursor may separate a waiting STOP from the next START, so an
+	// in-memory group is insufficient. Ignore canceled stops and bindings
+	// from a different run. The cap uses the same boundary under its lock.
+	function firstDueStop(
+		store: Pick<AppPrismaClient, "liveSchedule">,
+		liveChannelId: string,
+		until: Date,
+		runId?: string,
+	) {
+		return store.liveSchedule.findFirst({
+			where: {
+				liveChannelId,
+				action: "STOP",
+				status: "ARMED",
+				fireAt: { lte: until },
+				OR: [
+					{ liveChannelRunId: null },
+					...(runId ? [{ liveChannelRunId: runId }] : []),
+				],
+			},
+			orderBy: [{ fireAt: "asc" }, { id: "asc" }],
+			select: { id: true, fireAt: true },
+		});
+	}
+
+	function beforeSchedule(row: { id: string; fireAt: Date }) {
+		return [
+			{ fireAt: { lt: row.fireAt } },
+			{ fireAt: row.fireAt, id: { lt: row.id } },
+		];
+	}
+
 	async function fireStart(
 		row: ScheduleRow,
 		stats: ScheduleSweepStats,
@@ -1209,6 +1241,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				status: true,
 				bitmovinEncodingId: true,
 				liveEffectFenceVersion: true,
+				runs: { orderBy: { seq: "desc" }, take: 1, select: { id: true } },
 				bitmovinAccountId: true,
 				stepLog: true,
 				// #155: the STOPPED and empty-log arms compile the run's step
@@ -1222,6 +1255,20 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				await emitMissed(row, "channel no longer exists");
 			}
 			return;
+		}
+		// A START must not overtake a deferred stop and become its target.
+		// Check before any reservation lookup or RUNNING no-op completion.
+		if (channel.status !== "PROVISIONING" && channel.status !== "STOPPING") {
+			const stop = await firstDueStop(
+				deps.prisma,
+				row.liveChannelId,
+				row.fireAt,
+				channel.runs[0]?.id,
+			);
+			if (stop && (stop.fireAt < row.fireAt || stop.id < row.id)) {
+				stats.waiting += 1;
+				return;
+			}
 		}
 		switch (channel.status) {
 			case "RUNNING": {
@@ -1603,10 +1650,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 					liveChannelId: row.liveChannelId,
 					action: "START",
 					status: "ARMED",
-					OR: [
-						{ fireAt: { lt: row.fireAt } },
-						{ fireAt: row.fireAt, id: { lt: row.id } },
-					],
+					OR: beforeSchedule(row),
 				},
 				select: { id: true },
 			}))
@@ -3338,11 +3382,15 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 					// one armed would re-air it as soon as this STOP completes.
 					// Preserve startDeadline (including auto-lead) for MISSED rows.
 					const earliest = new Date(now.getTime() - grace);
+					// A scheduled STOP separates two airings. The running
+					// generation cannot satisfy starts beyond that boundary.
+					const stop = await firstDueStop(tx, channel.id, now, run.id);
 					const completed = await tx.liveSchedule.updateManyAndReturn({
 						where: {
 							liveChannelId: channel.id,
 							action: "START",
 							status: "ARMED",
+							...(stop && { AND: { OR: beforeSchedule(stop) } }),
 							fireAt: { lte: now },
 							OR: [
 								{ fireAt: { gte: earliest } },

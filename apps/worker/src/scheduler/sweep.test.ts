@@ -371,6 +371,17 @@ function applyWindow(
 	return typeof args.take === "number" ? sorted.slice(0, args.take) : sorted;
 }
 
+type EarlierRows = {
+	OR: [{ fireAt: { lt: Date } }, { fireAt: Date; id: { lt: string } }];
+};
+function earlierRow(row: Row, where: EarlierRows) {
+	const [before, same] = where.OR;
+	return (
+		row.fireAt < before.fireAt.lt ||
+		(row.fireAt.getTime() === same.fireAt.getTime() && row.id < same.id.lt)
+	);
+}
+
 function makeStore(
 	rows: Row[],
 	channels: Channel[] = [makeChannel()],
@@ -869,6 +880,7 @@ function makeStore(
 							liveChannelId: string;
 							action: string;
 							status: string;
+							AND?: EarlierRows;
 							fireAt: { lte: Date };
 							OR: [
 								{ fireAt: { gte: Date } },
@@ -885,6 +897,7 @@ function makeStore(
 								row.action === where.action &&
 								row.status === where.status &&
 								row.fireAt <= where.fireAt.lte &&
+								(!where.AND || earlierRow(row, where.AND)) &&
 								(row.fireAt >= ordinary.fireAt.gte ||
 									(row.autoLeadTime === lead.autoLeadTime &&
 										row.airAt &&
@@ -897,34 +910,43 @@ function makeStore(
 					async (args: {
 						where:
 							| { liveChannelId: string; note: string; fireAt: Date }
+							| ({
+									liveChannelId: string;
+									action: string;
+									status: string;
+							  } & EarlierRows)
 							| {
 									liveChannelId: string;
 									action: string;
 									status: string;
-									OR: [
-										{ fireAt: { lt: Date } },
-										{ fireAt: Date; id: { lt: string } },
-									];
+									fireAt: { lte: Date };
+									OR: { liveChannelRunId: string | null }[];
 							  };
+						orderBy?: Array<{ fireAt?: "asc"; id?: "asc" }>;
 					}) => {
 						const { where } = args;
-						const hit = store.rows.find((row) => {
+						const candidates = store.rows.filter((row) => {
 							if (row.liveChannelId !== where.liveChannelId) return false;
-							if ("OR" in where) {
-								const [before, same] = where.OR;
+							if ("note" in where)
 								return (
-									row.action === where.action &&
-									row.status === where.status &&
-									(row.fireAt < before.fireAt.lt ||
-										(row.fireAt.getTime() === same.fireAt.getTime() &&
-											row.id < same.id.lt))
+									row.note === where.note &&
+									row.fireAt.getTime() === where.fireAt.getTime()
 								);
-							}
-							return (
-								row.note === where.note &&
-								row.fireAt.getTime() === where.fireAt.getTime()
-							);
+							if (row.action !== where.action || row.status !== where.status)
+								return false;
+							if ("fireAt" in where)
+								return (
+									row.fireAt <= where.fireAt.lte &&
+									where.OR.some(
+										(match) => match.liveChannelRunId === row.liveChannelRunId,
+									)
+								);
+							return earlierRow(row, where);
 						});
+						const hit = applyWindow(candidates, {
+							where: {},
+							orderBy: args.orderBy,
+						})[0];
 						return hit ? { ...hit } : null;
 					},
 				),
@@ -1505,6 +1527,92 @@ describe("scheduled Live reservation admission", () => {
 		expect(h.store.rows.map((r) => r.status)).toEqual(["MISSED", "COMPLETED"]);
 		expect(h.store.rows[1]?.liveChannelRunId).toBeNull();
 		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it("keeps each STOP with its own reserved start when the first lookup fails and that START expires", async () => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const first = h.store.rows[0];
+		if (!first) throw new Error("Missing START");
+		first.fireAt = new Date(now - 599_000);
+		const boundary = new Date(now - 5_000);
+		h.store.rows.push(
+			makeRow({
+				action: "STOP",
+				id: "33333333-3333-4333-8333-333333333333",
+				fireAt: boundary,
+			}),
+			makeRow({ id: "44444444-4444-4444-8444-444444444444", fireAt: boundary }),
+			makeRow({ action: "STOP", id: CONTENT_ID, fireAt: new Date(now) }),
+		);
+		h.get
+			.mockRejectedValueOnce(new Error("pending"))
+			.mockResolvedValue({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledTimes(1);
+		expect(h.store.rows.map((r) => [r.status, r.liveChannelRunId])).toEqual(
+			Array(4).fill(["ARMED", null]),
+		);
+		expect(h.enqueue).not.toHaveBeenCalled();
+
+		now += 3_000;
+		await h.sweep();
+		expect(h.store.rows.map((r) => r.status)).toEqual([
+			"MISSED",
+			"COMPLETED",
+			"FIRED",
+			"ARMED",
+		]);
+		const run = h.store.runs[0];
+		const channel = h.store.channels[0];
+		if (!run || !channel) throw new Error("Missing second airing");
+		expect(h.store.rows[1]?.liveChannelRunId).toBeNull();
+		expect(h.store.rows[3]?.liveChannelRunId).toBe(run.id);
+		Object.assign(run, { status: "RUNNING", bitmovinEncodingId: "second" });
+		Object.assign(channel, { status: "RUNNING", bitmovinEncodingId: "second" });
+		await h.sweep();
+		expect(h.store.rows[3]?.status).toBe("FIRED");
+		expect(h.enqueue).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				action: "stop",
+				plannedLiveChannelRunId: run.id,
+				effect: expect.objectContaining({ scheduleId: CONTENT_ID }),
+			}),
+			expect.any(String),
+		);
+	});
+	it("does not let a later reserved START pass an unresolved STOP behind the scan cursor", async () => {
+		const h = setupReservation("CREATED");
+		// The first tick reaches A and its STOP exactly at the budget. On
+		// the next tick only A is replayed alongside the forward scan of B.
+		const stop = makeRow({
+			id: CONTENT_ID,
+			action: "STOP",
+			fireAt: new Date(1_980_000),
+		});
+		const next = makeRow({
+			id: "11111111-2222-4333-8444-555555555555",
+			fireAt: new Date(1_990_000),
+		});
+		h.store.rows.push(
+			...Array.from({ length: DUE_SCAN_BUDGET - 2 }, (_, i) =>
+				makeRow({ id: `past-${i}`, fireAt: new Date(1_000_000) }),
+			),
+			stop,
+			next,
+		);
+		h.get
+			.mockRejectedValueOnce(new Error("pending A"))
+			.mockRejectedValueOnce(new Error("still pending A"))
+			.mockResolvedValue({ id: CONTENT_ID, status: "UNASSIGNED" });
+		expect((await h.sweep()).missed).toBe(DUE_SCAN_BUDGET - 2);
+		expect((await h.sweep()).waiting).toBe(1);
+		expect(h.get).toHaveBeenCalledTimes(2);
+		expect(h.store.rows.find((r) => r.id === stop.id)).toMatchObject({
+			status: "ARMED",
+			liveChannelRunId: null,
+		});
+		expect(h.store.rows.find((r) => r.id === next.id)?.status).toBe("ARMED");
 		expect(h.enqueue).not.toHaveBeenCalled();
 	});
 	it("sends unrelated due STOPs and runtime caps before any slow reservation lookup", async () => {
@@ -3298,6 +3406,54 @@ describe("maxRunMinutes cap (runningSince column, atomic claim)", () => {
 			expect.objectContaining({ action: "stop" }),
 			expect.any(String),
 		);
+	});
+	it.each([
+		"unbound",
+		"bound",
+		"canceled",
+		"stale",
+	])("keeps STARTs beyond the %s STOP in their proper airing when the cap fires", async (kind) => {
+		const deadline = T0 + 60 * 60_000;
+		// The bound case straddles the cap; the other cases exercise
+		// the same-time id tiebreaker for the earlier and later starts.
+		const fireAt = new Date(deadline - 2_000);
+		const stop = makeRow({
+			id: "33333333-3333-4333-8333-333333333333",
+			action: "STOP",
+			fireAt,
+			status: kind === "canceled" ? "CANCELED" : "ARMED",
+		});
+		const store = makeStore(
+			[
+				makeRow({
+					fireAt: kind === "bound" ? new Date(deadline - 3_000) : fireAt,
+				}),
+				stop,
+				makeRow({
+					id: CONTENT_ID,
+					fireAt: kind === "bound" ? new Date(deadline + 1_000) : fireAt,
+				}),
+			],
+			[runningChannel()],
+		);
+		const run = store.runs[0];
+		const channel = store.channels[0];
+		if (!run || !channel) throw new Error("Missing capped airing");
+		if (kind === "bound") stop.liveChannelRunId = run.id;
+		if (kind === "stale") stop.liveChannelRunId = "other";
+		const { sweep, enqueue } = makeSweep(store, {
+			now: () => new Date(deadline + 2_000),
+		});
+		const next = kind === "unbound" || kind === "bound";
+		const stats = await sweep();
+		expect(stats.capStops).toBe(1);
+		expect(store.rows[0]?.status).toBe("COMPLETED");
+		expect(store.rows[2]?.status).toBe(next ? "ARMED" : "COMPLETED");
+		expect(enqueue).toHaveBeenCalledOnce();
+		run.status = channel.status = "STOPPED";
+		await sweep();
+		expect(store.rows[2]?.status).toBe(next ? "FIRED" : "COMPLETED");
+		expect(enqueue).toHaveBeenCalledTimes(next ? 2 : 1);
 	});
 	it("a captured deadline cannot stop a successor airing or ignore a changed cap", async () => {
 		for (const change of ["airing", "duration"]) {

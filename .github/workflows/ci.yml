@@ -79,6 +79,11 @@ jobs:
       - uses: ./.github/actions/setup-workspace
       - run: pnpm check
       - run: pnpm typecheck
+      - name: Test the Docker-only CPU evaluation launchers and profiles
+        run: |
+          shellcheck scripts/local-cpu.sh
+          command -v pwsh
+          node --test deploy/local-cpu-eval/*.test.mjs
       - name: Test MediaPackage CMAF and HLS relays
         run: pnpm test:mediapackage-relay
       - name: Test the S3 watch folder Lambda

@@ -1,0 +1,50 @@
+# bitovp の評価環境を選ぶ
+
+初めて試すなら、**自分の PC で起動する L1** から始めてください。ログインして画面を確認するだけなら、クラウドの API キーも公開 URL も不要です。管理者から AWS の起動画面とアクセスコードを受け取った方は、[ブラウザーでの起動と停止](AWS-CPU-EVAL-DEPLOYMENT.ja.md#評価を始める方へ)に進んでください。
+
+ローカルの 3 構成では、評価用サーバーを AWS 上に置く固定費がかかりません。どの構成でも、VOD の本番エンコード、Live 配信、クラウドでの VMAF 測定、S3 などのストレージ利用やデータ転送には、契約に応じて料金がかかります。AWS に配備すると、EC2 を停止してもディスクなどの費用が残ります。
+
+## 何を試したいですか
+
+| 目的 | 構成と管理画面の例 | 受信と監視 |
+| --- | --- | --- |
+| 自分の PC で VOD や Live を試す | [L1](#自分の-pc-で始める)　`http://localhost:3100` | API への定期照会。外部からの通知を受ける設定は不要 |
+| 署名付き Webhook や Live の Signed Push を試す | [L2](LOCAL-CPU-DOCKER.ja.md#署名付き通知を受け取る)　`http://localhost:3100` | Quick Tunnel で通知を受信。管理画面は自分の PC で開く |
+| 同じ LAN の複数人で使う | [L3](LOCAL-CPU-DOCKER.ja.md#lan-で画面を共有する)　`https://bitovp.lan:8443` | LAN 用証明書が必要。既定は定期照会。L2 を併用可能 |
+| 独自ドメインを用意せずにインターネット経由で使う | [AWS の標準ドメイン](AWS-SETUP.ja.md#1-配備先を決める)　`https://d123abc.cloudfront.net` | CloudFront の URL で署名付き通知を受信。S3 のイベント連携にも対応 |
+| 決めたドメイン名を使う、または TLS 1.2 以上に限定する | [AWS の独自ドメイン](AWS-SETUP.ja.md#1-配備先を決める)　`https://dev01.eval.example.org` | 標準ドメインと同じ通知・S3 連携を利用可能。Route 53 の公開ゾーンが必要 |
+
+ローカルで[監視フォルダー](user-guide/USER-GUIDE.ja.md#監視フォルダーの作成)を試す場合は定期確認を選びます。S3 へのアップロードをきっかけに処理したり、サーバー停止中の通知を保留して再送したりする場合は、[AWS の監視フォルダー](AWS-CPU-EVAL-DEPLOYMENT.ja.md#既存-s3-バケットの接続と保留通知)を使ってください。
+
+## 自分の PC で始める
+
+1. [OS 別の準備](LOCAL-CPU-DOCKER.ja.md#起動前の準備)を確認し、Docker と Docker Compose 2.30 以上を用意します。
+2. このガイドと `scripts/local-cpu.sh`、`scripts/local-cpu.ps1` を含むソース一式を新しいフォルダーに展開し、ターミナルでそのフォルダーを開きます。リリース版 `v1.4.2` にはこの機能が含まれていません。
+3. 使用する環境の行を選び、左から順に実行します。初回はアプリをビルドします。
+
+   | 環境 | 初期化 | 起動 |
+   | --- | --- | --- |
+   | macOS、Linux、WSL 2 の Bash | `scripts/local-cpu.sh init` | `scripts/local-cpu.sh up --build` |
+   | Windows の PowerShell 7 | `pwsh -File scripts/local-cpu.ps1 init` | `pwsh -File scripts/local-cpu.ps1 up --build` |
+
+4. ブラウザーで `http://localhost:3100/setup` を開きます。**画面を開いてから**、Bash では `scripts/local-cpu.sh setup-code`、PowerShell では `pwsh -File scripts/local-cpu.ps1 setup-code` を実行します。[初期管理者を登録](LOCAL-CPU-DOCKER.ja.md#初期管理者を登録する)してログインしてください。
+
+## どの環境でも共通の評価手順
+
+新しい環境では、管理者が初期登録を済ませます。AWS で初期登録する場合は [AWS 用のコード取得手順](AWS-SETUP.ja.md#4-初期管理者を登録する)を使ってください。評価用のアカウントと短いテスト素材を用意してください。
+
+1. 管理者が「設定」→「[Bitmovin アカウント](user-guide/USER-GUIDE.ja.md#bitmovin-アカウントの登録)」で Encoding API キーを登録します。組織 ID が必要な場合は併せて入力します。接続をテストし、課金先を確認してください。
+2. 「設定」→「[認証情報](user-guide/USER-GUIDE.ja.md#入力出力の接続情報)」で S3 などの入力と出力を登録します。素材を読み取れること、出力先に書き込めることを確認します。評価専用の出力フォルダーを使ってください。
+3. [VOD ジョブ](user-guide/USER-GUIDE.ja.md#vod-ジョブの作成)を 1 件作成し、入力、アカウント、出力先を確認して開始します。完了後に出力を再生します。
+4. Live を試す場合は [Live チャンネル](user-guide/USER-GUIDE.ja.md#live-チャンネルの作成)を作成します。外部エンコーダーから映像を送り、再生と Heartbeat を確認します。署名付き通知も試す場合は、配信前に受信先を用意し、[今回の配信の受信履歴](LOCAL-CPU-DOCKER.ja.md#今回の実行で通知が届いたか確認する)を照合します。
+5. [Live を停止](user-guide/USER-GUIDE.ja.md#停止起動取消再配信)し、クラウド側の処理が終了したことを確認します。その後で、[ローカル環境を停止](LOCAL-CPU-DOCKER.ja.md#停止と再開)するか、[AWS の起動画面で安全に停止](AWS-CPU-EVAL-DEPLOYMENT.ja.md#利用を終える)します。
+
+5 構成ともローカル GPU を使いません。動画と音声の「エンコード用素材を準備」は CPU で実行できます。確認用 MP4 の生成、静止画の映像クリップ化、Live スレートの自動変換には GPU が必要です。対応する素材や測定方法は [CPU・GPU・クラウドの機能一覧](LOCAL-GPU.ja.md)を参照してください。
+
+## 画質測定とファイル QC を使う
+
+初期状態では QC 関連のメニューは非表示です。`/qc`、`/qc/files`、`/qc/profiles`、`/qc/compare` を直接開くと 404 が返ります。
+
+1. 管理者（ADMIN）が「設定」→「品質管理（QC）」（`/settings/features`）を開きます。
+2. 「QC の有効化」で「VMAF ラボと QC」にチェックを入れます。
+3. 「保存しました」と表示されたら「今すぐ再読み込み」を押します。[画質測定とファイル QC の手順](user-guide/USER-GUIDE.ja.md#測定の準備)に進み、VOD の画質測定を手元で実行する場合はローカル CPU を選んでください。

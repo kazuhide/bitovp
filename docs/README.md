@@ -8,6 +8,8 @@ and the first encoding. Use the [user guide](./USER-GUIDE.md) for other tasks.
 
 | Guide | Purpose |
 |---|---|
+| [CPU evaluation options (Japanese)](./EVALUATION-GUIDE.ja.md) | Choose a local PC, LAN or AWS environment and run a first evaluation |
+| [Local CPU evaluation with Docker (Japanese)](./LOCAL-CPU-DOCKER.ja.md) | Start on one PC, receive signed webhooks, share over HTTPS and stop safely |
 | User guide: [English](https://kazuhide.github.io/bitovp/guide/) · [Japanese](https://kazuhide.github.io/bitovp/ja/guide/) | Complete workflows, settings, and screenshots |
 | [API usage](./API-USAGE.md) | Authentication and machine-client workflows |
 | [Local NVIDIA encoding experiments](./user-guide/ENCODING-EXPERIMENTS.md) | Repeat NVENC trials, measure CUDA VMAF, and select a setting with Lean |

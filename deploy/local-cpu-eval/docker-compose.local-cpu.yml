@@ -1,0 +1,70 @@
+# Merge after the repository docker-compose.yml. The application env file may
+# contain GPU choices from another install. Override them in both processes.
+x-cpu-only-env: &cpu-only-env
+  BITOVP_LOCAL_GPU_ENABLED: "false"
+  VMAF_QUEUE_OWNER: "worker"
+  VMAF_DECODE_BACKEND: "cpu"
+  VMAF_SCORING_BACKEND: "cpu"
+  VMAF_NATIVE_PATH: ""
+  BITOVP_AVC_ENCODER: ""
+  BITOVP_VAAPI_DEVICE: ""
+  BITOVP_LOCAL_SEMANTIC_ENABLED: "0"
+  NVIDIA_VISIBLE_DEVICES: "void"
+  AUTH_MODE: users
+  PUBLIC_BASE_URL: "http://localhost:${WEB_PORT:-3100}"
+  INGRESS_MODE: "${INGRESS_MODE:-none}"
+  INGRESS_QUICKTUNNEL_METRICS_URL: "http://ingress:20241/quicktunnel"
+
+services:
+  postgres:
+    ports: !override []
+  redis:
+    ports: !override []
+  ingress:
+    # A tunnel only ever serves this deployment's webhook receiver.
+    command: ["tunnel", "--no-autoupdate", "--url", "http://web:3100", "--metrics", "0.0.0.0:20241"]
+    ports: !override []
+  migrate:
+    command:
+      - sh
+      - -ec
+      - |
+        pnpm --filter @bitovp/db db:runtime:prepare --admin-env /tmp/admin.env --app-env /tmp/runtime.env
+        exec pnpm --filter @bitovp/db db:migrate:deploy
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+  report-init:
+    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    user: "0:0"
+    entrypoint: ["chown", "1000:1000", "/verify-runs"]
+    volumes:
+      - reports:/verify-runs
+    mem_limit: 64m
+    memswap_limit: 64m
+    restart: "no"
+  worker:
+    environment:
+      <<: *cpu-only-env
+      VERIFY_RUN_ROOT: /verify-runs
+    volumes: !override
+      - file-qc-scratch:/file-qc-scratch
+      - reports:/verify-runs
+      - input-previews:/vod-input-previews
+    depends_on:
+      report-init:
+        condition: service_completed_successfully
+  web:
+    # Direct signals preserve the supervisor's exit status during safe stop.
+    init: true
+    working_dir: /app/apps/web
+    command: ["node", "--import", "tsx", "runtime/ingress.ts"]
+    ports: !override ["127.0.0.1:${WEB_PORT:-3100}:3100"]
+    environment:
+      <<: *cpu-only-env
+      AUTH_ALLOW_INSECURE_HTTP: "true"
+      ALLOWED_ORIGIN_HOSTS: "web,localhost,127.0.0.1"
+      TRUSTED_PROXY_CIDRS: ""
+      TRUSTED_PROXY_HOPS: "0"
+
+volumes:
+  reports:

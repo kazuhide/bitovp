@@ -56,6 +56,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Clear the submitted Live draft when a delayed autosave overlaps recovery of a lost creation response. Preserve later edits and drafts written by another tab during recovery.
+
 - Replay queued S3 Watch Folder events with AWS CLI v2 by passing the Lambda function name explicitly. A failed invocation leaves the message available for retry.
 
 - Keep signed Live Heartbeat samples on the monitoring timeline when PostgreSQL runs in a time zone other than UTC.

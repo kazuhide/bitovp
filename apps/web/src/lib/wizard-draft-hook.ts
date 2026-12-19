@@ -1,7 +1,10 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "./auth/use-session";
-import { creationIntentDigest } from "./creation-submission-digest";
+import {
+	canonicalJson,
+	creationIntentDigest,
+} from "./creation-submission-digest";
 import {
 	copiedJobDraftSlot,
 	discardWizardDraft,
@@ -298,24 +301,35 @@ export function useWizardDraft({
 			const matchesOffer =
 				offered &&
 				(await creationIntentDigest([recoveryKey, offered.value])) === digest;
-			const matching: string[] = [];
+			const slots = [recoveryKey, `${recoveryKey}:working`];
+			const submittedValue = matchesCurrent
+				? canonicalJson(JSON.parse(serialized).value)
+				: null;
 			const copies = new Map<string, string>();
-			for (const slot of [recoveryKey, `${recoveryKey}:working`]) {
+			for (const slot of slots) {
 				const existing = readWizardDraftRecord(slot, kind);
 				if (
 					existing &&
 					(await creationIntentDigest([recoveryKey, existing.draft.value])) ===
 						digest
 				) {
-					matching.push(slot);
 					copies.set(slot, existing.serialized);
 				}
 			}
 			await withWizardDraftLock(recoveryKey, () => {
 				if (recoveryKey !== currentRecoveryKey.current) return;
-				for (const slot of matching) {
-					// A sibling tab may have updated this slot while hashing.
-					if (!matchesDraft(slot, copies.get(slot))) continue;
+				for (const slot of slots) {
+					// A pending autosave can win the lock during hashing. Accept that
+					// write only if this editor wrote the exact record still in storage
+					// and its value matches the verified receipt, independent of step.
+					const own = lastWritten.current.get(slot);
+					const verifiedAutosave =
+						submittedValue !== null &&
+						own &&
+						matchesDraft(slot, own.record) &&
+						canonicalJson(JSON.parse(own.record).value) === submittedValue;
+					if (!verifiedAutosave && !matchesDraft(slot, copies.get(slot)))
+						continue;
 					discardWizardDraft(slot);
 					observed.current.set(slot, null);
 					accepted.current.delete(slot);

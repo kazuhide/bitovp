@@ -38,6 +38,74 @@ beforeEach(() => {
 	session.data.isImpersonating = false;
 });
 afterEach(() => vi.useRealTimers());
+it.for([
+	"first save",
+	"same form",
+	"edited form",
+	"sibling tab",
+	"sibling same form",
+] as const)("reconciles a Live autosave that wins the recovery lock (%s)", async (writer) => {
+	vi.stubGlobal("crypto", webcrypto);
+	const liveKey = draftKey(["org", "user"], "live", "new");
+	const live = newLiveState(
+		"scte35-ad-dvr",
+		"live/00000000-0000-4000-8000-000000000111",
+	);
+	const hook = renderHook(
+		({ step, name }) =>
+			useWizardDraft({
+				kind: "live",
+				context: "new",
+				value: { ...live, name },
+				step,
+				onRestore: vi.fn(),
+			}),
+		{ initialProps: { step: 4, name: "Submitted" } },
+	);
+	const request = vi.spyOn(navigator.locks, "request");
+	try {
+		hook.rerender({ step: 8, name: "Submitted" });
+		if (writer !== "first save") act(() => vi.advanceTimersByTime(301));
+		const before = localStorage.getItem(liveKey);
+		expect(!!before).toBe(writer !== "first save");
+		const digest = await hook.result.current.liveSubmissionDigest();
+		if (!digest) throw new Error("missing receipt");
+		// Revisiting Review queues a second save even without a form edit.
+		hook.rerender({ step: 4, name: "Submitted" });
+		hook.rerender({ step: 8, name: "Submitted" });
+		const finish = hook.result.current.finishRecoveredLive;
+		if (writer === "edited form") hook.rerender({ step: 8, name: "Edited" });
+		let last: string | null = null;
+		request.mockImplementationOnce(((scope: string, apply: () => void) => {
+			expect(scope).toBe(liveKey);
+			// Let the pending write run after the receipt check read the old
+			// record but before it acquires the lock to remove that record.
+			vi.advanceTimersByTime(301);
+			if (writer.startsWith("sibling"))
+				writeWizardDraft(
+					liveKey,
+					"live",
+					{ ...live, name: writer === "sibling tab" ? "Sibling" : "Submitted" },
+					4,
+				);
+			last = localStorage.getItem(liveKey);
+			apply();
+			return Promise.resolve();
+		}) as LockManager["request"]);
+		await act(async () => finish(digest));
+		expect(last).toBeTruthy();
+		expect(last).not.toBe(before);
+		const removed = writer === "same form" || writer === "first save";
+		expect(localStorage.getItem(liveKey)).toBe(removed ? null : last);
+		act(() => vi.advanceTimersByTime(500));
+		if (writer === "edited form")
+			expect(readWizardDraft(liveKey, "live")?.value.name).toBe("Edited");
+		else expect(localStorage.getItem(liveKey)).toBe(removed ? null : last);
+	} finally {
+		request.mockRestore();
+		vi.unstubAllGlobals();
+	}
+});
 it("removes only the submitted Live draft after recovering a reserved channel", async () => {
 	vi.stubGlobal("crypto", webcrypto);
 	try {

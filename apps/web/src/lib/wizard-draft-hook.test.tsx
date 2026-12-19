@@ -140,6 +140,56 @@ it.each([
 		vi.unstubAllGlobals();
 	}
 });
+it.for([
+	"editing",
+	"step",
+	"sibling",
+	"edited before lookup",
+] as const)("protects edits when Live recovery navigates before autosave (%s)", async (scenario) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const liveKey = draftKey(["org", "user"], "live", "new");
+		const live = newLiveState("scte35-ad-dvr", "live/submitted");
+		const hook = renderHook(
+			({ step, name }) =>
+				useWizardDraft({
+					kind: "live",
+					context: "new",
+					value: { ...live, name },
+					step,
+					onRestore: vi.fn(),
+				}),
+			{ initialProps: { step: 4, name: "Initial" } },
+		);
+		hook.rerender({ step: 8, name: "Submitted" });
+		act(() => vi.advanceTimersByTime(301));
+		const digest = await hook.result.current.liveSubmissionDigest();
+		if (!digest) throw new Error("missing receipt");
+		const edit = {
+			step: 4,
+			name: scenario === "step" ? "Submitted" : "Edited",
+		};
+		if (scenario === "edited before lookup") hook.rerender(edit);
+		const finish = hook.result.current.finishRecoveredLive;
+		if (scenario !== "edited before lookup") hook.rerender(edit);
+		await act(async () => {
+			const pending = finish(digest);
+			if (scenario === "sibling")
+				writeWizardDraft(liveKey, "live", { ...live, name: "Sibling" }, 4);
+			await pending;
+		});
+		hook.unmount();
+		act(() => vi.advanceTimersByTime(500));
+		const saved = readWizardDraft(liveKey, "live");
+		if (scenario === "step") expect(saved).toBeNull();
+		else
+			expect(saved?.value.name).toBe(
+				scenario === "sibling" ? "Sibling" : "Edited",
+			);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
 it("removes only the submitted Live draft after recovering a reserved channel", async () => {
 	vi.stubGlobal("crypto", webcrypto);
 	try {

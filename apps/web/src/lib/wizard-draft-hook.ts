@@ -307,7 +307,7 @@ export function useWizardDraft({
 			const matchesOffer =
 				offered &&
 				(await creationIntentDigest([recoveryKey, offered.value])) === digest;
-			const submittedValue = matchesCurrent
+			let submittedValue = matchesCurrent
 				? canonicalJson(JSON.parse(serialized).value)
 				: null;
 			const copies = new Map<string, string>();
@@ -317,6 +317,7 @@ export function useWizardDraft({
 					(await creationIntentDigest([recoveryKey, existing.draft.value])) ===
 						digest
 				) {
+					submittedValue ??= canonicalJson(existing.draft.value);
 					copies.set(slot, existing.serialized);
 				}
 			}
@@ -341,6 +342,24 @@ export function useWizardDraft({
 				}
 				const active = latest.current;
 				if (!mounted.current || active?.key !== recoveryKey) return;
+				// Recovery can navigate away before the next debounce. Keep a real
+				// edit, never step-only navigation, an untouched form or a draft
+				// another tab replaced or already cleared. saveForm rechecks the slot.
+				const currentForm = form.current;
+				const currentValue = canonicalJson(JSON.parse(currentForm).value);
+				if (
+					currentKey.current === recoveryKey &&
+					!active.pending &&
+					completed.current !== recoveryKey &&
+					currentValue !== submittedValue &&
+					currentValue !== canonicalJson(JSON.parse(active.baseline).value) &&
+					!slots.some(
+						({ slot }) => lastWritten.current.get(slot)?.form === currentForm,
+					)
+				) {
+					saveForm(active, currentForm);
+					if (latest.current !== active) return;
+				}
 				const removeOffer = matchesOffer && active.pending === offered;
 				if (!matchesCurrent && !removeOffer) return;
 				// Clearing a not-yet-restored offer leaves the original empty form

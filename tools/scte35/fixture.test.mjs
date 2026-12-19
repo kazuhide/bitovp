@@ -38,9 +38,9 @@ function section(data) {
 	return table;
 }
 
-test("both PMTs advertise CUEI and PID 500, with five scheduled sections and no other packet changes", () => {
+function readEvents(timed) {
 	const source = baseline();
-	const output = embed(Buffer.from(source));
+	const output = embed(Buffer.from(source), timed);
 	assert.equal(output.length, source.length);
 	const events = [];
 	let modified = 0;
@@ -84,11 +84,25 @@ test("both PMTs advertise CUEI and PID 500, with five scheduled sections and no 
 		}
 	}
 	assert.equal(modified, 7);
-	assert.deepEqual(events, [
+	return events;
+}
+
+test("both PMTs advertise CUEI and PID 500, with five scheduled sections and no other packet changes", () => {
+	assert.deepEqual(readEvents(false), [
 		[20, 101, "out", 0],
 		[32, 101, "in", 0],
 		[44, 202, 0x34],
 		[56, 202, 0x35],
+		[64, 303, "out", 8],
+	]);
+});
+
+test("timed splice variant carries durations at all three starts, with matching returns", () => {
+	assert.deepEqual(readEvents(true), [
+		[20, 101, "out", 12],
+		[32, 101, "in", 0],
+		[44, 202, "out", 12],
+		[56, 202, "in", 0],
 		[64, 303, "out", 8],
 	]);
 });

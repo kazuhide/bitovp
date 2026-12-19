@@ -863,16 +863,68 @@ function makeStore(
 						return { count };
 					},
 				),
+				updateManyAndReturn: vi.fn(
+					async (args: {
+						where: {
+							liveChannelId: string;
+							action: string;
+							status: string;
+							fireAt: { lte: Date };
+							OR: [
+								{ fireAt: { gte: Date } },
+								{ autoLeadTime: boolean; airAt: { gte: Date } },
+							];
+						};
+						data: Partial<Row>;
+					}) => {
+						const { where, data } = args;
+						const [ordinary, lead] = where.OR;
+						const matched = store.rows.filter(
+							(row) =>
+								row.liveChannelId === where.liveChannelId &&
+								row.action === where.action &&
+								row.status === where.status &&
+								row.fireAt <= where.fireAt.lte &&
+								(row.fireAt >= ordinary.fireAt.gte ||
+									(row.autoLeadTime === lead.autoLeadTime &&
+										row.airAt &&
+										row.airAt >= lead.airAt.gte)),
+						);
+						return matched.map((row) => ({ id: Object.assign(row, data).id }));
+					},
+				),
 				findFirst: vi.fn(
 					async (args: {
-						where: { liveChannelId: string; note: string; fireAt: Date };
+						where:
+							| { liveChannelId: string; note: string; fireAt: Date }
+							| {
+									liveChannelId: string;
+									action: string;
+									status: string;
+									OR: [
+										{ fireAt: { lt: Date } },
+										{ fireAt: Date; id: { lt: string } },
+									];
+							  };
 					}) => {
-						const hit = store.rows.find(
-							(row) =>
-								row.liveChannelId === args.where.liveChannelId &&
-								row.note === args.where.note &&
-								row.fireAt.getTime() === args.where.fireAt.getTime(),
-						);
+						const { where } = args;
+						const hit = store.rows.find((row) => {
+							if (row.liveChannelId !== where.liveChannelId) return false;
+							if ("OR" in where) {
+								const [before, same] = where.OR;
+								return (
+									row.action === where.action &&
+									row.status === where.status &&
+									(row.fireAt < before.fireAt.lt ||
+										(row.fireAt.getTime() === same.fireAt.getTime() &&
+											row.id < same.id.lt))
+								);
+							}
+							return (
+								row.note === where.note &&
+								row.fireAt.getTime() === where.fireAt.getTime()
+							);
+						});
 						return hit ? { ...hit } : null;
 					},
 				),
@@ -1382,6 +1434,78 @@ describe("scheduled Live reservation admission", () => {
 		await h.sweep();
 		expect(h.store.channels[0]?.status).toBe("PROVISIONING");
 		expect(h.store.rows.map((r) => r.status)).toEqual(["FIRED", "ARMED"]);
+	});
+	it.each([
+		"CREATED",
+		"STOPPED",
+	])("keeps an unbound STOP for the %s airing while its START is pending", async (status) => {
+		const h = setupReservation(status);
+		if (status === "STOPPED") {
+			h.store.runs.push({
+				id: "prior",
+				liveChannelId: CH,
+				seq: 1,
+				status: "STOPPED",
+				stepLog: h.store.channels[0]?.stepLog,
+			});
+		}
+		h.store.rows.push(
+			makeRow({ id: CONTENT_ID, action: "STOP", fireAt: new Date(2_000_000) }),
+		);
+		h.get.mockRejectedValueOnce(new Error("unavailable"));
+		await h.sweep();
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.rows[1]).toMatchObject({
+			status: "ARMED",
+			liveChannelRunId: null,
+		});
+		expect(h.enqueue).not.toHaveBeenCalled();
+
+		h.get.mockResolvedValueOnce({ id: CONTENT_ID, status: "UNASSIGNED" });
+		await h.sweep();
+		const current = h.store.runs.at(-1);
+		if (!current) throw new Error("Missing new airing");
+		expect(current.id).not.toBe("prior");
+		expect(h.store.rows[0]?.status).toBe("FIRED");
+		expect(h.store.rows[1]).toMatchObject({
+			status: "ARMED",
+			liveChannelRunId: current.id,
+		});
+
+		Object.assign(current, { status: "RUNNING", bitmovinEncodingId: "new" });
+		const channel = h.store.channels[0];
+		if (!channel) throw new Error("Missing channel");
+		Object.assign(channel, { status: "RUNNING", bitmovinEncodingId: "new" });
+		await h.sweep();
+		expect(h.store.rows[1]).toMatchObject({
+			status: "FIRED",
+			liveChannelRunId: current.id,
+		});
+		expect(h.enqueue).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				action: "stop",
+				plannedLiveChannelRunId: current.id,
+			}),
+			expect.any(String),
+		);
+	});
+	it("releases an unbound STOP when its same-time, lower-id START expires without an airing", async () => {
+		let now = 2_000_000;
+		const h = setupReservation("CREATED", () => new Date(now));
+		const start = h.store.rows[0];
+		if (!start) throw new Error("Missing START");
+		h.store.rows.push(
+			makeRow({ id: CONTENT_ID, action: "STOP", fireAt: start.fireAt }),
+		);
+		h.get.mockRejectedValueOnce(new Error("unavailable"));
+		await h.sweep();
+		expect(h.store.rows.map((r) => r.status)).toEqual(["ARMED", "ARMED"]);
+		now += 600_000;
+		await h.sweep();
+		expect(h.store.rows.map((r) => r.status)).toEqual(["MISSED", "COMPLETED"]);
+		expect(h.store.rows[1]?.liveChannelRunId).toBeNull();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.enqueue).not.toHaveBeenCalled();
 	});
 	it("sends unrelated due STOPs and runtime caps before any slow reservation lookup", async () => {
 		const now = 2_000_000;
@@ -3131,6 +3255,50 @@ describe("maxRunMinutes cap (runningSince column, atomic claim)", () => {
 		expect(enqueue).toHaveBeenCalledTimes(1);
 	});
 
+	it("consumes already satisfied STARTs before a cap stops that airing, without triggering a re-air", async () => {
+		const deadline = T0 + 60 * 60_000;
+		const store = makeStore(
+			[
+				makeRow({ fireAt: new Date(deadline - 3_000) }),
+				makeRow({ id: "future", fireAt: new Date(deadline + 60_000) }),
+				makeRow({ id: "expired", fireAt: new Date(deadline - 601_000) }),
+				makeRow({
+					id: "lead",
+					fireAt: new Date(deadline - 610_000),
+					autoLeadTime: true,
+					airAt: new Date(deadline),
+				}),
+			],
+			[runningChannel()],
+		);
+		const { sweep, enqueue } = makeSweep(store, {
+			now: () => new Date(deadline + 1_000),
+		});
+		const stats = await sweep();
+		expect(store.rows.slice(0, 4).map((row) => row.status)).toEqual([
+			"COMPLETED",
+			"ARMED",
+			"MISSED",
+			"COMPLETED",
+		]);
+		expect(stats).toMatchObject({
+			capStops: 1,
+			completed: 2,
+			waiting: 0,
+			missed: 1,
+		});
+		const channel = store.channels[0];
+		const run = store.runs[0];
+		if (!channel || !run) throw new Error("Missing capped airing");
+		channel.status = run.status = "STOPPED";
+		await sweep();
+		expect(store.runs).toHaveLength(1);
+		expect(enqueue).toHaveBeenCalledTimes(1);
+		expect(enqueue).toHaveBeenCalledWith(
+			expect.objectContaining({ action: "stop" }),
+			expect.any(String),
+		);
+	});
 	it("a captured deadline cannot stop a successor airing or ignore a changed cap", async () => {
 		for (const change of ["airing", "duration"]) {
 			const current = runningChannel();

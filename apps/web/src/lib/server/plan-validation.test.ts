@@ -30,6 +30,9 @@ const CLIENT_ONLY_EXEMPT = new Set([
 	"app/vod/new/plan-preview.tsx",
 	"app/live/new/live-plan-import.ts",
 	"app/live/new/live-plan-preview.tsx",
+	// Browser-only copy preview: a saved template can replace reserved keys
+	// with generated keys. The Live API enforces the server egress policy.
+	"app/live/new/static-key-choice.ts",
 ]);
 
 function sourceFiles(dir: string): string[] {

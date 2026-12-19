@@ -8,6 +8,7 @@ import {
 	historicalLiveChannelPlanSchema,
 	isAisaManagedLivePlan,
 	isHeAac,
+	type LiveChannelPlan,
 	liveChannelPlanSchema,
 	moqDraftVersionSchema,
 } from "@bitovp/core";
@@ -50,7 +51,7 @@ import {
 	WizardPlanLayout,
 } from "@/components/wizard-plan-columns";
 import { WizardStepBar, WizardStepButtons } from "@/components/wizard-step-bar";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import type { SessionDto } from "@/lib/auth/dto";
 import { RoleAccess } from "@/lib/auth/use-role-access";
 import {
@@ -193,6 +194,49 @@ function hasNewlyEditableAudio(state: LiveWizardState) {
 
 function hasVideoOnlyArchive(state: LiveWizardState) {
 	return !!state.archive && !state.archive.muxing.additionalStreamKeys?.length;
+}
+
+type EditablePlanSource = {
+	fillImportedAccount: boolean;
+	duplicateFrom: string | undefined;
+	raw: Record<string, unknown>;
+};
+
+function liveWizardIntent(
+	state: LiveWizardState,
+	imported: ImportedLivePlan | null,
+	source: EditablePlanSource | null,
+	duplicateFrom: string | undefined,
+	normalized: LiveChannelPlan,
+	schedule?: Extract<
+		ReturnType<typeof scheduleFromDraft>,
+		{ ok: true }
+	>["schedule"],
+) {
+	const slot = schedule ? { schedule } : {};
+	const plan = imported
+		? buildSubmissionPlan(imported, state.accountId)
+		: buildLiveChannelPlan(state);
+	const request = { plan, ...slot };
+	// A retry must match the earlier wire request, including explicit defaults.
+	// MoQ used the original document. Video-only MP4 imports used both JSON
+	// and rebuilt form requests. Only offer both for the same unchanged plan.
+	const videoOnly = hasVideoOnlyArchive(state);
+	if (
+		!imported &&
+		(state.output.kind === "MOQ" || videoOnly) &&
+		source &&
+		source.duplicateFrom === duplicateFrom
+	) {
+		const original = buildSubmissionPlan(source, state.accountId);
+		const parsed = liveChannelPlanSchema.safeParse(original);
+		if (parsed.success && plansDeepEqual(parsed.data, normalized))
+			return {
+				request: { plan: original, ...slot },
+				equivalentLiveRequest: videoOnly ? request : undefined,
+			};
+	}
+	return { request, equivalentLiveRequest: undefined };
 }
 
 // Copying opens the original JSON for repair. Creating a channel and saving
@@ -354,11 +398,7 @@ export function LiveWizard({
 	// Duplicate: ?from=<id> prefills the form from an existing channel's plan
 	// (the clean retry for a failed channel — a fresh provision, no stale ids).
 	const [appliedDuplicate, setAppliedDuplicate] = useState<string | null>(null);
-	const editablePlanSource = useRef<{
-		fillImportedAccount: boolean;
-		duplicateFrom: string | undefined;
-		raw: Record<string, unknown>;
-	} | null>(null);
+	const editablePlanSource = useRef<EditablePlanSource | null>(null);
 	const [copiedPrefix, setCopiedPrefix] = useState<string>();
 	const [duplicatedFrom, setDuplicatedFrom] = useState<string | null>(null);
 	const [duplicateError, setDuplicateError] = useState<string | null>(null);
@@ -719,10 +759,49 @@ export function LiveWizard({
 			setStep(saved.step === PREVIOUS_SCHEDULE_STEP ? 0 : saved.step);
 		},
 	});
+	const legacyReservation = creation.hasLegacyLiveReceipt && keyReview.required;
+	const recovery = useWizardSubmission(
+		() => {
+			const legacy =
+				legacyReservation && evaluation.ok && scheduleVerdict.ok
+					? liveWizardIntent(
+							state,
+							imported,
+							editablePlanSource.current,
+							duplicateFrom,
+							evaluation.plan,
+							scheduleVerdict.schedule,
+						)
+					: undefined;
+			return async () => {
+				const channel = await creation.recoverReservedLive(
+					legacy?.request,
+					undefined,
+					legacy?.equivalentLiveRequest,
+				);
+				const originalParent =
+					channel.generatedParent ??
+					(legacy && !creation.hasReservationReceipt ? parent : undefined);
+				if (originalParent) {
+					markParentUsed(originalParent);
+					if (originalParent === parent) setUsedParent(originalParent);
+				}
+				const digest =
+					channel.draftDigest ??
+					(legacy && !creation.hasReservationReceipt
+						? await draft.liveSubmissionDigest()
+						: undefined);
+				if (digest) await draft.finishRecoveredLive(digest);
+				return channel;
+			};
+		},
+		() => undefined,
+		(channel) => {
+			router.push(`/live/${channel.id}`);
+		},
+	);
 	const submit = useWizardSubmission(
 		() => {
-			if (creation.needsReservationLookup)
-				return () => creation.recoverReservedLive();
 			if (!keyReview.ready)
 				throw new LocalizedWizardError(t("liveKeys.unavailable"));
 			if (fileToLoad)
@@ -759,27 +838,14 @@ export function LiveWizard({
 					t(verdict.errorKey as MessageKey, verdict.params),
 				);
 			}
-			let plan = imported
-				? buildSubmissionPlan(imported, state.accountId)
-				: buildLiveChannelPlan(state);
-			const source = editablePlanSource.current;
-			// A retry must match the released request, including explicit defaults.
-			// MoQ used the original document, as did video-only archives in JSON.
-			if (
-				!imported &&
-				(state.output.kind === "MOQ" || hasVideoOnlyArchive(state)) &&
-				source &&
-				source.duplicateFrom === duplicateFrom
-			) {
-				const original = buildSubmissionPlan(source, state.accountId);
-				const parsed = liveChannelPlanSchema.safeParse(original);
-				if (parsed.success && plansDeepEqual(parsed.data, current.plan))
-					plan = original;
-			}
-			const request = {
-				plan,
-				...(verdict.schedule ? { schedule: verdict.schedule } : {}),
-			};
+			const { request, equivalentLiveRequest } = liveWizardIntent(
+				state,
+				imported,
+				editablePlanSource.current,
+				duplicateFrom,
+				current.plan,
+				verdict.schedule,
+			);
 			return async () => {
 				const channel = await creation.submit<{ id: string }>(
 					request,
@@ -790,7 +856,12 @@ export function LiveWizard({
 								...(!imported?.rawNoticeKey && {
 									currentLiveWizard: true as const,
 								}),
-								...(keyReview.required && { reservedLive: true }),
+								...(equivalentLiveRequest && { equivalentLiveRequest }),
+								...(keyReview.required && {
+									reservedLive: true,
+									generatedParent: parent,
+									draftDigest: await draft.liveSubmissionDigest(),
+								}),
 							},
 				);
 				if (parent) {
@@ -992,18 +1063,32 @@ export function LiveWizard({
 		submit.isPending;
 
 	const submitButton = (label: string) => (
-		<Button
-			disabled={
-				creation.needsReservationLookup ? submit.isPending : submitDisabled
-			}
-			onClick={() => submit.mutate()}
-		>
-			{creation.needsReservationLookup
-				? t("liveKeys.checkReceipt")
-				: submit.isPending
-					? t("ui.creating")
-					: (submitLabel ?? label)}
-		</Button>
+		<>
+			{(creation.hasReservationReceipt || legacyReservation) && (
+				<>
+					<Button
+						disabled={recovery.isPending || submit.isPending}
+						onClick={() => recovery.mutate()}
+					>
+						{t("liveKeys.checkReceipt")}
+					</Button>
+					{recovery.isError && (
+						<p role="alert">{t("liveKeys.pendingReceipt")}</p>
+					)}
+				</>
+			)}
+			{recovery.error instanceof ApiError && recovery.error.status === 410 && (
+				<p role="alert">{t("liveKeys.removedReceipt")}</p>
+			)}
+			{!creation.needsReservationLookup && (
+				<Button
+					disabled={recovery.isPending || submitDisabled}
+					onClick={() => submit.mutate()}
+				>
+					{submit.isPending ? t("ui.creating") : (submitLabel ?? label)}
+				</Button>
+			)}
+		</>
 	);
 
 	const receiptNotice =

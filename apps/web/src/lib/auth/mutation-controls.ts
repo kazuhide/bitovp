@@ -820,7 +820,8 @@ export const MUTATION_SOURCE_CENSUS = {
 		],
 	},
 	"app/templates/live-launch-dialog.tsx": {
-		writeCalls: 1,
+		// Submit, inspect a current receipt, reconstruct and inspect a legacy receipt.
+		writeCalls: 3,
 		controls: ["templates.manage"],
 		delegatedExports: [
 			{ name: "LiveLaunchDialog", controls: ["templates.manage"] },
@@ -1482,6 +1483,8 @@ export const MUTATION_WRITE_FAMILIES = {
 		{ write: "POST /api/encoding-jobs", controls: ["templates.manage"] },
 	],
 	"app/templates/live-launch-dialog.tsx": [
+		{ write: "POST /api/live-channels", controls: ["templates.manage"] },
+		{ write: "POST /api/live-channels", controls: ["templates.manage"] },
 		{ write: "POST /api/live-channels", controls: ["templates.manage"] },
 	],
 	"app/templates/templates-client.tsx": [

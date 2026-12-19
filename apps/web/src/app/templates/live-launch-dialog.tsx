@@ -17,6 +17,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ApiError, apiFetch } from "@/lib/api";
+import type { CreationBody } from "@/lib/creation-submission";
 import { useCreationSubmission } from "@/lib/creation-submission-hook";
 import { localizedCustomerError } from "@/lib/customer-error";
 import type { MessageKey } from "@/lib/i18n";
@@ -119,73 +120,84 @@ export function LiveLaunchDialog({
 		true,
 		JSON.stringify([presetId, detail.data?.revision, creation.seed?.nonce]),
 	);
+	const dedicated = !!plan && isDedicatedLiveIngestRoot(plan);
+	const legacyTemplate =
+		!creation.hasReservationReceipt &&
+		creation.hasLegacyLiveReceipt &&
+		(dedicated || keyReview.required);
+	const legacyRelay = dedicated && legacyTemplate;
+	const canRetryRelay = legacyRelay && creation.canRetryLegacyRelay;
+
+	function prepareRequest(inspectLegacy: boolean) {
+		if (!detail.data || !plan || !creation.seed) throw new Error("not loaded");
+		const verdict = scheduleFromDraft(scheduleDraft);
+		if (!verdict.ok) throw new ApiError(400, t(verdict.errorKey as MessageKey));
+		const intent = {
+			plan,
+			name,
+			prefixTemplate,
+			templateName: detail.data.name,
+			schedule: verdict.schedule,
+			presetId: detail.data.id,
+			presetRevision: detail.data.revision,
+			renderedAt: creation.seed.createdAt,
+		};
+		const build: CreationBody = (seed, snapshot) => {
+			const frozen = snapshot as typeof intent;
+			const stablePrefix = renderTemplateOutputPrefix(frozen.prefixTemplate, {
+				objectKey: "",
+				templateName: frozen.templateName,
+				now: new Date(frozen.renderedAt),
+				uuid: seed.nonce,
+			});
+			// Released templates rebased every destination. Only reconstruct
+			// that body to inspect its receipt, never to dispatch the old plan.
+			const rebased = liveChannelPlanSchema.parse(
+				!inspectLegacy && isDedicatedLiveIngestRoot(frozen.plan)
+					? frozen.plan
+					: rebaseDestinations(frozen.plan, stablePrefix),
+			);
+			return {
+				plan: { ...rebased, name: frozen.name },
+				...(frozen.schedule ? { schedule: frozen.schedule } : {}),
+				presetId: frozen.presetId,
+				presetRevision: frozen.presetRevision,
+			};
+		};
+		return { intent, build };
+	}
+
+	const recovery = useWizardSubmission(
+		() => {
+			if (!legacyTemplate) return () => creation.recoverReservedLive();
+			const { intent, build } = prepareRequest(true);
+			return () => creation.recoverReservedLive(intent, build);
+		},
+		() => undefined,
+		(channel) => {
+			onClose();
+			router.push(`/live/${channel.id}`);
+		},
+	);
 	const launch = useWizardSubmission(
 		() => {
-			if (creation.needsReservationLookup)
-				return () => creation.recoverReservedLive();
-			if (!keyReview.ready || !detail.data || !plan || !creation.seed) {
+			if (!keyReview.ready || (legacyRelay && !canRetryRelay))
 				throw new Error("not loaded");
-			}
-			const verdict = scheduleFromDraft(scheduleDraft);
-			if (!verdict.ok) {
-				throw new ApiError(400, t(verdict.errorKey as MessageKey));
-			}
-			// review-109pr1 L1 (Critical): §4.2 promised two channels from one
-			// template never share output paths — the first cut posted the
-			// template's own destinations verbatim, so launching twice wrote
-			// the same origin paths (corrupted timeline / silent overwrite).
-			// Same shared rebase as VOD and watch (#87's rule): every
-			// storage destination needs a per-launch prefix. A dedicated relay
-			// has an immutable publishing root, just as on subsequent runs.
-			const prefix = renderTemplateOutputPrefix(prefixTemplate, {
-				objectKey: "",
-				templateName: detail.data.name,
-				now: new Date(creation.seed.createdAt),
-				uuid: "xxxxxxxx",
-			});
-			if (!isDedicatedLiveIngestRoot(plan) && prefix === "") {
+			// Storage paths must be isolated per launch. A dedicated relay
+			// retains the same publishing root on every broadcast.
+			if (!dedicated && preview === "") {
 				setPrefixError(t("templates.livePrefixEmpty"));
 				return async () => null;
 			}
 			setPrefixError(null);
-			const intent = {
-				plan,
-				name,
-				prefixTemplate,
-				templateName: detail.data.name,
-				schedule: verdict.schedule,
-				presetId: detail.data.id,
-				presetRevision: detail.data.revision,
-				renderedAt: creation.seed.createdAt,
-			};
+			const { intent, build } = prepareRequest(false);
 			return () =>
-				creation.submit<{ id: string }>(
-					intent,
-					(seed, snapshot) => {
-						const frozen = snapshot as typeof intent;
-						const stablePrefix = renderTemplateOutputPrefix(
-							frozen.prefixTemplate,
-							{
-								objectKey: "",
-								templateName: frozen.templateName,
-								now: new Date(frozen.renderedAt),
-								uuid: seed.nonce,
-							},
-						);
-						const rebased = liveChannelPlanSchema.parse(
-							isDedicatedLiveIngestRoot(frozen.plan)
-								? frozen.plan
-								: rebaseDestinations(frozen.plan, stablePrefix),
-						);
-						return {
-							plan: { ...rebased, name: frozen.name },
-							...(frozen.schedule ? { schedule: frozen.schedule } : {}),
-							presetId: frozen.presetId,
-							presetRevision: frozen.presetRevision,
-						};
-					},
-					keyReview.required ? { reservedLive: true } : undefined,
-				);
+				creation.submit<{ id: string }>(intent, build, {
+					...(dedicated && {
+						dedicatedRelay: canRetryRelay ? "retry" : "launch",
+					}),
+					...(keyReview.required && { reservedLive: true }),
+				});
 		},
 		() => undefined,
 		(channel) => {
@@ -204,6 +216,9 @@ export function LiveLaunchDialog({
 				"creationSubmission.storageUnavailable",
 				"creationSubmission.pendingLimit",
 				"creationSubmission.responseUnavailable",
+				"liveKeys.removedReceipt",
+				"liveKeys.matchPrevious",
+				"liveKeys.pendingReceipt",
 			] as const
 		).find(
 			(key) =>
@@ -237,13 +252,17 @@ export function LiveLaunchDialog({
 						/>
 					</Field>
 
-					{isDedicatedLiveIngestRoot(plan) ? (
+					{dedicated && !legacyRelay ? (
 						<p className="text-zinc-400 text-xs">{t("liveKeys.fixedRoot")}</p>
 					) : (
 						<Field
 							htmlFor="tpl-live-prefix"
 							label={t("templates.outputPrefix")}
-							hint={t("templates.outputPrefixPreview", { preview })}
+							hint={
+								legacyRelay
+									? t("liveKeys.legacyPrefix")
+									: t("templates.outputPrefixPreview", { preview })
+							}
 							{...(prefixError ? { error: prefixError } : {})}
 						>
 							<Input
@@ -263,6 +282,11 @@ export function LiveLaunchDialog({
 
 					<CustomLiveNotice plan={plan} />
 					{keyReview.panel}
+					{canRetryRelay && (
+						<p className="text-amber-300 text-sm">
+							{t("liveKeys.retryRelayHint")}
+						</p>
+					)}
 
 					{launch.isError || creation.seedError ? (
 						<p className="text-rose-400 text-xs">
@@ -271,23 +295,51 @@ export function LiveLaunchDialog({
 					) : null}
 
 					<div className="flex justify-end pt-2">
-						<Button
-							disabled={
-								creation.needsReservationLookup
-									? launch.isPending
-									: !keyReview.ready ||
+						{(creation.hasReservationReceipt || legacyTemplate) && (
+							<Button
+								disabled={
+									recovery.isPending ||
+									launch.isPending ||
+									(legacyTemplate && !creation.seed)
+								}
+								onClick={() => recovery.mutate()}
+							>
+								{t("liveKeys.checkReceipt")}
+							</Button>
+						)}
+						{recovery.isError && (
+							<p role="alert">
+								{t(
+									recovery.error instanceof ApiError &&
+										recovery.error.status === 410
+										? "liveKeys.removedReceipt"
+										: legacyTemplate &&
+												recovery.error instanceof ApiError &&
+												recovery.error.message === t("liveKeys.matchPrevious")
+											? "liveKeys.matchPrevious"
+											: "liveKeys.pendingReceipt",
+								)}
+							</p>
+						)}
+						{(!legacyRelay || canRetryRelay) &&
+							!creation.needsReservationLookup && (
+								<Button
+									disabled={
+										recovery.isPending ||
+										!keyReview.ready ||
 										launch.isPending ||
 										name.trim() === "" ||
 										!creation.seed
-							}
-							onClick={() => launch.mutate()}
-						>
-							{creation.needsReservationLookup
-								? t("liveKeys.checkReceipt")
-								: launch.isPending
-									? t("templates.creating")
-									: t("templates.createChannel")}
-						</Button>
+									}
+									onClick={() => launch.mutate()}
+								>
+									{launch.isPending
+										? t("templates.creating")
+										: canRetryRelay
+											? t("liveKeys.retryRelay")
+											: t("templates.createChannel")}
+								</Button>
+							)}
 					</div>
 				</div>
 			)}

@@ -56,7 +56,7 @@ export const liveEvaluationSetup = {
 		"Send two feeds with different keys. After ten minutes, rewind to check the DVR window.",
 	"scte35-ad-dvr": "SCTE-35 ad markers",
 	"scte35-ad-dvrHelp":
-		"Insert a cue during the broadcast and check the markers in HLS and DASH.",
+		"Insert a cue manually and check the ad break in HLS. Test SCTE-35 signals from the source separately.",
 	"live-archive-mp4": "Live stream and MP4 recording",
 	"live-archive-mp4Help":
 		"Record one video and audio pair alongside the live stream. Play the MP4 file after stopping.",

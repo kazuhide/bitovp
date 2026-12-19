@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "./auth/use-session";
+import { creationIntentDigest } from "./creation-submission-digest";
 import {
 	copiedJobDraftSlot,
 	discardWizardDraft,
@@ -253,6 +254,40 @@ export function useWizardDraft({
 	const available = key !== null && loaded?.key === key && !!loaded.pending;
 	return {
 		available,
+		// Store only the digest of the already projected form, bound to the
+		// original account and draft slot. Never persist an unredacted plan.
+		liveSubmissionDigest() {
+			return kind === "live" && key
+				? creationIntentDigest([key, JSON.parse(serialized).value])
+				: undefined;
+		},
+		async finishRecoveredLive(digest: string) {
+			if (!key || kind !== "live" || key !== completionKey.current) return;
+			const matchesCurrent =
+				(await creationIntentDigest([key, JSON.parse(serialized).value])) ===
+				digest;
+			const matching: string[] = [];
+			const copies = new Map<string, string>();
+			for (const slot of [key, `${key}:working`]) {
+				const existing = readWizardDraftRecord(slot, kind);
+				if (
+					existing &&
+					(await creationIntentDigest([key, existing.draft.value])) === digest
+				) {
+					matching.push(slot);
+					copies.set(slot, existing.serialized);
+				}
+			}
+			await withWizardDraftLock(key, () => {
+				if (key !== completionKey.current) return;
+				if (matchesCurrent && form.current === serialized)
+					completed.current = key;
+				for (const slot of matching) {
+					// A sibling tab may have updated this slot while hashing.
+					if (matchesDraft(slot, copies.get(slot))) discardWizardDraft(slot);
+				}
+			});
+		},
 		pending: available ? loaded?.pending : null,
 		retained: key && key === loaded?.key ? loaded.retained : null,
 		restore(retainOriginal = false) {

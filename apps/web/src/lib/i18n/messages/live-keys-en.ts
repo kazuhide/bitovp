@@ -1,4 +1,12 @@
 export const liveKeys = {
+	retryRelay: "Retry at the relay root",
+	retryRelayHint:
+		"A retry requires the same settings and will use the relay root (/) without the previous prefix.",
+	legacyPrefix:
+		"Enter the previous prefix to check the result. This check will not start a broadcast.",
+	matchPrevious: "Match the previous channel name, output prefix and schedule.",
+	removedReceipt:
+		"The previous channel was deleted. Change the channel name or other settings to create a new one.",
 	fixedRoot:
 		"Each run publishes at the relay root (/). Use a separate publishing point for each simultaneous broadcast.",
 	checkReceipt: "Check previous submission",

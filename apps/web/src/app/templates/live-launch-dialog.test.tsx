@@ -1,9 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+	liveChannelPlanSchema,
+	rebaseDestinations,
+	renderTemplateOutputPrefix,
+} from "@bitovp/core";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildLiveChannelPlan } from "@/app/live/new/build-live-plan";
 import { newLiveState } from "@/app/live/new/live-presets";
+import { ApiError } from "@/lib/api";
+import { createSubmissionClient } from "@/lib/creation-submission";
+import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+import { sha256 } from "@/lib/creation-submission-digest";
 import { renderWithOperatorSession as renderWithQuery } from "@/test/render";
 import { LiveLaunchDialog } from "./live-launch-dialog";
 
@@ -25,6 +34,7 @@ afterEach(() => {
 	apiFetch.mockReset();
 	routerPush.mockReset();
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 });
 
 const ID = "11111111-2222-4333-8444-555555555555";
@@ -288,6 +298,164 @@ describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
 		}
 	});
 
+	it.each([
+		["cmaf-abr", "{template}/{date}-{uuid}"],
+		["cmaf-abr", "my-prefix/{uuid}"],
+		["ott-1080p-abr", "events/{uuid}"],
+	] as const)("recovers a pre-upgrade %s launch using its original prefix %s without resubmitting", async (preset, prefixTemplate) => {
+		const relay = preset === "cmaf-abr";
+		const state = relay
+			? newLiveState("cmaf-abr")
+			: newLiveState("ott-1080p-abr", "live/sample");
+		state.accountId = ID;
+		state.output.credentialId = ID;
+		if (relay) {
+			state.start.streamKey = "synthetic";
+		} else {
+			state.output.bucket = "example";
+			state.redundantRtmp.staticIngestPoints = [
+				{ name: "primary", streamKeyType: "ASSIGN", streamKeyId: ID },
+			];
+			vi.stubGlobal(
+				"fetch",
+				vi
+					.fn()
+					.mockImplementation(async () =>
+						Response.json({ id: ID, status: "ASSIGNED", type: "RESERVED" }),
+					),
+			);
+		}
+		const plan = liveChannelPlanSchema.parse(buildLiveChannelPlan(state));
+		const send = vi.fn().mockRejectedValue(new Error("response lost"));
+		const old = createSubmissionClient(
+			["org", "user", "live", `template:${ID}:3`],
+			{ storage: sessionStorage, send },
+		);
+		const seed = old.getSeed();
+		const render = (text: string, uuid: string) =>
+			renderTemplateOutputPrefix(text, {
+				objectKey: "",
+				templateName: "relay",
+				now: new Date(seed.createdAt),
+				uuid,
+			});
+		const name = render("{template} {date}", seed.nonce);
+		const version = { presetId: ID, presetRevision: 3 };
+		await expect(
+			old.submit(
+				{
+					plan,
+					name,
+					schedule: null,
+					prefixTemplate,
+					templateName: "relay",
+					...version,
+					renderedAt: seed.createdAt,
+				},
+				({ nonce }) => ({
+					plan: {
+						...liveChannelPlanSchema.parse(
+							rebaseDestinations(plan, render(prefixTemplate, nonce)),
+						),
+						name,
+					},
+					...version,
+				}),
+			),
+		).rejects.toThrow("response lost");
+		// Before the upgrade the template retained only intent metadata.
+		const storageKey = sessionStorage.key(0);
+		if (!storageKey) throw new Error("Missing receipt");
+		const stored = JSON.parse(sessionStorage.getItem(storageKey) || "");
+		delete stored.pending[0].currentLiveReceipt;
+		sessionStorage.setItem(storageKey, JSON.stringify(stored));
+		const original = send.mock.calls[0]?.[1];
+		const digest = await sha256(
+			canonicalCreateRequestJson(JSON.parse(original.body)),
+		);
+		const calls = () =>
+			apiFetch.mock.calls.filter(([url]) => url === "/api/live-channels");
+		apiFetch.mockImplementation(async (url: string) => {
+			if (url === `/api/presets/${ID}`)
+				return { id: ID, name: "relay", body: plan, revision: 3 };
+			if (prefixTemplate === "my-prefix/{uuid}" && calls().length === 2)
+				throw new ApiError(409, "conflict", {
+					code: "CREATE_REQUEST_CONFLICT",
+				});
+			if (calls().length === 1)
+				throw new ApiError(404, "pending", {
+					code: "CREATE_REQUEST_NOT_FOUND",
+				});
+			return { id: ID };
+		});
+		renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const field = await screen.findByLabelText(/Output prefix/);
+		const action = () =>
+			screen.getByRole("button", { name: "Check previous submission" });
+		if (relay)
+			expect(
+				screen.queryByRole("button", { name: /Create channel/i }),
+			).toBeNull();
+		else
+			expect(
+				screen.getByRole("button", { name: /Create channel/i }),
+			).toBeDisabled();
+		expect(
+			screen.queryByRole("button", { name: "Retry at the relay root" }),
+		).toBeNull();
+		fireEvent.change(field, { target: { value: "different" } });
+		fireEvent.click(action());
+		await screen.findByText(/Match the previous/);
+		expect(calls()).toHaveLength(0);
+		fireEvent.change(field, { target: { value: prefixTemplate } });
+		fireEvent.click(action());
+		await waitFor(() => expect(calls()).toHaveLength(1));
+		await waitFor(() => expect(action()).toBeEnabled());
+		if (relay)
+			expect(
+				screen.queryByRole("button", { name: /Create channel/i }),
+			).toBeNull();
+		else
+			expect(
+				screen.getByRole("button", { name: /Create channel/i }),
+			).toBeDisabled();
+		const retry = prefixTemplate === "my-prefix/{uuid}";
+		if (retry) {
+			// A previous request committed in the interval after the miss.
+			// The explicit corrected retry must retain the old lookup on conflict.
+			const button = screen.getByRole("button", {
+				name: "Retry at the relay root",
+			});
+			expect(screen.getByText(/will use the relay root/)).toBeVisible();
+			expect(calls()).toHaveLength(1);
+			fireEvent.click(button);
+			await waitFor(() => expect(calls()).toHaveLength(2));
+			const root = JSON.parse(calls()[1]?.[1].body).plan;
+			expect(collectDestinations(root).length).toBeGreaterThan(0);
+			expect(collectDestinations(root).every((path) => path === "/")).toBe(
+				true,
+			);
+			expect(field).toHaveValue(prefixTemplate);
+			await waitFor(() => expect(action()).toBeEnabled());
+		}
+		fireEvent.click(action());
+		await waitFor(() => expect(routerPush).toHaveBeenCalledWith(`/live/${ID}`));
+		expect(calls()).toHaveLength(retry ? 3 : 2);
+		for (const [, init] of calls()) {
+			expect(init.method).toBe("POST");
+			expect(new Headers(init.headers).get("Idempotency-Key")).toBe(
+				new Headers(original.headers).get("Idempotency-Key"),
+			);
+			expect(new Headers(init.headers).get("x-bitovp-create-session")).toBe(
+				JSON.stringify(["org", "user"]),
+			);
+			if (retry && init === calls()[1]?.[1]) continue;
+			expect(JSON.parse(init.body)).toEqual({
+				mode: "inspectLiveCreation",
+				requestDigest: digest,
+			});
+		}
+	});
 	it("keeps the dedicated 30fps relay root on template launch", async () => {
 		const state = newLiveState("cmaf-abr-30fps");
 		state.accountId = ID;

@@ -13,7 +13,8 @@ import type { StoragePickerSelection } from "@/components/storage-picker";
 import { LocaleProvider } from "@/lib/i18n/context";
 import { messagesFor } from "@/lib/i18n/messages";
 import { liveOutputName } from "@/lib/output-path";
-import { renderWithQuery } from "@/test/render";
+import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
+import { parentAlreadyUsed } from "./evaluation-output";
 import { STORAGE_LIVE_PRESETS } from "./evaluation-presets";
 import type { LivePreset } from "./live-presets";
 import { LiveWizard } from "./live-wizard";
@@ -206,6 +207,78 @@ it("reviews the actual start settings and shared recording path after a rename a
 		screen.getByRole("button", { name: "Create live channel" }),
 	).toBeEnabled();
 });
+it("protects the submitted folder when inspecting a lost reserved-key creation after editing the folder", async ({
+	onTestFinished,
+}) => {
+	const original = `live/${id(50)}`;
+	const replacement = `live/${id(51)}`;
+	const key = {
+		id: id(52),
+		name: "Studio A",
+		type: "RESERVED",
+		status: "UNASSIGNED",
+	};
+	const delegate = apiFetch.getMockImplementation();
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url.startsWith("/api/live/stream-keys?"))
+			return { items: [key], totalCount: 1 };
+		if (url === "/api/live-channels" && init?.method === "POST") {
+			const body = JSON.parse(String(init.body));
+			if (body.mode === "inspectLiveCreation") return { id: id(53) };
+			throw new Error("Response lost");
+		}
+		return delegate?.(url, init);
+	});
+	const inspect = vi
+		.spyOn(globalThis, "fetch")
+		.mockImplementation(async () => Response.json(key));
+	onTestFinished(() => inspect.mockRestore());
+	renderWithQuery(
+		<LiveWizard initialPreset="ott-1080p-abr" initialOutputPrefix={original} />,
+	);
+	await screen.findByRole("option", { name: "Tokyo" });
+	change("account", accountId);
+	step("2. Sources");
+	change("rr-skc-0", "ASSIGN");
+	await screen.findByRole("option", { name: /Studio A/ });
+	change("rr-skid-0", key.id);
+	step("4. Output");
+	change("out-cred", id(0));
+	pick(0);
+	expect(control("out-base")).toHaveValue(original);
+	step("8. Review");
+	const submit = () =>
+		screen.getByRole("button", { name: "Create live channel" });
+	await waitFor(() => expect(submit()).toBeEnabled());
+	fireEvent.click(submit());
+	await screen.findByRole("button", { name: "Check previous submission" });
+	expect(parentAlreadyUsed(original)).toBe(false);
+	step("4. Output");
+	change("out-base", replacement);
+	step("8. Review");
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Check previous submission" }),
+	);
+	await waitFor(() => expect(parentAlreadyUsed(original)).toBe(true));
+	expect(parentAlreadyUsed(replacement)).toBe(false);
+	const posts = apiFetch.mock.calls.filter(
+		([url, init]) => url === "/api/live-channels" && init?.method === "POST",
+	);
+	expect(posts).toHaveLength(2);
+	expect(JSON.parse(posts[1]?.[1].body).mode).toBe("inspectLiveCreation");
+	expect(new Headers(posts[0]?.[1].headers).get("Idempotency-Key")).toBe(
+		new Headers(posts[1]?.[1].headers).get("Idempotency-Key"),
+	);
+	step("4. Output");
+	change("out-base", original);
+	step("8. Review");
+	expect(
+		await screen.findByText(/A channel already used this folder/),
+	).toBeVisible();
+	expect(submit()).toBeDisabled();
+});
+
 it("derives CUSTOM from the sports start operation", async () => {
 	await open("ott-1080p60-sports");
 	change("out-cred", id(0));

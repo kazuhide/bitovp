@@ -125,6 +125,7 @@ export const DEFAULT_START_GRACE_MINUTES = DEFAULT_SCHEDULE_START_GRACE_MINUTES;
 /** Claims older than this are a dead job's leavings — re-claimable (F1). */
 export const STALE_CLAIM_MS = DEFAULT_REGISTRATION_TIMEOUT_MS + 60_000;
 const CAP_NOTE = "max-run-cap";
+const ALREADY_RUNNING_NOTE = "channel already RUNNING at fire time";
 
 /**
  * The sweep cadence. It lives HERE rather than at the interval in
@@ -1228,7 +1229,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 				// error, and never a duplicate provision.
 				if (
 					await rowTo(row, "COMPLETED", {
-						note: "channel already RUNNING at fire time",
+						note: ALREADY_RUNNING_NOTE,
 					})
 				) {
 					stats.completed += 1;
@@ -1591,6 +1592,28 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		row: ScheduleRow,
 		stats: ScheduleSweepStats,
 	): Promise<void> {
+		// A failed reservation read leaves START armed. Do not complete its
+		// unbound STOP against CREATED or bind it to the previous airing.
+		// Consult the ledger, not just the current scan page: the cursor or
+		// another sweep may have processed the earlier START separately.
+		if (
+			row.liveChannelRunId === null &&
+			(await deps.prisma.liveSchedule.findFirst({
+				where: {
+					liveChannelId: row.liveChannelId,
+					action: "START",
+					status: "ARMED",
+					OR: [
+						{ fireAt: { lt: row.fireAt } },
+						{ fireAt: row.fireAt, id: { lt: row.id } },
+					],
+				},
+				select: { id: true },
+			}))
+		) {
+			stats.waiting += 1;
+			return;
+		}
 		// : before the channel state is even read — a STOP armed for
 		// last night's airing must not take tonight's off the air.
 		if (await refuseStaleGeneration(row, stats)) {
@@ -3045,7 +3068,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			},
 		});
 		// All independent stops and runtime caps precede provider lookups.
-		await enforceCaps(stats);
+		const satisfiedStarts = await enforceCaps(stats);
 		if (pending.size) {
 			const groups = [...pending.values()];
 			const first = groups.findIndex(
@@ -3057,7 +3080,10 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			const queue = groups.values();
 			async function consume() {
 				for (const group of queue)
-					for (const row of group) await fireDueRow(row, stats, deps.now());
+					for (const row of group) {
+						if (!satisfiedStarts.has(row.id))
+							await fireDueRow(row, stats, deps.now());
+					}
 			}
 			// Drain every consumer before releasing the sweep's reentrancy guard.
 			const results = await Promise.allSettled(
@@ -3179,7 +3205,8 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 	}
 
 	/** Commit the exact airing's cap and its durable STOP together before touching Redis. */
-	async function enforceCaps(stats: ScheduleSweepStats): Promise<void> {
+	async function enforceCaps(stats: ScheduleSweepStats): Promise<Set<string>> {
+		const satisfiedStarts = new Set<string>();
 		const now = deps.now();
 		const capped = await deps.prisma.liveChannel.findMany({
 			where: {
@@ -3217,7 +3244,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			const stopDeliveryToken = randomUUID();
 			const admissionFenceVersion = channel.liveEffectFenceVersion + 1;
 			try {
-				scheduleId = await deps.prisma.$transaction(async (tx) => {
+				const cappedRun = await deps.prisma.$transaction(async (tx) => {
 					const locked = await tx.liveChannel.updateMany({
 						where: {
 							id: channel.id,
@@ -3306,9 +3333,34 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 						where: { id: run.id, liveChannelId: channel.id },
 						data: { status: "STOPPING" },
 					});
-					return row.id;
+					// RUNNING already satisfies due STARTs. Complete them in the
+					// same commit as the cap, even across a scan boundary. Leaving
+					// one armed would re-air it as soon as this STOP completes.
+					// Preserve startDeadline (including auto-lead) for MISSED rows.
+					const earliest = new Date(now.getTime() - grace);
+					const completed = await tx.liveSchedule.updateManyAndReturn({
+						where: {
+							liveChannelId: channel.id,
+							action: "START",
+							status: "ARMED",
+							fireAt: { lte: now },
+							OR: [
+								{ fireAt: { gte: earliest } },
+								{ autoLeadTime: true, airAt: { gte: earliest } },
+							],
+						},
+						data: {
+							status: "COMPLETED",
+							note: ALREADY_RUNNING_NOTE,
+						},
+						select: { id: true },
+					});
+					return { id: row.id, completed };
 				});
-				if (!scheduleId) continue;
+				if (!cappedRun) continue;
+				scheduleId = cappedRun.id;
+				for (const start of cappedRun.completed) satisfiedStarts.add(start.id);
+				stats.completed += cappedRun.completed.length;
 				const jobId = scheduledStopJobId(scheduleId, stopDeliveryToken);
 				const effect: LiveEffectIntent = {
 					action: "STOP",
@@ -3359,6 +3411,7 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			}
 			stats.capStops += 1;
 		}
+		return satisfiedStarts;
 	}
 
 	/**

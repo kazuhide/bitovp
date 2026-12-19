@@ -2,6 +2,8 @@ import { webcrypto } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { createSubmissionClient } from "./creation-submission";
+import { canonicalCreateRequestJson } from "./creation-submission-contract";
+import { sha256 } from "./creation-submission-digest";
 
 const send = vi.fn();
 const scope = ["org", "user", "vod", "wizard"];
@@ -22,6 +24,17 @@ beforeEach(() => {
 });
 
 const studio = ["org", "user", "live", "wizard:studio"];
+// Recreate the stored receipt schema before Live lookups were supported.
+function downgradeReceipts() {
+	const storageKey = sessionStorage.key(0);
+	if (!storageKey) throw new Error("Missing receipt");
+	const state = JSON.parse(sessionStorage.getItem(storageKey) || "");
+	for (const item of state.pending) {
+		delete item.currentLiveReceipt;
+		delete item.reservedDigest;
+	}
+	sessionStorage.setItem(storageKey, JSON.stringify(state));
+}
 const studioSubmit = { reservedLive: true, currentLiveWizard: true } as const;
 const channel = { id: "febaf8de-8eae-4e20-908b-dd31a405766b" };
 
@@ -55,6 +68,27 @@ it.each([
 	expect(reload().needsReservationLookup()).toBe(false);
 	expect(sessionStorage.length).toBe(0);
 });
+it("can recover an assigned key after a receipt miss raced the original commit", async () => {
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("response lost");
+	send.mockRejectedValueOnce(
+		new ApiError(404, "pending", { code: "CREATE_REQUEST_NOT_FOUND" }),
+	);
+	await expect(client(studio).recoverReservedLive()).rejects.toThrow(
+		"pendingReservation",
+	);
+	expect(client(studio).hasReservationReceipt()).toBe(true);
+	expect(client(studio).needsReservationLookup()).toBe(false);
+	send.mockResolvedValueOnce(channel);
+	expect(await client(studio).recoverReservedLive()).toEqual(channel);
+	expect(request(1).body).toEqual(request(2).body);
+	expect(key(0)).toEqual(key(2));
+	expect(
+		send.mock.calls.filter(([, options]) => JSON.parse(options.body).plan),
+	).toHaveLength(1);
+	expect(client(studio).hasReservationReceipt()).toBe(false);
+});
 it("does not rotate an uncertain reservation after a missing receipt", async () => {
 	await expect(
 		client(studio).submit(body, undefined, studioSubmit),
@@ -75,6 +109,238 @@ it("does not rotate an uncertain reservation after a missing receipt", async () 
 	expect(key(2)).toBe(key(0));
 	expect(request(2).body).toBe(request(0).body);
 });
+it.each([
+	"lookup",
+	"retry",
+] as const)("keeps a confirmed deleted %s spent but allows edited input", async (action) => {
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("response lost");
+	const original = key();
+	if (action === "retry") {
+		send.mockRejectedValueOnce(
+			new ApiError(404, "pending", { code: "CREATE_REQUEST_NOT_FOUND" }),
+		);
+		await expect(client(studio).recoverReservedLive()).rejects.toThrow(
+			"pendingReservation",
+		);
+	}
+	send.mockRejectedValueOnce(
+		new ApiError(410, "deleted", { code: "CREATE_REQUEST_GONE" }),
+	);
+	await expect(
+		action === "lookup"
+			? client(studio).recoverReservedLive()
+			: client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("removedReceipt");
+	expect(client(studio).hasReservationReceipt()).toBe(false);
+	expect(key(send.mock.calls.length - 1)).toBe(original);
+	expect(JSON.stringify(sessionStorage)).toContain(original);
+	expect(JSON.stringify(sessionStorage)).not.toContain("SECRET");
+	const count = send.mock.calls.length;
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("removedReceipt");
+	expect(send).toHaveBeenCalledTimes(count);
+	send.mockResolvedValueOnce(channel);
+	expect(
+		await client(studio).submit(
+			{ plan: { name: "Edited" } },
+			undefined,
+			studioSubmit,
+		),
+	).toEqual(channel);
+	expect(key(count)).not.toBe(original);
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("removedReceipt");
+});
+
+it("keeps an ambiguous reservation if status and deletion evidence do not both match", async () => {
+	await expect(
+		client(studio).submit(body, undefined, studioSubmit),
+	).rejects.toThrow("response lost");
+	for (const error of [
+		new ApiError(410, "other"),
+		new ApiError(503, "retry", { code: "CREATE_REQUEST_GONE" }),
+	]) {
+		send.mockRejectedValueOnce(error);
+		await expect(client(studio).recoverReservedLive()).rejects.toBe(error);
+		expect(client(studio).needsReservationLookup()).toBe(true);
+	}
+});
+
+it("will not convert a stale relay inspection to a create, or a stale create to a second launch", async () => {
+	const reload = () => client(["org", "user", "live", "template:relay:1"]);
+	const previous = { name: "legacy", prefixTemplate: "earlier/{uuid}" };
+	const render = () => body;
+	const create = { dedicatedRelay: "launch" } as const;
+	await expect(reload().submit(previous, render)).rejects.toThrow(
+		"response lost",
+	);
+	downgradeReceipts();
+	expect(reload().hasLegacyLiveReceipt()).toBe(true);
+	await expect(
+		reload().submit({ ...previous, prefixTemplate: "another" }, render, create),
+	).rejects.toThrow("legacyRelay");
+	await expect(reload().submit(previous, render, create)).rejects.toThrow(
+		"legacyRelay",
+	);
+	expect(send).toHaveBeenCalledTimes(1);
+	send.mockResolvedValueOnce(channel);
+	expect(await reload().recoverReservedLive(previous, render)).toEqual(channel);
+	expect(key(1)).toEqual(key(0));
+	expect(JSON.parse(String(request(1).body))).toMatchObject({
+		mode: "inspectLiveCreation",
+	});
+	await expect(reload().recoverReservedLive(previous, render)).rejects.toThrow(
+		"legacyRelay",
+	);
+	expect(send).toHaveBeenCalledTimes(2);
+	await expect(reload().submit(previous, render, create)).rejects.toThrow(
+		"response lost",
+	);
+	expect(reload().hasLegacyLiveReceipt()).toBe(false);
+});
+
+it("can inspect a lost corrected relay retry without losing the pre-upgrade receipt", async () => {
+	const reload = () => client(["org", "user", "live", "template:relay:1"]);
+	const retry = { dedicatedRelay: "retry", reservedLive: true } as const;
+	const previous = { name: "example", prefixTemplate: "old/{uuid}" };
+	const original = () => ({ plan: { path: "old/" } });
+	const corrected = () => ({ plan: { path: "/" } });
+	await expect(reload().submit(previous, original)).rejects.toThrow(
+		"response lost",
+	);
+	downgradeReceipts();
+	await expect(reload().submit(previous, corrected, retry)).rejects.toThrow(
+		"legacyRelay",
+	);
+	send.mockRejectedValueOnce(
+		new ApiError(404, "missing", { code: "CREATE_REQUEST_NOT_FOUND" }),
+	);
+	await expect(
+		reload().recoverReservedLive(previous, original),
+	).rejects.toThrow("pendingReservation");
+	expect(reload().canRetryLegacyRelay()).toBe(true);
+	await expect(
+		reload().submit({ ...previous, name: "edited" }, corrected, retry),
+	).rejects.toThrow("legacyRelay");
+	await expect(reload().submit(previous, corrected, retry)).rejects.toThrow(
+		"response lost",
+	);
+	expect(reload().canRetryLegacyRelay()).toBe(false);
+	expect(reload().hasLegacyLiveReceipt()).toBe(true);
+	expect(JSON.parse(String(request(2).body))).toEqual(corrected());
+	send
+		.mockRejectedValueOnce(
+			new ApiError(409, "conflict", { code: "CREATE_REQUEST_CONFLICT" }),
+		)
+		.mockResolvedValueOnce(channel);
+	expect(await reload().recoverReservedLive(previous, original)).toEqual(
+		channel,
+	);
+	expect(request(3).body).toEqual(request(1).body);
+	expect(JSON.parse(String(request(4).body))).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: await sha256(canonicalCreateRequestJson(corrected())),
+	});
+	for (let i = 1; i < 5; i++) expect(key(i)).toBe(key(0));
+	await expect(reload().submit(previous, corrected, retry)).rejects.toThrow(
+		"legacyRelay",
+	);
+	expect(send).toHaveBeenCalledTimes(5);
+});
+
+it("recovers a single pre-upgrade wizard receipt without resending or restoring its draft", async () => {
+	await expect(
+		client(studio).submit(body, undefined, { currentLiveWizard: true }),
+	).rejects.toThrow("response lost");
+	downgradeReceipts();
+	expect(client(studio).hasLegacyLiveReceipt()).toBe(true);
+	expect(client(studio).hasReservationReceipt()).toBe(false);
+	send.mockResolvedValueOnce(channel);
+	expect(await client(studio).recoverReservedLive()).toEqual(channel);
+	expect(key(1)).toBe(key(0));
+	expect(JSON.parse(String(request(1).body))).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: await sha256(canonicalCreateRequestJson(body)),
+	});
+	expect(client(studio).hasLegacyLiveReceipt()).toBe(false);
+});
+
+it("requires an exact legacy intent among multiple drafts, using the original wire digest even with numeric keys", async () => {
+	const old = { plan: { name: "original", "10": 1, "2": 2 } };
+	for (const request of [body, old])
+		await expect(
+			client(studio).submit(request, undefined, { currentLiveWizard: true }),
+		).rejects.toThrow("response lost");
+	downgradeReceipts();
+	await expect(client(studio).recoverReservedLive()).rejects.toThrow(
+		"pendingReservation",
+	);
+	await expect(
+		client(studio).recoverReservedLive({ plan: { name: "other" } }),
+	).rejects.toThrow("pendingReservation");
+	expect(send).toHaveBeenCalledTimes(2);
+	send.mockResolvedValueOnce(channel);
+	expect(
+		await client(studio).recoverReservedLive(
+			{ plan: { name: "equivalent" } },
+			undefined,
+			old,
+		),
+	).toEqual(channel);
+	expect(key(2)).toBe(key(1));
+	expect(JSON.parse(String(request(2).body))).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: await sha256(canonicalCreateRequestJson(old)),
+	});
+	expect(client(studio).hasLegacyLiveReceipt()).toBe(true);
+});
+
+it("preserves only the submitted parent and draft digest through a missed lookup and a retry", async () => {
+	const metadata = {
+		generatedParent: `live/${channel.id}`,
+		draftDigest: "a".repeat(64),
+	};
+	await expect(
+		client(studio).submit(body, undefined, { ...studioSubmit, ...metadata }),
+	).rejects.toThrow("response lost");
+	send.mockRejectedValueOnce(
+		new ApiError(404, "pending", { code: "CREATE_REQUEST_NOT_FOUND" }),
+	);
+	await expect(client(studio).recoverReservedLive()).rejects.toThrow(
+		"pendingReservation",
+	);
+	await expect(
+		client(studio).submit(body, undefined, {
+			...studioSubmit,
+			generatedParent: `live/${crypto.randomUUID()}`,
+			draftDigest: "b".repeat(64),
+		}),
+	).rejects.toThrow("response lost");
+	expect(key(2)).toBe(key(0));
+	expect(JSON.stringify(sessionStorage)).not.toContain("SECRET");
+	send.mockResolvedValueOnce(channel);
+	expect(await client(studio).recoverReservedLive()).toEqual({
+		...channel,
+		...metadata,
+	});
+	expect(sessionStorage.length).toBe(0);
+});
+it.each([
+	{ generatedParent: "live/SECRET" },
+	{ generatedParent: `live/${channel.id}/SECRET` },
+	{ draftDigest: "SECRET" },
+])("never stores arbitrary Live draft metadata %p", async (invalid) => {
+	await expect(
+		client(studio).submit(body, undefined, { ...studioSubmit, ...invalid }),
+	).rejects.toThrow("storage");
+	expect(send).not.toHaveBeenCalled();
+	expect(JSON.stringify(sessionStorage)).not.toContain("SECRET");
+});
+
 it("permits another key after an explicit rejection of the first create", async () => {
 	send.mockRejectedValueOnce(new ApiError(409, "key busy"));
 	await expect(

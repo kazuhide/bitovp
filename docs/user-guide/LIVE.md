@@ -6,6 +6,14 @@ Creating a Live channel immediately starts provisioning and can incur charges.
 It is not a draft-only reservation. An `OPERATOR` or `ADMIN` can create and
 operate channels; administrators configure shared credentials and Live defaults.
 
+## Verify an evaluation broadcast
+
+Use the [fixed RTMPS setup](USER-GUIDE.en.md#send-a-first-signal-over-fixed-rtmps) to send a test signal. For redundant inputs, use distinct pictures and tones. Interrupt one source and time the transition on playback. Audio can go silent during a switch.
+
+To check a manual ad break, compare HLS media playlists before and after inserting a cue. Look for `#EXT-X-CUE-OUT` and `#EXT-X-CUE-IN`. A successful cue response alone does not establish that the source transmitted SCTE-35. Test source signaling with a stream carrying actual triggers and inspect HLS date ranges and DASH events separately.
+
+The short-segment preset uses `LIVE_VERYLOW_LATENCY`. Bitmovin resolves this H.264 preset to `SINGLE_PASS`. Leave the separate start-mode override empty to avoid API error 2025. A two-second media segment does not guarantee two-second playback latency.
+
 ## Configure a channel
 
 Open `/live/new` and choose a delivery preset. Use the info button for its

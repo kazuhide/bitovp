@@ -56,7 +56,7 @@ export const liveEvaluationSetup = {
 		"異なるキーで2系統に送出します。10分を超えたら巻き戻しを試してください。",
 	"scte35-ad-dvr": "SCTE-35 広告マーカー",
 	"scte35-ad-dvrHelp":
-		"配信中にキューを挿入し、HLS と DASH の広告マーカーを確認します。",
+		"手動でキューを挿入し、HLS の広告区間を確認します。入力に含まれる SCTE-35 信号の伝送は別途確認してください。",
 	"live-archive-mp4": "ライブ配信と MP4 録画",
 	"live-archive-mp4Help":
 		"配信する映像と音声を各1本録画します。配信を停止してから MP4 ファイルを再生してください。",

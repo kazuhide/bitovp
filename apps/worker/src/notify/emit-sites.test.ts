@@ -228,7 +228,7 @@ const EXPECTATIONS: Expectation[] = [
 		// operator must act on; the row says so in its note).
 		file: "scheduler/sweep.ts",
 		writes:
-			/rowTo\(\s*row,\s*"(FIRED|MISSED|ERROR|COMPLETED)"|startAdmissionFenceVersion:\s*expectedFenceVersion \+ 1/g,
+			/rowTo\(\s*row,\s*"(FIRED|MISSED|ERROR|COMPLETED)"|startAdmissionFenceVersion:\s*expectedFenceVersion \+ 1|liveSchedule\.updateManyAndReturn\(/g,
 		// 12→13 : the slate whose window is already over at fire
 		// time lands MISSED ("program start already passed") — and it emits,
 		// via the same emitMissed as every other MISSED.
@@ -273,7 +273,9 @@ const EXPECTATIONS: Expectation[] = [
 		// 16→18: both CREATED/ERROR and STOPPED write ERROR on a confirmed
 		// reservation conflict. Each calls the existing emitMissed only after
 		// winning the ARMED claim. Unavailable checks keep ARMED without an emit.
-		writeCount: 18,
+		// 18→19: the runtime cap transaction completes due STARTs on
+		// the same RUNNING channel. As in fireStart, COMPLETED is silent.
+		writeCount: 19,
 		// The cap and scheduled STOP share the handoff writer with the queue consumer.
 		emitCount: 3,
 	},

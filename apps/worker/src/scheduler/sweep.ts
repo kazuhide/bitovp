@@ -1245,7 +1245,17 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 			row.fireAt,
 			ended ? undefined : latest?.id,
 		);
-		return stop !== null && (stop.fireAt < row.fireAt || stop.id < row.id);
+		return stop !== null && precedes(stop, row);
+	}
+
+	function precedes(
+		a: { id: string; fireAt: Date },
+		b: { id: string; fireAt: Date },
+	) {
+		return (
+			a.fireAt < b.fireAt ||
+			(a.fireAt.getTime() === b.fireAt.getTime() && a.id < b.id)
+		);
 	}
 
 	function beforeSchedule(row: { id: string; fireAt: Date }) {
@@ -1804,6 +1814,16 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 						}
 						const effect = await effectIntentFor(row, "STOP", undefined, 1, tx);
 						if (!effect) throw new UnownedScheduledStop();
+						const completed =
+							locked.status === "RUNNING"
+								? await completeSatisfiedStarts(
+										tx,
+										row.liveChannelId,
+										effect.liveChannelRunId,
+										deps.now(),
+										row,
+									)
+								: [];
 						const stopDeliveryToken = randomUUID();
 						const changed = await tx.liveChannel.updateMany({
 							where: {
@@ -1837,7 +1857,10 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 								stopDeliveryToken,
 							},
 						});
-						return { ...effect, stopDeliveryToken };
+						return {
+							effect: { ...effect, stopDeliveryToken },
+							completed: completed.length,
+						};
 					})
 					.catch((error: unknown) => {
 						if (error instanceof UnownedScheduledStop) return null;
@@ -1851,7 +1874,8 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 					await failUnfencedArmedEffect(row, stats, "Scheduled STOP");
 					return;
 				}
-				const effect = admitted;
+				const { effect, completed } = admitted;
+				stats.completed += completed;
 				try {
 					await deps.enqueue(
 						{
@@ -3296,6 +3320,45 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 		}
 	}
 
+	// Both scheduled and runtime-cap STOPs own the RUNNING channel lock.
+	// Complete satisfied STARTs before releasing it, even across scan cursors.
+	// Otherwise a racing sweep can re-air the same programme after this STOP.
+	async function completeSatisfiedStarts(
+		tx: AppTransactionClient,
+		liveChannelId: string,
+		runId: string,
+		now: Date,
+		claimedStop?: ScheduleRow,
+	) {
+		// The claimed STOP is already FIRED. An earlier ARMED STOP is also a
+		// boundary, so a START beyond it belongs to a different airing.
+		const pending = await firstDueStop(tx, liveChannelId, now, runId);
+		const stop =
+			claimedStop && (!pending || precedes(claimedStop, pending))
+				? claimedStop
+				: pending;
+		// Preserve startDeadline (including auto-lead) for MISSED rows.
+		const earliest = new Date(now.getTime() - grace);
+		return tx.liveSchedule.updateManyAndReturn({
+			where: {
+				liveChannelId,
+				action: "START",
+				status: "ARMED",
+				...(stop && { AND: { OR: beforeSchedule(stop) } }),
+				fireAt: { lte: now },
+				OR: [
+					{ fireAt: { gte: earliest } },
+					{ autoLeadTime: true, airAt: { gte: earliest } },
+				],
+			},
+			data: {
+				status: "COMPLETED",
+				note: ALREADY_RUNNING_NOTE,
+			},
+			select: { id: true },
+		});
+	}
+
 	/** Commit the exact airing's cap and its durable STOP together before touching Redis. */
 	async function enforceCaps(stats: ScheduleSweepStats): Promise<Set<string>> {
 		const satisfiedStarts = new Set<string>();
@@ -3425,32 +3488,12 @@ export function createScheduleSweep(deps: SweepDeps): ScheduleSweep {
 						where: { id: run.id, liveChannelId: channel.id },
 						data: { status: "STOPPING" },
 					});
-					// RUNNING already satisfies due STARTs. Complete them in the
-					// same commit as the cap, even across a scan boundary. Leaving
-					// one armed would re-air it as soon as this STOP completes.
-					// Preserve startDeadline (including auto-lead) for MISSED rows.
-					const earliest = new Date(now.getTime() - grace);
-					// A scheduled STOP separates two airings. The running
-					// generation cannot satisfy starts beyond that boundary.
-					const stop = await firstDueStop(tx, channel.id, now, run.id);
-					const completed = await tx.liveSchedule.updateManyAndReturn({
-						where: {
-							liveChannelId: channel.id,
-							action: "START",
-							status: "ARMED",
-							...(stop && { AND: { OR: beforeSchedule(stop) } }),
-							fireAt: { lte: now },
-							OR: [
-								{ fireAt: { gte: earliest } },
-								{ autoLeadTime: true, airAt: { gte: earliest } },
-							],
-						},
-						data: {
-							status: "COMPLETED",
-							note: ALREADY_RUNNING_NOTE,
-						},
-						select: { id: true },
-					});
+					const completed = await completeSatisfiedStarts(
+						tx,
+						channel.id,
+						run.id,
+						now,
+					);
 					return { id: row.id, completed };
 				});
 				if (!cappedRun) continue;

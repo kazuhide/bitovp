@@ -2744,6 +2744,124 @@ describe("START — dispatched by CHANNEL state (review-190 C1)", () => {
 });
 
 describe("STOP — claims like the route, waits out transitions (review-190 C2)", () => {
+	it.each([
+		["earlier", 1_930_000, CONTENT_ID, true],
+		["later", 1_950_000, CONTENT_ID, false],
+		["same time, lower id", 1_940_000, CH, true],
+		["same time, higher id", 1_940_000, CONTENT_ID, false],
+	] as const)("keeps a START on the right side of a concurrent %s bound STOP", async (_order, at, id, reair) => {
+		const start = makeRow();
+		const stop = makeRow({ action: "STOP", id, fireAt: new Date(at) });
+		const channel = makeChannel({ status: "RUNNING" });
+		const store = makeStore([start, stop], [channel]);
+		const run = store.runs[0];
+		if (!run) throw new Error("Missing running airing");
+		stop.liveChannelRunId = run.id;
+		const a = makeSweep(store);
+		const b = makeSweep(store);
+		// Model independent keyset cursors. A sees only START. B sees only
+		// STOP and commits it after A reads RUNNING but before A locks.
+		const scan = store.prisma.liveSchedule.findMany.getMockImplementation();
+		const read = store.prisma.liveChannel.findUnique.getMockImplementation();
+		if (!scan || !read) throw new Error("Missing scheduler fixture");
+		let only: string | null = start.id;
+		store.prisma.liveSchedule.findMany.mockImplementation(async (args) => {
+			const rows = await scan(args);
+			return only && args.where.fireAt?.lte
+				? rows.filter((row) => row.id === only)
+				: rows;
+		});
+		let completed = -1;
+		store.prisma.liveChannel.findUnique.mockImplementationOnce(async (args) => {
+			const snapshot = await read(args);
+			only = stop.id;
+			completed = (await b.sweep()).completed;
+			only = null;
+			return snapshot;
+		});
+		await a.sweep();
+		expect(stop.status).toBe("FIRED");
+		expect(channel.status).toBe("STOPPING");
+		expect(start.status).toBe(reair ? "ARMED" : "COMPLETED");
+		expect(completed).toBe(reair ? 0 : 1);
+		expect(b.enqueue).toHaveBeenCalledOnce();
+		expect(a.enqueue).not.toHaveBeenCalled();
+		channel.status = "STOPPED";
+		run.status = "STOPPED";
+		await a.sweep();
+		expect(start.status).toBe(reair ? "FIRED" : "COMPLETED");
+		expect(store.runs).toHaveLength(reair ? 2 : 1);
+		expect(a.enqueue).toHaveBeenCalledTimes(reair ? 1 : 0);
+	});
+
+	it.each([
+		"bound",
+		"unbound",
+		"canceled",
+		"stale",
+	])("a bound STOP honors an intervening %s boundary even when the scan skipped it", async (kind) => {
+		const fireAt = new Date(1_940_000);
+		const boundary = makeRow({
+			action: "STOP",
+			id: "33333333-3333-4333-8333-333333333333",
+			fireAt,
+			status: kind === "canceled" ? "CANCELED" : "ARMED",
+		});
+		const middle = makeRow({
+			id: "44444444-4444-4444-8444-444444444444",
+			fireAt,
+		});
+		const stop = makeRow({
+			action: "STOP",
+			id: "55555555-5555-4555-8555-555555555555",
+			fireAt,
+		});
+		const store = makeStore(
+			[
+				makeRow({ fireAt }),
+				boundary,
+				middle,
+				stop,
+				makeRow({ id: CONTENT_ID, fireAt }),
+				makeRow({ id: "expired", fireAt: new Date(1_000_000) }),
+				makeRow({
+					id: "lead",
+					fireAt: new Date(1_000_000),
+					autoLeadTime: true,
+					airAt: fireAt,
+				}),
+			],
+			[makeChannel({ status: "RUNNING" })],
+		);
+		const run = store.runs[0];
+		if (!run) throw new Error("Missing running airing");
+		stop.liveChannelRunId = run.id;
+		if (kind === "bound") boundary.liveChannelRunId = run.id;
+		if (kind === "stale") boundary.liveChannelRunId = "prior";
+		const scan = store.prisma.liveSchedule.findMany.getMockImplementation();
+		if (!scan) throw new Error("Missing schedule scan");
+		store.prisma.liveSchedule.findMany.mockImplementation(async (args) => {
+			const rows = await scan(args);
+			return args.where.fireAt?.lte
+				? rows.filter((row) => row.id === stop.id)
+				: rows;
+		});
+		const { sweep, enqueue } = makeSweep(store);
+		const blocked = kind === "bound" || kind === "unbound";
+		const stats = await sweep();
+		expect(stats).toMatchObject({ fired: 1, completed: blocked ? 2 : 3 });
+		expect(store.rows.map((row) => row.status)).toEqual([
+			"COMPLETED",
+			kind === "canceled" ? "CANCELED" : "ARMED",
+			blocked ? "ARMED" : "COMPLETED",
+			"FIRED",
+			"ARMED",
+			"ARMED",
+			"COMPLETED",
+		]);
+		expect(enqueue).toHaveBeenCalledOnce();
+	});
+
 	it("RUNNING claims STOPPING then enqueues stop", async () => {
 		const store = makeStore(
 			[makeRow({ action: "STOP" })],

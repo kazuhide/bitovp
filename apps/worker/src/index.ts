@@ -1957,6 +1957,19 @@ const scheduleSweep = tenantService(() => {
 		emitEvent,
 	);
 	return createScheduleSweep({
+		readLiveStreamKeys: async (accountId) => {
+			const binding = await bitmovinAccounts.revealForEncoding(accountId);
+			if (!binding) return null;
+			const sdk = processorDeps.makeSdk({
+				...binding,
+				bitmovinAccountId: accountId,
+				reservationSignal: AbortSignal.timeout(10_000),
+			});
+			return {
+				version: binding.resourceScopeVersion,
+				get: (id) => sdk.getLiveStreamKeyMetadata(id),
+			};
+		},
 		readStartJob: readJob,
 		recoverExhaustedDeliveries: async () => {
 			await recoverStops();

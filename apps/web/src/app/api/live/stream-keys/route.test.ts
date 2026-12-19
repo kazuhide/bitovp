@@ -6,6 +6,7 @@ const revealApiKey = vi.fn();
 /** Records what would actually LAND IN THE DB ROW. */
 const persistedAudit = vi.fn();
 
+const keysGet = vi.fn();
 const keysCreate = vi.fn();
 const keysList = vi.fn();
 
@@ -49,6 +50,7 @@ vi.mock("@bitmovin/api-sdk", () => {
 			encoding = {
 				live: {
 					streamKeys: {
+						get: keysGet,
 						create: keysCreate,
 						list: keysList,
 						delete: vi.fn(),
@@ -264,5 +266,83 @@ describe("POST /api/live/stream-keys", () => {
 		expect(body).not.toContain(SECRET_VALUE);
 		const entry = persistedAudit.mock.calls[0]?.[0] as Record<string, unknown>;
 		expect(JSON.stringify(entry)).not.toContain(SECRET_VALUE);
+	});
+});
+
+describe("live wizard key metadata", () => {
+	const reserve = {
+		mode: "reserveForLive",
+		bitmovinAccountId: ACCOUNT_ID,
+		name: "Camera",
+	};
+	const inspect = {
+		mode: "inspectForLive",
+		bitmovinAccountId: ACCOUNT_ID,
+		streamKeyId: ENCODING_ID,
+	};
+	const item = {
+		id: ENCODING_ID,
+		type: "RESERVED",
+		name: "Camera",
+		status: "UNASSIGNED",
+	};
+	it("asks for a random value and returns metadata only", async () => {
+		keysCreate.mockResolvedValueOnce({
+			...item,
+			value: SECRET_VALUE,
+			description: SECRET_VALUE,
+		});
+		const response = await POST(postRequest(reserve));
+		expect(response.status).toBe(201);
+		expect(response.headers.get("Cache-Control")).toBe("no-store");
+		expect(await response.json()).toEqual(item);
+		expect(keysCreate).toHaveBeenCalledWith({
+			name: "Camera",
+			type: "RESERVED",
+		});
+		expect(persistedAudit).toHaveBeenCalledTimes(1);
+		expect(JSON.stringify(persistedAudit.mock.calls)).not.toContain(
+			SECRET_VALUE,
+		);
+	});
+	it("looks up a single reservation without exposing it or reserving another", async () => {
+		keysGet.mockResolvedValueOnce({
+			...item,
+			value: SECRET_VALUE,
+			description: SECRET_VALUE,
+		});
+		const response = await POST(postRequest(inspect));
+		expect(response.status).toBe(200);
+		expect(response.headers.get("Cache-Control")).toBe("no-store");
+		expect(await response.json()).toEqual(item);
+		expect(keysCreate).not.toHaveBeenCalled();
+		keysGet.mockResolvedValueOnce({ ...item, id: ACCOUNT_ID });
+		expect((await POST(postRequest(inspect))).status).toBe(502);
+	});
+	it.each([
+		{ ...reserve, name: "  " },
+		{ ...reserve, name: "a\rb" },
+		{ ...reserve, name: "b".repeat(257) },
+		{ ...reserve, value: SECRET_VALUE },
+		{ ...reserve, streamKey: { value: SECRET_VALUE } },
+		{ ...inspect, type: "TEMPORARY" },
+		{ ...inspect, mode: "not-known" },
+	])("rejects ambiguous or invalid wizard bodies", async (body) => {
+		expect((await POST(postRequest(body))).status).toBe(400);
+		expect(keysCreate).not.toHaveBeenCalled();
+		expect(keysGet).not.toHaveBeenCalled();
+	});
+	it("never echoes provider errors or retries an ambiguous creation", async () => {
+		keysCreate.mockRejectedValueOnce({
+			httpStatusCode: 429,
+			shortMessage: SECRET_VALUE,
+		});
+		const response = await POST(postRequest(reserve));
+		expect(response.status).toBe(502);
+		expect(await response.text()).not.toContain(SECRET_VALUE);
+		expect(JSON.stringify(persistedAudit.mock.calls)).not.toContain(
+			SECRET_VALUE,
+		);
+		expect(keysCreate).toHaveBeenCalledTimes(1);
 	});
 });

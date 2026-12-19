@@ -180,6 +180,18 @@ const DOLBY_VISION_PROFILE_TITLES = [
 /* Allow legitimate names and engineering surfaces by exact key. */
 export const CATALOGUE_ALLOWLIST: readonly AllowlistEntry[] = [
 	{
+		key: "liveSend.cpu",
+		terms: ["ffmpeg"],
+		surface:
+			"Live channel input — names the two external applications operators can use to send video.",
+	},
+	{
+		key: "liveSend.ffmpeg",
+		terms: ["ffmpeg"],
+		surface:
+			"Live channel input — names the application required to run the test signal command on the operator’s computer.",
+	},
+	{
 		key: "qc.hdrReferenceP3",
 		terms: ["phase-badge"],
 		surface:

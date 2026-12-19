@@ -43,6 +43,7 @@ import {
 	ZixiInput,
 } from "@bitmovin/api-sdk";
 import { resolveAwsS3CloudRegion } from "@bitovp/core";
+import { z } from "zod";
 import type {
 	S3RoleStorageParams,
 	SdkOps,
@@ -731,7 +732,35 @@ export function createIoOps(
 						}),
 					),
 				(r) => ({ id: r.id }),
-			).then(id),
+			).then((result) => {
+				const inputId = id(result);
+				// An explicit ID pair is evidence. Neither the point order nor its
+				// display name proves how the provider assigned a reservation.
+				const reservations = new Set(
+					p.staticIngestPoints?.flatMap((point) => {
+						const cfg = point.streamKeyConfiguration;
+						return cfg?.type === "ASSIGN" && cfg.streamKeyId
+							? [cfg.streamKeyId.toLowerCase()]
+							: [];
+					}),
+				);
+				if (!reservations.size) return inputId;
+				const assignedPoints: Record<string, string> = {};
+				for (const point of result.staticIngestPoints ?? []) {
+					const key = point.streamKeyConfiguration?.streamKeyId?.toLowerCase();
+					if (!key || !reservations.has(key) || !point.id) continue;
+					if (
+						!z.uuid().safeParse(point.id).success ||
+						Object.hasOwn(assignedPoints, key) ||
+						Object.values(assignedPoints).includes(point.id)
+					)
+						return { id: inputId, assignedPoints: null };
+					assignedPoints[key] = point.id;
+				}
+				return Object.keys(assignedPoints).length
+					? { id: inputId, assignedPoints }
+					: inputId;
+			}),
 
 		createSrtInput: (p) => {
 			// Passphrases NEVER enter the snapshot — only their presence.

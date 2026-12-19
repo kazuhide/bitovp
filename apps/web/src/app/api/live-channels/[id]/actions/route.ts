@@ -12,6 +12,7 @@ import {
 	type LiveChannelStatus,
 	type LiveEffectAction,
 	type LiveEffectIntent,
+	LiveStreamKeyError,
 	liveChannelPlanSchema,
 	liveEffectIntentSchema,
 	liveFallbackRegionIssues,
@@ -31,6 +32,7 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import {
+	admitLiveStreamKeys,
 	bindArchivedStopTarget,
 	DB_NULL,
 	liveChannelAccountId,
@@ -58,6 +60,10 @@ import {
 	isAisaLiveChannelView,
 	isExpiredStopDispatch,
 } from "@/lib/server/live-channel-aisa-view";
+import {
+	observeChannelKeys,
+	writeLiveStart,
+} from "@/lib/server/live-stream-key-admission";
 import { getLiveChannelQueue } from "@/lib/server/queue";
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -876,7 +882,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 				const freshRunId = randomUUID();
 				let runId: string;
 				try {
-					runId = await ctx.prisma.$transaction(async (tx) => {
+					const observed = await observeChannelKeys(ctx, row);
+					runId = await writeLiveStart(ctx, !!observed, async (tx) => {
 						// The latest run FIRST: the refusal and the re-air
 						// decision both read it, and reading before the claim
 						// keeps the (channel ERROR × latest STOPPED) cell from
@@ -981,6 +988,12 @@ export async function POST(req: Request, { params }: RouteParams) {
 									)
 								: null;
 						const entries = compiled ? compiled.entries : reseeded;
+						if (observed)
+							await admitLiveStreamKeys(tx, observed, entries, {
+								channelId: id,
+								firstClaim: !latest,
+								resumeRunId: isRevive ? latest?.id : undefined,
+							});
 						// Atomic claim — the status transition is the lock: a
 						// second concurrent start matches zero rows and 409s.
 						const { count } = await tx.liveChannel.updateMany({
@@ -1100,6 +1113,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 						return runForCompile.runId;
 					});
 				} catch (err) {
+					if (err instanceof LiveStreamKeyError)
+						return jsonError(err.status, err.code, { code: err.code });
 					if (err instanceof DisplacedEncoderPending)
 						return codedError(
 							409,

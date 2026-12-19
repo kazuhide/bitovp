@@ -25,7 +25,7 @@ beforeEach(() => {
 	apiFetch.mockImplementation(async (url: string) => {
 		if (url === "/api/credentials")
 			return [
-				...Object.values(PRESET_PROVIDER),
+				...new Set(Object.values(PRESET_PROVIDER)),
 				"AKAMAI_OBJECT_STORAGE",
 				"OCI_OBJECT_STORAGE",
 			].map((provider, index) => ({
@@ -61,10 +61,11 @@ function noSubmission() {
 		false,
 	);
 }
-it("offers five routes with help, preserving edits when switching", async () => {
+it("offers thirteen routes with help, preserving edits when switching", async () => {
 	renderWithQuery(<LiveWizard />);
 	const picker = screen.getByRole("combobox", { name: "Delivery preset" });
-	expect(within(picker).getAllByRole("option")).toHaveLength(5);
+	expect(within(picker).getAllByRole("option")).toHaveLength(13);
+	expect(within(picker).getAllByRole("group")).toHaveLength(3);
 	change("lw-preset", "mediapackage-v1");
 	expect(push).toHaveBeenCalledWith("/live/new?preset=mediapackage-v1");
 	change("lw-name", "Keep edits");
@@ -83,6 +84,7 @@ it("offers five routes with help, preserving edits when switching", async () => 
 it.each([
 	"mediapackage-v1",
 	"cmaf-abr",
+	"cmaf-abr-30fps",
 	"msl5",
 	"moq",
 ] as const)("lists only compatible %s credentials and exposes active output settings", async (preset) => {
@@ -119,7 +121,7 @@ it.each([
 		expect(json.muxings[0].destination.path).toBe("events/news/");
 		expect(json.liveManifests[0].destination.path).toBe("events/news");
 	}
-	if (preset === "cmaf-abr")
+	if (preset === "cmaf-abr" || preset === "cmaf-abr-30fps")
 		expect(document.getElementById("lw-out-base")).toBeNull();
 	if (preset === "msl5")
 		expect(document.getElementById("lw-msl-version")).toHaveValue("MSL5");

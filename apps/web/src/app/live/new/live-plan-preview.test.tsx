@@ -11,7 +11,9 @@ import {
 	evaluateLivePlanDocument,
 	evaluateLiveWizardState,
 	LivePlanPreview,
+	LivePlanSummary,
 } from "./live-plan-preview";
+import { newLiveState } from "./live-presets";
 
 /** Fixture-equivalent state (live-rtmp-simple — 30 compiled ops; streams reference the input directly, no ingest stream). */
 const completeState: LiveWizardState = {
@@ -208,7 +210,43 @@ describe("evaluateLiveWizardState", () => {
 });
 
 describe("LivePlanPreview", () => {
-	it("displays the canonical Live JSON by default with the operation count", () => {
+	it("masks the publishing key but leaves the preview track references and original plan intact", () => {
+		const evaluation = evaluateLiveWizardState(completeState);
+		if (!evaluation.ok) throw Error(evaluation.zodMessage);
+		const before = JSON.stringify(evaluation.plan);
+		renderL(<LivePlanPreview evaluation={evaluation} />);
+		const text = screen.getByTestId("live-plan-json").textContent ?? "";
+		expect(text).not.toContain(completeState.start.streamKey);
+		expect(JSON.parse(text).start.streamKey).toBe("REDACTED");
+		expect(JSON.parse(text).muxings).toEqual(evaluation.plan.muxings);
+		expect(JSON.stringify(evaluation.plan)).toBe(before);
+	});
+	it("displays the verified reservation name for each channel even when its UUID was uppercase", () => {
+		const state = newLiveState("redundant-rtmps-dvr", "live/sample");
+		state.accountId = completeState.accountId;
+		state.output.credentialId = completeState.output.credentialId;
+		state.output.bucket = "events";
+		const id = "11111111-1111-4111-8111-1111111111aa";
+		state.redundantRtmp.staticIngestPoints[0] = {
+			name: "primary",
+			streamKeyType: "ASSIGN",
+			streamKeyId: id.toUpperCase(),
+		};
+		const evaluation = evaluateLiveWizardState(state);
+		if (!evaluation.ok) throw Error(evaluation.zodMessage);
+		renderL(
+			<LivePlanSummary
+				plan={evaluation.plan}
+				ops={evaluation.ops}
+				reservationNames={{ [id]: "West station" }}
+			/>,
+		);
+		expect(screen.getByText(/primary · West station · Reuse/)).toBeVisible();
+		expect(screen.getByText(/backup · Update the sender/)).toBeVisible();
+		expect(document.body.textContent).not.toContain("autoprimary");
+		expect(document.body.textContent).not.toContain(state.output.credentialId);
+	});
+	it("displays the Live JSON preview by default with the operation count", () => {
 		renderL(
 			<LivePlanPreview evaluation={evaluateLiveWizardState(completeState)} />,
 		);

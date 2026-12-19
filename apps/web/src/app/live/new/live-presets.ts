@@ -6,11 +6,21 @@ import {
 } from "./build-live-plan";
 import { CMAF_ABR_PRESET, cmafAbrWizardState } from "./cmaf-abr-preset";
 
-export const LIVE_PRESETS = [
+import {
+	EVALUATION_PRESETS,
+	evaluationWizardState,
+	isEvaluationPreset,
+} from "./evaluation-presets";
+
+export const PLATFORM_LIVE_PRESETS = [
 	"mediapackage-v1",
 	CMAF_ABR_PRESET,
 	"msl5",
 	"moq",
+] as const;
+export const LIVE_PRESETS = [
+	...PLATFORM_LIVE_PRESETS,
+	...EVALUATION_PRESETS,
 ] as const;
 export type LivePreset = (typeof LIVE_PRESETS)[number];
 
@@ -18,12 +28,18 @@ export function parseLivePreset(value: unknown): LivePreset | undefined {
 	return LIVE_PRESETS.find((preset) => preset === value);
 }
 
-export const PRESET_PROVIDER = {
+type FixedOutput = "GENERIC_S3" | "LIVE_MEDIA_INGEST" | "AKAMAI_MSL" | "MOQ";
+export const PRESET_PROVIDER: Partial<Record<LivePreset, FixedOutput>> = {
 	"mediapackage-v1": "GENERIC_S3",
 	[CMAF_ABR_PRESET]: "LIVE_MEDIA_INGEST",
 	msl5: "AKAMAI_MSL",
 	moq: "MOQ",
-} as const;
+	"cmaf-abr-30fps": "LIVE_MEDIA_INGEST",
+};
+
+export function isCmafMediaPackagePreset(preset?: LivePreset) {
+	return preset === CMAF_ABR_PRESET || preset === "cmaf-abr-30fps";
+}
 
 /** Always start fresh. Imported plans and draft restoration have separate paths. */
 export function newLiveState(
@@ -33,7 +49,10 @@ export function newLiveState(
 	const state = structuredClone(DEFAULT_LIVE_WIZARD_STATE);
 	if (!preset) return state;
 	if (preset === CMAF_ABR_PRESET) return cmafAbrWizardState(state);
-	state.output.kind = PRESET_PROVIDER[preset];
+	if (isEvaluationPreset(preset))
+		return evaluationWizardState(state, preset, prefix);
+	const required = PRESET_PROVIDER[preset];
+	if (required) state.output.kind = required;
 	switch (preset) {
 		case "mediapackage-v1": {
 			state.name = "MediaPackage v1";

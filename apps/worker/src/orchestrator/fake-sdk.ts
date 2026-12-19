@@ -210,6 +210,9 @@ export function fakeSdk(overrides: Partial<SdkOps> = {}): SdkOps {
 		listIngestInputStreams: vi.fn(() =>
 			Promise.resolve([] as { id: string; inputId?: string }[]),
 		),
+		getLiveStreamKeyMetadata: vi.fn(async () => {
+			throw new Error("Unexpected reservation lookup");
+		}),
 		createRedundantRtmpInput: vi.fn(nextId),
 		createSrtInput: vi.fn(nextId),
 		createZixiInput: vi.fn(nextId),

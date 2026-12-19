@@ -122,8 +122,10 @@ tests):
 - **400 is a SHAPE failure; 422 is a SEMANTIC one.** This is the intended
   distinction for new routes: malformed bodies carry zod issues; valid but
   impossible requests carry a reason and sometimes `issues`.
-  Older routes differ. Live create returns400 for plan validation and unknown
-  account/template; startup-probes returns422 for the same unknown-account message.
+  Older routes differ. Live create returns 400 for plan validation and unknown
+  templates. An unknown account returns 400 for ordinary Live plans and 409
+  for a plan that refers to a reserved stream key. Startup probes return 422
+  for an unknown account.
   Read the actual status; unchanged invalid bodies are not transient retries.
   Per-Title encoding import also returns 422 when its resource limit is exceeded.
   Encoding submission returns 422 with `FILE_QC_UNAVAILABLE` when it requires File QC execution and the capability is unavailable.
@@ -844,6 +846,49 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/jso
   --data '{"bitmovinAccountId":"<accountId>","content":{"name":"brb","source":{"credentialId":"<credId>","bucket":"in","key":"slates/brb.mp4"}}}' \
   "https://ovp.example.com/api/live-channels/<id>/insertable-content"
 ```
+
+### Reserved keys for static RTMPS inputs
+
+Use `GET /api/live/stream-keys?bitmovinAccountId=<uuid>&type=RESERVED&status=UNASSIGNED`
+to list candidates. A VIEWER can read this list. It omits the ingest secret.
+An OPERATOR can send either of these complete JSON bodies to
+`POST /api/live/stream-keys`. Both responses contain metadata only and use
+`Cache-Control: no-store`.
+
+| Request body | Success |
+|---|---|
+| `{"mode":"reserveForLive","bitmovinAccountId":"<uuid>","name":"primary"}` | 201 with a new reservation ID |
+| `{"mode":"inspectForLive","bitmovinAccountId":"<uuid>","streamKeyId":"<uuid>"}` | 200 with the current assignment, including the encoding and ingest point IDs when available |
+
+Use one mode per request. Unknown modes and mixed request shapes return 400.
+If a reservation response is lost, check the list before requesting another
+key. A second reservation can create a second key. The original POST form
+with a `streamKey` object and the individual OPERATOR GET at
+`/api/live/stream-keys/<id>?bitmovinAccountId=<uuid>` can return the
+secret in `value`. Keep those responses out of logs.
+
+For `plan.liveInput.kind = "REDUNDANT_RTMP"`, send
+`{"type":"ASSIGN","streamKeyId":"<uuid>"}` in each reserved point's
+`staticIngestPoints[].streamKeyConfiguration`. Use a distinct ID for each
+point. To have the provider issue a temporary key for a point, use
+`{"type":"GENERATE"}`. Send the reservation ID only in the input configuration.
+A placeholder such as `autoprimary` in `plan.start.streamKey` is unsuitable
+for publishing.
+
+Creation and start check the selected account and all reservations together.
+Read `details.code` on refusal.
+
+| HTTP | Code | Recovery |
+|---|---|---|
+| 422 | `LIVE_STREAM_KEY_DUPLICATE` | Choose a different key for each point. |
+| 409 | `LIVE_STREAM_KEY_IN_USE` | Wait for the prior broadcast to stop and the provider to confirm release, or select another key. |
+| 409 | `LIVE_STREAM_KEY_RESELECT` | Refresh the account and key list, then select the reservation again. |
+| 503 | `LIVE_STREAM_KEY_CHECK_PENDING` | Recheck availability before retrying. Reuse the original creation request and idempotency key if the outcome is uncertain. |
+
+A reservation can change after acceptance. The worker checks again before
+creating the input and sending a new START. Inspect the current run if either
+check fails. Stopping a broadcast leaves the reservation available for later
+use once the provider reports `UNASSIGNED`.
 
 ## Workflow 3 — VMAF results and exports
 

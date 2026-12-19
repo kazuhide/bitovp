@@ -42,7 +42,10 @@ import {
 } from "@bitovp/core/wizard";
 import { z } from "zod";
 import type { LiveWizardState } from "@/app/live/new/build-live-plan";
-import { clearUnsupportedLiveDrmAcls } from "@/app/live/new/live-output-model";
+import {
+	clearUnsupportedLiveDrmAcls,
+	syncArchivePath,
+} from "@/app/live/new/live-output-model";
 import type { WizardState } from "@/app/vod/new/build-plan";
 import type { SessionDto } from "./auth/dto";
 import type { ProtectedVodCopyReplacements } from "./protected-vod-copy";
@@ -1456,6 +1459,7 @@ const live = fields(
 		),
 		archive: group(
 			fields("", "", "", {
+				pathMode: z.enum(["auto", "manual"]).optional().catch(undefined),
 				output: group(location),
 				muxing: group(
 					fields(
@@ -1468,7 +1472,6 @@ const live = fields(
 								fields("outputKey path acl").required({
 									outputKey: true,
 									path: true,
-									acl: true,
 								}),
 							),
 						},
@@ -1856,15 +1859,8 @@ export function mergeWizardDraft<T>(
 		"qc.gate": ["rules", "onFail"],
 		"qc.gate.rules.*": ["metric", "scope", "gte"],
 		archive: ["muxing"],
-		"archive.muxing": [
-			"key",
-			"kind",
-			"streamKey",
-			"additionalStreamKeys",
-			"filename",
-			"destination",
-		],
-		"archive.muxing.destination": ["outputKey", "path", "acl"],
+		"archive.muxing": ["key", "kind", "streamKey", "filename", "destination"],
+		"archive.muxing.destination": ["outputKey", "path"],
 		"sources.tracks.*": ["key", "inputFile", "selectionMode", "position"],
 		"sources.fileStreams.*": ["key", "inputFile"],
 		"sources.captionStreams.*": ["key", "inputFile", "kind"],
@@ -2330,7 +2326,7 @@ export function restoreLiveWizardDraft<T extends LiveWizardState>(
 					undefined,
 					draft.legacyAdvancedOptions,
 				);
-	return clearUnsupportedLiveDrmAcls(restored);
+	return clearUnsupportedLiveDrmAcls(syncArchivePath(restored));
 }
 
 /** V1 omitted non-watermark filters and audio attachments. An edit, detach and

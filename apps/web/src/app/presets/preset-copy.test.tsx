@@ -1,5 +1,5 @@
 import { SAMPLE_PRESET_FAMILIES, SAMPLE_PRESETS } from "@bitovp/core/presets";
-import { screen } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { en } from "@/lib/i18n/messages/en";
@@ -9,8 +9,12 @@ import {
 	presetFamilyKey,
 	presetTitleKey,
 } from "@/lib/preset-copy";
-import { renderWithQuery as renderLocalized } from "@/test/render";
+import {
+	OPERATOR_SESSION,
+	renderWithQuery as renderLocalized,
+} from "@/test/render";
 import { PresetGallery } from "./preset-gallery";
+import { liveSamples, sampleSearchTerms } from "./sample-search";
 
 vi.mock("@/lib/api", () => ({
 	apiFetch: () =>
@@ -54,6 +58,7 @@ function lookup(
 describe("preset gallery copy — totality over both locales", () => {
 	it("has a corpus to check against", () => {
 		expect(SAMPLE_PRESETS.length).toBe(54);
+		expect(liveSamples.length).toBe(12);
 		expect(SAMPLE_PRESET_FAMILIES.length).toBe(12);
 	});
 
@@ -66,7 +71,7 @@ describe("preset gallery copy — totality over both locales", () => {
 		["ja", ja],
 	] as const) {
 		it(`resolves every preset's title and description in ${locale}`, () => {
-			const missing = SAMPLE_PRESETS.flatMap((preset) =>
+			const missing = [...liveSamples, ...SAMPLE_PRESETS].flatMap((preset) =>
 				[presetTitleKey(preset.name), presetDescriptionKey(preset.name)].filter(
 					(key) => {
 						const value = lookup(catalogue, key);
@@ -94,9 +99,9 @@ describe("preset gallery copy — totality over both locales", () => {
 		// sentences and a sentence without a single Japanese character is the
 		// exact "English left in place" failure #35 existed for.
 		const japanese = /[぀-ヿ㐀-鿿]/;
-		const english = SAMPLE_PRESETS.map((preset) =>
-			presetDescriptionKey(preset.name),
-		).filter((key) => !japanese.test(String(lookup(ja, key))));
+		const english = [...liveSamples, ...SAMPLE_PRESETS]
+			.map((preset) => presetDescriptionKey(preset.name))
+			.filter((key) => !japanese.test(String(lookup(ja, key))));
 		expect(english).toEqual([]);
 	});
 });
@@ -110,6 +115,7 @@ describe("preset gallery — rendered in ja", () => {
 		// provides the same query context as the application shell.
 		renderLocalized(
 			<PresetGallery
+				alternativeTerms={sampleSearchTerms(SAMPLE_PRESETS, en)}
 				families={SAMPLE_PRESET_FAMILIES}
 				presets={SAMPLE_PRESETS}
 			/>,
@@ -125,14 +131,13 @@ describe("preset gallery — rendered in ja", () => {
 		// the starter's translated title on screen, and its English original NOT.
 		renderLocalized(
 			<PresetGallery
+				alternativeTerms={sampleSearchTerms(SAMPLE_PRESETS, en)}
 				families={SAMPLE_PRESET_FAMILIES}
 				presets={SAMPLE_PRESETS}
 			/>,
 			"ja",
 		);
-		expect(screen.getAllByRole("listitem")).toHaveLength(
-			SAMPLE_PRESETS.length + 1,
-		);
+		expect(screen.getAllByRole("listitem")).toHaveLength(66);
 		expect(
 			screen.getByText("固定ビットレート H264+AAC → HLS(AWS S3)"),
 		).toBeTruthy();
@@ -153,22 +158,22 @@ describe("preset gallery — rendered in ja", () => {
 	it("finds the MediaPackage sample by origin name and opens the live wizard", async () => {
 		renderLocalized(
 			<PresetGallery
+				alternativeTerms={sampleSearchTerms(SAMPLE_PRESETS, en)}
 				families={SAMPLE_PRESET_FAMILIES}
 				presets={SAMPLE_PRESETS}
 			/>,
 			"ja",
 		);
 		await userEvent.type(screen.getByRole("searchbox"), "MediaPackage v2");
-		expect(screen.getAllByRole("listitem")).toHaveLength(1);
+		expect(screen.getAllByRole("listitem")).toHaveLength(2);
 		expect(
 			screen.getByRole("heading", {
 				name: "Live Media Ingest · H.264 ABR（CMAF）",
 			}),
 		).toBeVisible();
-		expect(await screen.findByRole("link")).toHaveAttribute(
-			"href",
-			"/live/new?preset=cmaf-abr",
-		);
+		expect(
+			(await screen.findAllByRole("link")).map((a) => a.getAttribute("href")),
+		).toEqual(["/live/new?preset=cmaf-abr", "/live/new?preset=cmaf-abr-30fps"]);
 	});
 
 	it("survives TYPING in ja — the search path interpolates every description too", async () => {
@@ -180,6 +185,7 @@ describe("preset gallery — rendered in ja", () => {
 		// Japanese operator types, and takes the whole gallery down.
 		renderLocalized(
 			<PresetGallery
+				alternativeTerms={sampleSearchTerms(SAMPLE_PRESETS, en)}
 				families={SAMPLE_PRESET_FAMILIES}
 				presets={SAMPLE_PRESETS}
 			/>,
@@ -192,4 +198,52 @@ describe("preset gallery — rendered in ja", () => {
 		expect(remaining).toBeGreaterThan(0);
 		expect(remaining).toBeLessThan(54);
 	});
+});
+
+it.each([
+	"ja",
+	"en",
+] as const)("searches in the other language but displays %s only", async (locale) => {
+	const [active, other] = locale === "ja" ? [ja, en] : [en, ja];
+	renderLocalized(
+		<PresetGallery
+			families={SAMPLE_PRESET_FAMILIES}
+			presets={SAMPLE_PRESETS}
+			alternativeTerms={sampleSearchTerms(SAMPLE_PRESETS, other)}
+		/>,
+		locale,
+	);
+	const target = "ott-1080p60-sports";
+	await userEvent.type(
+		screen.getByRole("searchbox"),
+		` ${other.presetGallery[target].title.toUpperCase()} `,
+	);
+	expect(
+		screen.getByRole("heading", { name: active.presetGallery[target].title }),
+	).toBeVisible();
+	expect(screen.queryByText(other.presetGallery[target].title)).toBeNull();
+	expect(await screen.findByRole("link")).toHaveAttribute(
+		"href",
+		`/live/new?preset=${target}`,
+	);
+});
+
+it("retains searchable samples and removes creation links on a role downgrade", async () => {
+	const { client } = renderLocalized(
+		<PresetGallery
+			families={SAMPLE_PRESET_FAMILIES}
+			presets={SAMPLE_PRESETS}
+			alternativeTerms={sampleSearchTerms(SAMPLE_PRESETS, ja)}
+		/>,
+	);
+	await userEvent.type(screen.getByRole("searchbox"), "MediaPackage v2");
+	expect(await screen.findAllByRole("link")).toHaveLength(2);
+	act(() => {
+		client.setQueryData(["auth", "session"], {
+			...OPERATOR_SESSION,
+			role: "VIEWER",
+		});
+	});
+	await waitFor(() => expect(screen.queryByRole("link")).toBeNull());
+	expect(screen.getAllByRole("listitem")).toHaveLength(2);
 });

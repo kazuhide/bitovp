@@ -451,7 +451,7 @@ export const MUTATION_CONTROLS = {
 		bindings: 3,
 		reads: [
 			{
-				source: "app/settings/live/stream-keys-panel.tsx",
+				source: "app/live/[id]/protected-stream-key.tsx",
 				api: "/api/live/stream-keys/key-1",
 			},
 		],

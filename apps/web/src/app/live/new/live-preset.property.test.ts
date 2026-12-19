@@ -7,7 +7,10 @@ import {
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import { relaySourcePrefix } from "@/lib/live-delivery";
+import { liveOutputName } from "@/lib/output-path";
 import { buildLiveChannelPlan } from "./build-live-plan";
+import { withEvaluationFolder } from "./evaluation-output";
+import { isStorageLivePreset } from "./evaluation-presets";
 import { evaluateLiveWizardState } from "./live-plan-preview";
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import {
@@ -35,7 +38,8 @@ function channel(preset: LivePreset | undefined) {
 	state.accountId = "00000000-0000-4000-8000-000000000001";
 	state.output.credentialId = "00000000-0000-4000-8000-000000000002";
 	state.output.bucket = "sample-bucket";
-	if (state.inputKind === "RTMP") state.start.streamKey = "demo";
+	if (state.inputKind === "RTMP" || state.inputKind === "SRT")
+		state.start.streamKey = "demo";
 	return state;
 }
 
@@ -47,11 +51,36 @@ it.each([
 		fc.property(
 			prefix,
 			fc.integer({ min: 500_000, max: 3_000_000 }),
-			(folder, bitrate) => {
+			fc.constantFrom(960, 900, 864),
+			fc.constantFrom(96000, 160000, 192000),
+			fc.integer({ min: 20, max: 70 }),
+			(folder, bitrate, height, audioRate, windowSegments) => {
 				const base = channel(preset);
-				const state =
+				let state =
 					preset === "mediapackage-v1" ? relayPrefixState(base, folder) : base;
 				state.name = `配信 ${folder}`;
+				if (isStorageLivePreset(preset)) {
+					state = withEvaluationFolder(state, folder);
+					expect(state.output.basePath).toBe(
+						[folder, liveOutputName(state.name)].join("/"),
+					);
+					// Ladder edits first freeze the original keys, including the recording references.
+					const high = state.videos[0],
+						audio = state.audios[0];
+					if (!high || !audio) throw new Error("Preset is missing a track");
+					high.extras = { ...high.extras, key: "v1080" };
+					high.height = height;
+
+					audio.extras = { key: `a${audio.bitrate / 1000}` };
+					audio.bitrate = audioRate;
+					state.manifests.hls.timeshift = windowSegments * state.segmentLength;
+					state.manifests.dash.timeshift = windowSegments * state.segmentLength;
+					if (preset === "live-archive-mp4")
+						expect(state.archive?.muxing.destination.path).toBe(
+							[state.output.basePath, "archive"].join("/"),
+						);
+					else expect(state.archive).toBeUndefined();
+				}
 				for (const row of state.videos)
 					row.bitrate = bitrate + (row.height ?? 0);
 				const evaluated = evaluateLiveWizardState(state);

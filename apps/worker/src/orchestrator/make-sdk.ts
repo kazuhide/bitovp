@@ -37,6 +37,8 @@ export function makeWorkerSdk(prisma: AppPrismaClient) {
 		stamp?: CreateStamp;
 		orphanStopOnly?: true;
 		monitoringSignal?: AbortSignal;
+		/** Only individual Live stream-key GETs, with a new deadline per observation. */
+		reservationSignal?: AbortSignal;
 		startControl?: StartRetryControl;
 		onVodEncodingCreateUnsent?: () => void;
 		withholdProviderDetails?: true;

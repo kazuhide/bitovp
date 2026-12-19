@@ -189,7 +189,8 @@ describe("catalogue parity", () => {
 		// Run measurements, time selection, keyboard navigation and source guidance.
 		// CPU-only capability guidance and AWS Watch Folder controls.
 		// Includes the help for manifest receipts sent directly by the encoder.
-		pinWithDriftAid(long.length, 2006, "long");
+		// Live evaluation, reserved inputs and external test-signal guidance (measured).
+		pinWithDriftAid(long.length, 2080, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -272,7 +273,7 @@ describe("catalogue parity", () => {
 		// Includes the CPU-only and AWS Watch Folder labels.
 		// Includes the separate signed trigger count in webhook comparisons.
 		// Includes the FIRED history label and direct manifest receipt states.
-		pinWithDriftAid(short.size, 4651, "short");
+		pinWithDriftAid(short.size, 4748, "short");
 	});
 
 	/**

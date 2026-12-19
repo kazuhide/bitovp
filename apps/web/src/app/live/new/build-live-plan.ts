@@ -36,7 +36,12 @@ import {
 	type AisaLiveWizardSettings,
 	aisaWizardProblem,
 } from "./aisa-settings-model";
-import { inResourceOrder, liveMirrorEntries } from "./live-output-model";
+import {
+	inResourceOrder,
+	liveBasePath,
+	liveMirrorEntries,
+	syncArchivePath,
+} from "./live-output-model";
 import { applyLiveMuxingOptions } from "./live-rendition-options";
 
 /**
@@ -495,6 +500,7 @@ export type LiveWizardState = {
 	 * output is absent when the archive explicitly references origin/mirror-1.
 	 */
 	archive?: {
+		pathMode?: "auto" | "manual";
 		muxing: Extract<
 			LiveChannelPlanInput["muxings"][number],
 			{ kind: "MP4" }
@@ -673,11 +679,7 @@ type LiveMuxingInput = LiveChannelPlanInput["muxings"][number];
 type LiveManifestInput = LiveChannelPlanInput["liveManifests"][number];
 type LiveOutputInput = LiveChannelPlanInput["outputs"][number];
 
-/** Base output path without a trailing slash (manifest destination form). */
-export function liveBasePath(state: LiveWizardState): string {
-	const raw = state.output.basePath;
-	return raw.endsWith("/") ? raw.slice(0, -1) : raw;
-}
+export { liveBasePath };
 
 function joinPath(base: string, rel: string): string {
 	return base === "" ? rel : `${base}/${rel}`;
@@ -1812,8 +1814,9 @@ export function buildLiveChannelPlan(
 			}),
 	];
 
-	if (state.archive) {
-		const { streamConditionsMode, ...archive } = state.archive.muxing;
+	const recording = syncArchivePath(state).archive;
+	if (recording) {
+		const { streamConditionsMode, ...archive } = recording.muxing;
 		muxings.push({
 			...archive,
 			...(streamConditionsMode &&

@@ -9,6 +9,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { CustomLiveNotice } from "@/app/live/custom-live-notice";
+import { useReservationReview } from "@/app/live/new/reservation-review";
+import { reservations } from "@/app/live/new/static-key-choice";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
@@ -110,9 +112,15 @@ export function LiveLaunchDialog({
 			}),
 		[prefixTemplate, detail.data?.name, creation.seed],
 	);
+	const keyReview = useReservationReview(
+		plan?.bitmovin.accountId ?? "",
+		reservations(plan),
+		true,
+		JSON.stringify([presetId, detail.data?.revision, creation.seed?.nonce]),
+	);
 	const launch = useWizardSubmission(
 		() => {
-			if (!detail.data || !plan || !creation.seed) {
+			if (!keyReview.ready || !detail.data || !plan || !creation.seed) {
 				throw new Error("not loaded");
 			}
 			const verdict = scheduleFromDraft(scheduleDraft);
@@ -240,6 +248,7 @@ export function LiveLaunchDialog({
 					/>
 
 					<CustomLiveNotice plan={plan} />
+					{keyReview.panel}
 
 					{launch.isError || creation.seedError ? (
 						<p className="text-rose-400 text-xs">
@@ -250,7 +259,10 @@ export function LiveLaunchDialog({
 					<div className="flex justify-end pt-2">
 						<Button
 							disabled={
-								launch.isPending || name.trim() === "" || !creation.seed
+								!keyReview.ready ||
+								launch.isPending ||
+								name.trim() === "" ||
+								!creation.seed
 							}
 							onClick={() => launch.mutate()}
 						>

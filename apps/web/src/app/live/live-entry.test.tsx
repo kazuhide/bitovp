@@ -23,6 +23,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/i18n/metadata", () => ({ localizedTitle: () => () => ({}) }));
 
 import { ChannelsClient } from "./channels-client";
+import { STORAGE_LIVE_PRESETS } from "./new/evaluation-presets";
 import { LiveWizard } from "./new/live-wizard";
 import NewLiveChannelPage from "./new/page";
 import LiveChannelsPage from "./page";
@@ -68,6 +69,31 @@ describe("one Live Encoding entry", () => {
 		expect(page.props.initialPreset).toBe(expected);
 	});
 
+	it.each(
+		STORAGE_LIVE_PRESETS,
+	)("assigns %s a fresh server-side storage parent outside the draft identity", async (preset) => {
+		const request = () =>
+			NewLiveChannelPage({ searchParams: Promise.resolve({ preset }) });
+		const a = await request(),
+			b = await request();
+		expect(a.props.initialOutputPrefix).toMatch(/^live\/[a-f0-9-]{36}$/);
+		expect(a.props.initialRelayPrefix).toBeUndefined();
+		expect(a.props.initialOutputPrefix).not.toEqual(
+			b.props.initialOutputPrefix,
+		);
+		expect(a.key).toEqual(b.key);
+	});
+	it.each([
+		{ mode: "aisa-preview", preset: "live-archive-mp4" },
+		{ from: "original", preset: "live-archive-mp4" },
+		{ preset: "cmaf-abr-30fps" },
+		{ preset: "unknown" },
+	])("does not infer a storage parent from %o", async (searchParams) => {
+		const page = await NewLiveChannelPage({
+			searchParams: Promise.resolve(searchParams),
+		});
+		expect(page.props.initialOutputPrefix).toBeUndefined();
+	});
 	it("opens the same form for an existing AISA creation bookmark", async () => {
 		vi.stubEnv("BITOVP_AISA_LIVE_PREVIEW", "true");
 		const page = await NewLiveChannelPage({

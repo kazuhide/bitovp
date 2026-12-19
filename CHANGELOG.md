@@ -8,6 +8,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Added
 
+- Choose from eight new Live samples for ABR, sports, short segments, redundant SRT or RTMPS, SCTE-35, MP4 recording and MediaPackage v2 at 30 fps. The RTMPS samples use a fixed server. Reserve keys for repeat broadcasts or use fresh keys on each start. The channel page includes OBS and FFmpeg test instructions for CPU-only hosts.
+
 - Try CPU-only evaluation on a local Docker host with Bash or PowerShell. Start with localhost, add webhook delivery through a Quick Tunnel, or share the dashboard over LAN HTTPS. The [Japanese evaluation guide](docs/EVALUATION-GUIDE.ja.md) covers these options and the two AWS deployments.
 
 - Check which operations need a local GPU in the [Japanese feature guide](docs/LOCAL-GPU.ja.md). Web and Worker now share the same GPU rules, checked against an executable Lean model.

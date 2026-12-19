@@ -43,6 +43,7 @@ export const GROUPS = [
 			"src/create-request.integration.test.ts": 7,
 			"src/transaction-options.integration.test.ts": 6,
 			"src/live-run-step-log.integration.test.ts": 5,
+			"src/live-stream-key-admission.integration.test.ts": 5,
 			"src/feeder-single-pass.integration.test.ts": 14,
 			"src/library-editing-db.integration.test.ts": 14,
 			"src/library-production.integration.test.ts": 19,

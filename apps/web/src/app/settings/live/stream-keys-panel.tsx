@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
+import { ProtectedStreamKey } from "@/app/live/[id]/protected-stream-key";
 import {
 	shownOfTotal,
 	useOffsetList,
@@ -74,25 +75,6 @@ export function StreamKeysPanel({
 		onSuccess: () => {
 			setCreateOpen(false);
 			invalidate();
-		},
-	});
-
-	// The list projection withholds `value` (a list would hand out up to 100
-	// live ingest credentials per request), so revealing one is an explicit
-	// per-key GET. Held in local state only — never cached by the query client.
-	const [revealed, setRevealed] = useState<Record<string, string>>({});
-	const reveal = useMutation({
-		mutationFn: (id: string) =>
-			apiFetch<StreamKeyDto>(
-				`${base}/${id}?bitmovinAccountId=${bitmovinAccountId}`,
-			),
-		onSuccess: (key) => {
-			if (key.id && key.value) {
-				setRevealed((prev) => ({
-					...prev,
-					[key.id as string]: key.value as string,
-				}));
-			}
 		},
 	});
 
@@ -249,24 +231,14 @@ export function StreamKeysPanel({
 										) : null}
 										{key.type ? <Badge>{key.type}</Badge> : null}
 									</div>
-									{canOperate && key.id && (key.value ?? revealed[key.id]) ? (
-										<div className="mt-0.5">
-											<CopyableId
-												value={(key.value ?? revealed[key.id]) as string}
-												label={t("settings.streamKey")}
-											/>
-										</div>
-									) : canOperate && key.id ? (
-										<div className="mt-0.5">
-											<Button
-												variant="secondary"
-												size="sm"
-												disabled={reveal.isPending}
-												onClick={() => reveal.mutate(key.id as string)}
-											>
-												{t("settings.revealKey")}
-											</Button>
-										</div>
+									{key.id && (
+										<CopyableId value={key.id} label={t("ui.streamkeyId")} />
+									)}
+									{canOperate && key.id ? (
+										<ProtectedStreamKey
+											bitmovinAccountId={bitmovinAccountId}
+											streamKeyId={key.id}
+										/>
 									) : null}
 									{key.assignedEncodingId ? (
 										<p className="mt-0.5 text-xs text-zinc-500">

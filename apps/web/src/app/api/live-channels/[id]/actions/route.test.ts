@@ -48,6 +48,16 @@ const vmafCount = vi.fn();
 const vmafDeleteMany = vi.fn();
 const auditCreate = vi.fn();
 const lockRows = vi.fn();
+const reservationGet = vi.fn();
+const accountScope = {
+	organizationId: "org",
+	resourceScopeVersion: "11111111-1111-4111-8111-111111111111",
+};
+vi.mock("@/lib/server/bitmovin", () => ({
+	bitmovinClientFromBinding: () => ({
+		encoding: { live: { streamKeys: { get: reservationGet } } },
+	}),
+}));
 const update = vi.fn();
 const updateMany = vi.fn();
 const queueAdd = vi.fn();
@@ -103,7 +113,9 @@ vi.mock("@/lib/server/context", () => ({
 		//  PR3: start runs a transaction (claim + run row); the
 		// mock hands the SAME delegates to the tx callback so assertions see
 		// every write. Run-row stub: latest lookup + create/update spies.
+		bitmovinAccounts: { revealForEncoding: async () => accountScope },
 		prisma: {
+			bitmovinAccount: { findUnique: async () => accountScope },
 			liveChannel: {
 				findUnique,
 				update,
@@ -1052,6 +1064,72 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
+describe("manual Live reservation admission", () => {
+	it("requires a free key on re-air even if the old encoder is still its owner", async () => {
+		const plan = liveChannelPlanSchema.parse(reairPlan());
+		plan.liveInput = {
+			kind: "REDUNDANT_RTMP",
+			name: "fixed",
+			key: "main",
+			staticIngestPoints: [
+				{
+					name: "primary",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId: REQUEST_ID },
+				},
+			],
+		};
+		const saved = channel({
+			status: "STOPPED",
+			plan,
+			bitmovinEncodingId: null,
+		});
+		findUnique.mockResolvedValue(saved);
+		runFindFirst.mockResolvedValue({
+			id: RUN_ID,
+			seq: 1,
+			status: "STOPPED",
+			bitmovinEncodingId: "old",
+		});
+		lockRows.mockImplementation(async (sql: TemplateStringsArray) => {
+			if (sql[0]?.includes('FROM "BitmovinAccount"'))
+				return [{ id: plan.bitmovin.accountId }];
+			if (sql[0]?.includes('SELECT id FROM "LiveChannel"'))
+				return [{ id: CHANNEL_ID }];
+			if (sql[0]?.includes('SELECT "stepLog", plan')) return [saved];
+			return [];
+		});
+		channelArchives.mockResolvedValueOnce([
+			{
+				...saved,
+				runs: [
+					{
+						id: RUN_ID,
+						status: "STOPPED",
+						stepLog: [],
+						bitmovinEncodingId: "old",
+					},
+				],
+				effectClaims: [],
+			},
+		]);
+		reservationGet.mockResolvedValueOnce({
+			id: REQUEST_ID,
+			type: "RESERVED",
+			status: "ASSIGNED",
+			assignedEncodingId: "old",
+			streamKey: "synthetic-secret",
+		});
+		const response = await postAction({ action: "start" });
+		expect(await response.json()).toEqual({
+			error: "LIVE_STREAM_KEY_IN_USE",
+			details: { code: "LIVE_STREAM_KEY_IN_USE" },
+		});
+		expect(response.status).toBe(409);
+		expect(updateMany).not.toHaveBeenCalled();
+		expect(runCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+});
 describe("POST /api/live-channels/[id]/actions", () => {
 	it.each([
 		"start",

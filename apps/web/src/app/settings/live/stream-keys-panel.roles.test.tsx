@@ -12,6 +12,8 @@ import { StreamKeysPanel } from "./stream-keys-panel";
 function session(role: "VIEWER" | "OPERATOR" | "ADMIN") {
 	return {
 		mode: "users",
+		organizationId: "org",
+		effectiveUserId: "user",
 		configured: true,
 		authenticated: true,
 		loginKind: "password-form",

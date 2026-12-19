@@ -816,6 +816,26 @@ For DVB TTML with Encoder 2.295.0 or later, choose CMAF or fMP4 for clear DASH o
 
 Choose 24/7 Live explicitly after checking charges and account limits. A running channel counts towards both channel and live encoding limits. By default, bitovp selects Live HD automatically when the configured channel meets its limits. For Custom Live, the creation screen shows the reasons, including any rendition that inherits its frame rate from the input. In addition to this assessment, check the account's eligibility and the provider's acceptance. As with VOD, copying settings or loading a plan does not start a new broadcast. Use JSON editing for settings that cannot be represented in the form. After restoring a draft, also check the settings excluded from draft storage.
 
+### Send a first signal over fixed RTMPS
+
+You can send video from OBS Studio or FFmpeg on a computer without a local GPU. Use `rtmps://live-input.bitmovin.com/live` as the server. With automatic key generation, the server stays the same and the stream key changes on each start.
+
+**Before creating the channel**, open “1080p · Four-rendition ABR” in the samples gallery. Check the account, region, storage path and runtime limit. Cloud provisioning starts when you create the channel. Charges can begin before you send any media.
+
+For the first test, choose automatic generation. To reuse a configured sender, select a separate reserved key for each input. Reservations survive cancellation and channel stops. Delete unused test reservations in Stream Keys.
+
+1. When the channel is ready, check the current input on its detail page. In OBS, open Settings → Stream, set Service to Custom and paste the server address above. An operator can copy the current stream key into the separate Stream Key field. A key ID cannot send video.
+2. Start streaming in OBS. Check that received bytes increase and that both video and audio play. On a new run, replace any generated key. Verify the current assignment before reusing a reservation.
+3. Stop the sender and then stop the channel. Confirm cloud termination before closing the computer.
+
+**Without a source file**, use the FFmpeg panel on the detail page. Select 2, 5 or 12 minutes and choose zsh on macOS, Bash on Linux or the matching PowerShell version on Windows. Enter the key only at the prompt. Keep it out of command history and shared notes. Process arguments and sender logs can expose it. Ending the test pattern alone can leave the cloud encoder running.
+
+**Redundancy and DVR.** To identify primary and backup, use two named reservations. The order of generated keys does not identify the two paths. For a ten-minute rewind test, send the twelve-minute pattern. If setup takes longer, set the runtime limit to 45 minutes and the initial connection wait to 25 minutes before creation. Keep the input loss timeout at 600 seconds.
+
+All eight new presets default to 30 minutes from encoder start. Automatic restarts do not reset this timer. The first connection wait is 15 minutes. The input loss timeout is 300 seconds, or 600 seconds for dual RTMPS with ten-minute DVR. An earlier stop condition still applies.
+
+**SRT.** Use the two distinct destinations for the current run. For a listener input, paste the SRT address into the OBS Server field and leave Stream Key empty.
+
 ### Input protocols and connection direction
 
 | Input | Configuration and operational checks |

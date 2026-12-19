@@ -551,7 +551,7 @@ export async function executeIoStep(
 		}
 
 		case "CREATE_INPUT_REDUNDANT_RTMP": {
-			const resourceId = await ctx.sdk.createRedundantRtmpInput({
+			const created = await ctx.sdk.createRedundantRtmpInput({
 				name: str(p.name),
 				delayThreshold: optNum(p.delayThreshold),
 				ingestPoints: p.ingestPoints as
@@ -564,7 +564,8 @@ export async function executeIoStep(
 					  }[]
 					| undefined,
 			});
-			return { resourceId, request, response: { id: resourceId } };
+			const response = typeof created === "string" ? { id: created } : created;
+			return { resourceId: response.id, request, response };
 		}
 
 		case "CREATE_INPUT_SRT": {

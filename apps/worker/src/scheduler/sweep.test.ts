@@ -1,5 +1,10 @@
 import { feederError } from "@bitovp/core";
-import { type AppPrismaClient, DB_NULL, projectSelected } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	DB_NULL,
+	type LiveStreamKeyReader,
+	projectSelected,
+} from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { releaseDeadStageClaim } from "../live/dead-job-outcome";
 import { recordScheduleOutcome } from "./schedule-outcome";
@@ -457,9 +462,13 @@ function makeStore(
 				const tx = {
 					...store.prisma,
 					$queryRaw: async (sql: TemplateStringsArray, id: string) =>
-						sql[0]?.includes('FROM "LiveEffectClaim" c')
-							? []
-							: store.channels.filter((channel) => channel.id === id),
+						sql[0]?.includes('FROM "BitmovinAccount"')
+							? [{ id }]
+							: sql[0]?.includes('SELECT id FROM "LiveChannel"')
+								? store.channels
+								: sql[0]?.includes('FROM "LiveEffectClaim" c')
+									? []
+									: store.channels.filter((channel) => channel.id === id),
 					liveSchedule: {
 						...store.prisma.liveSchedule,
 						updateMany: (args: unknown) =>
@@ -473,6 +482,14 @@ function makeStore(
 					},
 					liveChannel: {
 						...store.prisma.liveChannel,
+						findMany: async (args: { select?: { effectClaims?: unknown } }) =>
+							args.select?.effectClaims
+								? store.channels.map((channel) => ({
+										...channel,
+										runs: store.runs,
+										effectClaims: [],
+									}))
+								: store.prisma.liveChannel.findMany(),
 						updateMany: (args: unknown) =>
 							through(() =>
 								(
@@ -1155,6 +1172,7 @@ function makeStore(
 function makeSweep(
 	store: ReturnType<typeof makeStore>,
 	over: {
+		readLiveStreamKeys?: LiveStreamKeyReader;
 		allowNewWork?: () => Promise<boolean>;
 		now?: () => Date;
 		enqueue?: (job: unknown, dedupeId: string) => Promise<void>;
@@ -1167,6 +1185,7 @@ function makeSweep(
 	);
 	const sweep = createScheduleSweep({
 		prisma: store.prisma as unknown as AppPrismaClient,
+		readLiveStreamKeys: over.readLiveStreamKeys,
 		allowNewWork: over.allowNewWork,
 		enqueue,
 		emitEvent,
@@ -1175,6 +1194,81 @@ function makeSweep(
 	});
 	return { sweep, enqueue, emitEvent };
 }
+
+describe("scheduled Live reservation admission", () => {
+	function setupReservation(status: string) {
+		const plan = sweepPlan();
+		plan.liveInput = {
+			key: "main",
+			kind: "REDUNDANT_RTMP",
+			name: "fixed",
+			staticIngestPoints: [
+				{
+					name: "primary",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId: CONTENT_ID },
+				},
+			],
+		};
+		const store = makeStore([makeRow()], [makeChannel({ status, plan })]);
+		Object.assign(store.prisma, {
+			bitmovinAccount: {
+				findUnique: async () => ({
+					organizationId: CH,
+					resourceScopeVersion: ROW_ID,
+				}),
+			},
+		});
+		const get = vi.fn(async (id: string) => ({
+			id,
+			status: "ASSIGNED" as const,
+			encodingId: "different-encoder",
+		}));
+		return {
+			store,
+			get,
+			...makeSweep(store, {
+				readLiveStreamKeys: async () => ({ version: ROW_ID, get }),
+			}),
+		};
+	}
+	it("leaves the stopped channel untouched and records a scheduled conflict with no queue dispatch", async () => {
+		const h = setupReservation("STOPPED");
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledWith(CONTENT_ID);
+		expect(h.store.rows[0]).toMatchObject({
+			status: "ERROR",
+			error: "LIVE_STREAM_KEY_IN_USE",
+		});
+		expect(h.store.channels[0]?.status).toBe("STOPPED");
+		expect(h.store.runs).toEqual([]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+		expect(h.emitEvent).toHaveBeenCalledWith(
+			expect.objectContaining({
+				kind: "SCHEDULE_MISSED",
+				reason: "LIVE_STREAM_KEY_IN_USE",
+			}),
+		);
+	});
+	it("keeps an unavailable lookup pending within the grace period", async () => {
+		const h = setupReservation("STOPPED");
+		h.get.mockRejectedValueOnce(new Error("synthetic-secret"));
+		await h.sweep();
+		expect(h.get).toHaveBeenCalledOnce();
+		expect(h.store.rows[0]?.status).toBe("ARMED");
+		expect(h.store.runs).toEqual([]);
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+	it.each([
+		"RUNNING",
+		"PROVISIONING",
+		"STOPPING",
+	])("does not re-admit a %s channel", async (status) => {
+		const h = setupReservation(status);
+		await h.sweep();
+		expect(h.get).not.toHaveBeenCalled();
+		expect(h.enqueue).not.toHaveBeenCalled();
+	});
+});
 
 describe("START — dispatched by CHANNEL state (review-190 C1)", () => {
 	it.each([

@@ -10,6 +10,7 @@ import {
 	useMemo,
 	useState,
 } from "react";
+import { isStorageLivePreset } from "@/app/live/new/evaluation-presets";
 import { parseLivePreset } from "@/app/live/new/live-presets";
 import { AppShell } from "@/components/app-shell";
 import { Providers } from "@/components/providers";
@@ -220,6 +221,9 @@ function Screen({ route }: { route: string }) {
 			<LiveWizard
 				key={route}
 				initialPreset={preset}
+				initialOutputPrefix={
+					isStorageLivePreset(preset) ? "live/sample" : undefined
+				}
 				initialRelayPrefix={
 					preset === "mediapackage-v1" ? "live/sample" : undefined
 				}

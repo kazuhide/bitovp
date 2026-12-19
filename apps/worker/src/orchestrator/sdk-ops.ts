@@ -1846,7 +1846,14 @@ export type SdkOps = NativePackagingOps & {
 	listIngestInputStreams(
 		encodingId: string,
 	): Promise<{ id: string; inputId?: string }[]>;
-	createRedundantRtmpInput(p: RedundantRtmpInputParams): Promise<string>;
+	getLiveStreamKeyMetadata(
+		id: string,
+	): Promise<import("@bitovp/core").LiveStreamKeyMetadata>;
+	createRedundantRtmpInput(
+		p: RedundantRtmpInputParams,
+	): Promise<
+		string | { id: string; assignedPoints: Record<string, string> | null }
+	>;
 	createSrtInput(
 		p: SrtConnectionParams & {
 			name: string;
@@ -2011,6 +2018,8 @@ export type SdkOpsOptions = {
 	withholdProviderDetails?: true;
 	/** Monitoring GETs share one deadline, including body download. */
 	monitoringSignal?: AbortSignal;
+	/** Only individual Live stream-key GETs, with a new deadline per observation. */
+	reservationSignal?: AbortSignal;
 	internalHevcV2?: InternalHevcV2;
 	apiKey: string;
 	tenantOrgId?: string | null;
@@ -2040,17 +2049,19 @@ export function createBitmovinSdkOps(
 		? createOrphanStopFetch()
 		: options.monitoringSignal
 			? createMonitoringFetch(options.monitoringSignal)
-			: createRetryingFetch({
-					withholdProviderDetails: options.withholdProviderDetails,
-					onVodEncodingCreateUnsent: options.onVodEncodingCreateUnsent,
-					// A later denial cannot settle an earlier lost POST. Journaled Live
-					// children reconcile that first attempt through their exact stamp.
-					retryMutations: () =>
-						!options.stamp?.beforeMutation &&
-						!options.stamp?.childCreateJournal?.(),
-					childCreateJournal: options.stamp?.childCreateJournal,
-					roleStorageCreateJournal: options.stamp?.roleStorageCreateJournal,
-				});
+			: options.reservationSignal
+				? createMonitoringFetch(options.reservationSignal, "reservation")
+				: createRetryingFetch({
+						withholdProviderDetails: options.withholdProviderDetails,
+						onVodEncodingCreateUnsent: options.onVodEncodingCreateUnsent,
+						// A later denial cannot settle an earlier lost POST. Journaled Live
+						// children reconcile that first attempt through their exact stamp.
+						retryMutations: () =>
+							!options.stamp?.beforeMutation &&
+							!options.stamp?.childCreateJournal?.(),
+						childCreateJournal: options.stamp?.childCreateJournal,
+						roleStorageCreateJournal: options.stamp?.roleStorageCreateJournal,
+					});
 	const liveStartFetch = createLiveStartFetch(
 		options.stamp ? createStampingFetch(retrying, options.stamp) : retrying,
 	);

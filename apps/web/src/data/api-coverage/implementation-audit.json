@@ -24176,8 +24176,12 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/live/new/input-section.tsx",
+						"file": "apps/web/src/app/live/new/reserved-key-picker.tsx",
 						"anchor": "id={`lw-rr-skid-${index}`}"
+					},
+					{
+						"file": "apps/web/src/app/live/new/input-section.tsx",
+						"anchor": "i === index ? { ...p, streamKeyId } : p,"
 					}
 				],
 				"payload": [

@@ -54,6 +54,7 @@ const FULL_PAGE_WRITE_SOURCES = {
 		writeCalls: 1,
 		page: "/change-password",
 	},
+	"app/live/new/reserved-key-picker.tsx": { writeCalls: 1, page: "/live/new" },
 	"app/live/new/live-wizard.tsx": { writeCalls: 1, page: "/live/new" },
 	"app/settings/reset/reset-client.tsx": {
 		// Reconciliation runs internally; this page only posts the selected reset.

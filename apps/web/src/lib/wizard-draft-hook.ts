@@ -147,6 +147,9 @@ export function useWizardDraft({
 		retained: WizardDraft | null;
 		pending: WizardDraft | null;
 		baseline: string;
+		// A receipt check can leave the editor mounted (e.g. a deleted
+		// channel). Ignore step navigation, but save the next actual edit.
+		recoveredValue?: string;
 	}>();
 	const latest = useRef<typeof loaded>(undefined);
 	const present = useCallback((next: NonNullable<typeof loaded>) => {
@@ -242,7 +245,9 @@ export function useWizardDraft({
 			loaded?.key !== key ||
 			loaded.pending ||
 			completed.current === key ||
-			serialized === loaded.baseline
+			serialized === loaded.baseline ||
+			(loaded.recoveredValue !== undefined &&
+				JSON.stringify(JSON.parse(serialized).value) === loaded.recoveredValue)
 		)
 			return;
 		let active = true;
@@ -251,6 +256,7 @@ export function useWizardDraft({
 				withWizardDraftLock(key, () => {
 					if (
 						!active ||
+						latest.current !== loaded ||
 						currentKey.current !== key ||
 						completed.current === key
 					)
@@ -287,6 +293,11 @@ export function useWizardDraft({
 					recoveryKey,
 					JSON.parse(serialized).value,
 				])) === digest;
+			const offered =
+				latest.current?.key === recoveryKey ? latest.current.pending : null;
+			const matchesOffer =
+				offered &&
+				(await creationIntentDigest([recoveryKey, offered.value])) === digest;
 			const matching: string[] = [];
 			const copies = new Map<string, string>();
 			for (const slot of [recoveryKey, `${recoveryKey}:working`]) {
@@ -302,12 +313,34 @@ export function useWizardDraft({
 			}
 			await withWizardDraftLock(recoveryKey, () => {
 				if (recoveryKey !== currentRecoveryKey.current) return;
-				if (matchesCurrent && form.current === serialized)
-					completed.current = recoveryKey;
 				for (const slot of matching) {
 					// A sibling tab may have updated this slot while hashing.
-					if (matchesDraft(slot, copies.get(slot))) discardWizardDraft(slot);
+					if (!matchesDraft(slot, copies.get(slot))) continue;
+					discardWizardDraft(slot);
+					observed.current.set(slot, null);
+					accepted.current.delete(slot);
+					lastWritten.current.delete(slot);
 				}
+				const active = latest.current;
+				if (!mounted.current || active?.key !== recoveryKey) return;
+				const removeOffer = matchesOffer && active.pending === offered;
+				if (!matchesCurrent && !removeOffer) return;
+				// Clearing a not-yet-restored offer leaves the original empty form
+				// on screen. Do not turn that default into a new saved draft.
+				const baseline = matchesCurrent ? serialized : active.baseline;
+				const next = {
+					...active,
+					baseline,
+					recoveredValue: JSON.stringify(JSON.parse(baseline).value),
+					pending: removeOffer ? null : active.pending,
+				};
+				if (
+					removeOffer &&
+					(offerChangedDraft(next, `${recoveryKey}:working`) ||
+						offerChangedDraft(next, recoveryKey))
+				)
+					return;
+				present(next);
 			});
 		},
 		pending: available ? loaded?.pending : null,

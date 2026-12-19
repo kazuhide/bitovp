@@ -215,6 +215,7 @@ it.for([
 	"old-edited",
 	"deleted-inspection",
 	"deleted-retry",
+	"deleted-unrestored",
 	"imported",
 ] as const)("applies only verified folder and draft metadata after a lost reserved-key creation (%s)", async (scenario, {
 	onTestFinished,
@@ -228,6 +229,7 @@ it.for([
 		"old-edited": 65,
 		"deleted-inspection": 71,
 		"deleted-retry": 72,
+		"deleted-unrestored": 74,
 		imported: 73,
 	}[scenario];
 	const original = `live/${id(parentId)}`;
@@ -267,9 +269,14 @@ it.for([
 		.spyOn(globalThis, "fetch")
 		.mockImplementation(async () => Response.json(key));
 	onTestFinished(() => inspect.mockRestore());
-	renderWithQuery(
-		<LiveWizard initialPreset="ott-1080p-abr" initialOutputPrefix={original} />,
-	);
+	const mount = () =>
+		renderWithQuery(
+			<LiveWizard
+				initialPreset="ott-1080p-abr"
+				initialOutputPrefix={original}
+			/>,
+		);
+	let view = mount();
 	await screen.findByRole("option", { name: "Tokyo" });
 	change("account", accountId);
 	step("2. Sources");
@@ -326,6 +333,12 @@ it.for([
 				),
 			{ timeout: 2000 },
 		);
+	if (scenario === "deleted-unrestored") {
+		view.unmount();
+		view = mount();
+		await screen.findByRole("button", { name: "Restore" });
+		step("8. Review");
+	}
 	if (scenario === "imported") {
 		const plan = JSON.parse(
 			apiFetch.mock.calls.find(([u]) => u === "/api/live-channels")?.[1].body,
@@ -374,10 +387,29 @@ it.for([
 		expect(
 			await screen.findByText(/previous channel was deleted/i),
 		).toBeVisible();
+		expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+		expect(screen.queryByText("Saved draft available")).toBeNull();
 		if (scenario === "deleted-retry")
 			expect(new Headers(posts[2]?.[1].headers).get("Idempotency-Key")).toBe(
 				new Headers(posts[0]?.[1].headers).get("Idempotency-Key"),
 			);
+		// Merely navigating to a different step must not resurrect the
+		// submitted draft when the original debounce interval elapses.
+		step("4. Output");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 420));
+		});
+		expect(localStorage.getItem(draft)).toBeNull();
+		change("out-base", replacement);
+		await waitFor(
+			() => expect(localStorage.getItem(draft)).toContain(replacement),
+			{ timeout: 1800 },
+		);
+		view.unmount();
+		mount();
+		fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+		step("4. Output");
+		expect(control("out-base")).toHaveValue(replacement);
 	}
 	step("4. Output");
 	change("out-base", original);

@@ -9,8 +9,9 @@ export const THEMES = [
 	"system",
 ] as const;
 export type Theme = (typeof THEMES)[number];
+export const DEFAULT_THEME: Theme = "paper";
 export const THEME_COOKIE = "bitovp-theme";
 
 export function resolveTheme(value: string | undefined): Theme {
-	return THEMES.find((candidate) => candidate === value) ?? "neon";
+	return THEMES.find((candidate) => candidate === value) ?? DEFAULT_THEME;
 }

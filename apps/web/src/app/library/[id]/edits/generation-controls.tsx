@@ -338,11 +338,11 @@ function GenerationControlsView({
 			{!canMutate && <p className="text-sm text-zinc-400">{c.readOnly}</p>}
 			{typeof children === "function" ? children(`${id}-create`) : children}
 			{renderMode === "DRAFT" ? (
-				<details className="space-y-4">
+				<details>
 					<summary className="cursor-pointer text-sm text-zinc-300">
 						{c.projectSettings}
 					</summary>
-					{settingsForm}
+					<div className="mt-4">{settingsForm}</div>
 				</details>
 			) : (
 				settingsForm

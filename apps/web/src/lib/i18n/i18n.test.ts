@@ -192,7 +192,8 @@ describe("catalogue parity", () => {
 		// Live evaluation, reserved inputs and external test-signal guidance (measured).
 		// Includes Live launch receipt inspection and recovery guidance.
 		// Includes SCTE-35 cue guidance for missing targets and a change of airing.
-		pinWithDriftAid(long.length, 2090, "long");
+		// Wizard instructions, switching, input verification and timing.
+		pinWithDriftAid(long.length, 2107, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -277,7 +278,8 @@ describe("catalogue parity", () => {
 		// Includes the FIRED history label and direct manifest receipt states.
 		// Includes the Live receipt check and relay retry actions.
 		// Includes clearing unavailable SCTE-35 targets and confirming all manifests.
-		pinWithDriftAid(short.size, 4752, "short");
+		// Short wizard labels and accessible control names.
+		pinWithDriftAid(short.size, 4828, "short");
 	});
 
 	/**

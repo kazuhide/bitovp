@@ -1,12 +1,12 @@
 "use client";
 
 import { createContext, type ReactNode, useContext, useState } from "react";
-import { THEME_COOKIE, type Theme } from "@/lib/theme";
+import { DEFAULT_THEME, THEME_COOKIE, type Theme } from "@/lib/theme";
 
 const ThemeContext = createContext<{
 	theme: Theme;
 	choose: (theme: Theme) => void;
-}>({ theme: "neon", choose: () => {} });
+}>({ theme: DEFAULT_THEME, choose: () => {} });
 
 export function ThemeProvider({
 	initialTheme,

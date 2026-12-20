@@ -5,6 +5,7 @@ import {
 } from "./live-evaluation-en";
 import { liveKeys } from "./live-keys-en";
 import { liveSend } from "./live-send-en";
+import { wizardGuide } from "./wizard-guide-en";
 
 /**
  * The English catalogue — the source of truth for BOTH locales' shape.
@@ -38,6 +39,17 @@ export const en = {
 	liveEvaluation,
 	liveSend,
 	liveKeys,
+	wizardGuide,
+	wizardPois: {
+		denied: "You do not have permission to view POIS credentials.",
+		empty: "No POIS credentials are available.",
+		failed: "Could not load POIS credentials. Retry the credential lookup.",
+		loading: "Loading POIS credentials…",
+		none: "Use no credentials",
+		saved: "Saved credentials",
+		unavailable:
+			"The saved POIS credential is unavailable. Choose another one or clear the selection.",
+	},
 	localGpu: {
 		timelineHelp:
 			"Select a source to set a range or replace a clip. You can prepare the input on the CPU without generating an MP4 preview.",
@@ -744,7 +756,7 @@ export const en = {
 		analysisDetails: "Analysis details",
 		featureWaiting: "Key moments will be detected once the stream starts.",
 		resultDescription: "Play detected moments from the recording.",
-		configureOutput: "Configure recording and analysis outputs (step 4)",
+		configureOutput: "Configure recording and analysis outputs",
 		enableInLive: "Detect key moments automatically",
 		managedPreset: "Preview delivery configuration",
 		managedGraphHelp:
@@ -1127,7 +1139,7 @@ export const en = {
 		manifestNumber: "{kind} {number}",
 		manifestSettings: "{kind} manifest settings",
 		destinationHelp:
-			"Choose a destination configured in step 4 that also receives the video and audio data.",
+			"Choose an output destination that receives the video and audio data.",
 		path: "Output path",
 		pathHelp:
 			"Folder within the selected destination where the manifest file is written.",
@@ -1291,13 +1303,14 @@ export const en = {
 		sourceHeight: "Same as source",
 		bitrateOrCrf: "Enter a bitrate, or set CRF in the advanced options.",
 		bitrateRequired: "Enter a bitrate.",
-		hevcV2WholeJob: "Choose HEVCv2 for every file and enable HEVCv2 in Basics.",
+		hevcV2WholeJob:
+			"Choose HEVCv2 for every file and enable HEVCv2 in Encoding.",
 		oneModeForCodecs:
 			"The files use more than one video codec, and a job runs in one encoding mode. Choose a mode other than “(default)”, the same one for every file, or the job will be rejected.",
 		hevcV2NeedsHeight: "HEVCv2 needs a height. Enter one.",
 		hevcV2NeedsBitrate: "HEVCv2 needs a bitrate. Enter one.",
 		bcfOverrideAlone:
-			"“BCF override” is for HEVCv2, and no file uses it. Choose HEVCv2 for every file in the Format step, or switch this off: the job cannot start as it is.",
+			"No video uses HEVCv2. Select HEVCv2 for every video or turn off BCF override to start the job.",
 		unverifiedCodec:
 			"The container's format defines this codec, but no Bitmovin document was found that lists the combination. The job may be refused: check the first file it writes.",
 		unverifiedDolbyVision:
@@ -4382,9 +4395,9 @@ export const en = {
 			"Encoder {version} can use its built-in HEVCv2 settings. Choose BCF override to specify a BCF version.",
 		versionRequired:
 			"Pin the encoder to {version} to use the HEVCv2 encoder default.",
-		profileAlone: "Select HEVCv2 for every file in Format or turn HEVCv2 off.",
+		profileAlone: "Select HEVCv2 for every video or turn HEVCv2 off.",
 		mixed:
-			"HEVCv2 requires every video rung to use HEVCv2 with SMART_PASS. In Basics, choose Encoder default or BCF override.",
+			"HEVCv2 requires every video rung to use HEVCv2 with SMART_PASS. In Encoding, choose Encoder default or BCF override.",
 		unavailable: "HEVCv2 is unavailable for the selected account.",
 		jsonOnly:
 			"Save this HEVCv2 plan as JSON. Template YAML export is unavailable.",
@@ -4635,10 +4648,10 @@ export const en = {
 			missing: "Required fields",
 			preset: "Delivery preset",
 			standard: "Standard Live",
-			"mediapackage-v1": "MediaPackage v1 · HLS / TS",
+			"mediapackage-v1": "For MediaPackage v1 (HLS / TS)",
 			"mediapackage-v1Help":
 				"Choose the relay’s Generic S3 credential. It reads channel.m3u8, video.m3u8 and TS segments with H.264 and AAC from one private folder. Configure the relay and the v1 channel separately.",
-			"cmaf-abr": "MediaPackage v2 · CMAF ABR",
+			"cmaf-abr": "For MediaPackage v2 (CMAF, 25 fps)",
 			"cmaf-abrHelp":
 				"Select a Live Media Ingest credential for the relay. The encoder publishes two video tracks and one audio track at the ingest root. MediaPackage generates HLS and DASH.",
 			msl5: "Akamai MSL5 · CMAF",
@@ -4657,7 +4670,7 @@ export const en = {
 				"STABLE and BETA follow release channels. Pin a version to request a specific encoder build.",
 			selectProvider: "Select a {provider} credential",
 			bucket: "Use the bucket read by the v1 relay.",
-			prefix: "Relay object prefix",
+			prefix: "Output prefix",
 			prefixHelp:
 				"Use a fresh prefix per broadcast. Set the same prefix on the relay. Later runs use a subfolder under runs/.",
 			generate: "Generate",
@@ -6576,8 +6589,7 @@ export const en = {
 			"Write-only — passes through to Bitmovin, never stored here",
 	},
 	fields: {
-		lmiEnableNielsen:
-			"Enable Nielsen conversion in step 6 (Encoding) to generate ID3 tags.",
+		lmiEnableNielsen: "Enable Nielsen conversion in Encoding settings.",
 		spekeUrl: "SPEKE endpoint",
 		spekeApiKey: "API key (optional)",
 		spekeGatewayRegion: "API Gateway region (optional)",
@@ -6857,6 +6869,38 @@ export const en = {
 		stale: "Last checked {when} — the background service may be down.",
 		title: "Public ingress",
 	},
+	wizardVod: {
+		listDenied: "You don’t have access to this list.",
+		listError: "Could not load this list. Try again.",
+		savedAccount: "Saved account unavailable. Select another account.",
+		savedCredential: "Saved credential unavailable. Select another credential.",
+		pathRequired: "Enter an input object path.",
+		bucketRequired: "Enter the bucket name.",
+		optional: "{title} (optional)",
+		configured: "{title} ({count})",
+		setting: "{title} · {value}",
+		waiting: "Waiting for a connection.",
+		publicRead:
+			"Allows public read access. Choose private to keep files restricted. Adding a playback URL does not change access.",
+		hevcSettings: "HEVCv2 settings in Encoding",
+		changeVersion: "Change encoder version",
+	},
+	wizardSwitch: {
+		undo: "Undo",
+		continue: "Start fresh",
+		pending: "A previous submission has no confirmed result yet.",
+		target: "Check the previous submission for {preset} before switching.",
+		ordinary: "Standard",
+		reserved: "Reserved key",
+		legacy: "Earlier format",
+		inspect: "Check creation result",
+		open: "Open the created channel",
+		removed: "The channel was deleted.",
+		uncertain:
+			"The result is still unknown. Check again before starting a new channel.",
+		unavailable:
+			"Could not switch presets. Check any saved draft and browser storage, then retry.",
+	},
 	wizard: {
 		retiredSftp:
 			"SFTP output is no longer supported. Choose a different destination.",
@@ -6941,10 +6985,9 @@ export const en = {
 		qcMeasurementMethodHelp:
 			"Set by the plan that was loaded; the wizard cannot choose it. Frame-index comparison requires cloud execution, and its scores are compared apart from the standard method's. Choosing Standard removes it.",
 		previewPlacementNeedsJit:
-			"Preview placement requires Just in time. Change the timing or reset Start placement to VOD (default).",
+			"Previews require generation at encoding start. Change the timing or reset Start placement to VOD (default).",
 		encodingModeFromLadder: "Use ladder encoding modes / presets",
-		encodingModeFromLadderHint:
-			"Set encoding modes or presets in step 3. The job-level mode is omitted to avoid conflicting settings.",
+		encodingModeFromLadderHint: "Set the mode or preset in the ladder.",
 		noPreset: "None (use encoding mode)",
 		copiedPerTitleBitrateFixed:
 			"Cleared the incompatible fixed bitrate on copied Per-Title templates. All other settings and the source job are unchanged.",
@@ -6959,7 +7002,7 @@ export const en = {
 		muxedAudioFileHint:
 			"The audio track written into this file together with the video.",
 		ownContainer: "Standalone container",
-		ownContainerLabel: "Build one for this track",
+		ownContainerLabel: "Create a separate container for this track",
 		ownContainerOnHint:
 			"A container of its own, referenced by an EXT-X-MEDIA group. Leave this on unless every variant that needs this track already carries it.",
 		ownContainerOffHint:
@@ -7072,7 +7115,7 @@ export const en = {
 		av1DetailPreservationOn: "ON — Apply to all renditions",
 		av1HdrMetadataHelp:
 			"Optional HDR10 static metadata. Master display uses G(...)B(...)R(...)WP(...)L(...). MaxCLL and MaxFALL accept 0–65535; blank leaves them unset.",
-		autoNull: "auto (null)",
+		autoNull: "Auto",
 		automaticAdPlacementAllsceneboundaries:
 			"Automatic ad placement (allSceneBoundaries)",
 		aisaSchedule: "Scheduled cue points",
@@ -7382,7 +7425,7 @@ export const en = {
 		iv32HexChars: "IV (32 hex chars)",
 		jobName: "Job name",
 		jpgJpegPng: ".jpg / .jpeg / .png",
-		justInTimeWithTheEncodingStart: "Just-in-time (with the encoding start)",
+		justInTimeWithTheEncodingStart: "At encoding start",
 		k2RungH264AacJitHls: "2-rung H264 + AAC, JIT HLS",
 		kantarChannelThisContentIsReportedUnder:
 			"Kantar channel this content is reported under",
@@ -7490,8 +7533,9 @@ export const en = {
 		perTitleFixedRules: "Fixed-resolution and bitrate rules",
 		perTitleFixedResolutionBitrate: "Per-title fixed resolution & bitrate",
 		perTitleLeavesBitrateToTheAlgorithm:
-			"Per-title leaves bitrate to the algorithm (null)",
-		perTitleSamplesPinRateToNull: "Per-title samples pin rate to null (auto)",
+			"Per-Title chooses the bitrate automatically.",
+		perTitleSamplesPinRateToNull:
+			"Per-Title samples set the frame rate automatically.",
 		perTitleTemplatesLeaveBitrateToThe:
 			"Per-title templates leave bitrate to the algorithm (manifests are generated after encoding)",
 		perTitleVariantUri: "Per-title variant uri",
@@ -7527,7 +7571,7 @@ export const en = {
 			"Use the public XML provided by your DRM provider.",
 		position: "Position",
 		positions: "Positions",
-		postEncodingAfterFinished: "Post-encoding (after FINISHED)",
+		postEncodingAfterFinished: "After encoding",
 		preset: "preset:",
 		preset2: "Preset",
 		presetChecklist: "Preset checklist",
@@ -7598,8 +7642,7 @@ export const en = {
 		segmentLengthS: "Segment length (s)",
 		segmentNaming: "Segment naming",
 		selectABaseline: "Select a baseline…",
-		selectABitmovinAccountInStep1:
-			"Select a Bitmovin account in step 1 before starting.",
+		selectABitmovinAccountInStep1: "Select a Bitmovin account in Basics.",
 		selectAccount: "Select account…",
 		selectCredential: "Select credential…",
 		selectFileStream: "Select file stream…",
@@ -8249,9 +8292,9 @@ export const en = {
 		deleteThisJob: "Delete this job?",
 		deleteThisVmafReport: "Delete this VMAF report?",
 		deleting: "Deleting…",
-		disablePreAnnouncing: "Disable pre-announcing",
-		disablePreAnnouncingMoreInformation:
-			"Disable pre-announcing — more information",
+		disablePreAnnouncing:
+			"Emit tags only at ad break start (no pre-announcing)",
+		disablePreAnnouncingMoreInformation: "About pre-announcing",
 		discardImport: "Discard import",
 		dolbyDigital: "Dolby Digital+",
 		dolbyDigital2: "Dolby Digital",
@@ -8269,7 +8312,7 @@ export const en = {
 		enableEsamMediaPointInsertion: "Enable ESAM media-point insertion",
 		enableEsamMediaPointInsertionInThe:
 			"Enable ESAM media point insertion in the live wizard's start options BEFORE starting the channel; it cannot be turned on for an already-running encoding. Match time is when the signal should be matched into the stream (leave blank to insert as soon as possible); each signal's offset shifts it relative to that match, as an ISO 8601 duration such as PT10S or -PT1.5S.",
-		enableScte35AdMarkers: "Enable SCTE-35 ad markers",
+		enableScte35AdMarkers: "Use SCTE-35 for ad markers",
 		encoderVersion: "Encoder version",
 		encodingPlacementAdvanced: "Encoding placement (advanced)",
 		endpointTakesOnlyAnInfrastructureIdIt:
@@ -8419,7 +8462,7 @@ export const en = {
 			" — named bucket+prefix shortcuts offered as one-click choices in the VOD wizard’s “Browse storage…” pickers.",
 		navigateToTheDestinationPrefixThenUse:
 			"Navigate to the destination prefix, then use it as the output base.",
-		neverReUploadNull: "never re-upload (null)",
+		neverReUploadNull: "Do not re-upload",
 		newLiveChannel: "New Live Channel",
 		next: "Next",
 		noBackupsTheSingleSrtConnectionIs:
@@ -8482,10 +8525,10 @@ export const en = {
 		playerFailedToLoad: "Player failed to load",
 		playlistTagsAreWrittenAtTheManifest:
 			"playlist tags are written at the manifest level. The in-segment",
-		poisCredentialId: "POIS credential id",
+		poisCredentialId: "POIS credential (optional)",
 		poisEndpoint: "POIS endpoint",
 		poisEndpointVaultCredentialUsernamePasswordI:
-			"POIS_ENDPOINT vault credential (username + password) — id only; empty = unauthenticated POIS",
+			"For authenticated access, choose the credential registered for this endpoint.",
 		port: "Port",
 		prefixBreadcrumb: "Prefix breadcrumb",
 		preset: "Preset",
@@ -8553,8 +8596,7 @@ export const en = {
 		segmentLengthS: "Segment length (s)",
 		segmentsWrittenTimeoutS: "Segments written timeout (s)",
 		segmenttemplateVsSegmenttimeline: "SegmentTemplate vs SegmentTimeline",
-		selectABitmovinAccountInStep1:
-			"Select a Bitmovin account in step 1 before creating.",
+		selectABitmovinAccountInStep1: "Select a Bitmovin account in Basics.",
 		selectAccount: "Select account…",
 		selectBucket: "Select bucket…",
 		selectCredential: "Select credential…",
@@ -9396,7 +9438,7 @@ export const en = {
 		upcomingCaption: "Reserved schedule actions, next 7 days",
 		// The planned input feed time is separate from channel creation, which starts provisioning.
 		// The three schedule times describe the input feed, program start and channel stop.
-		enableAtCreation: "Set the planned input feed, program and stop times",
+		enableAtCreation: "Set program times and automatic stop",
 		// Always visible, enabled or not: the one sentence separating the
 		// planned time from the start time.
 		provisionsNote:

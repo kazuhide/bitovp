@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { useFieldDescription } from "./field-description";
 
 const fieldClasses =
-	"w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:border-emerald-600 focus-visible:outline-none disabled:opacity-50";
+	"w-full rounded-md border border-control-edge bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2 aria-invalid:border-red-400 disabled:opacity-50";
 
 export function Input({
 	className,

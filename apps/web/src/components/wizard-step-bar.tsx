@@ -8,37 +8,60 @@ type WizardStepNavigation = {
 	steps: readonly { step: number; label: string }[];
 	currentStep: number;
 	onStepChange: (step: number) => void;
+	navigationDisabledReason?: string;
 };
 
 export function WizardStepButtons({
 	steps,
 	currentStep,
 	onStepChange,
+	navigationDisabledReason,
 }: WizardStepNavigation) {
 	const { t } = useT();
 	const position = steps.findIndex(({ step }) => step === currentStep);
+	if (position < 0) return null;
 	const previous = steps[position - 1]?.step;
 	const next = steps[position + 1]?.step;
+	function move(source: HTMLButtonElement, target: number) {
+		// At either end the focused control disappears. Retain keyboard focus
+		// on the destination step instead of reversing direction on the next key.
+		if (
+			source === document.activeElement &&
+			(target === steps[0]?.step || target === steps.at(-1)?.step)
+		) {
+			source
+				.closest("section")
+				?.querySelector<HTMLButtonElement>(`nav button[data-step="${target}"]`)
+				?.focus();
+		}
+		onStepChange(target);
+	}
 	return (
 		<>
-			<Button
-				variant="secondary"
-				size="sm"
-				data-wizard-move="back"
-				disabled={previous === undefined}
-				onClick={() => previous !== undefined && onStepChange(previous)}
-			>
-				{t("wizard.back")}
-			</Button>
-			<Button
-				variant="secondary"
-				size="sm"
-				data-wizard-move="next"
-				disabled={next === undefined}
-				onClick={() => next !== undefined && onStepChange(next)}
-			>
-				{t("wizard.next")}
-			</Button>
+			{previous !== undefined ? (
+				<Button
+					variant="secondary"
+					size="sm"
+					data-wizard-move="back"
+					disabled={Boolean(navigationDisabledReason)}
+					aria-description={navigationDisabledReason}
+					onClick={(event) => move(event.currentTarget, previous)}
+				>
+					{t("wizard.back")}
+				</Button>
+			) : null}
+			{next !== undefined ? (
+				<Button
+					variant="secondary"
+					size="sm"
+					data-wizard-move="next"
+					disabled={Boolean(navigationDisabledReason)}
+					aria-description={navigationDisabledReason}
+					onClick={(event) => move(event.currentTarget, next)}
+				>
+					{t("wizard.next")}
+				</Button>
+			) : null}
 		</>
 	);
 }
@@ -47,6 +70,7 @@ export function WizardStepBar({
 	steps,
 	currentStep,
 	onStepChange,
+	navigationDisabledReason,
 	actions,
 	besidePlan,
 }: WizardStepNavigation & {
@@ -92,10 +116,12 @@ export function WizardStepBar({
 						key={step}
 						type="button"
 						data-step={step}
+						disabled={Boolean(navigationDisabledReason)}
+						aria-description={navigationDisabledReason}
 						aria-current={step === currentStep ? "step" : undefined}
-						className={`shrink-0 whitespace-nowrap rounded-md py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-emerald-500 focus-visible:outline-offset-[-2px] ${besidePlan ? "px-3" : "px-1 2xl:px-2"} ${
+						className={`shrink-0 whitespace-nowrap rounded-md py-1.5 text-sm disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-[-2px] ${besidePlan ? "px-3" : "px-1 2xl:px-2"} ${
 							step === currentStep
-								? "bg-zinc-800 text-zinc-50"
+								? "bg-zinc-800 text-zinc-50 underline decoration-2 underline-offset-4"
 								: "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
 						}`}
 						onClick={() => onStepChange(step)}
@@ -120,10 +146,19 @@ export function WizardStepBar({
 							steps={steps}
 							currentStep={currentStep}
 							onStepChange={onStepChange}
+							navigationDisabledReason={navigationDisabledReason}
 						/>
 					</div>
 				)}
 			</div>
+			{navigationDisabledReason ? (
+				<p
+					role="status"
+					className="basis-full text-xs text-zinc-400 lg:col-span-full"
+				>
+					{navigationDisabledReason}
+				</p>
+			) : null}
 		</div>
 	);
 }

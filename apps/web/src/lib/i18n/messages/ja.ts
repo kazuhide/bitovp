@@ -6,6 +6,7 @@ import {
 } from "./live-evaluation-ja";
 import { liveKeys } from "./live-keys-ja";
 import { liveSend } from "./live-send-ja";
+import { wizardGuide } from "./wizard-guide-ja";
 
 /* Japanese catalog. `satisfies Messages` checks complete key coverage without widening literal values. Keep wire identifiers verbatim, localize prose consistently, and share the provisioning clause so scheduling hints cannot contradict each other. Callers supply punctuation. */
 const PROVISIONS_AT_CREATE =
@@ -15,6 +16,18 @@ export const ja = {
 	liveEvaluation,
 	liveSend,
 	liveKeys,
+	wizardGuide,
+	wizardPois: {
+		denied: "POIS 認証情報を表示する権限がありません。",
+		empty: "利用できる POIS 認証情報がありません。",
+		failed:
+			"POIS 認証情報を取得できませんでした。認証情報を再取得してください。",
+		loading: "POIS 認証情報を取得しています。",
+		none: "認証情報を使わない",
+		saved: "保存済みの認証情報",
+		unavailable:
+			"保存した POIS 認証情報を利用できません。選び直すか、指定を解除してください。",
+	},
 	localGpu: {
 		timelineHelp:
 			"素材を選んで使用範囲を指定したり、クリップを差し替えたりできます。MP4 プレビューを生成せずに CPU で素材を準備できます。",
@@ -716,7 +729,7 @@ export const ja = {
 		analysisDetails: "解析の詳細",
 		featureWaiting: "配信を開始するとキーモーメントを検出します。",
 		resultDescription: "検出した場面を録画から再生できます。",
-		configureOutput: "録画・解析結果の保存先を設定（4. 出力）",
+		configureOutput: "録画・解析結果の保存先を設定",
 		enableInLive: "キーモーメントを自動検出する",
 		managedPreset: "プレビューの配信構成",
 		managedGraphHelp:
@@ -1095,8 +1108,7 @@ export const ja = {
 		removeDash: "DASHマニフェストを削除",
 		manifestNumber: "{kind} {number}",
 		manifestSettings: "{kind} マニフェストの設定",
-		destinationHelp:
-			"「4. 出力先」で設定した保存先から、映像・音声データの出力先を選びます。",
+		destinationHelp: "出力設定で指定した、映像と音声の保存先を選びます。",
 		path: "出力パス",
 		pathHelp: "選択した出力先で、マニフェストを保存するフォルダーです。",
 		referenced:
@@ -1265,14 +1277,14 @@ export const ja = {
 			"ビットレートを入力するか、詳細設定で CRF を指定してください。",
 		bitrateRequired: "ビットレートを入力してください。",
 		hevcV2WholeJob:
-			"すべてのファイルで HEVCv2 を選び、「基本」で HEVCv2 を有効にしてください。",
+			"すべてのファイルで HEVCv2 を選び、「エンコーディング」で HEVCv2 を有効にしてください。",
 		oneModeForCodecs:
 			"ファイルごとに映像コーデックが異なります。ジョブは 1 つのエンコーディングモードで実行されるため、すべてのファイルで「(既定)」以外の同じモードを選んでください。そろえないとジョブは拒否されます。",
 		hevcV2NeedsHeight: "HEVCv2 では高さの指定が必要です。入力してください。",
 		hevcV2NeedsBitrate:
 			"HEVCv2 ではビットレートの指定が必要です。入力してください。",
 		bcfOverrideAlone:
-			"「BCF オーバーライド」は HEVCv2 のための設定ですが、HEVCv2 のファイルがありません。「出力形式」ですべてのファイルに HEVCv2 を選ぶか、この設定を無効にしてください。このままではジョブを開始できません。",
+			"HEVCv2 の映像がありません。ジョブを開始するには、すべての映像に HEVCv2 を選ぶか、BCF オーバーライドをオフにしてください。",
 		unverifiedCodec:
 			"コンテナの規格上は入れられるコーデックですが、Bitmovin の資料にこの組み合わせの記載は見つかっていません。ジョブが拒否されることがあります。最初に書き出されたファイルを確認してください。",
 		unverifiedDolbyVision:
@@ -2545,7 +2557,7 @@ export const ja = {
 	},
 	/* Live-specific step names follow operator tasks without renaming the shared VOD labels. */
 	liveMirror: {
-		title: "ストレージミラー",
+		title: "ストレージ同時出力",
 		enable: "ストレージにも同時出力する",
 		help: "主出力と同じパス・公開設定でセグメントとマニフェストを複製します。MP4アーカイブの公開設定は別です。",
 		unsupported:
@@ -4352,9 +4364,9 @@ export const ja = {
 		versionRequired:
 			"HEVCv2 の標準設定を使うには、エンコーダーのバージョンを {version} に固定してください。",
 		profileAlone:
-			"「出力形式」ですべてのファイルに HEVCv2 を選ぶか、HEVCv2 をオフにしてください。",
+			"すべての映像に HEVCv2 を選ぶか、HEVCv2 をオフにしてください。",
 		mixed:
-			"すべての映像ラダーで HEVCv2（SMART_PASS）を選び、「基本」で「エンコーダー標準」または「BCF オーバーライド」を選んでください。",
+			"すべての映像ラダーで HEVCv2（SMART_PASS）を選び、「エンコーディング」で「エンコーダー標準」または「BCF オーバーライド」を選んでください。",
 		unavailable: "選択されたアカウントでは HEVCv2 を利用できません。",
 		jsonOnly:
 			"HEVCv2 プランは JSON で保存してください。テンプレート YAML には書き出せません。",
@@ -4596,12 +4608,12 @@ export const ja = {
 			missing: "未入力・要確認",
 			preset: "配信プリセット",
 			standard: "通常のライブ配信",
-			"mediapackage-v1": "MediaPackage v1（HLS / TS 中継）",
+			"mediapackage-v1": "MediaPackage v1 向け（HLS / TS）",
 			"mediapackage-v1Help":
 				"中継用の Generic S3 認証情報を選びます。中継は非公開の同じフォルダーから channel.m3u8、video.m3u8、映像と音声を多重化した TS を読み込みます。中継と v1 チャンネルは別途設定してください。",
-			"cmaf-abr": "MediaPackage v2（CMAF ABR 中継）",
+			"cmaf-abr": "MediaPackage v2 向け（CMAF・25 fps）",
 			"cmaf-abrHelp":
-				"中継用の Live Media Ingest 認証情報を選びます。映像 2 段と音声 1 本を取り込み先のルートに送り、MediaPackage で HLS と DASH を生成します。",
+				"取り込み先の Live Media Ingest 認証情報を選びます。映像 2 段と音声 1 本を取り込み先のルートに送り、MediaPackage で HLS と DASH を生成します。",
 			msl5: "Akamai MSL5（CMAF 配信）",
 			msl5Help:
 				"MSL5 ストリームの Akamai MSL 認証情報を選び、出力で配信形式を合わせます。エンコーダーは 2.283.0 以降を使います。",
@@ -4618,7 +4630,7 @@ export const ja = {
 				"STABLE と BETA は各リリースに追従します。特定のバージョンを使うには固定を選びます。",
 			selectProvider: "{provider} の認証情報を選択",
 			bucket: "v1 中継が読み込むバケットを指定します。",
-			prefix: "中継用プレフィックス",
+			prefix: "出力プレフィックス",
 			prefixHelp:
 				"配信ごとに新しく作成し、中継にも同じ値を設定します。再配信時は runs/ 以下のサブフォルダーに出力します。",
 			generate: "生成",
@@ -6522,7 +6534,7 @@ export const ja = {
 	},
 	fields: {
 		lmiEnableNielsen:
-			"ID3 タグを生成するには「6. エンコーディング」で Nielsen の変換を有効にしてください。",
+			"エンコーディング設定で Nielsen の変換を有効にしてください。",
 		spekeUrl: "SPEKEエンドポイント",
 		spekeApiKey: "APIキー（任意）",
 		spekeGatewayRegion: "API Gatewayリージョン（任意）",
@@ -6803,6 +6815,38 @@ export const ja = {
 			"最終確認 {when} — バックグラウンド処理が停止している可能性があります。",
 		title: "通知を受信する公開アクセス先",
 	},
+	wizardVod: {
+		listDenied: "この一覧を表示する権限がありません。",
+		listError: "一覧を取得できません。再試行してください。",
+		savedAccount: "保存したアカウントを利用できません。選び直してください。",
+		savedCredential: "保存した認証情報を利用できません。選び直してください。",
+		pathRequired: "入力ファイルのパスを指定してください。",
+		bucketRequired: "バケット名を指定してください。",
+		optional: "{title}（任意）",
+		configured: "{title}（{count} 件）",
+		setting: "{title}　{value}",
+		waiting: "通信の再開を待っています。",
+		publicRead:
+			"公開読み取りを許可します。公開不要なら非公開を選んでください。再生用 URL を登録してもアクセス権は変わりません。",
+		hevcSettings: "HEVCv2 の設定を開く",
+		changeVersion: "エンコーダーのバージョンを変更",
+	},
+	wizardSwitch: {
+		undo: "元に戻す",
+		continue: "新規で続ける",
+		pending: "前回の作成結果をご確認ください。",
+		target: "「{preset}」に切り替える前に、前回の作成結果を確認してください。",
+		ordinary: "通常作成",
+		reserved: "予約キー",
+		legacy: "旧形式",
+		inspect: "作成結果を確認",
+		open: "作成済みチャンネルを開く",
+		removed: "チャンネルは削除済みです。",
+		uncertain:
+			"作成結果を確認できませんでした。新しく作成する前にもう一度ご確認ください。",
+		unavailable:
+			"切り替えできませんでした。下書きとブラウザーの保存設定を確認し、再試行してください。",
+	},
 	wizard: {
 		retiredSftp: "SFTP 出力は廃止されました。別の出力先を選択してください。",
 		retiredDolby:
@@ -6882,10 +6926,9 @@ export const ja = {
 		qcMeasurementMethodHelp:
 			"読み込んだプランで指定されている設定で、ウィザードから選ぶことはできません。フレーム番号による比較にはクラウド実行が必要で、スコアは標準方式と分けて比較します。「標準」を選ぶと、この指定を外します。",
 		previewPlacementNeedsJit:
-			"プレビュー配置にはジャストインタイムが必要です。生成タイミングを変更するか、開始時の配置をVOD（既定）に戻してください。",
+			"プレビューを使うには、生成タイミングを「エンコード開始時」に変更してください。使わない場合は開始時の用途を VOD（既定）に戻してください。",
 		encodingModeFromLadder: "ラダーのモード・プリセットを使用",
-		encodingModeFromLadderHint:
-			"手順3のラダーでモードまたはプリセットを設定します。重複を避けるため、ジョブ全体のモードは送信しません。",
+		encodingModeFromLadderHint: "ラダーでモードまたはプリセットを設定します。",
 		noPreset: "なし（エンコーディングモードを使用）",
 		copiedPerTitleBitrateFixed:
 			"コピー内の Per-Title テンプレートに残っていた固定ビットレートを解除しました。他の設定値と元のジョブは変更していません。",
@@ -6899,7 +6942,7 @@ export const ja = {
 			"映像と同じセグメントに含める音声です。音声を含むバリアントには EXT-X-MEDIA グループは不要です。音声を含まないバリアントは、独立した音声コンテナを参照します。",
 		muxedAudioFileHint: "映像と一緒にこのファイルへ書き込む音声です。",
 		ownContainer: "独立コンテナ",
-		ownContainerLabel: "この音声用に作る",
+		ownContainerLabel: "この音声用の独立コンテナを作る",
 		ownContainerOnHint:
 			"この音声だけのコンテナを作り、EXT-X-MEDIA グループから参照します。この音声を使うすべてのバリアントで映像に音声を同梱する場合を除き、オンのままにしてください。",
 		ownContainerOffHint:
@@ -7013,7 +7056,7 @@ export const ja = {
 		av1DetailPreservationOn: "ON — 全レンディションに適用",
 		av1HdrMetadataHelp:
 			"任意の HDR10 静的メタデータです。マスターディスプレイは G(...)B(...)R(...)WP(...)L(...) 形式です。MaxCLL と MaxFALL は 0〜65535、空欄は未指定になります。",
-		autoNull: "自動 (null)",
+		autoNull: "自動",
 		automaticAdPlacementAllsceneboundaries:
 			"広告位置の自動挿入 (allSceneBoundaries)",
 		aisaSchedule: "広告キューポイントの時刻指定",
@@ -7325,8 +7368,7 @@ export const ja = {
 		iv32HexChars: "IV(16 進 32 文字)",
 		jobName: "ジョブ名",
 		jpgJpegPng: ".jpg / .jpeg / .png",
-		justInTimeWithTheEncodingStart:
-			"ジャストインタイム(エンコーディング開始時)",
+		justInTimeWithTheEncodingStart: "エンコード開始時",
 		k2RungH264AacJitHls: "H264 2 段 + AAC、JIT HLS",
 		kantarChannelThisContentIsReportedUnder:
 			"このコンテンツを Kantar に報告する際のチャンネル",
@@ -7435,9 +7477,9 @@ export const ja = {
 		perTitleFixedRules: "解像度とビットレートを固定する場合の設定",
 		perTitleFixedResolutionBitrate: "per-title の固定解像度とビットレート",
 		perTitleLeavesBitrateToTheAlgorithm:
-			"per-title ではビットレートをアルゴリズムに任せます (null)",
+			"Per-Title がビットレートを自動で決めます。",
 		perTitleSamplesPinRateToNull:
-			"per-title のサンプルはレートを null(自動)に固定します",
+			"Per-Title のサンプルではフレームレートを自動で決めます。",
 		perTitleTemplatesLeaveBitrateToThe:
 			"per-title のテンプレートはビットレートをアルゴリズムに任せます(マニフェストはエンコード完了後に生成)",
 		perTitleVariantUri: "per-title バリアント URI",
@@ -7473,7 +7515,7 @@ export const ja = {
 			"DRM プロバイダーから提供された公開 XML を入力してください。",
 		position: "位置",
 		positions: "位置",
-		postEncodingAfterFinished: "エンコード後(FINISHED 後)",
+		postEncodingAfterFinished: "エンコード完了後",
 		preset: "プリセット:",
 		preset2: "プリセット",
 		presetChecklist: "プリセットのチェックリスト",
@@ -7545,7 +7587,7 @@ export const ja = {
 		segmentNaming: "セグメントの命名",
 		selectABaseline: "比較元を選択…",
 		selectABitmovinAccountInStep1:
-			"開始する前に、ステップ 1 で Bitmovin アカウントを選択してください。",
+			"基本で Bitmovin アカウントを選択してください。",
 		selectAccount: "アカウントを選択…",
 		selectCredential: "認証情報を選択…",
 		selectFileStream: "ファイルストリームを選択…",
@@ -7583,7 +7625,7 @@ export const ja = {
 		startEncodingImportedPlan: "エンコーディングを開始(インポートしたプラン)",
 		startOptionsAdvanced: "開始オプション(詳細設定)",
 		startPictureTiming: "開始ピクチャタイミング",
-		startPlacement: "開始位置",
+		startPlacement: "開始時の用途",
 		startRequestPertitleBlocksPairThemWith:
 			"Per-Title の開始設定は、ラダー側の Per-Title ストリームモードと組み合わせます。マニフェストはエンコード完了後に生成してください。",
 		startTimecode: "開始タイムコード",
@@ -8175,7 +8217,7 @@ export const ja = {
 		create: "作成",
 		createChannelImportedPlan: "チャンネルを作成(インポートしたプラン)",
 		createFailed: "作成に失敗しました",
-		createLiveChannel: "ライブチャンネルを作成",
+		createLiveChannel: "チャンネルを作成",
 		creating: "作成しています…",
 		credential: "認証情報",
 		ctrIv8Bytes: "CTR → IV_8_BYTES",
@@ -8208,8 +8250,8 @@ export const ja = {
 		deleteThisJob: "このジョブを削除しますか?",
 		deleteThisVmafReport: "この VMAF レポートを削除しますか?",
 		deleting: "削除しています…",
-		disablePreAnnouncing: "事前アナウンスを無効にする",
-		disablePreAnnouncingMoreInformation: "「事前アナウンスを無効にする」の説明",
+		disablePreAnnouncing: "開始前の予告タグを出さない（広告開始位置のみ出力）",
+		disablePreAnnouncingMoreInformation: "予告タグの設定について",
 		discardImport: "インポートを破棄",
 		dolbyDigital: "Dolby Digital+",
 		dolbyDigital2: "Dolby Digital",
@@ -8226,7 +8268,7 @@ export const ja = {
 		enableEsamMediaPointInsertion: "ESAM メディアポイント挿入を有効にする",
 		enableEsamMediaPointInsertionInThe:
 			"チャンネルを開始する「前」に、ライブウィザードの開始オプションで ESAM メディアポイント挿入を有効にしてください。すでに稼働中のエンコーディングでは有効にできません。マッチ時刻は、シグナルをストリームに合わせ込む時刻です(空欄なら可能な限り早く挿入します)。各シグナルのオフセットは、その時刻に対する相対量を PT10S や -PT1.5S のような ISO 8601 期間で指定します。",
-		enableScte35AdMarkers: "SCTE-35 広告マーカーを有効にする",
+		enableScte35AdMarkers: "SCTE-35 を広告マーカーに反映",
 		encoderVersion: "エンコーダーバージョン",
 		encodingPlacementAdvanced: "エンコーディングの配置(詳細設定)",
 		endpointTakesOnlyAnInfrastructureIdIt:
@@ -8303,7 +8345,7 @@ export const ja = {
 		input: "入力",
 		inputIdOrPasteOneFromAnother:
 			"入力 ID(他組織のものを貼り付けても構いません)",
-		inputKind: "入力種別",
+		inputKind: "入力方式",
 		inputName: "入力名",
 		insertExtXProgramDateTimeTags: "EXT-X-PROGRAM-DATE-TIME タグを挿入する",
 		intervalSeconds: "間隔 (秒)",
@@ -8377,7 +8419,7 @@ export const ja = {
 			"の保存ができます。バケットとプレフィックスの組み合わせに名前を付けたショートカットで、VOD ウィザードの「ストレージを参照…」でワンクリックの選択肢として表示されます。",
 		navigateToTheDestinationPrefixThenUse:
 			"宛先のプレフィックスまで移動し、それを出力のベースとして使用してください。",
-		neverReUploadNull: "再アップロードしない (null)",
+		neverReUploadNull: "再アップロードしない",
 		newLiveChannel: "ライブチャンネルを作成",
 		next: "次へ",
 		noBackupsTheSingleSrtConnectionIs:
@@ -8440,10 +8482,10 @@ export const ja = {
 		playerFailedToLoad: "プレイヤーの読み込みに失敗しました",
 		playlistTagsAreWrittenAtTheManifest:
 			"のプレイリストタグはマニフェストレベルで書き出されます。セグメント内の",
-		poisCredentialId: "POIS 認証情報 ID",
+		poisCredentialId: "POIS 認証情報（任意）",
 		poisEndpoint: "POIS エンドポイント",
 		poisEndpointVaultCredentialUsernamePasswordI:
-			"保存済みの POIS_ENDPOINT 認証情報（ユーザー名 + パスワード）の ID を指定します。空欄の場合、POIS に認証なしで接続します。",
+			"認証が必要な場合は、接続先のユーザー名とパスワードを登録した認証情報を選びます。",
 		port: "ポート",
 		prefixBreadcrumb: "プレフィックスのパンくず",
 		preset: "プリセット",
@@ -8514,7 +8556,7 @@ export const ja = {
 		segmenttemplateVsSegmenttimeline:
 			"SegmentTemplate と SegmentTimeline の比較",
 		selectABitmovinAccountInStep1:
-			"作成する前に、ステップ 1 で Bitmovin アカウントを選択してください。",
+			"基本で Bitmovin アカウントを選択してください。",
 		selectAccount: "アカウントを選択…",
 		selectBucket: "バケットを選択…",
 		selectCredential: "認証情報を選択…",
@@ -9359,7 +9401,7 @@ export const ja = {
 	schedule: {
 		upcomingCaption: "今後 7 日間の予約済みスケジュールアクション",
 		/* The three times schedule input delivery, program start and channel stop. Channel provisioning begins immediately after creation. */
-		enableAtCreation: "入力送出・番組・停止の予定を設定",
+		enableAtCreation: "番組時刻と自動停止を設定する",
 		/* Always distinguish scheduled delivery time from encoder startup time. */
 		provisionsNote:
 			"チャンネルは作成後すぐに起動準備を開始します（入力送出予定時刻まで待機しません）。",

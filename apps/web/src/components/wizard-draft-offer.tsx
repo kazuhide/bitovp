@@ -9,6 +9,7 @@ export function WizardDraftOffer({
 	kind = "vod",
 	restore,
 	discard,
+	continueLabel,
 	legacySettings,
 	retainedSettings,
 	legacyVersion,
@@ -18,6 +19,7 @@ export function WizardDraftOffer({
 	kind?: "vod" | "live";
 	restore: () => void;
 	discard: () => void;
+	continueLabel?: string;
 	legacySettings?: DraftValue;
 	retainedSettings?: DraftValue;
 	legacyVersion?: boolean;
@@ -67,7 +69,7 @@ export function WizardDraftOffer({
 			) : null}
 			{available && (
 				<Button size="sm" variant="ghost" onClick={discard}>
-					{t("wizardDraft.discard")}
+					{continueLabel ?? t("wizardDraft.discard")}
 				</Button>
 			)}
 		</div>

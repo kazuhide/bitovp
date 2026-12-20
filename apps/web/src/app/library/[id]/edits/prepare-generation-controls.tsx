@@ -736,27 +736,29 @@ export function PrepareGenerationControls({
 				<>
 					{renderMode === "DRAFT" && preparationTarget ? (
 						<>
-							<details className="space-y-4">
+							<details>
 								<summary className="cursor-pointer text-sm text-zinc-300">
 									{c.projectSettings}
 								</summary>
-								<GenerationSettings
-									allowPresentation={renderMode === "DRAFT"}
-									trailerMode={Boolean(trailer)}
-									allowLocalStory={eligibility.localStoryAvailable === true}
-									allowCuda={allowCuda}
-									allowJapaneseCaptions={
-										eligibility.captionTranslationAvailable === true
-									}
-									value={
-										hasAudio === false
-											? { ...settings, captions: "OFF" }
-											: settings
-									}
-									hasAudio={hasAudio}
-									disabled={blocked}
-									onChange={setSettings}
-								/>
+								<div className="mt-4">
+									<GenerationSettings
+										allowPresentation={renderMode === "DRAFT"}
+										trailerMode={Boolean(trailer)}
+										allowLocalStory={eligibility.localStoryAvailable === true}
+										allowCuda={allowCuda}
+										allowJapaneseCaptions={
+											eligibility.captionTranslationAvailable === true
+										}
+										value={
+											hasAudio === false
+												? { ...settings, captions: "OFF" }
+												: settings
+										}
+										hasAudio={hasAudio}
+										disabled={blocked}
+										onChange={setSettings}
+									/>
+								</div>
 							</details>
 							<form
 								id={`${id}-create`}

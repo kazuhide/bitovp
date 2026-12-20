@@ -84,3 +84,43 @@ describe("wizard step labels", () => {
 		});
 	}
 });
+
+// Only cross-step instructions are in scope. Sequence numbers on the actual
+// step buttons, version numbers, and technical constants are intentional.
+const numberedInstruction =
+	/(?:step|ステップ)\s*[0-9０-９]|[0-9０-９][.．、]\s*(?:基本|出力|ラダー|エンコーディング|Basics|Output|Ladder|Encoding)/iu;
+it("references wizard sections by name, including both account reminders", () => {
+	for (const messages of [ja, en]) {
+		for (const key of [
+			"aisaLive.configureOutput",
+			"liveOutputs.destinationHelp",
+			"fields.lmiEnableNielsen",
+			"wizard.encodingModeFromLadderHint",
+			"wizard.selectABitmovinAccountInStep1",
+			"ui.selectABitmovinAccountInStep1",
+		]) {
+			const text = value(messages, key);
+			expect(text, key).not.toMatch(numberedInstruction);
+			expect(text.trim(), key).not.toBe("");
+		}
+		for (const key of [
+			"ui.selectABitmovinAccountInStep1",
+			"wizard.selectABitmovinAccountInStep1",
+		]) {
+			expect(value(messages, key)).toBe(
+				messages === ja
+					? "基本で Bitmovin アカウントを選択してください。"
+					: "Select a Bitmovin account in Basics.",
+			);
+		}
+	}
+	for (const sample of [
+		"ステップ１で選択",
+		"4. 出力",
+		"Go to Step 4",
+		"6. Encoding",
+	])
+		expect(sample).toMatch(numberedInstruction);
+	for (const sample of ["MediaPackage v2", "出力設定", "H.265", "SCTE-35"])
+		expect(sample).not.toMatch(numberedInstruction);
+});

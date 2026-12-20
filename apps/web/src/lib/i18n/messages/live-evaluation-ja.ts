@@ -1,7 +1,7 @@
 export const liveEvaluation = {
 	general: "一般配信",
 	operations: "伝送・運用",
-	platforms: "中継・実験",
+	platforms: "外部オリジン連携・実験",
 	chooseStorage:
 		"S3、S3 互換、Google Cloud Storage、Azure Blob の認証情報を選び、バケットまたはコンテナを指定してください。",
 	region:
@@ -33,7 +33,7 @@ export const liveEvaluation = {
 	unlimited: "配信時間の上限なし",
 	paths: "出力パス",
 	recording: "録画先",
-	relay: "専用中継先のルートは再配信時も共通です。",
+	relay: "専用の取り込み先のルートは再配信時も共通です。",
 	isolated: "再配信時は配信回ごとに別のフォルダーへ保存します。",
 	demo: "デモで参照できる保存先は模擬の S3 と S3 互換ストレージです。実際の映像送出やエンコーダーへの接続は行いません。",
 } as const;
@@ -60,9 +60,9 @@ export const liveEvaluationSetup = {
 	"live-archive-mp4": "ライブ配信と MP4 録画",
 	"live-archive-mp4Help":
 		"配信する映像と音声を各1本録画します。配信を停止してから MP4 ファイルを再生してください。",
-	"cmaf-abr-30fps": "MediaPackage v2 中継・30 fps",
+	"cmaf-abr-30fps": "MediaPackage v2 向け（CMAF・30 fps）",
 	"cmaf-abr-30fpsHelp":
-		"固定 RTMPS で入力し、Live Media Ingest の中継先に映像3段と音声1本を1.6秒の CMAF セグメントで送ります。",
+		"固定 RTMPS で入力し、Live Media Ingest の取り込み先に映像3段と音声1本を1.6秒の CMAF セグメントで送ります。",
 } as const;
 
 export const liveEvaluationGallery = {

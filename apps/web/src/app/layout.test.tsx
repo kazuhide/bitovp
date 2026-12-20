@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LOCALE_COOKIE } from "@/lib/i18n";
+import { THEMES } from "@/lib/theme";
 
 /**
  * `<html lang>` had no test, and I nearly shipped it claiming otherwise.
@@ -58,16 +59,20 @@ beforeEach(() => {
 });
 
 describe("RootLayout", () => {
-	it("resolves the appearance cookie into the first HTML response", async () => {
-		cookieJar.set("bitovp-theme", "paper");
+	it.each(THEMES)("resolves %s into the first HTML response", async (theme) => {
+		cookieJar.set("bitovp-theme", theme);
 		const tree = await RootLayout({ children: null });
-		expect(tree.props["data-theme"]).toBe("paper");
+		expect(tree.props["data-theme"]).toBe(theme);
 	});
 
-	it("ignores an unknown appearance cookie", async () => {
-		cookieJar.set("bitovp-theme", "invalid");
+	it.each([
+		undefined,
+		"",
+		"invalid",
+	])("uses Paper when the cookie is %s", async (theme) => {
+		if (theme !== undefined) cookieJar.set("bitovp-theme", theme);
 		const tree = await RootLayout({ children: null });
-		expect(tree.props["data-theme"]).toBe("neon");
+		expect(tree.props["data-theme"]).toBe("paper");
 	});
 
 	it("stamps the cookie's locale into <html lang>", async () => {

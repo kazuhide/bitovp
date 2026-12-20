@@ -56,8 +56,8 @@ describe("WizardPlanLayout", () => {
 	it("uses the default VOD tracks and retains the direct preview column", () => {
 		const { aside, layout, handle } = renderPlan("VOD form");
 		expect(layout.current).toHaveClass(
-			"xl:grid-cols-[minmax(0,1fr)_clamp(18rem,32%,26.25rem)]",
-			"min-[90rem]:grid-cols-[minmax(0,1fr)_26.25rem]",
+			"xl:grid-cols-[minmax(0,1fr)_clamp(288px,32%,420px)]",
+			"min-[90rem]:grid-cols-[minmax(0,1fr)_420px]",
 			"gap-6",
 		);
 		expect(aside.current?.parentElement).toBe(layout.current);

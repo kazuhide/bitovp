@@ -24,8 +24,9 @@ const MIN_FORM_WIDTH = 384;
 const MIN_PREVIEW_WIDTH = 288;
 const KEYBOARD_STEP = 32;
 
+// Match the pixel bounds of the resizer so text zoom cannot squeeze the form.
 const DEFAULT_COLUMNS =
-	"xl:grid-cols-[minmax(0,1fr)_clamp(18rem,32%,26.25rem)] min-[90rem]:grid-cols-[minmax(0,1fr)_26.25rem]";
+	"xl:grid-cols-[minmax(0,1fr)_clamp(288px,32%,420px)] min-[90rem]:grid-cols-[minmax(0,1fr)_420px]";
 const RESIZED_COLUMNS = "xl:grid-cols-[minmax(0,1fr)_var(--wizard-plan-width)]";
 
 function loadPlanWidth() {
@@ -144,7 +145,71 @@ export function useWizardPlanPlacement(fullWidth = false) {
 			focusHome.current = undefined;
 	}
 
+	// Radix restores the trigger asynchronously on close. Defer field focus
+	// until that handoff, including when the destination is a different step.
+	type FieldTarget = string | (() => string | undefined);
+	const pendingField = useRef<FieldTarget | null>(null);
+	const [jump, setJump] = useState<{ id: FieldTarget }>();
+	function goToWizardField(id: FieldTarget, navigate?: () => void) {
+		if (drawerOpen && !docked) pendingField.current = id;
+		else setJump({ id });
+		setShowPlan(false);
+		navigate?.();
+	}
+	useLayoutEffect(() => {
+		if (!jump) return;
+		const root = wizard.current;
+		if (!root) return;
+		let frame: number | undefined;
+		let attempts = 0;
+		function reveal() {
+			if (!root?.isConnected) return;
+			const id = typeof jump?.id === "function" ? jump.id() : jump?.id;
+			const element = document.getElementById(id ?? "");
+			if (element && root.contains(element)) {
+				const parents: HTMLDetailsElement[] = [];
+				for (
+					let p: HTMLElement | null = element;
+					p && p !== root;
+					p = p.parentElement
+				) {
+					if (p instanceof HTMLDetailsElement && !p.open) parents.unshift(p);
+				}
+				for (const parent of parents) parent.open = true;
+				const interactive =
+					"input:not([type=hidden]):enabled,select:enabled,textarea:enabled,button:enabled,[tabindex]:not(:disabled)";
+				const target = element.matches(interactive)
+					? element
+					: (element.querySelector<HTMLElement>(
+							"input:not([type=hidden]):enabled,select:enabled,textarea:enabled",
+						) ?? element.querySelector<HTMLElement>(`${interactive},summary`));
+				if (target && !target.closest("[hidden],[inert]")) {
+					target.focus({ preventScroll: true });
+					if (document.activeElement === target) {
+						target.scrollIntoView?.({ block: "center", inline: "nearest" });
+						return;
+					}
+				}
+			}
+			if (++attempts < 8 && typeof requestAnimationFrame === "function")
+				frame = requestAnimationFrame(reveal);
+			else
+				root
+					.querySelector<HTMLElement>("nav button[aria-current=step]")
+					?.focus();
+		}
+		reveal();
+		return () => {
+			if (frame !== undefined) cancelAnimationFrame(frame);
+		};
+	}, [jump]);
 	function restorePlanFocus(event: Event) {
+		if (pendingField.current !== null) {
+			event.preventDefault();
+			setJump({ id: pendingField.current });
+			pendingField.current = null;
+			return;
+		}
 		const target = planTrigger.current ?? planColumn.current;
 		if (target) {
 			event.preventDefault();
@@ -159,6 +224,7 @@ export function useWizardPlanPlacement(fullWidth = false) {
 		planColumn,
 		inlinePreview,
 		layoutFocus: { ref: wizard, onFocusCapture, onBlurCapture },
+		goToWizardField,
 		restorePlanFocus,
 	};
 }

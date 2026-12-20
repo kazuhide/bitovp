@@ -846,88 +846,90 @@ export function FileQcDetailClient({
 					<InspectionSummary job={job} />
 					<details
 						open={structureOnly ? true : undefined}
-						className="space-y-2 rounded-md border border-zinc-800 px-3 py-2"
+						className="rounded-md border border-zinc-800 px-3 py-2"
 					>
 						<summary className="cursor-pointer text-sm font-medium text-zinc-200">
 							{locale === "ja" ? "技術情報" : "Technical details"}
 						</summary>
-						<section className="space-y-2">
-							<h2 className="font-medium text-sm text-zinc-100">
-								{t("fileQc.provenance")}
-							</h2>
-							{structureOnly && job.acquisition ? (
-								<>
-									<p className="text-sm text-zinc-400">
-										{t("fileQc.notAssessed")}
-									</p>
+						<div className="mt-2 space-y-2">
+							<section className="space-y-2">
+								<h2 className="font-medium text-sm text-zinc-100">
+									{t("fileQc.provenance")}
+								</h2>
+								{structureOnly && job.acquisition ? (
+									<>
+										<p className="text-sm text-zinc-400">
+											{t("fileQc.notAssessed")}
+										</p>
+										<dl className="grid gap-2 sm:grid-cols-2">
+											<Fact
+												title={t(
+													structureVersionId
+														? "fileQc.inspectionVersionId"
+														: "fileQc.inspectionEtag",
+												)}
+											>
+												<code>
+													{structureVersionId ??
+														job.sourceIdentity?.etag ??
+														t("fileQc.unresolved")}
+												</code>
+											</Fact>
+											<Fact title={t("fileQc.toolVersions")}>
+												ffprobe {job.acquisition.tools.ffprobeVersion} ·
+												MediaInfo {job.acquisition.tools.mediaInfoVersion}
+											</Fact>
+											<Fact title={t("fileQc.structureBytesRead")}>
+												{formatBytes(job.acquisition.bytesTransferred)}
+											</Fact>
+											<Fact title={t("fileQc.structureRangeRequests")}>
+												{job.acquisition.requests.range}
+											</Fact>
+										</dl>
+									</>
+								) : provenance.success ? (
 									<dl className="grid gap-2 sm:grid-cols-2">
-										<Fact
-											title={t(
-												structureVersionId
-													? "fileQc.inspectionVersionId"
-													: "fileQc.inspectionEtag",
-											)}
-										>
-											<code>
-												{structureVersionId ??
-													job.sourceIdentity?.etag ??
-													t("fileQc.unresolved")}
-											</code>
+										<Fact title="SHA-256">
+											<code>{provenance.data.target.sha256}</code>
+										</Fact>
+										{provenance.data.target.objectVersion ? (
+											<Fact title={t("fileQc.sourceVersion")}>
+												<code>{provenance.data.target.objectVersion}</code>
+											</Fact>
+										) : null}
+										<Fact title={t("fileQc.profileDigest")}>
+											<code>{provenance.data.target.profileDigest}</code>
 										</Fact>
 										<Fact title={t("fileQc.toolVersions")}>
-											ffprobe {job.acquisition.tools.ffprobeVersion} · MediaInfo{" "}
-											{job.acquisition.tools.mediaInfoVersion}
-										</Fact>
-										<Fact title={t("fileQc.structureBytesRead")}>
-											{formatBytes(job.acquisition.bytesTransferred)}
-										</Fact>
-										<Fact title={t("fileQc.structureRangeRequests")}>
-											{job.acquisition.requests.range}
+											{[
+												["FFmpeg", provenance.data.runtime.ffmpegVersion],
+												["ffprobe", provenance.data.runtime.ffprobeVersion],
+												["MediaInfo", provenance.data.runtime.mediaInfoVersion],
+											]
+												.map(
+													([name, version]) =>
+														`${name} ${version ?? t("fileQc.unresolved")}`,
+												)
+												.join(" · ")}
 										</Fact>
 									</dl>
-								</>
-							) : provenance.success ? (
-								<dl className="grid gap-2 sm:grid-cols-2">
-									<Fact title="SHA-256">
-										<code>{provenance.data.target.sha256}</code>
-									</Fact>
-									{provenance.data.target.objectVersion ? (
-										<Fact title={t("fileQc.sourceVersion")}>
-											<code>{provenance.data.target.objectVersion}</code>
-										</Fact>
-									) : null}
-									<Fact title={t("fileQc.profileDigest")}>
-										<code>{provenance.data.target.profileDigest}</code>
-									</Fact>
-									<Fact title={t("fileQc.toolVersions")}>
-										{[
-											["FFmpeg", provenance.data.runtime.ffmpegVersion],
-											["ffprobe", provenance.data.runtime.ffprobeVersion],
-											["MediaInfo", provenance.data.runtime.mediaInfoVersion],
-										]
-											.map(
-												([name, version]) =>
-													`${name} ${version ?? t("fileQc.unresolved")}`,
-											)
-											.join(" · ")}
-									</Fact>
-								</dl>
-							) : (
-								<p className="text-sm text-zinc-400">
-									{t("fileQc.unresolved")}
-								</p>
-							)}
-						</section>
-						<JsonDetails
-							title={t("fileQc.measurements")}
-							value={job.structuralProbe}
-						/>
-						{!structureOnly ? (
+								) : (
+									<p className="text-sm text-zinc-400">
+										{t("fileQc.unresolved")}
+									</p>
+								)}
+							</section>
 							<JsonDetails
-								title={t("fileQc.signals")}
-								value={job.signalSummary}
+								title={t("fileQc.measurements")}
+								value={job.structuralProbe}
 							/>
-						) : null}
+							{!structureOnly ? (
+								<JsonDetails
+									title={t("fileQc.signals")}
+									value={job.signalSummary}
+								/>
+							) : null}
+						</div>
 					</details>
 					{job.recommendedActions !== null ? (
 						<JsonDetails

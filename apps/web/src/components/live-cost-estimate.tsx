@@ -31,14 +31,21 @@ export function LiveCostEstimate({
 	plan,
 	bitmovinAccountId,
 	defaultMinutes,
+	estimate,
+	canRecalculate,
 }: {
 	plan: LiveChannelPlan | null;
 	bitmovinAccountId: string | null;
 	defaultMinutes: number;
+	estimate?: { value?: string; onChange: (value?: string) => void };
+	canRecalculate?: boolean;
 }) {
 	const { t } = useT();
 	const minutesId = useId();
-	const [minutesRaw, setMinutesRaw] = useState(String(defaultMinutes));
+	const [local, setLocal] = useState<string>();
+	const minutesRaw =
+		(estimate ? estimate.value : local) ?? String(defaultMinutes);
+	const setMinutesRaw = estimate ? estimate.onChange : setLocal;
 
 	const account = useQuery({
 		queryKey: ["bitmovin-account", bitmovinAccountId],
@@ -77,6 +84,15 @@ export function LiveCostEstimate({
 							onChange={(e) => setMinutesRaw(e.target.value)}
 						/>
 					</Field>
+					{canRecalculate && estimate?.value !== undefined ? (
+						<button
+							type="button"
+							className="mt-1 text-emerald-400 text-xs hover:underline"
+							onClick={() => setMinutesRaw(undefined)}
+						>
+							{t("wizardGuide.refreshMinutes")}
+						</button>
+					) : null}
 				</div>
 				{result?.kind === "estimate" ? (
 					<p className="pb-2 text-sm text-zinc-200">

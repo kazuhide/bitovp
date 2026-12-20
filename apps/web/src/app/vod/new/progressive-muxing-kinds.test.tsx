@@ -539,8 +539,11 @@ describe("the audio that goes into the file", () => {
 			"a128",
 		);
 		expect(
-			(screen.getByLabelText(/Build one for this track/) as HTMLInputElement)
-				.checked,
+			(
+				screen.getByLabelText(
+					"Create a separate container for this track",
+				) as HTMLInputElement
+			).checked,
 		).toBe(false);
 		expect(buildPlan(latest.state).muxings).toEqual([
 			expect.objectContaining({
@@ -561,9 +564,17 @@ describe("the audio that goes into the file", () => {
 			"a128",
 		);
 		expect(
-			(screen.getByLabelText(/Build one for this track/) as HTMLInputElement)
-				.checked,
+			(
+				screen.getByLabelText(
+					"Create a separate container for this track",
+				) as HTMLInputElement
+			).checked,
 		).toBe(false);
+		await userEvent.click(
+			screen.getByRole("button", {
+				name: "Create a separate container for this track — more information",
+			}),
+		);
 		// What an AAC track inside a .mov is told. The WebM row used to say
 		// nothing here, because nothing could carry an Opus track.
 		expect(

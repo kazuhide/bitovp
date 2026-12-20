@@ -634,7 +634,7 @@ export function filesNeedOneMode(
 }
 
 /**
- * HEVCv2 takes the whole job: every file in it, and the switch in Basics on. A job
+ * HEVCv2 takes the whole job: every file in it, and the switch in Encoding on. A job
  * that has it otherwise cannot be built into a plan. True for one that has HEVCv2
  * in a file and is such a job, for the screen to say on the codec.
  */
@@ -647,7 +647,7 @@ export function hevcV2NotAlone(state: WizardState): boolean {
 
 /**
  * HEVCv2 profiles apply to every video in the job. The format screen selects a
- * profile with the codec. Basics also allows selecting the profile first.
+ * profile with the codec. An existing profile can remain after changing codecs.
  */
 export function bcfOverrideAlone(
 	state: Pick<WizardState, "internal" | "videos">,
@@ -1249,7 +1249,7 @@ export const FILE_OUTPUT_FIELD_HOME: Record<
 	// Judged per rendition below.
 	videos: "shown",
 	audios: "shown",
-	// The switch HEVCv2 needs. Basics shows it to an account that may use the codec,
+	// The switch HEVCv2 needs. Encoding shows it to an account that may use the codec,
 	// in this view as in the full one, and the format screen offers the codec then.
 	internal: "shown",
 	audioGuard: "ladder",

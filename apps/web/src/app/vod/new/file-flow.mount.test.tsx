@@ -357,9 +357,11 @@ describe("VodWizard — the file-output flow", () => {
 		expect(value).toHaveValue("original");
 		fireEvent.change(value, { target: { value: "edited" } });
 		await user.click(screen.getByRole("button", { name: "Save" }));
-		await user.click(
-			screen.getByText("SCTE-35 triggers", { selector: "summary" }),
-		);
+		expect(
+			screen
+				.getByText("SCTE-35 triggers (1)", { selector: "summary" })
+				.closest("details"),
+		).toHaveAttribute("open");
 		const metadata = screen.getByLabelText("SCTE-35 message (Base64)");
 		expect(metadata).toHaveValue(base64EncodedMetadata);
 		fireEvent.change(metadata, { target: { value: "" } });
@@ -644,6 +646,72 @@ describe("VodWizard — the file-output flow", () => {
 		link.addEventListener("click", (event) => event.preventDefault());
 		await userEvent.click(link);
 		expect(document.cookie).toContain(`${VOD_FLOW_COOKIE}=streaming`);
+	});
+
+	it.each([
+		"file",
+		"streaming",
+	] as const)("switches from %s twice with no confirmation for pristine or shared values", async (flow) => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow={flow} />);
+		const first = flow === "file" ? "Export files" : "Package for streaming";
+		const other = flow === "file" ? "Package for streaming" : "Export files";
+		await user.click(screen.getByRole("link", { name: other }));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(screen.getByRole("link", { name: other })).toHaveAttribute(
+			"aria-current",
+			"page",
+		);
+		await user.type(screen.getByLabelText("Job name"), "shared");
+		await user.selectOptions(
+			screen.getByLabelText("Bitmovin account"),
+			accountId,
+		);
+		await user.selectOptions(
+			screen.getByLabelText("Cloud region"),
+			"AWS_US_WEST_2",
+		);
+		fireEvent.change(screen.getByLabelText("Pinned encoder version"), {
+			target: { value: "2.325.0" },
+		});
+		await user.click(screen.getByRole("button", { name: "2. Sources" }));
+		fireEvent.change(screen.getByLabelText(/^Object path/i), {
+			target: { value: "clip.mp4" },
+		});
+		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+		await user.click(screen.getByRole("link", { name: first }));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(screen.getByRole("link", { name: first })).toHaveAttribute(
+			"aria-current",
+			"page",
+		);
+		expect(screen.getByLabelText("Job name")).toHaveValue("shared");
+		expect(screen.getByLabelText("Bitmovin account")).toHaveValue(accountId);
+		expect(screen.getByLabelText("Cloud region")).toHaveValue("AWS_US_WEST_2");
+		expect(screen.getByLabelText("Pinned encoder version")).toHaveValue(
+			"2.325.0",
+		);
+		await user.click(screen.getByRole("button", { name: "2. Sources" }));
+		expect(screen.getByLabelText(/^Object path/i)).toHaveValue("clip.mp4");
+	});
+
+	it("protects streaming-specific edits and restores the originating flow link on cancel", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await user.click(screen.getByRole("button", { name: "3. Ladder" }));
+		fireEvent.change(screen.getByLabelText("Video 1 bitrate"), {
+			target: { value: "1234567" },
+		});
+		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+		const files = screen.getByRole("link", { name: "Export files" });
+		await user.click(files);
+		const confirm = screen.getByRole("dialog", {
+			name: "Change what to create?",
+		});
+		await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(files).toHaveFocus());
+		await user.click(screen.getByRole("button", { name: "3. Ladder" }));
+		expect(screen.getByLabelText("Video 1 bitrate")).toHaveValue(1234567);
 	});
 
 	it("carries common inputs across a flow change without losing the job in progress", async () => {
@@ -1964,7 +2032,7 @@ describe("VodWizard — the file-output flow", () => {
 		await waitFor(() => expect(start).toBeEnabled());
 	});
 
-	it("offers HEVCv2 to an account that may use it, with its switch in Basics, and to no other", async () => {
+	it("offers HEVCv2 to an account that may use it, with its switch in Encoding, and to no other", async () => {
 		const user = userEvent.setup();
 		await restore(ready);
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
@@ -1997,7 +2065,7 @@ describe("VodWizard — the file-output flow", () => {
 		// It takes the whole job, and says so while another file is in another codec.
 		await user.click(screen.getByRole("button", { name: "Add file" }));
 		const WHOLE_JOB =
-			"Choose HEVCv2 for every file and enable HEVCv2 in Basics.";
+			"Choose HEVCv2 for every file and enable HEVCv2 in Encoding.";
 		const codecOf = (n: number) =>
 			within(screen.getByRole("group", { name: `File ${n}` })).getByRole(
 				"combobox",
@@ -2025,9 +2093,12 @@ describe("VodWizard — the file-output flow", () => {
 		await user.selectOptions(container, "MPEG-TS (.ts)");
 		expect(codec).toHaveValue("H265V2");
 
-		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+		await user.click(
+			screen.getByRole("button", { name: "HEVCv2 settings in Encoding" }),
+		);
 		const override = screen.getByRole("checkbox", { name: "BCF override" });
 		expect(override).toBeChecked();
+		expect(override).toHaveFocus();
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
 		await user.selectOptions(
 			screen.getByRole("combobox", { name: "Container" }),
@@ -2042,14 +2113,15 @@ describe("VodWizard — the file-output flow", () => {
 		expect(
 			screen.getByRole("combobox", { name: "Encoding mode" }),
 		).toBeEnabled();
-		await user.click(screen.getByRole("button", { name: "1. Basics" }));
 		expect(
-			screen.getByRole("checkbox", { name: "BCF override" }),
-		).not.toBeChecked();
+			screen.queryByRole("button", { name: "HEVCv2 settings in Encoding" }),
+		).toBeNull();
+		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
+		expect(screen.queryByRole("checkbox", { name: "BCF override" })).toBeNull();
 		expect(steps()).toHaveLength(6);
 	});
 
-	it("says what HEVCv2 needs of a file, takes no H.265 setting it has not, and says in Basics when its switch is on alone", async () => {
+	it("says what HEVCv2 needs of a file, takes no H.265 setting it has not, and shows a stray profile in Encoding", async () => {
 		const user = userEvent.setup();
 		const plain = apiFetch.getMockImplementation();
 		apiFetch.mockImplementation(async (url: string, init?: RequestInit) =>
@@ -2097,19 +2169,22 @@ describe("VodWizard — the file-output flow", () => {
 		await user.clear(height);
 		expect(height).not.toHaveAccessibleDescription();
 
+		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
+		expect(screen.queryByRole("checkbox", { name: "BCF override" })).toBeNull();
+		cleanup();
+		await restore(
+			{ ...ready, internal: { hevcV2: { bcfVersion: "legacy-profile" } } },
+			5,
+		);
 		const ALONE =
-			"“BCF override” is for HEVCv2, and no file uses it. Choose HEVCv2 for every file in the Format step, or switch this off: the job cannot start as it is.";
-		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+			"No video uses HEVCv2. Select HEVCv2 for every video or turn off BCF override to start the job.";
 		const override = () =>
 			screen.getByRole("checkbox", { name: "BCF override" });
-		expect(override()).not.toBeChecked();
-		expect(screen.queryByText(ALONE)).toBeNull();
-		await user.click(override());
-		expect(screen.getByText(ALONE)).toHaveAttribute("role", "alert");
+		expect(await screen.findByText(ALONE)).toHaveAttribute("role", "alert");
 		expect(override()).toHaveAccessibleDescription(ALONE);
 		await user.click(override());
 		expect(screen.queryByText(ALONE)).toBeNull();
-		await user.click(override());
+		expect(screen.queryByRole("checkbox", { name: "BCF override" })).toBeNull();
 		await user.click(screen.getByRole("button", { name: "3. Format" }));
 		await user.type(
 			screen.getByRole("spinbutton", { name: "Height (p)" }),
@@ -2119,7 +2194,7 @@ describe("VodWizard — the file-output flow", () => {
 			screen.getByRole("combobox", { name: "Codec" }),
 			"HEVCv2",
 		);
-		await user.click(screen.getByRole("button", { name: "1. Basics" }));
+		await user.click(screen.getByRole("button", { name: "5. Encoding" }));
 		expect(override()).toBeChecked();
 		expect(screen.queryByText(ALONE)).toBeNull();
 	});
@@ -2482,11 +2557,18 @@ describe("VodWizard — the file-output flow", () => {
 			"a64",
 			"a6",
 		]);
-		expect(
-			document.getElementById("wz-mx-a-1-own"),
-		).toHaveAccessibleDescription(
-			"No container of its own — this track ships only inside the video containers that carry it.",
-		);
+		const second = document.getElementById("wz-mx-a-1");
+		if (!second) throw new Error("Missing audio row");
+		const toggle = within(second).getByRole("checkbox", {
+			name: "Create a separate container for this track",
+		});
+		const help = within(second).getByRole("button", {
+			name: "Create a separate container for this track — more information",
+		});
+		await user.click(help);
+		expect(await screen.findByText(/No container of its own/)).toBeVisible();
+		expect(toggle).not.toBeChecked();
+		await user.keyboard("{Escape}");
 		await user.selectOptions(carried(), "");
 		await user.selectOptions(carried(), "a6");
 
@@ -3083,7 +3165,7 @@ describe("VodWizard — the file-output flow", () => {
 		expect(within(mode()).getAllByRole("option")[0]).toHaveTextContent(
 			"Use ladder encoding modes / presets",
 		);
-		expect(await help()).toContain("Set encoding modes or presets in step 3.");
+		expect(await help()).toContain("Set the mode or preset in the ladder.");
 	});
 
 	it("retains an unsaved custom data field when switching file views", async () => {

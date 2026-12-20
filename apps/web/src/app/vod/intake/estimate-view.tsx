@@ -325,42 +325,44 @@ export function IntakeResults({
 										</details>
 									)}
 									{row.operationCount !== undefined && (
-										<details className="mt-1 space-y-1">
+										<details className="mt-1">
 											<summary className="cursor-pointer text-sm text-zinc-200">
 												{copy.plan}
 											</summary>
-											<p className="text-xs text-zinc-400">
-												{copy.operationCount} {numeric(row.operationCount)}
-											</p>
-											<p className="break-all text-xs text-zinc-400">
-												{row.destinations?.join(", ")} · {row.outputPrefix}
-											</p>
-											<p className="text-xs text-zinc-400">
-												{copy.estimateInput} {row.inputCodec ?? copy.unknown} /{" "}
-												{numeric(row.inputBitrateMbps)} Mbps /{" "}
-												{numeric(row.durationSeconds)} s
-											</p>
-											{estimate && (
+											<div className="mt-1 space-y-1">
 												<p className="text-xs text-zinc-400">
-													{copy.encodeFactors}{" "}
-													{[
-														estimate.weightedOutputFactor,
-														estimate.codecMultiplier,
-														estimate.bitrateMultiplier,
-														estimate.passMultiplier,
-													]
-														.map(numeric)
-														.join(" × ")}
+													{copy.operationCount} {numeric(row.operationCount)}
 												</p>
-											)}
-											{row.warnings.map((warning) => (
-												<p
-													key={warning}
-													className="break-all text-xs text-amber-300"
-												>
-													{warning}
+												<p className="break-all text-xs text-zinc-400">
+													{row.destinations?.join(", ")} · {row.outputPrefix}
 												</p>
-											))}
+												<p className="text-xs text-zinc-400">
+													{copy.estimateInput} {row.inputCodec ?? copy.unknown}{" "}
+													/ {numeric(row.inputBitrateMbps)} Mbps /{" "}
+													{numeric(row.durationSeconds)} s
+												</p>
+												{estimate && (
+													<p className="text-xs text-zinc-400">
+														{copy.encodeFactors}{" "}
+														{[
+															estimate.weightedOutputFactor,
+															estimate.codecMultiplier,
+															estimate.bitrateMultiplier,
+															estimate.passMultiplier,
+														]
+															.map(numeric)
+															.join(" × ")}
+													</p>
+												)}
+												{row.warnings.map((warning) => (
+													<p
+														key={warning}
+														className="break-all text-xs text-amber-300"
+													>
+														{warning}
+													</p>
+												))}
+											</div>
 										</details>
 									)}
 								</div>

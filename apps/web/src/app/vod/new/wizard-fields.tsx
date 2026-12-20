@@ -2,7 +2,6 @@
 
 import { type ReactNode, useState } from "react";
 import { Field } from "@/components/ui/field";
-import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
@@ -15,52 +14,7 @@ import { cn } from "@/lib/utils";
  * defaults fill at parse — plans stay sample-minimal.
  */
 
-/** Collapsible section (<details>) for Advanced / extras groups. */
-export function Collapsible({
-	summary,
-	help,
-	children,
-	deferContent = false,
-	initialOpen = false,
-}: {
-	summary: string;
-	/**
-	 *  (owner 2026-08-20): the explanation that used to render as an
-	 * always-on paragraph at the top of the section. It moves behind a ? beside
-	 * the summary, so the section opens to its CONTROLS rather than to prose.
-	 *
-	 * `Field` has had this since #129; sections did not, which is why the
-	 * standalone paragraphs were the row's stated remainder.
-	 */
-	help?: ReactNode;
-	children: ReactNode;
-	/** Mount large optional editors on first open, then retain their state. */
-	deferContent?: boolean;
-	initialOpen?: boolean;
-}) {
-	const [activated, setActivated] = useState(initialOpen);
-	return (
-		<details
-			className="rounded-md border border-zinc-800 bg-zinc-900/40"
-			open={initialOpen || undefined}
-			onToggle={(event) => {
-				if (deferContent && event.currentTarget.open) setActivated(true);
-			}}
-		>
-			<summary className="cursor-pointer select-none px-3 py-2 font-medium text-xs text-zinc-300 hover:text-zinc-100">
-				{summary}
-				{help ? (
-					<span className="ml-1.5 inline-flex">
-						<HelpOverlay labelFor={summary}>{help}</HelpOverlay>
-					</span>
-				) : null}
-			</summary>
-			{!deferContent || activated ? (
-				<div className="space-y-3 border-zinc-800 border-t p-3">{children}</div>
-			) : null}
-		</details>
-	);
-}
+export { Collapsible } from "@/components/ui/collapsible";
 
 export const COMPACT_NUMBER_INPUT_CLASS = "min-w-0 w-32 max-w-full";
 

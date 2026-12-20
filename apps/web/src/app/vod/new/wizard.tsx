@@ -6,6 +6,7 @@ import {
 	checkDeliverySpec,
 	type DeliveryConstraint,
 	encodingPlanSchema,
+	INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION,
 	resolveStandaloneVodAnalysisTarget,
 	standaloneVodAnalysisSchema,
 	storedDeliveryPresetId,
@@ -25,6 +26,7 @@ import type { BitmovinAccountDto } from "@/app/settings/bitmovin/types";
 import { EncodingCustomDataEditor } from "@/components/encoding-custom-data-editor";
 import { StoragePicker } from "@/components/storage-picker";
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, FieldRowAction } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
@@ -549,6 +551,7 @@ export function VodWizard({
 		planColumn,
 		inlinePreview,
 		layoutFocus,
+		goToWizardField,
 		restorePlanFocus,
 	} = useWizardPlanPlacement(
 		step === 1 && Boolean(timeline) && !timelineConflictMessage,
@@ -698,16 +701,24 @@ export function VodWizard({
 			standaloneIssue = t("wizard.standaloneVodAnalysisTargetRequired");
 	}
 	const muxingEditor = useRef<HTMLDivElement>(null);
-	const [muxingIssue, setMuxingIssue] = useState<MuxingFormTarget>();
-	useEffect(() => {
-		if (muxingIssue) revealMuxingIssue(muxingEditor.current, muxingIssue);
-	}, [muxingIssue]);
-	const openIssueStep = (target: number, muxing?: MuxingFormTarget) => {
-		if (!visibleSteps.some((item) => item.step === target) && fileFlow)
-			setExpanded(true);
-		setMuxingIssue(target === 4 && muxing ? { ...muxing } : undefined);
-		setStep(target);
-		setShowPlan(false);
+	const [returnToReview, setReturnToReview] = useState(false);
+	const openIssueStep = (
+		target: number,
+		muxing?: MuxingFormTarget,
+		fieldId?: string,
+	) => {
+		const navigate = () => {
+			if (!visibleSteps.some((item) => item.step === target) && fileFlow)
+				setExpanded(true);
+			if (step === 7) setReturnToReview(true);
+			setStep(target);
+		};
+		goToWizardField(
+			target === 4 && muxing
+				? () => revealMuxingIssue(muxingEditor.current, muxing)
+				: (fieldId ?? "wz-step"),
+			step === target ? undefined : navigate,
+		);
 	};
 	const formChecks = vodFormChecks(
 		evaluation,
@@ -1201,6 +1212,7 @@ export function VodWizard({
 			...snapshots,
 			[activeFlow]: { state, step, expanded },
 		}));
+		setReturnToReview(false);
 		setActiveFlow(next);
 		setExpanded(
 			nextFile &&
@@ -1283,6 +1295,25 @@ export function VodWizard({
 							: state.inputFiles.at(-1);
 
 	const allCredentials = credentials.data ?? [];
+	function listNotice(query: {
+		isPending: boolean;
+		isError: boolean;
+		error: unknown;
+	}) {
+		if (query.isPending) return t("common.loading");
+		if (query.isError)
+			return t(
+				query.error instanceof ApiError && query.error.status === 403
+					? "wizardVod.listDenied"
+					: "wizardVod.listError",
+			);
+		return undefined;
+	}
+	const credentialNotice = listNotice(credentials);
+	const accountNotice = listNotice(accounts);
+	const missingAccount =
+		!!state.accountId &&
+		!accounts.data?.some((account) => account.id === state.accountId);
 	const outputSelectable = (provider: string) =>
 		outputKindForProvider(provider) !== null;
 	// "Bucket" / "Container" / "Host" depending on the output storage kind.
@@ -1392,10 +1423,39 @@ export function VodWizard({
 		</Button>
 	);
 
+	const nextCheck =
+		!imported && step !== 7 && !evaluation.ok && evaluation.inputIssues?.length
+			? formChecks[0]
+			: undefined;
+	const nextInput = nextCheck
+		? {
+				label: nextCheck.message,
+				stepLabel: nextCheck.label,
+				sameStep: step === nextCheck.step,
+				onSelect: () =>
+					openIssueStep(nextCheck.step, nextCheck.muxing, nextCheck.fieldId),
+				summary: (
+					<p className="text-zinc-300">
+						{t(fileFlow ? "vodFlow.file" : "vodFlow.streaming")}
+					</p>
+				),
+			}
+		: undefined;
 	const stepNavigation = {
 		steps: visibleSteps.map(({ step, label }) => ({ step, label: t(label) })),
 		currentStep: step,
-		onStepChange: setStep,
+		onStepChange: (target: number) => {
+			setReturnToReview(false);
+			setStep(target);
+		},
+		navigationDisabledReason:
+			submit.isPaused || updateTemplate.isPaused
+				? t("wizardVod.waiting")
+				: submit.isPending
+					? t("wizard.starting")
+					: updateTemplate.isPending
+						? t("wizard.saving")
+						: undefined,
 	};
 	return (
 		<WizardPlanLayout
@@ -1404,6 +1464,7 @@ export function VodWizard({
 			preview={
 				docked ? (
 					<PlanPreview
+						nextInput={nextInput}
 						docked
 						tabState={planPreviewTab}
 						evaluation={evaluation}
@@ -1815,6 +1876,19 @@ export function VodWizard({
 										{t("vodFlow.backToSimple")}
 									</Button>
 								) : null}
+								{step !== 7 && returnToReview ? (
+									<Button
+										variant="secondary"
+										size="sm"
+										onClick={() =>
+											goToWizardField("wz-review", () =>
+												stepNavigation.onStepChange(7),
+											)
+										}
+									>
+										{t("wizardGuide.backReview")}
+									</Button>
+								) : null}
 								{step !== 7 && !docked ? (
 									<Button
 										ref={planTrigger}
@@ -1905,7 +1979,14 @@ export function VodWizard({
 											value={state.accountId}
 											onChange={(e) => selectAccount(e.target.value)}
 										>
-											<option value="">{t("wizard.selectAccount")}</option>
+											<option value="">
+												{accountNotice ?? t("wizard.selectAccount")}
+											</option>
+											{missingAccount ? (
+												<option value={state.accountId} disabled>
+													{accountNotice ?? t("wizardVod.savedAccount")}
+												</option>
+											) : null}
 											{(accounts.data ?? []).map((account) => (
 												<option key={account.id} value={account.id}>
 													{account.label}
@@ -1923,27 +2004,29 @@ export function VodWizard({
 										: "flex flex-wrap items-start gap-x-4 gap-y-3"
 								}
 							>
-								<Field label={t("wizard.cloudRegion")} htmlFor="wz-region">
-									<SelectNative
-										id="wz-region"
-										className={docked ? undefined : "w-52 max-w-full"}
-										value={state.cloudRegion}
-										onChange={(e) => patch({ cloudRegion: e.target.value })}
-									>
-										{!BITMOVIN_CLOUD_REGIONS.some(
-											(region) => region === state.cloudRegion,
-										) ? (
-											<option value={state.cloudRegion}>
-												{state.cloudRegion}
-											</option>
-										) : null}
-										{BITMOVIN_CLOUD_REGIONS.map((region) => (
-											<option key={region} value={region}>
-												{region}
-											</option>
-										))}
-									</SelectNative>
-								</Field>
+								<div className="min-w-0 max-w-full">
+									<Field label={t("wizard.cloudRegion")} htmlFor="wz-region">
+										<SelectNative
+											id="wz-region"
+											className={docked ? undefined : "w-52 max-w-full"}
+											value={state.cloudRegion}
+											onChange={(e) => patch({ cloudRegion: e.target.value })}
+										>
+											{!BITMOVIN_CLOUD_REGIONS.some(
+												(region) => region === state.cloudRegion,
+											) ? (
+												<option value={state.cloudRegion}>
+													{state.cloudRegion}
+												</option>
+											) : null}
+											{BITMOVIN_CLOUD_REGIONS.map((region) => (
+												<option key={region} value={region}>
+													{region}
+												</option>
+											))}
+										</SelectNative>
+									</Field>
+								</div>
 								<div className="min-w-0 max-w-full">
 									<Field
 										label={t("wizard.encoderVersion")}
@@ -1956,53 +2039,37 @@ export function VodWizard({
 													: undefined
 										}
 									>
-										<div className="space-y-3">
-											<div className="flex flex-wrap gap-2">
-												<SelectNative
-													id="wz-version"
-													className={
-														docked ? "w-36 max-w-full" : "w-44 max-w-full"
-													}
-													value={
-														pinnedVersion ? "PINNED" : state.encoderVersion
-													}
-													onChange={(event) =>
-														patch({
-															encoderVersion:
-																event.target.value === "PINNED"
-																	? ""
-																	: event.target.value,
-														})
-													}
-												>
-													{ENCODER_VERSION_OPTIONS.map((version) => (
-														<option key={version} value={version}>
-															{version}
-														</option>
-													))}
-													<option value="PINNED">
-														{t("wizard.pinnedVersion")}
+										<div className="flex flex-wrap gap-2">
+											<SelectNative
+												id="wz-version"
+												className="w-52 max-w-full"
+												value={pinnedVersion ? "PINNED" : state.encoderVersion}
+												onChange={(event) =>
+													patch({
+														encoderVersion:
+															event.target.value === "PINNED"
+																? ""
+																: event.target.value,
+													})
+												}
+											>
+												{ENCODER_VERSION_OPTIONS.map((version) => (
+													<option key={version} value={version}>
+														{version}
 													</option>
-												</SelectNative>
-												{pinnedVersion ? (
-													<Input
-														aria-label={t("wizard.pinnedEncoderVersion")}
-														className="w-28 max-w-full"
-														placeholder="2.266.0"
-														value={state.encoderVersion}
-														onChange={(event) =>
-															patch({ encoderVersion: event.target.value })
-														}
-													/>
-												) : null}
-											</div>
-											{internalAllowed ? (
-												<HevcV2ProfileField
-													profile={state.internal?.hevcV2}
-													encoderVersion={state.encoderVersion}
-													profileAlone={simple && bcfOverrideAlone(state)}
-													onChange={(hevcV2) =>
-														patch({ internal: hevcV2 ? { hevcV2 } : undefined })
+												))}
+												<option value="PINNED">
+													{t("wizard.pinnedVersion")}
+												</option>
+											</SelectNative>
+											{pinnedVersion ? (
+												<Input
+													aria-label={t("wizard.pinnedEncoderVersion")}
+													className="w-32 max-w-full"
+													placeholder="2.266.0"
+													value={state.encoderVersion}
+													onChange={(event) =>
+														patch({ encoderVersion: event.target.value })
 													}
 												/>
 											) : null}
@@ -2015,6 +2082,7 @@ export function VodWizard({
 
 					{step === 1 && state.audioFile ? (
 						<InputFilesEditor
+							credentialNotice={credentialNotice}
 							state={state}
 							reservedKeys={inactiveInputKeys}
 							credentials={allCredentials}
@@ -2114,6 +2182,7 @@ export function VodWizard({
 										</summary>
 										<div className="mt-4">
 											<InputFilesEditor
+												credentialNotice={credentialNotice}
 												state={state}
 												reservedKeys={inactiveInputKeys}
 												credentials={allCredentials}
@@ -2126,6 +2195,7 @@ export function VodWizard({
 							) : (
 								<>
 									<InputFilesEditor
+										credentialNotice={credentialNotice}
 										state={state}
 										reservedKeys={inactiveInputKeys}
 										credentials={allCredentials}
@@ -2210,6 +2280,15 @@ export function VodWizard({
 						/>
 					) : null}
 
+					{step === 2 && internalAllowed && hasInternalProfile ? (
+						<Button
+							variant="secondary"
+							size="sm"
+							onClick={() => goToWizardField("wz-hevc-v2", () => setStep(5))}
+						>
+							{t("wizardVod.hevcSettings")}
+						</Button>
+					) : null}
 					{step === 2 && !qcOnly ? (
 						<SupplementalOutputs
 							purpose="captions"
@@ -2220,6 +2299,33 @@ export function VodWizard({
 
 					{step === 5 ? (
 						<>
+							{internalAllowed && hasInternalProfile ? (
+								<div className="space-y-2">
+									<HevcV2ProfileField
+										profile={state.internal?.hevcV2}
+										encoderVersion={state.encoderVersion}
+										profileAlone={bcfOverrideAlone(state)}
+										onChange={(hevcV2) =>
+											patch({ internal: hevcV2 ? { hevcV2 } : undefined })
+										}
+									/>
+
+									{state.internal?.hevcV2 &&
+									"useEncoderDefault" in state.internal.hevcV2 &&
+									state.encoderVersion !==
+										INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION ? (
+										<Button
+											variant="secondary"
+											size="sm"
+											onClick={() =>
+												goToWizardField("wz-version", () => setStep(0))
+											}
+										>
+											{t("wizardVod.changeVersion")}
+										</Button>
+									) : null}
+								</div>
+							) : null}
 							{state.audioFile ? (
 								<>
 									<LabelsAndInfrastructureSection
@@ -2275,6 +2381,7 @@ export function VodWizard({
 					{step === 3 ? (
 						<>
 							<StorageLocation
+								credentialNotice={credentialNotice}
 								idBase="wz-out"
 								credentials={allCredentials}
 								selectable={outputSelectable}
@@ -2334,66 +2441,57 @@ export function VodWizard({
 								}
 							/>
 							{outputKindHasAcl(state.output.kind) ? (
-								<label
-									htmlFor="wz-out-acl"
-									className="flex items-center gap-2 text-sm text-zinc-300"
-								>
-									<input
-										id="wz-out-acl"
-										type="checkbox"
-										className="h-4 w-4 accent-emerald-600"
-										checked={state.output.publicRead}
-										onChange={(e) =>
-											patch({
-												output: {
-													...state.output,
-													publicRead: e.target.checked,
-												},
-											})
-										}
-									/>
-									{t("wizard.aclPublicReadNeededForDirectPlayback")}
-								</label>
+								<CheckboxField
+									id="wz-out-acl"
+									label={t("wizard.aclPublicReadNeededForDirectPlayback")}
+									hint={
+										state.output.publicRead
+											? t("wizardVod.publicRead")
+											: undefined
+									}
+									checked={state.output.publicRead}
+									onChange={(publicRead) =>
+										patch({ output: { ...state.output, publicRead } })
+									}
+								/>
 							) : null}
 
-							<section
-								aria-labelledby="wz-mirrors-title"
-								className="space-y-3 border-zinc-800 border-t pt-3"
+							<Collapsible
+								id="wz-mirrors"
+								summary={
+									state.additionalOutputs.length
+										? t("wizardVod.configured", {
+												title: t("wizard.deliveryMirrors"),
+												count: state.additionalOutputs.length,
+											})
+										: t("wizardVod.optional", {
+												title: t("wizard.deliveryMirrors"),
+											})
+								}
+								initialOpen={state.additionalOutputs.length > 0}
+								help={t("wizardX.deliveryMirrorsHint")}
 							>
-								<WizardSectionHeader
-									titleId="wz-mirrors-title"
-									title={t("wizard.deliveryMirrors")}
-									titleAccessory={
-										<HelpOverlay
-											label={t("uiX.moreInformationFor", {
-												label: t("wizard.deliveryMirrors"),
-											})}
-										>
-											{t("wizardX.deliveryMirrorsHint")}
-										</HelpOverlay>
+								<Button
+									type="button"
+									variant="secondary"
+									size="sm"
+									onClick={() =>
+										patch({
+											additionalOutputs: [
+												...state.additionalOutputs,
+												{
+													credentialId: "",
+													kind: "S3",
+													bucket: "",
+													name: "Mirror Output",
+												},
+											],
+										})
 									}
 								>
-									<Button
-										type="button"
-										variant="secondary"
-										size="sm"
-										onClick={() =>
-											patch({
-												additionalOutputs: [
-													...state.additionalOutputs,
-													{
-														credentialId: "",
-														kind: "S3",
-														bucket: "",
-														name: "Mirror Output",
-													},
-												],
-											})
-										}
-									>
-										{t("wizard.addDeliveryMirror")}
-									</Button>
-								</WizardSectionHeader>
+									{t("wizard.addDeliveryMirror")}
+								</Button>
+
 								{/* The mirror row was a HAND-ROLLED subset of StorageLocation —
 								    a provider select and a bare bucket text box — so it never
 								    got the picker the primary output has had all along, and the
@@ -2404,6 +2502,7 @@ export function VodWizard({
 									<div key={index} className="flex items-start gap-2">
 										<div className="min-w-0 flex-1">
 											<StorageLocation
+												credentialNotice={credentialNotice}
 												idBase={`wz-mirror-${index}`}
 												credentials={allCredentials}
 												selectable={outputSelectable}
@@ -2495,7 +2594,7 @@ export function VodWizard({
 										</FieldRowAction>
 									</div>
 								))}
-							</section>
+							</Collapsible>
 							{fileFlow && !qcOnly ? (
 								<SupplementalOutputs
 									purpose="thumbnails"
@@ -2540,7 +2639,7 @@ export function VodWizard({
 					) : null}
 
 					{step === 7 ? (
-						<div className="space-y-3">
+						<div id="wz-review" tabIndex={-1} className="space-y-3">
 							{evaluation.ok ? (
 								<VodPlanSummary
 									plan={evaluation.plan}
@@ -2709,6 +2808,7 @@ export function VodWizard({
 				placement="right"
 			>
 				<PlanPreview
+					nextInput={nextInput}
 					tabState={planPreviewTab}
 					evaluation={evaluation}
 					formErrorsInReview
@@ -2732,7 +2832,10 @@ export function VodWizard({
 					<Button variant="secondary" onClick={() => setPendingFlow(null)}>
 						{t("common.cancel")}
 					</Button>
-					<Button onClick={() => pendingFlow && switchFlow(pendingFlow)}>
+					<Button
+						variant="secondary"
+						onClick={() => pendingFlow && switchFlow(pendingFlow)}
+					>
 						{t("vodFlow.switchConfirm")}
 					</Button>
 				</div>

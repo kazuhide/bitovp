@@ -15,6 +15,7 @@ import { vodInputTimelineNeedsPreparation } from "@bitovp/core/vod-input-timelin
 import { WizardInputTimelineError } from "@bitovp/core/wizard";
 import { type Ref, useEffect, useMemo, useState } from "react";
 import {
+	type WizardNextInput,
 	WizardPlanIssues,
 	WizardPlanPreview,
 } from "@/components/wizard-plan-preview";
@@ -40,6 +41,7 @@ export type PlanEvaluation =
 			zodMessage: string;
 			inputIssues?: {
 				path: readonly PropertyKey[];
+				inputFileIndex?: number;
 				message: string;
 				muxing?: MuxingFormTarget;
 			}[];
@@ -165,11 +167,33 @@ export function evaluateWizardState(
 	options: PreviewOptions = {},
 ): PlanEvaluation {
 	try {
-		const evaluation = evaluatePlanDocument(
-			buildPlan(state),
-			translate,
-			options,
-		);
+		const document = buildPlan(state);
+		const evaluation = evaluatePlanDocument(document, translate, options);
+		if (!evaluation.ok && evaluation.inputIssues) {
+			// The plan can sort and deduplicate inputs, and a file can feed multiple
+			// tracks. Only focus the row behind a declaration we can identify.
+			for (const issue of evaluation.inputIssues) {
+				const [root, index] = issue.path;
+				if (
+					typeof index !== "number" ||
+					(root !== "inputs" && root !== "ingest")
+				)
+					continue;
+				const source = root === "ingest" ? document.ingest?.[index] : undefined;
+				const input = root === "inputs" ? document.inputs[index] : undefined;
+				const key = input?.key ?? source?.inputKey;
+				if (!key) continue;
+				const row = state.inputFiles.findIndex(
+					(file) =>
+						file.inputKey === key &&
+						(!source || file.path === source.inputPath) &&
+						(!input ||
+							!("credentialId" in input) ||
+							file.credentialId === input.credentialId),
+				);
+				if (row >= 0) issue.inputFileIndex = row;
+			}
+		}
 		return evaluation.ok &&
 			state.inputTimeline &&
 			vodInputTimelineNeedsPreparation(state.inputTimeline)
@@ -280,6 +304,7 @@ function friendlyIssueMessage(issue: PlanIssue, t: Translator): string {
  * shows the canonical document the orchestrator executes.
  */
 export function PlanPreview({
+	nextInput,
 	evaluation,
 	formErrorsInReview,
 	hideHeading,
@@ -288,6 +313,7 @@ export function PlanPreview({
 	previewRef,
 }: {
 	evaluation: PlanEvaluation;
+	nextInput?: WizardNextInput;
 	formErrorsInReview?: boolean;
 	hideHeading?: boolean;
 	docked?: boolean;
@@ -347,6 +373,7 @@ export function PlanPreview({
 	return (
 		<WizardPlanPreview<PlanPreviewTab>
 			kind="vod"
+			nextInput={nextInput}
 			tabs={[
 				{
 					id: "yaml",

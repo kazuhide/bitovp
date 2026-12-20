@@ -182,72 +182,74 @@ function AdviceOption({
 					)
 				}
 			/>
-			<details className="space-y-2 text-xs text-zinc-400">
+			<details className="text-xs text-zinc-400">
 				<summary className="cursor-pointer">
 					{ja ? "根拠と確認範囲" : "Reasoning and scope"}
 				</summary>
-				<p>{advice.explanation?.[locale] ?? reason}</p>
-				{advice.reason === "lower-boundary" ? (
-					<p>
-						{ja ? "下側境界" : "Lower boundary"} = trunc(
-						{new Intl.NumberFormat(locale).format(
-							advice.facts.highestFixedMinimum ?? Number.NaN,
-						)}{" "}
-						× {advice.facts.minimumStep}) ={" "}
-						{new Intl.NumberFormat(locale).format(
-							advice.facts.lower ?? Number.NaN,
-						)}{" "}
-						bps
-					</p>
-				) : null}
-				{rounded ? (
-					<p>
-						{ja
-							? `変更可能なビットレートは有効数字${digits}桁、間隔・追加倍率は小数${digits}桁で丸め、再確認します。維持する値は変更しません。`
-							: `Changeable bitrates use ${digits} significant digits; steps and the additional factor use ${digits} decimal places, followed by rechecking. Kept values are unchanged.`}
-					</p>
-				) : digits === 0 ? (
-					<p>
-						{ja
-							? "検証済みの丸めない値を使います。維持する値は変更しません。"
-							: "Checked unrounded values are used. Kept values are unchanged."}
-					</p>
-				) : null}
-				{advice.reason === "joint-range" && complexity.length > 0 ? (
-					<>
+				<div className="mt-2 space-y-2">
+					<p>{advice.explanation?.[locale] ?? reason}</p>
+					{advice.reason === "lower-boundary" ? (
 						<p>
-							{commonHigh
-								? `${ja ? "共通H" : "Common H"}: ${valueText(high, "maxBitrate", locale)} kbps. `
-								: ja
-									? "Hは各段で設定します。"
-									: "H is set per rendition. "}
-							{ja
-								? "Hは上側目標が各段それぞれの最大値に達する解析値で、共通Hでも各段のビットレートが同じになる意味ではありません。"
-								: "H is the analysis threshold where the upper target reaches each rendition's own maximum; a common H does not mean equal bitrates."}
+							{ja ? "下側境界" : "Lower boundary"} = trunc(
+							{new Intl.NumberFormat(locale).format(
+								advice.facts.highestFixedMinimum ?? Number.NaN,
+							)}{" "}
+							× {advice.facts.minimumStep}) ={" "}
+							{new Intl.NumberFormat(locale).format(
+								advice.facts.lower ?? Number.NaN,
+							)}{" "}
+							bps
 						</p>
+					) : null}
+					{rounded ? (
 						<p>
 							{ja
-								? "対象の段では共通Hの候補を確認し、独自・維持するHは保持します。行別のHを使う場合も、共通Hが不可能と証明したわけではありません。"
-								: "Eligible rows try a common H; custom or kept H values are retained. Per-row H does not prove that a common H is impossible."}
+								? `変更可能なビットレートは有効数字${digits}桁、間隔・追加倍率は小数${digits}桁で丸め、再確認します。維持する値は変更しません。`
+								: `Changeable bitrates use ${digits} significant digits; steps and the additional factor use ${digits} decimal places, followed by rechecking. Kept values are unchanged.`}
 						</p>
-					</>
-				) : null}
-				{advice.reason === "joint-range" ? (
+					) : digits === 0 ? (
+						<p>
+							{ja
+								? "検証済みの丸めない値を使います。維持する値は変更しません。"
+								: "Checked unrounded values are used. Kept values are unchanged."}
+						</p>
+					) : null}
+					{advice.reason === "joint-range" && complexity.length > 0 ? (
+						<>
+							<p>
+								{commonHigh
+									? `${ja ? "共通H" : "Common H"}: ${valueText(high, "maxBitrate", locale)} kbps. `
+									: ja
+										? "Hは各段で設定します。"
+										: "H is set per rendition. "}
+								{ja
+									? "Hは上側目標が各段それぞれの最大値に達する解析値で、共通Hでも各段のビットレートが同じになる意味ではありません。"
+									: "H is the analysis threshold where the upper target reaches each rendition's own maximum; a common H does not mean equal bitrates."}
+							</p>
+							<p>
+								{ja
+									? "対象の段では共通Hの候補を確認し、独自・維持するHは保持します。行別のHを使う場合も、共通Hが不可能と証明したわけではありません。"
+									: "Eligible rows try a common H; custom or kept H values are retained. Per-row H does not prove that a common H is impossible."}
+							</p>
+						</>
+					) : null}
+					{advice.reason === "joint-range" ? (
+						<p>
+							{ja
+								? "全体の下限と維持する各段の端点を支点に、ほかの範囲を調整します。間隔・追加倍率と独立した複雑度境界を、丸め後の配置余地・接続・上限で再確認します。"
+								: "The overall minimum and kept rendition endpoints anchor the other ranges. Bitrate steps, the additional factor and independent complexity boundaries are rechecked against rounded placement room, connections and the cap. These checks do not establish output count."}
+						</p>
+					) : null}
 					<p>
-						{ja
-							? "全体の下限と維持する各段の端点を支点に、ほかの範囲を調整します。間隔・追加倍率と独立した複雑度境界を、丸め後の配置余地・接続・上限で再確認します。"
-							: "The overall minimum and kept rendition endpoints anchor the other ranges. Bitrate steps, the additional factor and independent complexity boundaries are rechecked against rounded placement room, connections and the cap. These checks do not establish output count."}
+						{advice.proof === "model-count"
+							? ja
+								? "本数条件をこの計算モデルで確認しています。"
+								: "Count conditions are checked in this model. Actual output count, resolutions and quality still require content analysis."
+							: ja
+								? "変更後の設定を再計算した案です。"
+								: "The edited settings are recalculated. This check does not establish the actual generated count or quality."}
 					</p>
-				) : null}
-				<p>
-					{advice.proof === "model-count"
-						? ja
-							? "本数条件をこの計算モデルで確認しています。"
-							: "Count conditions are checked in this model. Actual output count, resolutions and quality still require content analysis."
-						: ja
-							? "変更後の設定を再計算した案です。"
-							: "The edited settings are recalculated. This check does not establish the actual generated count or quality."}
-				</p>
+				</div>
 			</details>
 		</div>
 	);

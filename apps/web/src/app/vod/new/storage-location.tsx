@@ -74,6 +74,7 @@ export function GcsRegionControl({
 export function StorageLocation({
 	idBase,
 	credentials,
+	credentialNotice,
 	selectable,
 	browsable,
 	browseOwnsCredential = false,
@@ -99,6 +100,7 @@ export function StorageLocation({
 }: {
 	idBase: string;
 	credentials: CredentialSummaryWire[];
+	credentialNotice?: string;
 	selectable: (provider: string) => boolean;
 	/** S3 → the picker can browse it; Azure/HTTPS/SFTP are manual-only. */
 	browsable: boolean;
@@ -165,8 +167,14 @@ export function StorageLocation({
 	// The credential select sits upfront in the classic layout; in the
 	// browse-owns layout it only appears inline as the manual fallback.
 	const inlineCredential = browsable && browseOwnsCredential;
+	const credential = credentials.find((c) => c.id === credentialId);
+	const extra = extraOptions.find((row) => row.value === credentialId);
+	const unlisted = !!credentialId && !credential && !extra;
 	const credentialLabel =
-		credentials.find((c) => c.id === credentialId)?.label ?? credentialId;
+		credential?.label ??
+		extra?.label ??
+		credentialNotice ??
+		t("wizardVod.savedCredential");
 	const locationLabel = `${bucket}${path ? ` / ${path}` : ""}`;
 
 	const credentialField = showCredential ? (
@@ -192,7 +200,14 @@ export function StorageLocation({
 							onCredentialChange(e.target.value);
 						}}
 					>
-						<option value="">{t("wizard.selectCredential")}</option>
+						<option value="">
+							{credentialNotice ?? t("wizard.selectCredential")}
+						</option>
+						{unlisted ? (
+							<option value={credentialId} disabled>
+								{credentialLabel}
+							</option>
+						) : null}
 						{credentials.map((c) => (
 							<option
 								key={c.id}

@@ -18,6 +18,7 @@ import {
 import type { ReactNode, Ref } from "react";
 import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
@@ -842,42 +843,33 @@ function MuxingEditor({
 				{/* And on the TRACK: does it also ship standalone? Independent of
 				    the above, because a track can do both, either, or neither. */}
 				{audio ? (
-					<Field
-						label={t("wizard.ownContainer")}
-						htmlFor={`${idBase}-own`}
+					<CheckboxField
+						label={t("wizard.ownContainerLabel")}
+						id={`${idBase}-own`}
+						checked={muxing.ownContainer !== false}
+						onChange={(checked) =>
+							onChange({
+								...muxing,
+								ownContainer: checked,
+								autoOwnContainer: undefined,
+							})
+						}
 						hint={
-							// An Opus track can be inside a video's WebM file now, so the
-							// two "off" hints apply to a WebM row as to any other. The
-							// "on" hint stays out of it: it describes an HLS audio group.
+							muxing.ownContainer === false && !carriedBySomething
+								? t("wizard.ownContainerOffUncarriedHint")
+								: undefined
+						}
+						help={
+							// Only the enabled-state explanation describes an HLS audio group.
 							muxing.ownContainer === false
 								? carriedBySomething
 									? t("wizard.ownContainerOffHint")
-									: t("wizard.ownContainerOffUncarriedHint")
+									: undefined
 								: kind === "WEBM"
 									? undefined
 									: t("wizard.ownContainerOnHint")
 						}
-					>
-						<label
-							htmlFor={`${idBase}-own`}
-							className="flex items-center gap-2 text-xs text-zinc-300"
-						>
-							<input
-								id={`${idBase}-own`}
-								type="checkbox"
-								className="h-3.5 w-3.5 accent-emerald-600"
-								checked={muxing.ownContainer !== false}
-								onChange={(e) =>
-									onChange({
-										...muxing,
-										ownContainer: e.target.checked,
-										autoOwnContainer: undefined,
-									})
-								}
-							/>
-							{t("wizard.ownContainerLabel")}
-						</label>
-					</Field>
+					/>
 				) : null}
 			</div>
 			{basicFields.length > 0 && !muxedIn ? (
@@ -1586,12 +1578,12 @@ export function revealMuxingIssue(
 						? `transport-${fieldPath.slice(1).join("-")}`
 						: fieldPath.join("-");
 	const field = row.ownerDocument.getElementById(`${row.id}-${suffix}`);
-	const destination = field && row.contains(field) ? field : row;
+	if (!field || !row.contains(field)) return;
 	for (
-		let details = destination.closest("details");
+		let details = field.closest("details");
 		details && row.contains(details);
 		details = details.parentElement?.closest("details") ?? null
 	)
 		details.open = true;
-	destination.scrollIntoView?.({ block: "center" });
+	return field.id;
 }

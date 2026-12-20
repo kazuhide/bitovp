@@ -243,85 +243,87 @@ function FullLadderDetails({
 	];
 	const title = ja ? "ラダー全体" : "Full ladder";
 	return (
-		<details className="space-y-3">
+		<details>
 			<summary className="cursor-pointer">{title}</summary>
-			<p>
-				{ja
-					? "設定範囲と、解析値の上限・下限を仮定した目標です。"
-					: "Configured ranges and targets conditional on the low/high analysis inputs."}
-			</p>
-			<div className="overflow-x-auto">
-				<table className="w-full text-left [&_td]:py-2 [&_td]:pr-3 [&_th]:py-2 [&_th]:pr-3 [&_th]:font-medium">
-					<caption className="sr-only">{title}</caption>
-					<thead>
-						<tr>
-							<th scope="col">{ja ? "テンプレート" : "Template"}</th>
-							<th scope="col">
-								{ja ? "設定範囲 (kbps)" : "Configured range (kbps)"}
-							</th>
-							<th scope="col">
-								{ja ? "下限解析値の目標 (kbps)" : "Low-input target (kbps)"}
-							</th>
-							<th scope="col">
-								{ja ? "上限解析値の目標 (kbps)" : "High-input target (kbps)"}
-							</th>
-							{proposed ? (
+			<div className="mt-3 space-y-3">
+				<p>
+					{ja
+						? "設定範囲と、解析値の上限・下限を仮定した目標です。"
+						: "Configured ranges and targets conditional on the low/high analysis inputs."}
+				</p>
+				<div className="overflow-x-auto">
+					<table className="w-full text-left [&_td]:py-2 [&_td]:pr-3 [&_th]:py-2 [&_th]:pr-3 [&_th]:font-medium">
+						<caption className="sr-only">{title}</caption>
+						<thead>
+							<tr>
+								<th scope="col">{ja ? "テンプレート" : "Template"}</th>
 								<th scope="col">
-									{ja ? "提案範囲 (kbps)" : "Proposed range (kbps)"}
+									{ja ? "設定範囲 (kbps)" : "Configured range (kbps)"}
 								</th>
-							) : null}
-						</tr>
-					</thead>
-					<tbody className="divide-y divide-zinc-800">
-						{result.ladder.rows.map((row, index) => (
-							<tr key={row.rowId} data-row-id={row.rowId}>
-								<th scope="row" className="align-top">
-									<span className="block">
-										{ja ? "テンプレート" : "Template"} {index + 1}
-									</span>
-									<span className="block text-zinc-500">
-										{dimension(row)} ·{" "}
-										<span className="break-all">{mode(row)}</span>
-									</span>
+								<th scope="col">
+									{ja ? "下限解析値の目標 (kbps)" : "Low-input target (kbps)"}
 								</th>
-								<td className="tabular-nums">{cell(row, "configured")}</td>
-								<td className="tabular-nums">{cell(row, "low")}</td>
-								<td className="tabular-nums">{cell(row, "high")}</td>
+								<th scope="col">
+									{ja ? "上限解析値の目標 (kbps)" : "High-input target (kbps)"}
+								</th>
 								{proposed ? (
-									<td className="tabular-nums">
-										{cell(proposedRows.get(row.rowId), "configured")}
-									</td>
+									<th scope="col">
+										{ja ? "提案範囲 (kbps)" : "Proposed range (kbps)"}
+									</th>
 								) : null}
 							</tr>
-						))}
-					</tbody>
-				</table>
+						</thead>
+						<tbody className="divide-y divide-zinc-800">
+							{result.ladder.rows.map((row, index) => (
+								<tr key={row.rowId} data-row-id={row.rowId}>
+									<th scope="row" className="align-top">
+										<span className="block">
+											{ja ? "テンプレート" : "Template"} {index + 1}
+										</span>
+										<span className="block text-zinc-500">
+											{dimension(row)} ·{" "}
+											<span className="break-all">{mode(row)}</span>
+										</span>
+									</th>
+									<td className="tabular-nums">{cell(row, "configured")}</td>
+									<td className="tabular-nums">{cell(row, "low")}</td>
+									<td className="tabular-nums">{cell(row, "high")}</td>
+									{proposed ? (
+										<td className="tabular-nums">
+											{cell(proposedRows.get(row.rowId), "configured")}
+										</td>
+									) : null}
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</div>
+				<dl className="space-y-2">
+					{facts.map((fact) => {
+						const current = fact.read(result.ladder);
+						const next = proposed ? fact.read(proposed) : undefined;
+						return (
+							<div
+								key={fact.label}
+								className="flex flex-wrap justify-between gap-x-3 gap-y-1"
+							>
+								<dt>{fact.label}</dt>
+								<dd className="tabular-nums text-zinc-300">
+									{current}
+									{next !== undefined && next !== current ? ` → ${next}` : ""}
+								</dd>
+							</div>
+						);
+					})}
+				</dl>
+				{!ja ? (
+					<p>
+						{
+							"Placement slots and capacity are arithmetic, not the native output count."
+						}
+					</p>
+				) : null}
 			</div>
-			<dl className="space-y-2">
-				{facts.map((fact) => {
-					const current = fact.read(result.ladder);
-					const next = proposed ? fact.read(proposed) : undefined;
-					return (
-						<div
-							key={fact.label}
-							className="flex flex-wrap justify-between gap-x-3 gap-y-1"
-						>
-							<dt>{fact.label}</dt>
-							<dd className="tabular-nums text-zinc-300">
-								{current}
-								{next !== undefined && next !== current ? ` → ${next}` : ""}
-							</dd>
-						</div>
-					);
-				})}
-			</dl>
-			{!ja ? (
-				<p>
-					{
-						"Placement slots and capacity are arithmetic, not the native output count."
-					}
-				</p>
-			) : null}
 		</details>
 	);
 }
@@ -590,123 +592,125 @@ export function PerTitleAnalysisDetails({
 	const ja = locale === "ja";
 	const rows = [...(goal.rows ?? []), ...(goal.automaticTemplates ?? [])];
 	return (
-		<details className="space-y-3 text-xs text-zinc-400">
+		<details className="text-xs text-zinc-400">
 			<summary className="cursor-pointer">
 				{ja ? "評価の詳細" : "Evaluation details"}
 			</summary>
-			{result.reach.high || result.reach.low ? (
-				<dl className="space-y-1 text-xs">
-					{(["high", "low"] as const).map((bound) => {
-						const top = result.reach[bound];
-						if (!top) return null;
+			<div className="mt-3 space-y-3">
+				{result.reach.high || result.reach.low ? (
+					<dl className="space-y-1 text-xs">
+						{(["high", "low"] as const).map((bound) => {
+							const top = result.reach[bound];
+							if (!top) return null;
+							return (
+								<div
+									key={bound}
+									className="flex flex-wrap justify-between gap-x-3 gap-y-1"
+								>
+									<dt className="text-zinc-400">
+										{bound === "high"
+											? ja
+												? "解析値が上限の場合の最上段"
+												: "Top at high analysis input"
+											: ja
+												? "解析値が下限の場合の最上段"
+												: "Top at low analysis input"}
+									</dt>
+									<dd className="tabular-nums text-zinc-200">
+										{rate(top.minimum, locale)}
+										{top.maximum !== top.minimum
+											? `–${rate(top.maximum, locale)}`
+											: ""}{" "}
+										kbps
+									</dd>
+								</div>
+							);
+						})}
+					</dl>
+				) : null}
+				<FullLadderDetails
+					result={result}
+					locale={locale}
+					advice={advice}
+					referenceGoal={referenceGoal}
+				/>
+				<ul className="space-y-2">
+					{result.findings.map((item) => {
+						const affected = [
+							...new Set(
+								item.fields?.flatMap((field) =>
+									field.rowId ? [field.rowId] : [],
+								),
+							),
+						]
+							.map((rowId) => rows.findIndex((row) => row.id === rowId) + 1)
+							.filter((index) => index > 0);
 						return (
-							<div
-								key={bound}
-								className="flex flex-wrap justify-between gap-x-3 gap-y-1"
-							>
-								<dt className="text-zinc-400">
-									{bound === "high"
-										? ja
-											? "解析値が上限の場合の最上段"
-											: "Top at high analysis input"
-										: ja
-											? "解析値が下限の場合の最上段"
-											: "Top at low analysis input"}
-								</dt>
-								<dd className="tabular-nums text-zinc-200">
-									{rate(top.minimum, locale)}
-									{top.maximum !== top.minimum
-										? `–${rate(top.maximum, locale)}`
-										: ""}{" "}
-									kbps
-								</dd>
-							</div>
+							<li key={JSON.stringify([item.code, item.fields])}>
+								{affected.length
+									? `${ja ? "段" : "Rendition"} ${affected.join(", ")}: `
+									: ""}
+								{item.message[locale]}
+							</li>
 						);
 					})}
-				</dl>
-			) : null}
-			<FullLadderDetails
-				result={result}
-				locale={locale}
-				advice={advice}
-				referenceGoal={referenceGoal}
-			/>
-			<ul className="space-y-2">
-				{result.findings.map((item) => {
-					const affected = [
-						...new Set(
-							item.fields?.flatMap((field) =>
-								field.rowId ? [field.rowId] : [],
-							),
-						),
-					]
-						.map((rowId) => rows.findIndex((row) => row.id === rowId) + 1)
-						.filter((index) => index > 0);
-					return (
-						<li key={JSON.stringify([item.code, item.fields])}>
-							{affected.length
-								? `${ja ? "段" : "Rendition"} ${affected.join(", ")}: `
-								: ""}
-							{item.message[locale]}
-						</li>
-					);
-				})}
-			</ul>
-			<p>{result.quality.message[locale]}</p>
-			<ul className="list-disc space-y-1 pl-4">
-				{result.quality.checks.map((check) => (
-					<li key={check.en}>{check[locale]}</li>
-				))}
-			</ul>
-			<div className="overflow-x-auto">
-				<table className="w-full text-left [&_td]:py-2 [&_td]:pr-3 [&_th]:py-2 [&_th]:pr-3 [&_th]:font-medium">
-					<caption className="pb-2 text-left font-medium text-zinc-300">
-						{ja ? "全項目の依存関係" : "All parameter dependencies"}
-					</caption>
-					<thead>
-						<tr>
-							<th scope="col">{ja ? "項目" : "Parameter"}</th>
-							<th scope="col">{ja ? "現在値" : "Current"}</th>
-							<th scope="col">{ja ? "状態・根拠" : "Status and reason"}</th>
-						</tr>
-					</thead>
-					<tbody className="divide-y divide-zinc-800">
-						{result.dependencies.map((item) => (
-							<tr key={JSON.stringify([item.scope, item.rowId, item.key])}>
-								<th scope="row">
-									{item.scope === "stream"
-										? `${ja ? "段" : "Rendition"} ${rows.findIndex((row) => row.id === item.rowId) + 1 || item.rowId}: `
-										: ""}
-									{perTitleSettingLabel(item.key, locale)}
-								</th>
-								<td className="tabular-nums">
-									{perTitleAdviceValueText(item.value, item.key, locale)}
-									{isPerTitleBitrateKey(item.key) ? " kbps" : ""}
-								</td>
-								<td>
-									{dependencyStatus[locale][item.status]}:{" "}
-									{item.explanation[locale]}{" "}
-									<a
-										href={item.sourceUrl}
-										target="_blank"
-										rel="noreferrer"
-										className="underline"
-									>
-										{ja ? "出典" : "Source"}
-									</a>
-									{item.dependencies.length > 0 ? (
-										<p className="pt-1 text-zinc-500">
-											{ja ? "関連" : "Related"}:{" "}
-											{item.dependencies
-												.map((key) => perTitleSettingLabel(key, locale))
-												.join(", ")}
-										</p>
-									) : null}
-								</td>
+				</ul>
+				<p>{result.quality.message[locale]}</p>
+				<ul className="list-disc space-y-1 pl-4">
+					{result.quality.checks.map((check) => (
+						<li key={check.en}>{check[locale]}</li>
+					))}
+				</ul>
+				<div className="overflow-x-auto">
+					<table className="w-full text-left [&_td]:py-2 [&_td]:pr-3 [&_th]:py-2 [&_th]:pr-3 [&_th]:font-medium">
+						<caption className="pb-2 text-left font-medium text-zinc-300">
+							{ja ? "全項目の依存関係" : "All parameter dependencies"}
+						</caption>
+						<thead>
+							<tr>
+								<th scope="col">{ja ? "項目" : "Parameter"}</th>
+								<th scope="col">{ja ? "現在値" : "Current"}</th>
+								<th scope="col">{ja ? "状態・根拠" : "Status and reason"}</th>
 							</tr>
-						))}
-					</tbody>
-				</table>
+						</thead>
+						<tbody className="divide-y divide-zinc-800">
+							{result.dependencies.map((item) => (
+								<tr key={JSON.stringify([item.scope, item.rowId, item.key])}>
+									<th scope="row">
+										{item.scope === "stream"
+											? `${ja ? "段" : "Rendition"} ${rows.findIndex((row) => row.id === item.rowId) + 1 || item.rowId}: `
+											: ""}
+										{perTitleSettingLabel(item.key, locale)}
+									</th>
+									<td className="tabular-nums">
+										{perTitleAdviceValueText(item.value, item.key, locale)}
+										{isPerTitleBitrateKey(item.key) ? " kbps" : ""}
+									</td>
+									<td>
+										{dependencyStatus[locale][item.status]}:{" "}
+										{item.explanation[locale]}{" "}
+										<a
+											href={item.sourceUrl}
+											target="_blank"
+											rel="noreferrer"
+											className="underline"
+										>
+											{ja ? "出典" : "Source"}
+										</a>
+										{item.dependencies.length > 0 ? (
+											<p className="pt-1 text-zinc-500">
+												{ja ? "関連" : "Related"}:{" "}
+												{item.dependencies
+													.map((key) => perTitleSettingLabel(key, locale))
+													.join(", ")}
+											</p>
+										) : null}
+									</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</div>
 			</div>
 		</details>
 	);

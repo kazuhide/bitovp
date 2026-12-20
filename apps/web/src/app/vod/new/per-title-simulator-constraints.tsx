@@ -278,101 +278,103 @@ export function PerTitleConstraints({
 		proposal.applicable &&
 		proposal.derivation?.targetSatisfied === true;
 	return (
-		<details className="space-y-3 border-t border-zinc-800 pt-4 text-xs text-zinc-400">
+		<details className="border-t border-zinc-800 pt-4 text-xs text-zinc-400">
 			<summary className="cursor-pointer">{copy.title}</summary>
-			<p className="text-zinc-300">
-				{checked
-					? report.conditionalModel
-						? copy.checkedConditional
-						: copy.checked
-					: copy.unknown}
-			</p>
-			<dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-zinc-900 p-3">
-				{rows.map(([label, value]) => (
-					<div key={label} className="contents">
-						<dt>{label}</dt>
-						<dd className="break-words text-zinc-200">{value}</dd>
-					</div>
-				))}
-			</dl>
-			{report.calibration ? (
-				<p>
-					{calibrationOrigin?.kind === "fixed-minimum-step"
-						? copy.mixedCalibrationHint(
-								number(calibrationOrigin.minimumBitrate / 1000),
-								number(calibrationOrigin.minimumStep),
-								number(report.calibration.low / 1000),
-							)
-						: copy.calibrationHint}
+			<div className="mt-3 space-y-3">
+				<p className="text-zinc-300">
+					{checked
+						? report.conditionalModel
+							? copy.checkedConditional
+							: copy.checked
+						: copy.unknown}
 				</p>
-			) : null}
-			{report.spacing ? <p>{copy.spacingHint}</p> : null}
-			<p>{copy.forcedHint}</p>
-			{report.scope === "conditional" || report.forced.conditional ? (
-				<p>{copy.conditional}</p>
-			) : null}
-			{report.changes.length ? (
-				<div className="overflow-x-auto">
-					<table aria-label={copy.changes} className="w-full text-left">
-						<thead>
-							<tr>
-								<th scope="col">{copy.parameter}</th>
-								<th scope="col">{copy.before}</th>
-								<th scope="col">{copy.after}</th>
-							</tr>
-						</thead>
-						<tbody>
-							{report.changes.map((change) => (
-								<tr key={change.field} className="border-t border-zinc-800">
-									<th scope="row" className="py-1 font-normal">
-										{labels[change.field]}
-									</th>
-									<td>{changeValue(change.field, change.before)}</td>
-									<td>{changeValue(change.field, change.after, true)}</td>
+				<dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-zinc-900 p-3">
+					{rows.map(([label, value]) => (
+						<div key={label} className="contents">
+							<dt>{label}</dt>
+							<dd className="break-words text-zinc-200">{value}</dd>
+						</div>
+					))}
+				</dl>
+				{report.calibration ? (
+					<p>
+						{calibrationOrigin?.kind === "fixed-minimum-step"
+							? copy.mixedCalibrationHint(
+									number(calibrationOrigin.minimumBitrate / 1000),
+									number(calibrationOrigin.minimumStep),
+									number(report.calibration.low / 1000),
+								)
+							: copy.calibrationHint}
+					</p>
+				) : null}
+				{report.spacing ? <p>{copy.spacingHint}</p> : null}
+				<p>{copy.forcedHint}</p>
+				{report.scope === "conditional" || report.forced.conditional ? (
+					<p>{copy.conditional}</p>
+				) : null}
+				{report.changes.length ? (
+					<div className="overflow-x-auto">
+						<table aria-label={copy.changes} className="w-full text-left">
+							<thead>
+								<tr>
+									<th scope="col">{copy.parameter}</th>
+									<th scope="col">{copy.before}</th>
+									<th scope="col">{copy.after}</th>
 								</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
-			) : null}
-			{report.checkpoints.length ? (
-				<div className="overflow-x-auto">
-					<table aria-label={copy.checkpoints} className="w-full text-left">
-						<thead>
-							<tr>
-								<th scope="col">{copy.checkpointInput}</th>
-								<th scope="col">{copy.row}</th>
-								<th scope="col">{copy.range}</th>
-							</tr>
-						</thead>
-						<tbody>
-							{report.checkpoints.flatMap((point, pointIndex) =>
-								point.rows.map((row, index) => (
-									<tr
-										key={`${pointIndex}-${row.rowId}`}
-										className="border-t border-zinc-800"
-									>
-										<td className="py-1">
-											{finite(point.input)
-												? number(point.input / 1000)
-												: copy.undetermined}
-										</td>
-										<th scope="row" className="font-normal">
-											{index + 1}
-											{finite(heights.get(row.rowId))
-												? ` (${number(heights.get(row.rowId))} px)`
-												: ""}
+							</thead>
+							<tbody>
+								{report.changes.map((change) => (
+									<tr key={change.field} className="border-t border-zinc-800">
+										<th scope="row" className="py-1 font-normal">
+											{labels[change.field]}
 										</th>
-										<td>{range(row)}</td>
+										<td>{changeValue(change.field, change.before)}</td>
+										<td>{changeValue(change.field, change.after, true)}</td>
 									</tr>
-								)),
-							)}
-						</tbody>
-					</table>
-				</div>
-			) : null}
-			<p>{copy.conditions}</p>
-			<PerTitleSourceConditions proposal={proposal} />
+								))}
+							</tbody>
+						</table>
+					</div>
+				) : null}
+				{report.checkpoints.length ? (
+					<div className="overflow-x-auto">
+						<table aria-label={copy.checkpoints} className="w-full text-left">
+							<thead>
+								<tr>
+									<th scope="col">{copy.checkpointInput}</th>
+									<th scope="col">{copy.row}</th>
+									<th scope="col">{copy.range}</th>
+								</tr>
+							</thead>
+							<tbody>
+								{report.checkpoints.flatMap((point, pointIndex) =>
+									point.rows.map((row, index) => (
+										<tr
+											key={`${pointIndex}-${row.rowId}`}
+											className="border-t border-zinc-800"
+										>
+											<td className="py-1">
+												{finite(point.input)
+													? number(point.input / 1000)
+													: copy.undetermined}
+											</td>
+											<th scope="row" className="font-normal">
+												{index + 1}
+												{finite(heights.get(row.rowId))
+													? ` (${number(heights.get(row.rowId))} px)`
+													: ""}
+											</th>
+											<td>{range(row)}</td>
+										</tr>
+									)),
+								)}
+							</tbody>
+						</table>
+					</div>
+				) : null}
+				<p>{copy.conditions}</p>
+				<PerTitleSourceConditions proposal={proposal} />
+			</div>
 		</details>
 	);
 }

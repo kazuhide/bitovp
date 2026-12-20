@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { renderLocalized } from "@/test/render";
-import { CodesInput } from "./wizard-fields";
+import { CodesInput, OptionsGrid } from "./wizard-fields";
 
 function Harness() {
 	const [value, setValue] = useState<string[] | undefined>(["ja"]);
@@ -34,4 +34,48 @@ describe("codes input", () => {
 		await user.click(screen.getByRole("button", { name: "Reset" }));
 		expect(input).toHaveValue("");
 	});
+});
+
+function AutomaticFrameRate() {
+	const [value, onChange] = useState<{ rate?: number | null }>({});
+	return (
+		<>
+			<OptionsGrid
+				idBase="rate"
+				value={value}
+				fields={[
+					{
+						key: "rate",
+						labelKey: "wizard.frameRateFps",
+						control: "num",
+						nullable: true,
+						hintKey: "wizard.perTitleSamplesPinRateToNull",
+					},
+				]}
+				onChange={onChange}
+			/>
+			<output>{JSON.stringify(value)}</output>
+		</>
+	);
+}
+it.each([
+	"ja",
+	"en",
+] as const)("keeps automatic, omitted and explicit numeric values distinct in %s", async (locale) => {
+	const user = userEvent.setup();
+	renderLocalized(<AutomaticFrameRate />, locale);
+	const auto = screen.getByRole("checkbox", {
+		name: locale === "ja" ? "自動" : "Auto",
+	});
+	const rate = screen.getByRole("spinbutton");
+	const output = screen.getByRole("status");
+	expect(output.textContent).toBe("{}");
+	await user.click(auto);
+	expect(rate).toBeDisabled();
+	expect(output.textContent).toBe('{"rate":null}');
+	await user.click(auto);
+	expect(rate).toBeEnabled();
+	expect(output.textContent).toBe("{}");
+	await user.type(rate, "30");
+	expect(output.textContent).toBe('{"rate":30}');
 });

@@ -42,6 +42,12 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- New sessions start in the Paper theme. Existing theme preferences are preserved. Live and VOD creation now link directly to the next field, show optional controls on demand and keep the primary action on the final step.
+
+- Switch Live presets in place, undo the last switch, select a verified RTMP input and review program timing before starting a channel. A pending creation can be checked without submitting another channel.
+
+- Keep common settings when switching between VOD streaming and file outputs. The wizard protects mode-specific edits and places codec options alongside their encoding settings.
+
 - Webhook settings show live manifest receipts and processing times by output. Direct notifications are excluded from state history comparisons. A count difference alone cannot establish a delivery failure.
 - Running VOD encodings adapt status checks to the spacing of signed progress notifications. Bursts and stale samples keep ordinary polling. Only the provider status read can finish the job.
 

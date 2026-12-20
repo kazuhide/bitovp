@@ -166,7 +166,9 @@ describe("a video container names the ONE track it carries", () => {
 describe("a track says whether it also ships standalone", () => {
 	it("offers the toggle on every audio row, defaulting to on", () => {
 		render();
-		const toggles = screen.getAllByLabelText(/Build one for this track/);
+		const toggles = screen.getAllByLabelText(
+			"Create a separate container for this track",
+		);
 		expect(toggles).toHaveLength(2);
 		expect((toggles[0] as HTMLInputElement).checked).toBe(true);
 	});
@@ -174,10 +176,17 @@ describe("a track says whether it also ships standalone", () => {
 	it("warns that turning it off would drop an uncarried track", () => {
 		// Nothing carries a128 in this state, so the honest hint is that the
 		// container gets built anyway rather than that the choice took effect.
-		render();
-		expect(
-			screen.getAllByText(/A container of its own/).length,
-		).toBeGreaterThan(0);
+		const initial = state();
+		const [track] = initial.audios;
+		if (!track) throw new Error("Missing audio row");
+		track.muxing = { kind: "TS", ownContainer: false };
+		renderLocalized(
+			<MuxingsSection state={initial} credentials={[]} onPatch={vi.fn()} />,
+		);
+		const first = screen.getAllByRole("checkbox", {
+			name: "Create a separate container for this track",
+		})[0];
+		expect(first).toHaveAccessibleDescription(/Nothing carries this track/);
 	});
 });
 
@@ -204,7 +213,7 @@ describe("bundled audio defaults", () => {
 		renderLocalized(<Harness />);
 		const picker = screen.getByLabelText(/Muxed-in audio/);
 		const own = screen.getAllByLabelText(
-			/Build one for this track/,
+			"Create a separate container for this track",
 		)[0] as HTMLInputElement;
 		await userEvent.selectOptions(picker, "a128");
 		expect(own.checked).toBe(false);
@@ -227,7 +236,7 @@ describe("bundled audio defaults", () => {
 		expect(
 			(
 				screen.getAllByLabelText(
-					/Build one for this track/,
+					"Create a separate container for this track",
 				)[0] as HTMLInputElement
 			).checked,
 		).toBe(true);
@@ -250,7 +259,7 @@ describe("bundled audio defaults", () => {
 		expect(
 			(
 				screen.getAllByLabelText(
-					/Build one for this track/,
+					"Create a separate container for this track",
 				)[0] as HTMLInputElement
 			).checked,
 		).toBe(true);
@@ -278,7 +287,7 @@ describe("bundled audio defaults", () => {
 		expect(
 			(
 				screen.getAllByLabelText(
-					/Build one for this track/,
+					"Create a separate container for this track",
 				)[0] as HTMLInputElement
 			).checked,
 		).toBe(true);

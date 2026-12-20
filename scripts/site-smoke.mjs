@@ -81,7 +81,7 @@ const locales = {
 		review: /^8\. Review$/,
 		liveReview: /^8\. Review$/,
 		segmentLength: "Segment length (s)",
-		scte35Triggers: "SCTE-35 triggers",
+		scte35Triggers: "SCTE-35 triggers (optional)",
 		addScte35Trigger: "Add SCTE-35 trigger",
 		firstVideoSettings: "Video 1 settings",
 		confirmFlowChange: "Switch",
@@ -127,7 +127,7 @@ const locales = {
 		review: /^8\. 確認$/,
 		liveReview: /^8\. 確認$/,
 		segmentLength: "セグメント長 (秒)",
-		scte35Triggers: "SCTE-35 トリガー",
+		scte35Triggers: "SCTE-35 トリガー（任意）",
 		addScte35Trigger: "SCTE-35 トリガーを追加",
 		firstVideoSettings: "映像 1 の詳細設定",
 		confirmFlowChange: "切り替える",
@@ -1043,6 +1043,11 @@ async function runLocale(locale, copy) {
 	await page.locator("#lw-account").selectOption(accountId);
 	await step(copy.sources);
 	await page.locator("#lw-input-kind").selectOption("RTMP");
+	const inputList = page.locator("#lw-rtmp-choice-list");
+	await expect(inputList).toHaveValue("");
+	await inputList.selectOption({ label: "Studio B" });
+	const selectedInput = await inputList.inputValue();
+	assert(selectedInput);
 	await step(copy.ladder);
 	await page.locator("#lw-v-0-width").fill("1280");
 	await page.locator("#lw-v-0-height").fill("720");
@@ -1079,6 +1084,10 @@ async function runLocale(locale, copy) {
 
 	const livePlan = page.getByTestId("live-plan-json");
 	await expect(livePlan).toBeVisible();
+	assert.equal(
+		JSON.parse(await livePlan.textContent()).liveInput.inputId,
+		selectedInput,
+	);
 	assert.deepEqual(
 		Object.fromEntries(
 			JSON.parse(await livePlan.textContent()).muxings.map(
@@ -1102,6 +1111,7 @@ async function runLocale(locale, copy) {
 	await step(copy.sources);
 	const streamKey = page.locator("#lw-streamkey");
 	await expect(streamKey).toHaveValue("");
+	await expect(inputList).toHaveValue(selectedInput);
 	await streamKey.fill("demoStream");
 	await page.setViewportSize(liveViewport);
 	await step(copy.liveReview);

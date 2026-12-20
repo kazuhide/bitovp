@@ -108,7 +108,9 @@ describe("InputSection — Japanese", () => {
 		);
 		// `INPUT_KINDS` lives at module scope and now carries `labelKey`/`hintKey`;
 		// a table left holding an English literal would render it here.
-		expect(screen.getByText("冗長 RTMP")).toBeInTheDocument();
+		expect(
+			screen.getByText("冗長 RTMP（固定 RTMPS・推奨）"),
+		).toBeInTheDocument();
 		expect(screen.getByText("HLS プル")).toBeInTheDocument();
 		expect(
 			screen.queryByText(/複数ある場合は使う入力の ID を入力します/),

@@ -10,6 +10,8 @@ import {
 	newLiveState,
 	PRESET_PROVIDER,
 } from "@/app/live/new/live-presets";
+import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+import { sha256 } from "@/lib/creation-submission-digest";
 import { relaySourcePrefix } from "@/lib/live-delivery";
 import {
 	DEMO_ACCOUNT_ID,
@@ -73,6 +75,34 @@ const post = (value: unknown, requestKey?: string): RequestInit => ({
 });
 
 describe("isolated demo transport", () => {
+	it("inspects a Live receipt after a reload without creating another channel", async () => {
+		const { transport, storage, options, assetFetch } = fixture();
+		const path = "/api/live-channels";
+		const body = { plan: demoLivePlan() };
+		const requestDigest = await sha256(canonicalCreateRequestJson(body));
+		const lookup = { mode: "inspectLiveCreation", requestDigest };
+		const key = "saved-demo-creation";
+		const created = await (await transport.fetch(path, post(body, key))).json();
+		const reload = createDemoTransport(options);
+		const saved = storage.getItem(DEMO_STORAGE_KEY);
+		expect((await reload.fetch(path, post(lookup, "other"))).status).toBe(404);
+		expect(
+			(
+				await reload.fetch(
+					path,
+					post({ ...lookup, requestDigest: "b".repeat(64) }, key),
+				)
+			).status,
+		).toBe(409);
+		expect(
+			(await reload.fetch(path, post({ ...lookup, ...body }, key))).status,
+		).toBe(400);
+		expect(await (await reload.fetch(path, post(lookup, key))).json()).toEqual({
+			id: created.id,
+		});
+		expect(storage.getItem(DEMO_STORAGE_KEY)).toBe(saved);
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
 	it("paginates fictitious reserved keys and inspects or adds metadata only in this demo session", async () => {
 		const { transport, assetFetch, storage } = fixture();
 		const path = "/api/live/stream-keys";

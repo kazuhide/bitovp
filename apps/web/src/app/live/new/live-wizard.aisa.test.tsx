@@ -405,15 +405,15 @@ it("rejects an unauthorized duplicated AISA plan before applying it or enabling 
 
 it("requires explicitly disabling an existing schedule for Preview", async () => {
 	renderWithQuery(<LiveWizard aisaPreviewEnabled />);
-	await showStep(0);
+	await showStep(7);
 	await userEvent.click(
-		screen.getByLabelText("Set the planned input feed, program and stop times"),
+		screen.getByLabelText("Set program times and automatic stop"),
 	);
 	await showStep(5);
 	await userEvent.click(
 		screen.getByLabelText("Detect key moments automatically"),
 	);
-	await showStep(0);
+	await showStep(7);
 	await userEvent.click(
 		screen.getByRole("button", { name: "Disable schedule" }),
 	);
@@ -422,9 +422,9 @@ it("requires explicitly disabling an existing schedule for Preview", async () =>
 	await userEvent.click(
 		screen.getByLabelText("Detect key moments automatically"),
 	);
-	await showStep(0);
+	await showStep(7);
 	expect(
-		screen.getByLabelText("Set the planned input feed, program and stop times"),
+		screen.getByLabelText("Set program times and automatic stop"),
 	).not.toBeChecked();
 });
 
@@ -451,7 +451,7 @@ it("places key moment start options in Encoding and links to its output settings
 	expect(checkbox).not.toBeChecked();
 	expect(
 		screen.queryByRole("button", {
-			name: "Configure recording and analysis outputs (step 4)",
+			name: "Configure recording and analysis outputs",
 		}),
 	).toBeNull();
 	await userEvent.click(
@@ -462,7 +462,7 @@ it("places key moment start options in Encoding and links to its output settings
 	);
 	await userEvent.click(
 		screen.getByRole("button", {
-			name: "Configure recording and analysis outputs (step 4)",
+			name: "Configure recording and analysis outputs",
 		}),
 	);
 	expect(screen.getByLabelText("Encoding Output ID")).toBeVisible();

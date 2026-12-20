@@ -97,6 +97,20 @@ export function useCreationSubmission(
 			return null;
 		}
 	}
+	function wizardClient(target: string) {
+		if (
+			kind !== "live" ||
+			!context.startsWith("wizard:") ||
+			!target.startsWith("wizard:")
+		)
+			throw new CreationSubmissionError("storage");
+		const { identity, headers, beforeSend } = authorize();
+		return createSubmissionClient([...identity, kind, target], {
+			storage: sessionStorage,
+			headers,
+			beforeSend,
+		});
+	}
 	function reservationState() {
 		try {
 			const client = reservationClient();
@@ -123,6 +137,22 @@ export function useCreationSubmission(
 	}
 	return {
 		...reservationState(),
+		liveWizardRequests(target = context) {
+			try {
+				return wizardClient(target).liveWizardRequests();
+			} catch {
+				return null;
+			}
+		},
+		async inspectLiveWizard(target: string, requestKey: string) {
+			return wizardClient(target).recoverReservedLive(
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				requestKey,
+			);
+		},
 		async recoverReservedLive(
 			intent?: unknown,
 			buildBody?: CreationBody,
@@ -165,8 +195,13 @@ export function useCreationSubmission(
 			intent: unknown,
 			buildBody?: CreationBody,
 			compatibility?: CreationCompatibility,
+			checkCurrent?: () => void,
 		): Promise<T> {
-			const { identity, headers, beforeSend } = authorize();
+			const { identity, headers, beforeSend: checkSession } = authorize();
+			function beforeSend() {
+				checkSession();
+				checkCurrent?.();
+			}
 			if (prepareSeed && !seed)
 				throw (
 					seedError ??

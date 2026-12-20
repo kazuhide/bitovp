@@ -26258,7 +26258,7 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/live/new/live-wizard.tsx",
+						"file": "apps/web/src/app/live/new/live-output-options.tsx",
 						"anchor": "id=\"lw-lmi-scte35\""
 					}
 				],
@@ -26291,7 +26291,7 @@
 			"evidence": {
 				"gui": [
 					{
-						"file": "apps/web/src/app/live/new/live-wizard.tsx",
+						"file": "apps/web/src/app/live/new/live-output-options.tsx",
 						"anchor": "id=\"lw-lmi-id3\""
 					}
 				],
@@ -49734,7 +49734,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/manifests-section.tsx",
-						"anchor": "markerOptions?.hlsMarkerTypes?.includes(type)"
+						"anchor": "checked={effectiveTags.includes(type)}"
 					}
 				],
 				"payload": [
@@ -51010,7 +51010,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/manifests-section.tsx",
-						"anchor": "markerOptions?.hlsMarkerTypes?.includes(type)"
+						"anchor": "checked={effectiveTags.includes(type)}"
 					}
 				],
 				"payload": [
@@ -51229,7 +51229,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/start-section.tsx",
-						"anchor": "value={esam?.poisCredentialId"
+						"anchor": "id={esam?.poisCredentialId}"
 					},
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
@@ -51266,7 +51266,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/start-section.tsx",
-						"anchor": "value={esam?.poisCredentialId"
+						"anchor": "id={esam?.poisCredentialId}"
 					},
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
@@ -57364,7 +57364,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/start-section.tsx",
-						"anchor": "value={esam?.poisCredentialId"
+						"anchor": "id={esam?.poisCredentialId}"
 					},
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
@@ -57401,7 +57401,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/start-section.tsx",
-						"anchor": "value={esam?.poisCredentialId"
+						"anchor": "id={esam?.poisCredentialId}"
 					},
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
@@ -91290,7 +91290,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/manifests-section.tsx",
-						"anchor": "markerOptions?.hlsMarkerTypes?.includes(type)"
+						"anchor": "checked={effectiveTags.includes(type)}"
 					}
 				],
 				"payload": [
@@ -91537,7 +91537,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/start-section.tsx",
-						"anchor": "value={esam?.poisCredentialId"
+						"anchor": "id={esam?.poisCredentialId}"
 					},
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",
@@ -91578,7 +91578,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/live/new/start-section.tsx",
-						"anchor": "value={esam?.poisCredentialId"
+						"anchor": "id={esam?.poisCredentialId}"
 					},
 					{
 						"file": "apps/web/src/app/settings/credentials/credential-form.tsx",

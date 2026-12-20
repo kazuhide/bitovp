@@ -1,7 +1,9 @@
 "use client";
 
 import { useId, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
+import { HelpOverlay } from "@/components/ui/help-overlay";
 import { SelectNative, Textarea } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { SendOption } from "./current-send-target";
@@ -66,9 +68,12 @@ function TestSignal({
 		shell && testSendCommand(target, { ...signal, pattern, seconds }, shell);
 	return (
 		<div className="space-y-3">
-			<p>{t("liveSend.software")}</p>
 			<div className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-				<Field label={t("liveSend.shell")} htmlFor={`${uid}-shell`}>
+				<Field
+					label={t("liveSend.shell")}
+					help={t("liveSend.software")}
+					htmlFor={`${uid}-shell`}
+				>
 					<SelectNative
 						id={`${uid}-shell`}
 						value={shell}
@@ -82,7 +87,23 @@ function TestSignal({
 						<option value="cmd">{t("liveSend.commandPrompt")}</option>
 					</SelectNative>
 				</Field>
-				<Field label={t("liveSend.pattern")} htmlFor={`${uid}-pattern`}>
+				<Field
+					label={t("liveSend.pattern")}
+					help={
+						<>
+							<p>
+								{t("liveSend.spec", {
+									width: signal.width,
+									height: signal.height,
+									fps: signal.fps,
+									kbps: signal.videoKbps,
+								})}
+							</p>
+							{pattern === "testsrc" ? <p>{t("liveSend.clock")}</p> : null}
+						</>
+					}
+					htmlFor={`${uid}-pattern`}
+				>
 					<SelectNative
 						id={`${uid}-pattern`}
 						value={pattern}
@@ -109,15 +130,6 @@ function TestSignal({
 					</SelectNative>
 				</Field>
 			</div>
-			<p className="text-xs text-zinc-300">
-				{t("liveSend.spec", {
-					width: signal.width,
-					height: signal.height,
-					fps: signal.fps,
-					kbps: signal.videoKbps,
-				})}
-			</p>
-			{pattern === "testsrc" ? <p>{t("liveSend.clock")}</p> : null}
 			<p className="text-amber-200">{t("liveSend.end", { n: seconds })}</p>
 			{command &&
 				(command.state === "ready" ? (
@@ -201,7 +213,6 @@ function Instructions({
 					)}
 				</p>
 			)}
-			<p>{t("liveSend.check")}</p>
 			<Disclosure
 				id="test-send-ffmpeg"
 				label={t("liveSend.ffmpeg")}
@@ -213,9 +224,17 @@ function Instructions({
 					<p>{t("liveSend.signalUnknown")}</p>
 				)}
 			</Disclosure>
-			<p className="border-zinc-800 border-t pt-2 text-zinc-300">
-				{t("liveSend.stop")}
-			</p>
+			<div className="flex flex-wrap items-center gap-2 border-zinc-800 border-t pt-2 text-zinc-300">
+				<p className="min-w-0 flex-1 basis-56">{t("liveSend.stop")}</p>
+				<Button
+					type="button"
+					variant="secondary"
+					size="sm"
+					onClick={() => document.getElementById("sec-actions")?.focus()}
+				>
+					{t("liveSend.stopActions")}
+				</Button>
+			</div>
 		</>
 	);
 }
@@ -256,25 +275,33 @@ export function ExternalTestSendPanel({
 				>
 					<div className="space-y-2">
 						{options.length > 1 ? (
-							<>
-								<Field label={t("liveSend.point")} htmlFor={id}>
-									<SelectNative
-										id={id}
-										value={index}
-										onChange={(e) => setIndex(Number(e.target.value))}
-									>
-										{options.map((_, i) => (
-											<option key={i} value={i}>
-												{t("liveSend.pointN", { n: i + 1 })}
-											</option>
-										))}
-									</SelectNative>
-								</Field>
-								<p>{t("liveSend.separate")}</p>
-							</>
+							<Field
+								label={t("liveSend.point")}
+								htmlFor={id}
+								help={t("liveSend.separate")}
+							>
+								<SelectNative
+									id={id}
+									value={index}
+									onChange={(e) => setIndex(Number(e.target.value))}
+								>
+									{options.map((_, i) => (
+										<option key={i} value={i}>
+											{t("liveSend.pointN", { n: i + 1 })}
+										</option>
+									))}
+								</SelectNative>
+							</Field>
 						) : null}
-						{ready || fixed ? (
-							<h4 className="font-medium text-zinc-100">{t("liveSend.obs")}</h4>
+						{ready ? (
+							<div className="flex items-center gap-1">
+								<h4 className="font-medium text-zinc-100">
+									{t("liveSend.obs")}
+								</h4>
+								<HelpOverlay labelFor={t("liveSend.obs")}>
+									{t("liveSend.check")}
+								</HelpOverlay>
+							</div>
 						) : null}
 						{ready ? (
 							<Instructions

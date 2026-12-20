@@ -9,6 +9,7 @@ import {
 } from "@/app/vod/new/rendition-add-controls";
 import { TransportStreamFields } from "@/app/vod/new/transport-stream-fields";
 import { OptionsGrid } from "@/app/vod/new/wizard-fields";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Field } from "@/components/ui/field";
 import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
@@ -293,35 +294,29 @@ export function LiveMuxingsSection({
 										<option value="TS">{t("ui.ts")}</option>
 									</SelectNative>
 								</Field>
-								<Field
-									label={t("wizard.ownContainer")}
-									htmlFor={`lw-a-${index}-own`}
-									tooltip={
+								<CheckboxField
+									label={t("wizard.ownContainerLabel")}
+									id={`lw-a-${index}-own`}
+									help={
 										audio.ownContainer === false
 											? carriedAudioKeys.has(aKeys[index] ?? "")
 												? t("wizard.ownContainerOffHint")
-												: t("wizard.ownContainerOffUncarriedHint")
+												: undefined
 											: t("wizard.ownContainerOnHint")
 									}
-								>
-									<label
-										htmlFor={`lw-a-${index}-own`}
-										className="flex h-9 items-center gap-2 text-xs text-zinc-300"
-									>
-										<input
-											id={`lw-a-${index}-own`}
-											type="checkbox"
-											className="h-3.5 w-3.5 accent-emerald-600"
-											checked={audio.ownContainer !== false}
-											onChange={(e) =>
-												patchAudio(index, {
-													ownContainer: e.target.checked ? undefined : false,
-												})
-											}
-										/>
-										{t("wizard.ownContainerLabel")}
-									</label>
-								</Field>
+									hint={
+										audio.ownContainer === false &&
+										!carriedAudioKeys.has(aKeys[index] ?? "")
+											? t("wizard.ownContainerOffUncarriedHint")
+											: undefined
+									}
+									checked={audio.ownContainer !== false}
+									onChange={(checked) =>
+										patchAudio(index, {
+											ownContainer: checked ? undefined : false,
+										})
+									}
+								/>
 							</div>
 						</LiveMuxingFields>
 						{audio.container === "CMAF" ? (

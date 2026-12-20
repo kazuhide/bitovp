@@ -21,7 +21,13 @@ const { apiFetch, push } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),
-	apiFetch: (...args: unknown[]) => apiFetch(...args),
+	apiFetch: (...args: unknown[]) =>
+		String(args[0]).startsWith("/api/live/rtmp-inputs?")
+			? Promise.resolve({
+					items: [{ id: "00000000-0000-4000-8000-000000000001" }],
+					totalCount: 1,
+				})
+			: apiFetch(...args),
 }));
 vi.mock("next/navigation", () => ({
 	useRouter: () => ({ push, replace: vi.fn() }),

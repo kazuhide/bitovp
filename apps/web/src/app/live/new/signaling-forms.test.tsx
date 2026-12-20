@@ -291,8 +291,18 @@ describe("LiveManifestsSection — HLS program-date-time settings", () => {
 });
 
 describe("LiveManifestsSection — SCTE-35 marker knobs (gated by the toggle)", () => {
+	const changeFormat = () =>
+		fireEvent.click(screen.getByRole("button", { name: "Change format" }));
+	const expandDash = () =>
+		fireEvent.click(
+			screen.getByText(/^DASH signalling/, { selector: "summary" }),
+		);
 	const gated = (scte35AdMarkers: boolean): LiveWizardState => ({
 		...DEFAULT_LIVE_WIZARD_STATE,
+		manifests: {
+			...DEFAULT_LIVE_WIZARD_STATE.manifests,
+			dash: { ...DEFAULT_LIVE_WIZARD_STATE.manifests.dash, enabled: true },
+		},
 		scte35AdMarkers,
 	});
 
@@ -300,11 +310,14 @@ describe("LiveManifestsSection — SCTE-35 marker knobs (gated by the toggle)", 
 		const { unmount } = renderL(
 			<LiveManifestsSection state={gated(false)} onPatch={vi.fn()} />,
 		);
-		expect(screen.queryByLabelText("EXT_X_DATERANGE")).toBeNull();
+		expect(screen.queryByLabelText(/#EXT-X-DATERANGE/)).toBeNull();
 		expect(screen.queryByLabelText("Period option")).toBeNull();
 		unmount();
 		renderL(<LiveManifestsSection state={gated(true)} onPatch={vi.fn()} />);
-		expect(screen.getByLabelText("EXT_X_DATERANGE")).toBeInTheDocument();
+		expect(screen.queryByLabelText(/#EXT-X-DATERANGE/)).toBeNull();
+		changeFormat();
+		expect(screen.getByLabelText(/#EXT-X-DATERANGE/)).toBeChecked();
+		expandDash();
 		expect(screen.getByLabelText("Period option")).toBeInTheDocument();
 	});
 
@@ -318,7 +331,10 @@ describe("LiveManifestsSection — SCTE-35 marker knobs (gated by the toggle)", 
 				}}
 				onPatch={onPatch}
 			/>,
-			() => fireEvent.click(screen.getByLabelText("EXT_X_DATERANGE")),
+			() => {
+				changeFormat();
+				fireEvent.click(screen.getByLabelText(/#EXT-X-DATERANGE/));
+			},
 			onPatch,
 		);
 		expect(patch.adMarkerOptions?.hlsMarkerTypes).toEqual([
@@ -337,7 +353,10 @@ describe("LiveManifestsSection — SCTE-35 marker knobs (gated by the toggle)", 
 				}}
 				onPatch={onPatch}
 			/>,
-			() => fireEvent.click(screen.getByLabelText("EXT_X_DATERANGE")),
+			() => {
+				changeFormat();
+				fireEvent.click(screen.getByLabelText(/#EXT-X-DATERANGE/));
+			},
 			onPatch,
 		);
 		expect(patch.adMarkerOptions).toBeUndefined();
@@ -347,10 +366,12 @@ describe("LiveManifestsSection — SCTE-35 marker knobs (gated by the toggle)", 
 		const onPatch = vi.fn();
 		const set = patchFrom(
 			<LiveManifestsSection state={gated(true)} onPatch={onPatch} />,
-			() =>
+			() => {
+				expandDash();
 				fireEvent.change(screen.getByLabelText("Event stream signalling"), {
 					target: { value: "XML" },
-				}),
+				});
+			},
 			onPatch,
 		);
 		expect(set.adMarkerOptions).toEqual({ dashEventStreamSignalling: "XML" });
@@ -363,10 +384,12 @@ describe("LiveManifestsSection — SCTE-35 marker knobs (gated by the toggle)", 
 				}}
 				onPatch={cleared}
 			/>,
-			() =>
+			() => {
+				expandDash();
 				fireEvent.change(screen.getByLabelText("Period option"), {
 					target: { value: "" },
-				}),
+				});
+			},
 			cleared,
 		);
 		expect(back.adMarkerOptions).toBeUndefined();
@@ -479,7 +502,7 @@ describe("embedded SCTE-35 signals from input to delivery", () => {
 			patchFrom(
 				<LiveManifestsSection state={state} onPatch={enable} />,
 				() =>
-					fireEvent.click(screen.getByLabelText("Enable SCTE-35 ad markers")),
+					fireEvent.click(screen.getByLabelText("Use SCTE-35 for ad markers")),
 				enable,
 			),
 		);
@@ -628,7 +651,7 @@ describe("LiveManifestsSection — #129 help overlays", () => {
 		).not.toBeInTheDocument();
 		await userEvent.click(
 			screen.getByRole("button", {
-				name: /SCTE-35 ad markers — more information/i,
+				name: /Use SCTE-35 for ad markers — more information/i,
 			}),
 		);
 		expect(

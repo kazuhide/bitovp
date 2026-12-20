@@ -183,10 +183,12 @@ export function scheduleFromDraft(
 }
 
 export function ScheduleSection({
+	noticeAtSubmit = false,
 	draft,
 	onPatch,
 	autoShutdown,
 }: {
+	noticeAtSubmit?: boolean;
 	draft: ScheduleDraft;
 	onPatch: (partial: Partial<ScheduleDraft>) => void;
 	autoShutdown?: ScheduleAutoShutdown | null;
@@ -214,6 +216,7 @@ export function ScheduleSection({
 			<div className="flex flex-wrap items-center gap-1.5">
 				<label className="flex items-center gap-2 text-sm text-zinc-200">
 					<input
+						id="lw-schedule-enabled"
 						type="checkbox"
 						checked={draft.enabled}
 						onChange={(e) => onPatch({ enabled: e.target.checked })}
@@ -235,15 +238,18 @@ export function ScheduleSection({
 					</Link>
 				)}
 			</div>
-			{/* ALWAYS visible, enabled or not — the one
-			 * sentence that separates "planned input feed time" from "channel
-			 * start". The detailed hints below explain billing and the
-			    anchoring; this line is the thing an operator must not miss. */}
-			<p data-schedule-note="provisions" className="text-xs text-zinc-400">
-				{t("schedule.provisionsNote")}
-			</p>
+			{!noticeAtSubmit && (
+				<p data-schedule-note="provisions" className="text-xs text-zinc-400">
+					{t("schedule.provisionsNote")}
+				</p>
+			)}
 			{draft.enabled ? (
 				<div className="space-y-4">
+					<p className="text-xs text-zinc-400">
+						{t("wizardGuide.localZone", {
+							zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+						})}
+					</p>
 					<div className="grid items-start gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
 						<Field
 							label={t("schedule.streamUpAt")}

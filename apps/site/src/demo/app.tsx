@@ -244,8 +244,12 @@ function Screen({ route }: { route: string }) {
 				: undefined;
 		return (
 			<LiveWizard
+				demo
 				key={route}
 				initialPreset={preset}
+				replacePresetHrefAction={(href) =>
+					replaceDemoBrowseUrl(demoHref(href), window.history.state)
+				}
 				initialOutputPrefix={
 					isStorageLivePreset(preset) ? "live/sample" : undefined
 				}

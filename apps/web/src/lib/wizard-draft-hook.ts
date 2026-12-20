@@ -36,11 +36,22 @@ function matchesDraft(
 	}
 }
 
+/** In-memory generation proof for exactly one Live preset undo. */
+export type LiveDraftRevision = {
+	key: string;
+	original: string | null;
+	working: string | null;
+	writeKey: string;
+	resolved: boolean;
+	accepted: boolean;
+};
+
 export function useWizardDraft({
 	kind,
 	context,
 	liveRecoveryContext = context,
 	legacyCopiedJobId,
+	livePreset,
 	value,
 	step,
 	onRestore,
@@ -50,6 +61,7 @@ export function useWizardDraft({
 	context: string | null;
 	liveRecoveryContext?: string | null;
 	legacyCopiedJobId?: string;
+	livePreset?: { resume?: LiveDraftRevision };
 	value: unknown;
 	step: number;
 	onRestore: (draft: WizardDraft) => void;
@@ -158,6 +170,7 @@ export function useWizardDraft({
 		pendingKey: string;
 		retained: WizardDraft | null;
 		pending: WizardDraft | null;
+		conflicted?: boolean;
 		baseline: string;
 		// A receipt check can leave the editor mounted (e.g. a deleted
 		// channel). Ignore step navigation, but save the next actual edit.
@@ -178,6 +191,7 @@ export function useWizardDraft({
 				...state,
 				pendingKey: slot,
 				pending: saved.draft,
+				conflicted: true,
 				writeKey: slot,
 			});
 			return true;
@@ -226,12 +240,13 @@ export function useWizardDraft({
 		value: projectWizardDraft(kind, value),
 		step,
 	});
+	const initial = useRef(serialized);
 	const form = useRef(serialized);
 	form.current = serialized;
 	useEffect(() => {
 		if (!key || completed.current === key || initialized.current === key)
 			return;
-		const baseline = form.current;
+		const baseline = livePreset ? initial.current : form.current;
 		let active = true;
 		withWizardDraftLock(key, () => {
 			if (!active || currentKey.current !== key || completed.current === key)
@@ -242,6 +257,19 @@ export function useWizardDraft({
 			const working = readWizardDraftRecord(workingKey, kind);
 			observed.current.set(key, original?.serialized ?? null);
 			observed.current.set(workingKey, working?.serialized ?? null);
+			const resume = livePreset?.resume;
+			const restoring =
+				resume?.key === key &&
+				resume.resolved &&
+				resume.original === observed.current.get(key) &&
+				resume.working === observed.current.get(workingKey);
+			// A fresh working form must never claim the saved original on undo.
+			if (restoring && resume.accepted) {
+				accepted.current.set(
+					resume.writeKey,
+					observed.current.get(resume.writeKey) ?? null,
+				);
+			}
 			const legacyOriginal =
 				original?.draft.legacyVodFilters || original?.draft.legacyRenditions;
 			const useWorking =
@@ -249,17 +277,19 @@ export function useWizardDraft({
 				(!original || legacyOriginal || working.savedAt >= original.savedAt);
 			present({
 				key,
-				writeKey: working ? workingKey : key,
+				writeKey: restoring ? resume.writeKey : working ? workingKey : key,
 				pendingKey: useWorking ? workingKey : key,
 				retained: working && original && legacyOriginal ? original.draft : null,
-				pending: (useWorking ? working : original)?.draft ?? null,
+				pending: restoring
+					? null
+					: ((useWorking ? working : original)?.draft ?? null),
 				baseline,
 			});
 		});
 		return () => {
 			active = false;
 		};
-	}, [key, kind, present]);
+	}, [key, kind, present, livePreset]);
 	useEffect(() => {
 		if (
 			!key ||
@@ -267,6 +297,9 @@ export function useWizardDraft({
 			loaded.pending ||
 			completed.current === key ||
 			serialized === loaded.baseline ||
+			(livePreset &&
+				liveDraftValue(serialized) === liveDraftValue(loaded.baseline) &&
+				!lastWritten.current.size) ||
 			(loaded.recoveredValue !== undefined &&
 				JSON.stringify(JSON.parse(serialized).value) === loaded.recoveredValue)
 		)
@@ -291,8 +324,12 @@ export function useWizardDraft({
 			active = false;
 			clearTimeout(timer);
 		};
-	}, [key, serialized, loaded, saveForm]);
-	async function reconcileLiveReceipt(recoveryKey: string, digest: string) {
+	}, [key, serialized, loaded, saveForm, livePreset]);
+	async function reconcileLiveReceipt(
+		recoveryKey: string,
+		digest: string,
+		ownerKey = recoveryKey,
+	) {
 		// Freeze both records before any asynchronous receipt check. Even a
 		// sibling save with identical fields can belong to a different step.
 		const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => ({
@@ -385,7 +422,7 @@ export function useWizardDraft({
 					submittedValue = liveDraftValue(checkedForm);
 			}
 			await withWizardDraftLock(recoveryKey, () => {
-				if (currentRecoveryKey.current !== recoveryKey) return;
+				if (currentRecoveryKey.current !== ownerKey) return;
 				if (needsCheck()) retry = true;
 				else reconcile();
 			});
@@ -394,6 +431,77 @@ export function useWizardDraft({
 	const available = key !== null && loaded?.key === key && !!loaded.pending;
 	return {
 		available,
+		/** Resolve target availability and flush the captured source before remount.
+		 * Never await another lock inside a draft transaction. */
+		async prepareLivePreset(
+			targetContext: string,
+		): Promise<LiveDraftRevision | null> {
+			if (!livePreset || !key || !identity || kind !== "live") return null;
+			const target = draftKey(identity, kind, targetContext);
+			let readable = false;
+			await withWizardDraftLock(target, () => {
+				localStorage.getItem(target);
+				localStorage.getItem(`${target}:working`);
+				readable = true;
+			});
+			if (!readable) return null;
+			let revision: LiveDraftRevision | null = null;
+			await withWizardDraftLock(key, () => {
+				const active = latest.current;
+				if (
+					!mounted.current ||
+					currentKey.current !== key ||
+					form.current !== serialized ||
+					active?.key !== key ||
+					completed.current === key ||
+					recoveries.current.size
+				)
+					return;
+				const working = `${key}:working`;
+				for (const slot of [working, key]) {
+					if (!unchanged(slot)) {
+						offerChangedDraft(active, slot);
+						return;
+					}
+				}
+				const dirty =
+					liveDraftValue(serialized) !== liveDraftValue(active.baseline);
+				if (active.pending && (active.conflicted || dirty)) return;
+				const saved = lastWritten.current.get(active.writeKey);
+				if ((dirty || saved) && saved?.form !== serialized) {
+					saveForm(active, serialized);
+					if (lastWritten.current.get(active.writeKey)?.form !== serialized)
+						return;
+				}
+				if (!unchanged(key) || !unchanged(working)) return;
+				revision = {
+					key,
+					original: observed.current.get(key) ?? null,
+					working: observed.current.get(working) ?? null,
+					writeKey: active.writeKey,
+					resolved: !active.pending,
+					accepted: accepted.current.has(active.writeKey),
+				};
+			});
+			return revision;
+		},
+		continueLive() {
+			if (!livePreset || !key || !available || !loaded?.pending) return;
+			withWizardDraftLock(key, () => {
+				const working = `${key}:working`;
+				if (
+					!mounted.current ||
+					currentKey.current !== key ||
+					latest.current !== loaded ||
+					offerChangedDraft(loaded, working) ||
+					offerChangedDraft(loaded, key)
+				)
+					return;
+				// Keep the original while the operator starts afresh. Only an
+				// explicit choice authorizes a new edit in the working slot.
+				present({ ...loaded, pending: null, writeKey: working });
+			});
+		},
 		// Store only the digest of the already projected form, bound to the
 		// original account and draft slot. Never persist an unredacted plan.
 		liveSubmissionDigest() {
@@ -401,13 +509,21 @@ export function useWizardDraft({
 				? creationIntentDigest([key, JSON.parse(serialized).value])
 				: undefined;
 		},
-		async finishRecoveredLive(digest: string) {
+		async finishRecoveredLive(digest: string, otherContext?: string) {
 			if (
 				!recoveryKey ||
 				kind !== "live" ||
 				recoveryKey !== currentRecoveryKey.current
 			)
 				return;
+			if (otherContext && completionIdentity) {
+				await reconcileLiveReceipt(
+					draftKey(completionIdentity, "live", otherContext),
+					digest,
+					recoveryKey,
+				);
+				return;
+			}
 			const attempt = Symbol();
 			const startingState = latest.current;
 			recoveries.current.set(attempt, recoveryKey);

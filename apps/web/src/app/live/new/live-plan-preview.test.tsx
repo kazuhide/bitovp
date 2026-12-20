@@ -207,7 +207,7 @@ describe("evaluateLiveWizardState", () => {
 		}
 		expect(evaluation.zodMessage.length).toBeGreaterThan(0);
 		renderL(<LivePlanPreview evaluation={evaluation} />);
-		expect(screen.getByText("incomplete")).toBeInTheDocument();
+		expect(screen.getByText("In progress")).toBeInTheDocument();
 	});
 });
 

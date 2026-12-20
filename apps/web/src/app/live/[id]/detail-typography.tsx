@@ -10,7 +10,7 @@ export function DetailSummary({
 			data-live-disclosure-heading="detail"
 			data-live-text="detail-title"
 			className={cn(
-				"max-w-full cursor-pointer wrap-anywhere rounded-sm font-medium text-xs text-zinc-300 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500",
+				"max-w-full cursor-pointer wrap-anywhere rounded-sm font-medium text-xs text-zinc-300 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400",
 				className,
 			)}
 			{...props}

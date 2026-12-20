@@ -19,6 +19,12 @@ import {
 
 import { withWizardDraftLock } from "./wizard-draft-lock";
 
+// A Live receipt covers the projected value, independent of wizard step
+// and save time. Metadata-only restores use an empty baseline.
+function liveDraftValue(record: string | undefined) {
+	return record ? canonicalJson(JSON.parse(record).value) : null;
+}
+
 function matchesDraft(
 	slot: string,
 	expected: string | null | undefined,
@@ -298,31 +304,18 @@ export function useWizardDraft({
 			}));
 			const offered =
 				latest.current?.key === recoveryKey ? latest.current.pending : null;
-			const matchesCurrent =
-				key === recoveryKey &&
-				(await creationIntentDigest([
-					recoveryKey,
-					JSON.parse(serialized).value,
-				])) === digest;
-			const matchesOffer =
-				offered &&
-				(await creationIntentDigest([recoveryKey, offered.value])) === digest;
-			let submittedValue = matchesCurrent
-				? canonicalJson(JSON.parse(serialized).value)
-				: null;
+			const matchesReceipt = async (value: unknown) =>
+				(await creationIntentDigest([recoveryKey, value])) === digest;
+			const matchesOffer = offered && (await matchesReceipt(offered.value));
+			let submittedValue = matchesOffer ? canonicalJson(offered.value) : null;
 			const copies = new Map<string, string>();
 			for (const { slot, existing } of slots) {
-				if (
-					existing &&
-					(await creationIntentDigest([recoveryKey, existing.draft.value])) ===
-						digest
-				) {
+				if (existing && (await matchesReceipt(existing.draft.value))) {
 					submittedValue ??= canonicalJson(existing.draft.value);
 					copies.set(slot, existing.serialized);
 				}
 			}
-			await withWizardDraftLock(recoveryKey, () => {
-				if (recoveryKey !== currentRecoveryKey.current) return;
+			const reconcile = () => {
 				for (const { slot } of slots) {
 					// A pending autosave can win the lock during hashing. Accept that
 					// write only if this editor wrote the exact record still in storage
@@ -332,7 +325,7 @@ export function useWizardDraft({
 						submittedValue !== null &&
 						own &&
 						matchesDraft(slot, own.record) &&
-						canonicalJson(JSON.parse(own.record).value) === submittedValue;
+						liveDraftValue(own.record) === submittedValue;
 					if (!verifiedAutosave && !matchesDraft(slot, copies.get(slot)))
 						continue;
 					discardWizardDraft(slot);
@@ -346,29 +339,36 @@ export function useWizardDraft({
 				// edit, never step-only navigation, an untouched form or a draft
 				// another tab replaced or already cleared. saveForm rechecks the slot.
 				const currentForm = form.current;
-				const currentValue = canonicalJson(JSON.parse(currentForm).value);
+				const currentValue = liveDraftValue(currentForm);
 				if (
-					currentKey.current === recoveryKey &&
+					completionKey.current === recoveryKey &&
 					!active.pending &&
 					completed.current !== recoveryKey &&
 					currentValue !== submittedValue &&
-					currentValue !== canonicalJson(JSON.parse(active.baseline).value) &&
+					currentValue !== liveDraftValue(active.baseline) &&
 					!slots.some(
-						({ slot }) => lastWritten.current.get(slot)?.form === currentForm,
+						({ slot }) =>
+							liveDraftValue(lastWritten.current.get(slot)?.form) ===
+							currentValue,
 					)
 				) {
 					saveForm(active, currentForm);
 					if (latest.current !== active) return;
 				}
+				const matchesCurrent =
+					completionKey.current === recoveryKey &&
+					currentValue === submittedValue;
 				const removeOffer = matchesOffer && active.pending === offered;
 				if (!matchesCurrent && !removeOffer) return;
 				// Clearing a not-yet-restored offer leaves the original empty form
 				// on screen. Do not turn that default into a new saved draft.
-				const baseline = matchesCurrent ? serialized : active.baseline;
+				const baseline = matchesCurrent ? currentForm : active.baseline;
 				const next = {
 					...active,
 					baseline,
-					recoveredValue: JSON.stringify(JSON.parse(baseline).value),
+					recoveredValue: baseline
+						? JSON.stringify(JSON.parse(baseline).value)
+						: undefined,
 					pending: removeOffer ? null : active.pending,
 				};
 				if (
@@ -378,7 +378,29 @@ export function useWizardDraft({
 				)
 					return;
 				present(next);
-			});
+			};
+			// The editor can change while a lookup is in flight. If no saved copy
+			// yielded the submitted value, check the latest form before flushing.
+			// Never await a digest inside the IndexedDB transaction.
+			let checkedForm: string | null = null;
+			const needsCheck = () =>
+				submittedValue === null &&
+				completionKey.current === recoveryKey &&
+				checkedForm !== form.current;
+			let retry: boolean;
+			do {
+				retry = false;
+				if (needsCheck()) {
+					checkedForm = form.current;
+					if (await matchesReceipt(JSON.parse(checkedForm).value))
+						submittedValue = liveDraftValue(checkedForm);
+				}
+				await withWizardDraftLock(recoveryKey, () => {
+					if (currentRecoveryKey.current !== recoveryKey) return;
+					if (needsCheck()) retry = true;
+					else reconcile();
+				});
+			} while (retry);
 		},
 		pending: available ? loaded?.pending : null,
 		retained: key && key === loaded?.key ? loaded.retained : null,

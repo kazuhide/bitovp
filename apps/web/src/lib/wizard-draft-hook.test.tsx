@@ -145,11 +145,25 @@ it.for([
 	"step",
 	"sibling",
 	"edited before lookup",
+	"legacy",
+	"session refresh",
+	"identity change",
+	"session error",
+	"sibling completed",
+	"reverted",
 ] as const)("protects edits when Live recovery navigates before autosave (%s)", async (scenario) => {
 	vi.stubGlobal("crypto", webcrypto);
 	try {
 		const liveKey = draftKey(["org", "user"], "live", "new");
 		const live = newLiveState("scte35-ad-dvr", "live/submitted");
+		const original = JSON.stringify({
+			version: 1,
+			kind: "live",
+			step: 2,
+			savedAt: Date.now(),
+			value: { name: "Original", audios: [] },
+		});
+		if (scenario === "legacy") localStorage.setItem(liveKey, original);
 		const hook = renderHook(
 			({ step, name }) =>
 				useWizardDraft({
@@ -161,6 +175,7 @@ it.for([
 				}),
 			{ initialProps: { step: 4, name: "Initial" } },
 		);
+		if (scenario === "legacy") act(() => hook.result.current.restore(true));
 		hook.rerender({ step: 8, name: "Submitted" });
 		act(() => vi.advanceTimersByTime(301));
 		const digest = await hook.result.current.liveSubmissionDigest();
@@ -169,9 +184,23 @@ it.for([
 			step: 4,
 			name: scenario === "step" ? "Submitted" : "Edited",
 		};
-		if (scenario === "edited before lookup") hook.rerender(edit);
+		if (scenario === "edited before lookup" || scenario === "reverted")
+			hook.rerender(edit);
+		if (scenario === "reverted") act(() => vi.advanceTimersByTime(301));
 		const finish = hook.result.current.finishRecoveredLive;
 		if (scenario !== "edited before lookup") hook.rerender(edit);
+		if (scenario === "session refresh") session.isFetching = true;
+		if (scenario === "identity change")
+			session.data.effectiveUserId = "someone-else";
+		if (scenario === "session error") session.status = "error";
+		hook.rerender(edit);
+		if (scenario === "reverted") hook.rerender({ step: 8, name: "Submitted" });
+		if (scenario === "sibling completed") {
+			act(() => vi.advanceTimersByTime(301));
+			expect(readWizardDraft(liveKey, "live")?.value.name).toBe("Edited");
+			localStorage.removeItem(liveKey);
+			hook.rerender({ ...edit, step: 8 });
+		}
 		await act(async () => {
 			const pending = finish(digest);
 			if (scenario === "sibling")
@@ -181,12 +210,68 @@ it.for([
 		hook.unmount();
 		act(() => vi.advanceTimersByTime(500));
 		const saved = readWizardDraft(liveKey, "live");
-		if (scenario === "step") expect(saved).toBeNull();
-		else
+		if (scenario === "step" || scenario === "sibling completed")
+			expect(saved).toBeNull();
+		else if (scenario === "legacy") {
+			expect(localStorage.getItem(liveKey)).toBe(original);
+			expect(readWizardDraft(`${liveKey}:working`, "live")?.value.name).toBe(
+				"Edited",
+			);
+		} else if (scenario === "identity change" || scenario === "session error") {
+			expect(saved?.value.name).toBe("Submitted");
+			expect(localStorage.length).toBe(1);
+		} else
 			expect(saved?.value.name).toBe(
 				scenario === "sibling" ? "Sibling" : "Edited",
 			);
 	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+it("rechecks a Live form reverted to the submitted value while waiting for the lock", async () => {
+	vi.stubGlobal("crypto", webcrypto);
+	const liveKey = draftKey(["org", "user"], "live", "new");
+	const live = newLiveState("scte35-ad-dvr", "live/submitted");
+	const hook = renderHook(
+		(name: string) =>
+			useWizardDraft({
+				kind: "live",
+				context: "new",
+				value: { ...live, name },
+				step: 8,
+				onRestore: vi.fn(),
+			}),
+		{ initialProps: "Submitted" },
+	);
+	const request = vi.spyOn(navigator.locks, "request");
+	try {
+		const digest = await hook.result.current.liveSubmissionDigest();
+		if (!digest) throw new Error("missing receipt");
+		hook.rerender("Edited");
+		act(() => vi.advanceTimersByTime(301));
+		const saved = localStorage.getItem(liveKey);
+		expect(saved).toContain("Edited");
+		const waiting = Promise.withResolvers<() => void>();
+		request.mockImplementationOnce(
+			((_scope: string, apply: () => void) =>
+				new Promise<void>((resolve) =>
+					waiting.resolve(() => {
+						apply();
+						resolve();
+					}),
+				)) as LockManager["request"],
+		);
+		const pending = hook.result.current.finishRecoveredLive(digest);
+		const resume = await waiting.promise;
+		hook.rerender("Submitted");
+		await act(async () => {
+			resume();
+			await pending;
+		});
+		act(() => vi.advanceTimersByTime(500));
+		expect(localStorage.getItem(liveKey)).toBe(saved);
+	} finally {
+		request.mockRestore();
 		vi.unstubAllGlobals();
 	}
 });

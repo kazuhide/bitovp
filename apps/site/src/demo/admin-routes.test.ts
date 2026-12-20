@@ -5,6 +5,7 @@ import {
 	DEMO_ORGANIZATION_ID,
 	DEMO_USER_ID,
 } from "./fixtures";
+import { DEMO_OUTPUT_ID } from "./storage-locations";
 import { createDemoTransport } from "./transport";
 
 function fixture() {
@@ -58,18 +59,28 @@ describe("sample administration in a single tab", () => {
 		expect(removed).toMatchObject({
 			state: "ACCEPTED",
 			targetId: local.providerId,
+			providerId: local.providerId,
 			passed: null,
 		});
+		const check = {
+			...scope,
+			action: "check-s3-output",
+			path: "reports",
+			acceptWrite: true,
+		};
+		expect((await call(path, "POST", { ...check, ...target })).ok).toBe(false);
 		const probe = await (
 			await call(path, "POST", {
-				...scope,
-				action: "check-s3-output",
-				...target,
-				path: "reports",
-				acceptWrite: true,
+				...check,
+				resourceId: DEMO_OUTPUT_ID,
+				confirmId: DEMO_OUTPUT_ID,
 			})
 		).json();
-		expect(probe).toMatchObject({ state: "ACCEPTED", passed: true });
+		expect(probe).toMatchObject({
+			state: "ACCEPTED",
+			passed: true,
+			providerId: DEMO_OUTPUT_ID,
+		});
 		const http = {
 			...scope,
 			action: "create-http-input",
@@ -88,6 +99,109 @@ describe("sample administration in a single tab", () => {
 		);
 		expect(external).not.toHaveBeenCalled();
 	});
+	it("copies the original watch folder ID from start and stop receipts across reloads", async () => {
+		const { call, get, open, external } = fixture();
+		const path = "encoding-native/operations";
+		const { scopeVersion } = await get(path);
+		const scope = { bitmovinAccountId: DEMO_ACCOUNT_ID, scopeVersion };
+		const folder = await (
+			await call(path, "POST", {
+				...scope,
+				action: "create-watch-folder",
+				name: "Ingest",
+				inputId: crypto.randomUUID(),
+				inputPath: "incoming",
+				outputId: DEMO_OUTPUT_ID,
+				outputPath: "encoded",
+			})
+		).json();
+		expect(folder.providerId).toBeTruthy();
+		for (const action of [
+			"start-watch-folder",
+			"stop-watch-folder",
+			"delete-watch-folder",
+		]) {
+			const reopened = open();
+			const {
+				rows: [last],
+			} = await reopened.get(path);
+			// The Recent operations control copies this value, even after reload.
+			const copied = last.providerId ?? last.id;
+			expect(copied).toBe(folder.providerId);
+			const receipt = await (
+				await reopened.call(path, "POST", {
+					...scope,
+					action,
+					resourceId: copied,
+					confirmId: copied,
+					...(action === "start-watch-folder" && { acceptCharges: true }),
+				})
+			).json();
+			expect(receipt.id).not.toBe(folder.providerId);
+			expect(receipt).toMatchObject({
+				action,
+				state: "ACCEPTED",
+				providerId: folder.providerId,
+				targetId: folder.providerId,
+			});
+		}
+		expect((await open().get(path)).rows).toHaveLength(4);
+		expect(external).not.toHaveBeenCalled();
+	});
+
+	it("rejects unrelated, stale and out-of-order watch folder commands without recording them", async () => {
+		const { call, get } = fixture();
+		const path = "encoding-native/operations";
+		const { scopeVersion } = await get(path);
+		const scope = { bitmovinAccountId: DEMO_ACCOUNT_ID, scopeVersion };
+		const create = async (data: object) =>
+			(await call(path, "POST", { ...scope, ...data })).json();
+		const input = await create({
+			action: "create-local-input",
+			name: "Studio",
+			path: "/demo",
+		});
+		const folder = await create({
+			action: "create-watch-folder",
+			name: "Ingest",
+			inputId: crypto.randomUUID(),
+			inputPath: "incoming",
+			outputId: DEMO_OUTPUT_ID,
+			outputPath: "encoded",
+		});
+		const command = (action: string, id = folder.providerId) =>
+			call(path, "POST", {
+				...scope,
+				action,
+				resourceId: id,
+				confirmId: id,
+				...(action === "start-watch-folder" && { acceptCharges: true }),
+			});
+		expect((await command("start-watch-folder", input.providerId)).status).toBe(
+			404,
+		);
+		expect((await command("stop-watch-folder")).status).toBe(409);
+		const starts = await Promise.all([
+			command("start-watch-folder"),
+			command("start-watch-folder"),
+		]);
+		expect(starts.map((result) => result.status).sort()).toEqual([200, 409]);
+		const started = await starts.find((result) => result.ok)?.json();
+		expect((await command("stop-watch-folder", started.id)).status).toBe(404);
+		expect((await command("delete-watch-folder")).status).toBe(409);
+		expect((await command("start-watch-folder")).status).toBe(409);
+		expect((await command("delete-local-input")).status).toBe(404);
+		expect((await command("stop-watch-folder")).ok).toBe(true);
+		expect((await command("delete-watch-folder")).ok).toBe(true);
+		for (const action of [
+			"start-watch-folder",
+			"stop-watch-folder",
+			"delete-watch-folder",
+		])
+			expect((await command(action)).status).toBe(404);
+		expect((await get(path)).rows).toHaveLength(5);
+	});
+
 	it("retains the simulated codec id across delete confirmation and refuses mismatches", async () => {
 		const { call, get } = fixture();
 		const path = "encoding-native/codecs";

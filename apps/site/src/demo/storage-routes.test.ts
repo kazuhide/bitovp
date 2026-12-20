@@ -1,3 +1,4 @@
+import { mapDestinations } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
 import { CREATE_REQUEST_DIGEST_HEADER } from "@/lib/creation-submission-contract";
 import { creationIntentDigest } from "@/lib/creation-submission-digest";
@@ -6,16 +7,18 @@ import {
 	DEMO_GENERIC_S3_ID,
 	DEMO_STORAGE_ID,
 	DEMO_VOD_SAMPLE_KEY,
+	demoLivePlan,
 	demoVodPlan,
 } from "./fixtures";
 import { csvDocument, sampleCsv } from "./intake-samples";
+import { DEMO_RUNTIME_KEY } from "./runtime";
 import {
 	DEMO_OUTPUT_ID,
 	DEMO_RULE_ID,
 	DEMO_TEMPLATE_ID,
 } from "./settings-routes";
 import { selectedSource } from "./storage-handoff";
-import { createDemoTransport } from "./transport";
+import { createDemoTransport, DEMO_STORAGE_KEY } from "./transport";
 import { additionalStorageIds, DEMO_VOD_SAMPLES } from "./vod-input-samples";
 
 function browser() {
@@ -78,6 +81,21 @@ const register = async (tab: ReturnType<typeof browser>, name = "Studio") => {
 	return (await created.json()).id as string;
 };
 
+function withGenericOutput(
+	plan: ReturnType<typeof demoVodPlan | typeof demoLivePlan>,
+	credentialId: string,
+) {
+	return {
+		...plan,
+		outputs: plan.outputs.map(({ key }) => ({
+			key,
+			kind: "GENERIC_S3",
+			bucket,
+			credentialId,
+		})),
+	};
+}
+
 describe("additional sample storage connections", () => {
 	it("maps only active aliases to the selected input and keeps the connection on a submitted job", async () => {
 		const tab = browser();
@@ -117,6 +135,90 @@ describe("additional sample storage connections", () => {
 			409,
 		);
 		expect(tab.assetFetch).not.toHaveBeenCalled();
+	});
+	it("refuses an exported VOD plan after its sample connection is retired", async () => {
+		const tab = browser();
+		const id = await register(tab);
+		const plan = tab.source("studio-generic-1")?.plan;
+		expect(plan?.inputs[0]).toMatchObject({ credentialId: id });
+		expect((await tab.call(`/api/credentials/${id}`, "DELETE")).ok).toBe(true);
+		tab.reload();
+		const path = "/api/encoding-jobs";
+		const before = tab.state.get(DEMO_STORAGE_KEY);
+		expect((await tab.call(path, "POST", { plan })).status).toBe(422);
+		expect(tab.state.get(DEMO_STORAGE_KEY)).toBe(before);
+		expect(
+			(
+				await tab.call(path, "POST", {
+					plan: tab.source("studio-generic")?.plan,
+				})
+			).status,
+		).toBe(201);
+	});
+	it("allows reading older receipts but blocks reruns when the connection registry was lost", async () => {
+		const tab = browser();
+		await register(tab);
+		const plan = tab.source("studio-generic-1")?.plan;
+		const path = "/api/encoding-jobs";
+		const submit = () =>
+			tab.call(path, "POST", { plan }, { "Idempotency-Key": "studio" });
+		const { id } = await (await submit()).json();
+		tab.tick(8000);
+		// The tab can exhaust the independent operations store while retaining jobs.
+		tab.state.delete(DEMO_RUNTIME_KEY);
+		tab.reload();
+		expect(await tab.get(`${path}/${id}`)).toMatchObject({
+			status: "FINISHED",
+		});
+		expect(await (await submit()).json()).toEqual({ id });
+		const before = tab.state.get(DEMO_STORAGE_KEY);
+		expect(
+			(await tab.call(`${path}/${id}/re-run-as-new`, "POST", {})).status,
+		).toBe(400);
+		expect(tab.state.get(DEMO_STORAGE_KEY)).toBe(before);
+	});
+	it.each([
+		["/api/encoding-jobs", demoVodPlan],
+		["/api/live-channels", demoLivePlan],
+	] as const)("rejects only unavailable extra storage outputs on %s", async (path, buildPlan) => {
+		const tab = browser();
+		const plan = buildPlan();
+		const unavailable = additionalStorageIds[1];
+		if (!unavailable) throw new Error("Missing second connection slot");
+		const id = await register(tab);
+		expect(
+			(await tab.call(path, "POST", { plan: withGenericOutput(plan, id) }))
+				.status,
+		).toBe(201);
+		const before = tab.state.get(DEMO_STORAGE_KEY);
+		expect(
+			(
+				await tab.call(path, "POST", {
+					plan: withGenericOutput(plan, unavailable),
+				})
+			).status,
+		).toBe(422);
+		expect(tab.state.get(DEMO_STORAGE_KEY)).toBe(before);
+	});
+	it("permits stopping a Live channel but refuses fresh runs after connection loss", async () => {
+		const tab = browser();
+		const path = "/api/live-channels";
+		const plan = withGenericOutput(demoLivePlan(), await register(tab));
+		const { id } = await (await tab.call(path, "POST", { plan })).json();
+		tab.tick(2500);
+		tab.state.delete(DEMO_RUNTIME_KEY);
+		tab.reload();
+		const action = (action: string) =>
+			tab.call(`${path}/${id}/actions`, "POST", { action });
+		const running = tab.state.get(DEMO_STORAGE_KEY);
+		expect((await action("restart")).status).toBe(422);
+		expect(tab.state.get(DEMO_STORAGE_KEY)).toBe(running);
+		expect((await action("stop")).ok).toBe(true);
+		expect(await tab.get(`${path}/${id}`)).toMatchObject({ status: "STOPPED" });
+		const stopped = tab.state.get(DEMO_STORAGE_KEY);
+		expect((await action("start")).status).toBe(422);
+		expect(tab.state.get(DEMO_STORAGE_KEY)).toBe(stopped);
+		expect((await tab.call(`${path}/${id}`, "DELETE")).ok).toBe(true);
 	});
 	it("protects saved locations and active inspections and retires deleted slots until reset", async () => {
 		const tab = browser();
@@ -388,6 +490,29 @@ describe("Pages work orders", () => {
 		expect(missing.rows[0].errors).toContain("DEMO_SAMPLE_REQUIRED");
 		expect(missing.rows[0].launchDigest).toBeUndefined();
 		expect(tab.assetFetch).not.toHaveBeenCalled();
+	});
+	it("withholds launch digests for imported work orders using a deleted sample input", async () => {
+		const tab = browser();
+		const id = await register(tab);
+		const copied = tab.source("studio-generic-1");
+		if (!copied) throw new Error("Missing sample plan");
+		expect((await tab.call(`/api/credentials/${id}`, "DELETE")).ok).toBe(true);
+		const saved = await tab.call("/api/presets", "POST", {
+			name: "Imported studio",
+			plan: mapDestinations(copied.plan, (dest) => ({
+				...dest,
+				acl: "PRIVATE",
+			})),
+		});
+		expect(saved.status).toBe(201);
+		const preview = await tab.call(path, "POST", {
+			...batch,
+			pricing,
+			defaultTemplateId: (await saved.json()).id,
+		});
+		const { rows } = await preview.json();
+		expect(rows[0].errors).toContain("DEMO_SAMPLE_REQUIRED");
+		expect(rows[0].launchDigest).toBeUndefined();
 	});
 	it("keeps public output ACLs ineligible, even on a registered VOD template", async () => {
 		const tab = browser();

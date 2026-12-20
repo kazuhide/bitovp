@@ -1,11 +1,14 @@
 import { filterCoverageOperations } from "@/lib/api-coverage/operation-ledger";
-import { nativeOperationSchema } from "@/lib/native-account-operations";
+import {
+	type NativeOperation,
+	nativeOperationSchema,
+} from "@/lib/native-account-operations";
 import {
 	createNativeCodecSchema,
 	deleteNativeCodecSchema,
 	patchNativeCodecSchema,
 } from "@/lib/native-codec-configurations";
-import { DEMO_VOD_JOB_ID, type DemoRecord } from "./fixtures";
+import { DEMO_ACCOUNT_ID, DEMO_VOD_JOB_ID, type DemoRecord } from "./fixtures";
 import type { DemoRouteOptions } from "./runtime";
 
 const scopeVersion = "de000000-0000-4000-8000-000000000450";
@@ -52,6 +55,37 @@ async function coverage(
 			"x-bitovp-demo": "simulated",
 		},
 	});
+}
+
+// The simulated journal is newest first. A receipt ID is not a resource ID.
+function nativeTargetError(rows: DemoRecord[], command: NativeOperation) {
+	if (!("resourceId" in command)) return;
+	const { action, resourceId } = command;
+	if (action === "check-s3-output") {
+		// S3 outputs are supplied externally. Never accept another command's ID.
+		return rows.some((row) => row.id === resourceId) ? 404 : undefined;
+	}
+	const kind = action.slice(action.indexOf("-") + 1);
+	const created = rows.some(
+		(row) => row.action === `create-${kind}` && row.providerId === resourceId,
+	);
+	if (
+		!created ||
+		rows.some(
+			(row) => row.action === `delete-${kind}` && row.targetId === resourceId,
+		)
+	)
+		return 404;
+	if (kind === "watch-folder") {
+		const latest = rows.find(
+			(row) =>
+				row.targetId === resourceId &&
+				(row.action === "start-watch-folder" ||
+					row.action === "stop-watch-folder"),
+		);
+		const running = latest?.action === "start-watch-folder";
+		if (running !== (action === "stop-watch-folder")) return 409;
+	}
 }
 
 export function adminCatalogue({
@@ -101,9 +135,13 @@ export function adminCatalogue({
 			path === "/api/encoding-native/operations"
 		) {
 			const codec = path.endsWith("/codecs");
+			const body = get ? {} : await readBody(request);
 			const rows = runtime.read<DemoRecord[]>(path, []);
-			if (get) return json({ rows, scopeVersion, hasMore: false });
-			const body = await readBody(request);
+			if (get) {
+				// Receipts from older tabs only recorded the watch target.
+				if (!codec) for (const row of rows) row.providerId ??= row.targetId;
+				return json({ rows, scopeVersion, hasMore: false });
+			}
 			const invalid = () => json({ error: "Use a sample command." }, 400);
 			if (body.scopeVersion !== scopeVersion) return invalid();
 			if (codec && request.method !== "POST") {
@@ -148,6 +186,7 @@ export function adminCatalogue({
 				const command = nativeOperationSchema.safeParse(body).data;
 				if (
 					!command ||
+					command.bitmovinAccountId !== DEMO_ACCOUNT_ID ||
 					"token" in command ||
 					("username" in command && command.username !== "demo") ||
 					("password" in command && command.password !== "demo-only") ||
@@ -155,6 +194,12 @@ export function adminCatalogue({
 						command.subscriptionKey !== "demo-only")
 				)
 					return invalid();
+				const problem = nativeTargetError(rows, command);
+				if (problem)
+					return json(
+						{ error: "Select an available sample resource." },
+						problem,
+					);
 				const { action } = command;
 				const targetId = "resourceId" in command ? command.resourceId : null;
 				row = {
@@ -162,7 +207,7 @@ export function adminCatalogue({
 					action,
 					state: "ACCEPTED",
 					targetId,
-					providerId: action.startsWith("create-") ? id : null,
+					providerId: targetId ?? id,
 					passed: action === "check-s3-output" ? true : null,
 					createdAt: at,
 				};

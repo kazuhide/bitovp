@@ -19,6 +19,8 @@ export default function LiveOpsScreen({ id }: { id: string }) {
 			apiFetch<{
 				demoOperations?: DemoLiveChanges;
 				currentRun?: { id: string };
+				health?: { activeFeeders: number };
+				nextSchedule?: { id: string } | null;
 			}>(`/api/live-channels/${id}`),
 		// Both observers share query metadata, including on a hardware switch.
 		...activityQuery("live", {
@@ -28,6 +30,13 @@ export default function LiveOpsScreen({ id }: { id: string }) {
 		enabled: false,
 	});
 	const changes = data?.demoOperations;
+	// An empty feeder list does not poll. Refresh it on the first scheduled
+	// start, a switch (same active count), and when a stop closes the input.
+	useEffect(() => {
+		if (data?.health?.activeFeeders === undefined) return;
+		for (const key of ["feeder-sessions", "live-scheduled-content"])
+			void client.invalidateQueries({ queryKey: [key, id] });
+	}, [client, id, data?.health?.activeFeeders, data?.nextSchedule?.id]);
 	// The console polls conversions every ten seconds in production. Refresh the
 	// same queries at the end of the much shorter, simulated conversion.
 	useEffect(() => {

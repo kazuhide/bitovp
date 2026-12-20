@@ -1,3 +1,4 @@
+import type { EncodingPlan, LiveChannelPlan } from "@bitovp/core";
 import {
 	locateVodInputTimelineTime,
 	type VodInputImagePrepareInput,
@@ -59,6 +60,23 @@ export function availableDemoStorage(runtime: DemoRuntime, id: string) {
 		runtime
 			.read<{ id: string; provider: string }[]>("credentials", [])
 			.some((row) => row.id === id && row.provider === "GENERIC_S3")
+	);
+}
+
+// Only the extra storage slots have a registration lifecycle in the demo.
+// Other built-in plans can use fixture IDs outside the storage browser.
+export function demoPlanStorageAvailable(
+	runtime: DemoRuntime,
+	plan: EncodingPlan | LiveChannelPlan,
+) {
+	const endpoints =
+		"inputs" in plan ? [...plan.inputs, ...plan.outputs] : plan.outputs;
+	return endpoints.every(
+		(endpoint) =>
+			!("credentialId" in endpoint) ||
+			!additionalStorageIds.includes(endpoint.credentialId.toLowerCase()) ||
+			(endpoint.kind === "GENERIC_S3" &&
+				availableDemoStorage(runtime, endpoint.credentialId)),
 	);
 }
 

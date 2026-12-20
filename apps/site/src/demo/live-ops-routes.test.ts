@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
 import { stepLogSchema } from "@bitovp/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkBindings } from "@/app/live/[id]/stream-key-metadata";
+import { readChannelHealth } from "@/app/live/channel-health";
 import { buildLiveChannelPlan } from "@/app/live/new/build-live-plan";
 import { newLiveState } from "@/app/live/new/live-presets";
 import { hasCurrentScheduleOutcomeEvidence } from "@/lib/live-runtime/schemas";
+import { sampleOnly } from "./admin-plugin";
 import {
 	DEMO_ACCOUNT_ID,
 	DEMO_BUCKET,
@@ -578,6 +581,46 @@ describe("Live demo clock", () => {
 			vi.useRealTimers();
 		}
 	});
+	it("publishes a schedule event and a matching channel snapshot when a feeder starts, switches and stops", async () => {
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		try {
+			const { demo, post, advance, get } = fixture();
+			const { id } = await (
+				await post(channels, {
+					plan: demoLivePlan(),
+					schedule: { ...program, programFeed: { source } },
+				})
+			).json();
+			const path = `${channels}/${id}`;
+			const events = await demo.fetch("/api/activity", {
+				signal: controller.signal,
+			});
+			const [, switchRow, stop] = await get(`${path}/schedules`);
+			for (const [elapsed, active, nextId] of [
+				[60000, 1, switchRow.id],
+				[120000, 1, stop.id],
+				[3420000, 0, undefined],
+			] as const) {
+				advance(elapsed);
+				vi.advanceTimersByTime(elapsed);
+				const row = await get(path);
+				expect(row.health.activeFeeders).toBe(active);
+				expect(row.nextSchedule?.id).toBe(nextId);
+			}
+			controller.abort();
+			const frames = (await events.text())
+				.split("\n")
+				.filter((line) => line.startsWith("data: "))
+				.map((line) => JSON.parse(line.slice(6)));
+			expect(frames.filter(({ kind }) => kind === "schedule")).toEqual(
+				Array(3).fill({ area: "live", kind: "schedule", channelId: id }),
+			);
+		} finally {
+			controller.abort();
+			vi.useRealTimers();
+		}
+	});
 	it("replays START and STOP in deadline order once after reload with matching evidence", async () => {
 		const { post, advance, open } = fixture();
 		await post(`${channel}/actions`, { action: "stop" });
@@ -608,6 +651,59 @@ describe("Live demo clock", () => {
 		expect((await (await open().fetch(channel)).json()).currentRun.id).toBe(
 			result.currentRun.id,
 		);
+	});
+	it.each([
+		true,
+		false,
+	])("binds program actions at dispatch after a pre-air stop and new airing (file-fed %s)", async (fileFed) => {
+		const { post, advance, get, open } = fixture();
+		const schedule = fileFed
+			? { ...program, programFeed: { source } }
+			: program;
+		const { id } = await (
+			await post(channels, { plan: demoLivePlan(), schedule })
+		).json();
+		const path = `${channels}/${id}`;
+		const rows = `${path}/schedules`;
+		const initialSlate = (await get(rows))[0].insertableContentId;
+		// An operator STOP targets the live airing, unlike the program's own STOP.
+		await post(rows, { action: "STOP", fireAt: time(120) });
+		advance(500);
+		await post(`${path}/actions`, { action: "stop" });
+		advance(9500);
+		await post(`${path}/actions`, { action: "start" });
+		const run = (await get(path)).currentRun;
+		advance(3590000);
+		const resumed = open();
+		const result = await (await resumed.fetch(path)).json();
+		expect(result).toMatchObject({
+			status: "STOPPED",
+			currentRun: { id: run.id, endedAt: time(3600), programEndAt: time(3600) },
+		});
+		expect(run.programEndAt).toBe(time(3600));
+		const fired = await (await resumed.fetch(rows)).json();
+		expect(fired).toMatchObject([
+			{
+				action: fileFed ? "FEEDER_START" : "SLATE_IN",
+				status: "FIRED",
+				targetRunId: run.id,
+			},
+			{ action: "STOP", status: "SKIPPED_STALE_GENERATION" },
+			...(fileFed
+				? [{ action: "FEEDER_SWITCH", status: "FIRED", targetRunId: run.id }]
+				: []),
+			{ action: "STOP", status: "FIRED", targetRunId: run.id },
+		]);
+		if (!fileFed) {
+			expect(fired[0].insertableContentId).not.toBe(initialSlate);
+			expect(
+				(
+					await (
+						await resumed.fetch(`${path}/insertable-content/scheduled`)
+					).json()
+				).items,
+			).toMatchObject([{ contentId: fired[0].insertableContentId }]);
+		}
 	});
 	it("does not apply an old STOP or timer to the replacement airing", async () => {
 		const { get, post, advance } = fixture();
@@ -685,8 +781,29 @@ describe("Live demo clock", () => {
 		});
 		expect((await get(channel)).status).toBe("RUNNING");
 	});
+	it("uses the list cap clock only for the demo detail strip, retaining restart identity for ingest", async () => {
+		const path = new URL(
+			"../../../web/src/app/live/[id]/channel-detail.tsx",
+			import.meta.url,
+		);
+		const source = readFileSync(path, "utf8");
+		const { transform } = sampleOnly();
+		if (typeof transform !== "function")
+			throw new Error("Missing demo transform");
+		const result = await Reflect.apply(transform, {}, [
+			source,
+			path.pathname,
+			{},
+		]);
+		expect(result).toBe(
+			source.replace(
+				"runStartedAt={run?.runningSince ?? null}",
+				"runStartedAt={row.health?.runningSince ?? run?.runningSince ?? null}",
+			),
+		);
+	});
 	it("keeps the first RUNNING timestamp for the separate operator cap through restart", async () => {
-		const { demo, post, advance, get } = fixture();
+		const { demo, post, advance, get, open } = fixture();
 		const path = `${channels}/${(await (await post(channels, { plan: demoLivePlan() })).json()).id}`;
 		advance(2000);
 		const initial = await get(path);
@@ -703,6 +820,18 @@ describe("Live demo clock", () => {
 			true,
 		);
 		const end = Date.parse(initial.currentRun.runningSince) + 60000;
+		const restored = open();
+		const list = (await (await restored.fetch(channels)).json()).items;
+		const detail = await (await restored.fetch(path)).json();
+		for (const row of [
+			detail,
+			list.find((item: { id: string }) => item.id === detail.id),
+		]) {
+			expect(row.currentRun.runningSince).toBe(time(32));
+			expect(readChannelHealth(row, start + 32000).remainingMs).toBe(
+				end - start - 32000,
+			);
+		}
 		advance(end - start - 32000);
 		expect(await get(path)).toMatchObject({
 			status: "STOPPED",
@@ -889,5 +1018,57 @@ describe("Live demo clock", () => {
 			expected,
 			{ status: "FIRED", outcome: "DELIVERED" },
 		]);
+	});
+});
+
+describe("Demo program deadlines", () => {
+	const schedule = {
+		streamUpAt: time(600),
+		programStartAt: time(600),
+		programEndAt: time(720),
+	};
+	it.each([
+		5, 12,
+	])("refuses a %i-minute stream window ending before or at the scheduled end without persisting a channel", async (minutes) => {
+		const { post, get, open } = fixture();
+		const plan = demoLivePlan();
+		const before = (await get(channels)).items.length;
+		plan.start.autoShutdown = { streamTimeoutMinutes: minutes };
+		expect((await post(channels, { plan, schedule })).status).toBe(422);
+		expect((await (await open().fetch(channels)).json()).items).toHaveLength(
+			before,
+		);
+	});
+	it("accepts a conditional timeout, protects the programme on edits and rejects impossible manual actions only for this airing", async () => {
+		const { post, get, demo, advance } = fixture();
+		const plan = demoLivePlan();
+		plan.start.autoShutdown = {
+			streamTimeoutMinutes: 15,
+			waitingForFirstConnectTimeoutMinutes: 5,
+		};
+		const created = await post(channels, { plan, schedule });
+		expect(created.status).toBe(201);
+		const path = `${channels}/${(await created.json()).id}`;
+		advance(5000);
+		const before = await get(path);
+		expect(
+			(
+				await demo.fetch(path, {
+					method: "PATCH",
+					body: JSON.stringify({ maxRunMinutes: 10 }),
+				})
+			).status,
+		).toBe(422);
+		expect((await get(path)).maxRunMinutes).toBe(before.maxRunMinutes);
+		const list = `${path}/schedules`;
+		expect(
+			(await post(list, { action: "STOP", fireAt: time(900) })).status,
+		).toBe(422);
+		expect(
+			(await post(list, { action: "START", fireAt: time(960) })).status,
+		).toBe(201);
+		expect(
+			(await get(list)).filter((x: { action: string }) => x.action === "STOP"),
+		).toHaveLength(1);
 	});
 });

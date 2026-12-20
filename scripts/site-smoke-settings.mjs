@@ -58,6 +58,9 @@ export async function smokeSettings({ page, visit, locale, setGpu }) {
 	await launch.click();
 	const probes = main.getByText(/^probe-[a-f0-9]{8}-/);
 	await expect(probes).toHaveCount(3);
+	await expect(
+		main.getByRole("cell", { name: "14s", exact: true }).first(),
+	).toBeVisible();
 	await page.reload();
 	await expect(probes).toHaveCount(3);
 	await visit("/live");

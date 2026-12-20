@@ -335,8 +335,12 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 				...app.startup,
 				explainer:
 					locale === "ja"
-						? "このタブで作った配信と起動プローブのサンプルから、リージョン別に起動時間を表示します。"
-						: "See example startup times by region for broadcasts and probes in this tab.",
+						? "デモでは起動プローブのサンプルだけをリージョン別に集計します。"
+						: "The demo groups sample probe times by region. Regular broadcasts are excluded.",
+				empty:
+					locale === "ja"
+						? "起動プローブを実行すると、ここに集計結果が表示されます。"
+						: "Run a startup probe to see results here.",
 				probeDestinationExplainer:
 					locale === "ja"
 						? "サンプルの保存先を指定します。実際のストレージには接続しません。"

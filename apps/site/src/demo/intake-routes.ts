@@ -35,7 +35,11 @@ import { creationIntentDigest } from "@/lib/creation-submission-digest";
 import { DEMO_ACCOUNT_ID, type DemoRecord } from "./fixtures";
 import type { DemoRouteOptions } from "./runtime";
 import { vodRequestsQc } from "./vmaf-routes";
-import { demoSample, isDemoStorage } from "./vod-input-samples";
+import {
+	demoPlanStorageAvailable,
+	demoSample,
+	isDemoStorage,
+} from "./vod-input-samples";
 
 type Options = DemoRouteOptions & {
 	templates: DemoRecord[];
@@ -131,7 +135,11 @@ async function prepare(
 	const { plan, access } = bindWorkOrderAccess(built.plan);
 	if (plan.bitmovin.accountId !== DEMO_ACCOUNT_ID)
 		return exclude("ACCOUNT_MISSING");
-	if (!samplePlan(plan) || containsSecret(plan))
+	if (
+		!demoPlanStorageAvailable(runtime, plan) ||
+		!samplePlan(plan) ||
+		containsSecret(plan)
+	)
 		return exclude("DEMO_SAMPLE_REQUIRED");
 	if (input.testBatch)
 		plan.bitmovin.labels = [

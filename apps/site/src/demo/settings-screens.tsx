@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { LiveSettingsClient } from "@/app/settings/live/live-settings-client";
 import { WatchFoldersClient } from "@/app/settings/watch-folders/watch-folders-client";
 import { WebhooksClient } from "@/app/settings/webhooks/webhooks-client";
@@ -125,8 +125,26 @@ function Receiver() {
 		</>
 	);
 }
+// The demo completes a batch in the launch request. Refresh the summary
+// alongside the list, even with the settings screen still open.
+function LiveSettings() {
+	const client = useQueryClient();
+	useEffect(
+		() =>
+			client.getQueryCache().subscribe((event) => {
+				if (
+					event.type === "updated" &&
+					event.action.type === "invalidate" &&
+					event.query.queryKey[0] === "probe-channels"
+				)
+					void client.invalidateQueries({ queryKey: ["startup-profiles"] });
+			}),
+		[client],
+	);
+	return <LiveSettingsClient />;
+}
 export default function Settings({ url }: { url: URL }) {
-	if (url.pathname === "/settings/live") return <LiveSettingsClient />;
+	if (url.pathname === "/settings/live") return <LiveSettings />;
 	if (url.pathname === "/settings/webhooks") return <Receiver />;
 	const runtime = installDemoTransport();
 	const seeded = runtime.read<{ id: string }[]>("watch", [

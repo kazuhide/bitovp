@@ -90,7 +90,51 @@ export async function smokeLive({ page, visit, locale, setGpu }) {
 	await capture.locator("#vmaf-window").fill("20");
 	await button(capture, ja ? "VMAF をキャプチャ" : "Capture VMAF").click();
 	await page.waitForURL(/#\/demo\/qc\/[a-f0-9-]{36}$/);
+	// Leave this tab open across both actions. A reload would conceal
+	// missing schedule notifications while the input list is empty.
+	const scheduledId = await page.evaluate(async (id) => {
+		const api = "/api/live-channels";
+		const { plan } = await (await fetch(`${api}/${id}`)).json();
+		const start = Date.now() + 5500;
+		const at = (offset) => new Date(start + offset).toISOString();
+		const response = await fetch(api, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				plan: { ...plan, name: "Studio scheduling" },
+				schedule: {
+					streamUpAt: at(0),
+					programStartAt: at(0),
+					programEndAt: at(6700),
+					programFeed: {
+						source: {
+							credentialId: "de000000-0000-4000-8000-000000000401",
+							bucket: "demo-media",
+							key: "samples/bbb-10s-1080p.mp4",
+						},
+					},
+				},
+			}),
+		});
+		const result = await response.json();
+		if (!response.ok)
+			throw Error(`schedule rejected ${JSON.stringify(result)}`);
+		return result.id;
+	}, id);
+	await visit(`/live/${scheduledId}`);
+	const scheduled = await section("schedule");
+	const input = await section("feeders");
+	const pending = scheduled.locator("[data-switch-phase]");
+	const pushing = input.getByText("PUSHING", { exact: true }).first();
+	await pending.first().waitFor();
+	await pushing.waitFor({ timeout: 11000 });
+	await pending.first().waitFor({ state: "detached", timeout: 4000 });
+	await pushing.waitFor({ state: "hidden", timeout: 12000 });
+	await scheduled
+		.locator("li:has(button)")
+		.first()
+		.waitFor({ state: "detached", timeout: 4000 });
 	console.log(
-		`PASS (${locale}): simulated cue, CPU external send templates, GPU file input and Live VMAF report.`,
+		`PASS (${locale}): simulated cue, CPU external send templates, GPU file input, Live VMAF report and scheduled start/stop.`,
 	);
 }

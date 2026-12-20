@@ -7,13 +7,17 @@ import {
 	liveChannelPlanSchema,
 	liveProgramScheduleSchema,
 	liveResetTimeshiftParamsSchema,
+	liveRunWindow,
+	liveRunWindowPlanFrom,
 	liveScte35ParamsSchema,
 	liveToVodFamilySupport,
 	liveToVodParamsSchema,
+	programEndBeyondRunWindow,
 	programScheduleWindowError,
 	resolveLiveToVodTarget,
 	type SlateSource,
 	type StepLogEntry,
+	scheduleBeyondRunWindow,
 	supportsLiveResetOptions,
 } from "@bitovp/core";
 import { localGpuAllows } from "@bitovp/core/local-gpu";
@@ -73,7 +77,7 @@ type RunOps = {
 	pointIndexes?: number[];
 	published?: Publish;
 };
-type Scheduled = LiveScheduleDto & { targetRunId?: string };
+type Scheduled = LiveScheduleDto & { targetRunId?: string; derived?: true };
 type Deadline = { id: string; at: number; item?: Scheduled };
 type ChannelOps = {
 	program?: {
@@ -184,13 +188,38 @@ export function createDemoLiveOps(options: Options) {
 			return disabled();
 		return schedule;
 	}
+	// Match the real admission check before creating a channel or binding its keys.
+	function prepareProgram(
+		schedule: LiveProgramSchedule,
+		plan: unknown,
+		provisionAtMs: number,
+	) {
+		const derived = deriveProgramSchedule(schedule, { provisionAtMs });
+		const window = liveRunWindow(liveRunWindowPlanFrom(plan), provisionAtMs, {
+			maxRunMinutes: derived.maxRunMinutes,
+		});
+		const end = programEndBeyondRunWindow(
+			window,
+			derived.programEndAt.getTime(),
+		);
+		if (end) return end;
+		for (const row of derived.rows) {
+			const reason = scheduleBeyondRunWindow(window, {
+				action: row.action,
+				fireAtMs: row.fireAt.getTime(),
+			});
+			if (reason) return reason;
+		}
+		return (id: string, runId: string) =>
+			setProgram(id, runId, schedule, derived);
+	}
 	function setProgram(
 		id: string,
 		runId: string,
 		schedule: LiveProgramSchedule,
+		derived: ReturnType<typeof deriveProgramSchedule>,
 	) {
 		const { state, save } = channel(id);
-		const derived = deriveProgramSchedule(schedule, { provisionAtMs: now() });
 		const { streamUpAt, programStartAt, programEndAt } = schedule;
 		state.program = { streamUpAt, programStartAt, programEndAt, runId };
 		state.maxRunMinutes = derived.maxRunMinutes;
@@ -206,7 +235,9 @@ export function createDemoLiveOps(options: Options) {
 			};
 		state.schedules = derived.rows.map(({ action, fireAt }) => ({
 			...arm(action, fireAt.toISOString(), now()),
-			targetRunId: runId,
+			// The program belongs to the channel. A pre-air run can be replaced
+			// before any of these rows is due, including its final STOP.
+			derived: true,
 			...(action === "SLATE_IN"
 				? {
 						insertableContentId: slate?.id ?? null,
@@ -218,7 +249,11 @@ export function createDemoLiveOps(options: Options) {
 		}));
 		save();
 	}
-	function context(row: DemoRecord, observedAt = now()) {
+	function context(
+		row: DemoRecord,
+		observedAt = now(),
+		prepared?: ReturnType<typeof demoSlateMedia>,
+	) {
 		const id = String(row.id);
 		const current = row.currentRun as DemoRecord;
 		const runId = String(current.id);
@@ -229,6 +264,8 @@ export function createDemoLiveOps(options: Options) {
 			slates: { media: [], reservations: [] },
 		};
 		const record = state.runs[runId];
+		if (prepared && record.slates.media.length < 30)
+			record.slates.media.unshift(prepared);
 		const steps = row.stepLog as StepLogEntry[];
 		const manifests = steps.filter(
 			(step) =>
@@ -272,7 +309,15 @@ export function createDemoLiveOps(options: Options) {
 		}
 		function decorate() {
 			const program =
-				state.program?.runId === runId ? state.program : undefined;
+				state.program?.runId === runId ||
+				state.schedules.some(
+					(item) =>
+						item.derived &&
+						(item.targetRunId === runId ||
+							(item.status === "ARMED" && !current.endedAt)),
+				)
+					? state.program
+					: undefined;
 			const maxRunMinutes = state.maxRunMinutes ?? null;
 			const liveToVod = record.published
 				? publishRecord(
@@ -315,15 +360,49 @@ export function createDemoLiveOps(options: Options) {
 				currentRun: { ...current, ...common },
 				streamUpAt: program?.streamUpAt ?? null,
 				maxRunMinutes,
-				health: { ...(row.health as DemoRecord), maxRunMinutes },
+				health: {
+					...(row.health as DemoRecord),
+					maxRunMinutes,
+					...(maxRunMinutes === null
+						? { runningSince: current.runningSince }
+						: {}),
+				},
 				liveToVodFamilies: liveToVodFamilySupport(steps),
 				nextSchedule:
 					state.schedules.find((item) => item.status === "ARMED") ?? null,
 			};
 		}
+		function capStart() {
+			return Date.parse(
+				String(
+					(row.health as DemoRecord).runningSince ??
+						current.runningSince ??
+						current.createdAt,
+				),
+			);
+		}
 		function patch(body: DemoRecord) {
 			const input = capSchema.safeParse(body).data;
 			if (!input) return reject("Invalid demo runtime cap.");
+			if (
+				input.maxRunMinutes !== null &&
+				state.program &&
+				state.schedules.some(
+					(item) =>
+						item.derived && item.action === "STOP" && item.status === "ARMED",
+				)
+			) {
+				const reason = programEndBeyondRunWindow(
+					liveRunWindow(null, capStart(), input),
+					Date.parse(state.program.programEndAt),
+				);
+				if (reason)
+					return reject(
+						reason,
+						422,
+						"LIVE_CHANNEL_RUNTIME_CAP_BEFORE_PROGRAM_END",
+					);
+			}
 			options.persistChannel();
 			state.capEditedAt = now();
 			state.maxRunMinutes = input.maxRunMinutes;
@@ -425,6 +504,24 @@ export function createDemoLiveOps(options: Options) {
 			const fireAt = autoLead ? iso(autoLead.fireAtMs) : input.fireAt;
 			if (!fireAt || Date.parse(fireAt) <= now())
 				return reject("Schedule a future time.");
+			// Provider time starts at provisioning, the operator cap at the first RUNNING snapshot.
+			const event = { action, fireAtMs: Date.parse(fireAt) };
+			const beyond =
+				scheduleBeyondRunWindow(
+					liveRunWindow(
+						liveRunWindowPlanFrom(row.plan),
+						Date.parse(String(current.createdAt)),
+						{ autoShutdownUpdate: current.endedAt ? null : record.shutdown },
+					),
+					event,
+				) ??
+				scheduleBeyondRunWindow(
+					liveRunWindow(null, capStart(), {
+						maxRunMinutes: state.maxRunMinutes,
+					}),
+					event,
+				);
+			if (beyond) return reject(beyond, 422, "SCHEDULE_OUTSIDE_RUN_WINDOW");
 			if (
 				action === "SLATE_IN" &&
 				(input.bitmovinAccountId !== DEMO_ACCOUNT_ID ||
@@ -624,15 +721,16 @@ export function createDemoLiveOps(options: Options) {
 			return;
 		}
 		const { action } = item;
-		const runId = (row.currentRun as DemoRecord).id;
-		function apply(): Partial<LiveScheduleDto> {
+		const current = row.currentRun as DemoRecord;
+		const runId = String(current.id);
+		function apply(item: Scheduled): Partial<LiveScheduleDto> {
 			const failed = (error: string): Partial<LiveScheduleDto> => ({
 				status: "ERROR",
 				outcome: "FAILED",
 				outcomeEvidenceKind: "EFFECT_FAILED",
 				error,
 			});
-			if (item?.targetRunId && item.targetRunId !== runId)
+			if (item.targetRunId && item.targetRunId !== runId)
 				return {
 					status: "SKIPPED_STALE_GENERATION",
 					outcome: "FAILED",
@@ -663,15 +761,32 @@ export function createDemoLiveOps(options: Options) {
 			}
 			if (row.status !== "RUNNING") return failed("LIVE_ACTION_STATE_CHANGED");
 			if (action === "SLATE_IN") {
-				const response = context(row, at).route(
+				// Insertable media IDs are encoding-specific. A replacement run
+				// must use its own registration of the program source.
+				const prepared =
+					item.derived &&
+					program?.slate &&
+					channel(id).state.program?.runId !== runId
+						? demoSlateMedia(
+								program.slate.source.key,
+								Date.parse(String(current.createdAt)),
+							)
+						: undefined;
+				if (
+					prepared?.normalizationId &&
+					!localGpuAllows("NORMALIZE", runtime.gpu())
+				)
+					return failed("LOCAL_GPU_DISABLED");
+				const contentId = prepared?.id ?? item.insertableContentId;
+				const response = context(row, at, prepared).route(
 					"insertable-content/schedule",
 					"POST",
 					{
 						bitmovinAccountId: DEMO_ACCOUNT_ID,
-						requestId: item?.id,
+						requestId: item.id,
 						schedule: {
-							contentId: item?.insertableContentId,
-							durationInSeconds: item?.slateDurationSeconds ?? undefined,
+							contentId,
+							durationInSeconds: item.slateDurationSeconds ?? undefined,
 							runAt: iso(at),
 						},
 					},
@@ -682,6 +797,7 @@ export function createDemoLiveOps(options: Options) {
 							status: "FIRED",
 							outcome: "SLATE_ARMED",
 							outcomeEvidenceKind: "SLATE_ARMED",
+							insertableContentId: contentId,
 						}
 					: failed("SLATE_UNAVAILABLE");
 			}
@@ -704,11 +820,12 @@ export function createDemoLiveOps(options: Options) {
 					}
 				: failed("FEEDER_UNAVAILABLE");
 		}
-		const result = apply();
+		const result = apply(item);
 		// Starting a new airing can prune an old run. Keep those changes and any slate receipt.
 		const { state, save } = channel(id);
 		const saved = state.schedules.find((s) => s.id === item.id);
 		if (!saved) return;
+		if (action !== "START") saved.targetRunId ??= runId;
 		Object.assign(saved, result, {
 			firedAt: iso(at),
 			outcomeAt: iso(at),
@@ -722,7 +839,7 @@ export function createDemoLiveOps(options: Options) {
 		deadline,
 		fire,
 		parseProgram,
-		setProgram,
+		prepareProgram,
 		decorate: (row: DemoRecord): DemoRecord => context(row).decorate(),
 		action: (row: DemoRecord, body: DemoRecord) => context(row).action(body),
 		patch: (row: DemoRecord, body: DemoRecord) => context(row).patch(body),

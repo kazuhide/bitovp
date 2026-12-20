@@ -17,6 +17,13 @@ export function sampleOnly(): Plugin {
 					/disabled=\{busy\}(\s+onClick=\{\(\) =>\s*updateState\.mutate\(\s*campaign\.state === "PAUSED" \? "resume")/,
 					'disabled={busy || (campaign.state==="PAUSED" && !workerReady)}$1',
 				);
+			// Keep the demo cap countdown on the same clock as the channel list.
+			// Other consumers still need runningSince to notice an ingest restart.
+			if (id.endsWith("/app/live/[id]/channel-detail.tsx"))
+				return replace(
+					/runStartedAt=\{run\?\.runningSince \?\? null\}/,
+					"runStartedAt={row.health?.runningSince ?? run?.runningSince ?? null}",
+				);
 			if (!id.includes("/app/settings/")) return;
 			// Additional accounts demonstrate registration and a connection check. Live
 			// and VOD continue to use the one workspace with simulated provider state.

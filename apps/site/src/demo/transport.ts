@@ -53,6 +53,7 @@ import { createDemoStreamKeys } from "./stream-keys";
 import { clearTabBeforeReload } from "./tab";
 import { createDemoQualityRoutes, vodRequestsQc } from "./vmaf-routes";
 import { createDemoVodInputRoutes } from "./vod-input-routes";
+import { demoPlanStorageAvailable } from "./vod-input-samples";
 
 export const DEMO_STORAGE_KEY = "bitovp.pages-demo.v2";
 export const DEMO_LIMITATION_EVENT = "bitovp:demo-limitation";
@@ -64,6 +65,8 @@ const SIMULATED_VOD_FINISH_MS = 8_000;
 const SIMULATED_HEARTBEAT_MS = 30_000;
 const MAX_HEARTBEAT_LOG_ROWS = 200;
 const MAX_ARCHIVED_RUNS = 5;
+const STORAGE_UNAVAILABLE =
+	"Select a registered demo storage connection for each input and output.";
 const DEMO_LIMITATION =
 	"This operation is not available in the browser demo. No cloud request was sent.";
 
@@ -293,6 +296,15 @@ function currentDemoRun(entry: Entry): DemoRun {
 	};
 }
 
+// A restart refreshes the ingest session, not the airing's runtime cap.
+// Only the first airing waits for simulated provisioning.
+function firstRunningAt(run: DemoRun) {
+	return Math.min(
+		run.runningSince,
+		run.createdAt + (run.seq === 1 ? SIMULATED_START_MS : 0),
+	);
+}
+
 function simulatedObservationTime(run: DemoRun, now: number) {
 	return Math.max(run.createdAt, run.endedAt ?? now);
 }
@@ -330,7 +342,8 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 			).toISOString();
 		return row;
 	}
-	const row = demoRunRecord(entry, currentDemoRun(entry), now);
+	const run = currentDemoRun(entry);
+	const row = demoRunRecord(entry, run, now);
 	row.serverNow = new Date(now).toISOString();
 	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
 	if (entry.originPlayback)
@@ -342,6 +355,8 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	row.createdAt = new Date(entry.createdAt).toISOString();
 	const health = row.health as DemoRecord;
 	health.activeFeeders = activeFeeders;
+	if (health.runningSince)
+		health.runningSince = new Date(firstRunningAt(run)).toISOString();
 	return row;
 }
 
@@ -403,7 +418,7 @@ export function createDemoTransport(
 	function publishActivity(
 		area: DemoArea,
 		channelId?: string,
-		kind: "channel" | "heartbeat" = "channel",
+		kind: "channel" | "heartbeat" | "schedule" = "channel",
 		runId?: string,
 	) {
 		const change = channelId ? { area, kind, channelId, runId } : { area };
@@ -679,8 +694,11 @@ export function createDemoTransport(
 			default:
 				return liveOps.action(record(entry, timestamp), input) ?? error(501);
 		}
-		if (action !== "stop")
+		if (action !== "stop") {
+			if (!demoPlanStorageAvailable(runtime, entry.plan as LiveChannelPlan))
+				return error(422, STORAGE_UNAVAILABLE);
 			updated.generation = Math.min(1000, (entry.generation ?? 0) + 1);
+		}
 		delete updated.runCreatedAt;
 		delete updated.runEndedAt;
 		const assignKeys =
@@ -720,15 +738,10 @@ export function createDemoTransport(
 					if (entry.kind !== "live") return [];
 					const run = currentDemoRun(entry);
 					const plan = entry.plan as LiveChannelPlan;
-					// Restart refreshes the displayed uptime, never the airing's
-					// original runtime limits. Only the first run was provisioned.
 					const deadline = liveOps.deadline(
 						entry.id,
 						run,
-						Math.min(
-							run.runningSince,
-							run.createdAt + (run.seq === 1 ? SIMULATED_START_MS : 0),
-						),
+						firstRunningAt(run),
 						plan.start.autoShutdown?.streamTimeoutMinutes,
 					);
 					return deadline ? [deadline] : [];
@@ -756,6 +769,7 @@ export function createDemoTransport(
 			}
 			const entry = find(due.id, "live");
 			liveOps.fire(due, record(entry, due.at), entry.schedule);
+			if (due.item) publishActivity("live", due.id, "schedule");
 		}
 	}
 
@@ -909,6 +923,11 @@ export function createDemoTransport(
 				return { id: prior.id };
 			}
 		}
+		if (!demoPlanStorageAvailable(runtime, plan))
+			throw new DemoRequestError(
+				operation === "re-run-as-new" ? 400 : 422,
+				STORAGE_UNAVAILABLE,
+			);
 		// An existing receipt is still readable. Refuse new QC work without
 		// changing the submitted plan, including Watch and work order plans.
 		if (
@@ -941,13 +960,17 @@ export function createDemoTransport(
 				413,
 				"The demo's local data limit was reached. Reset it to continue.",
 			);
+		const saveProgram = schedule
+			? liveOps.prepareProgram(schedule, plan, entry.createdAt)
+			: undefined;
+		if (typeof saveProgram === "string")
+			throw new DemoRequestError(422, saveProgram);
 		const assignKeys = kind === "live" ? prepareStreamKeys(entry) : undefined;
 		state = next;
 		persist();
 		if (kind === "live") {
 			assignKeys?.();
-			if (schedule)
-				liveOps.setProgram(entry.id, currentDemoRun(entry).id, schedule);
+			saveProgram?.(entry.id, currentDemoRun(entry).id);
 		}
 		publishActivity(entry.kind, entry.kind === "live" ? entry.id : undefined);
 		scheduleTransitions(entry);

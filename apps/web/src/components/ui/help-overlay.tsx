@@ -44,7 +44,7 @@ export function HelpOverlay({
 						}
 						{...help.previewEvents}
 						onClick={help.onClick}
-						className="inline-flex text-zinc-500 hover:text-zinc-300 focus-visible:text-zinc-300 focus:outline-none"
+						className="inline-flex text-zinc-500 hover:text-zinc-300 rounded-full focus-visible:text-zinc-300 focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2"
 					>
 						<Info className="h-3.5 w-3.5" aria-hidden="true" />
 					</button>

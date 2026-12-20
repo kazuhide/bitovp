@@ -295,8 +295,19 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			}),
 		).not.toBeInTheDocument();
 		expect(within(preview).queryByRole("alert")).not.toBeInTheDocument();
-		await userEvent.keyboard("{Escape}");
+		expect(within(preview).getByText("In progress")).toBeVisible();
+		expect(within(preview).getByText("Next field")).toBeVisible();
+		await userEvent.click(
+			within(preview).getByRole("button", { name: "Go to field" }),
+		);
 		expect(preview).not.toBeInTheDocument();
+		await waitFor(() =>
+			expect(screen.getByLabelText("Bitmovin account")).toHaveFocus(),
+		);
+		expect(screen.getByRole("button", { name: "1. Basics" })).toHaveAttribute(
+			"aria-current",
+			"step",
+		);
 		await userEvent.clear(screen.getByLabelText("Job name"));
 		await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
 		const basics = screen.getByText("Basics", { exact: true, selector: "dt" });
@@ -323,6 +334,116 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			"aria-current",
 			"step",
 		);
+		expect(document.getElementById("wz-in-0-cred")).toHaveFocus();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Back to review" }),
+		);
+		expect(screen.getByRole("button", { name: "8. Review" })).toHaveAttribute(
+			"aria-current",
+			"step",
+		);
+	});
+	it.each([
+		"file",
+		"streaming",
+	] as const)("jumps across steps from the %s preview and closes it before moving focus", async (flow) => {
+		renderWithQuery(<VodWizard flow={flow} />);
+		await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+		openVodPlanPreview();
+		const preview = screen.getByRole("dialog", { name: "Plan preview" });
+		await userEvent.click(
+			within(preview).getByRole("button", { name: "Open Basics" }),
+		);
+		await waitFor(() =>
+			expect(screen.getByLabelText("Bitmovin account")).toHaveFocus(),
+		);
+		expect(preview).not.toBeInTheDocument();
+	});
+
+	it.each([
+		[
+			"2. Sources",
+			/^input \/ /,
+			"wz-in-0-path",
+			/Sources Enter an input object path/,
+		],
+		[
+			"4. Output",
+			/^output \/ /,
+			"wz-out-bucket",
+			/Output Enter the bucket name/,
+		],
+		[
+			"4. Output",
+			/^mirror$/,
+			"wz-mirror-0-bucket",
+			/Output Delivery mirror 1 .* Enter the bucket name/,
+		],
+	] as const)("reveals just the invalid S3 field when returning to %s (%s) from Review", async (step, summary, id, issue) => {
+		const credentialId = "11111111-1111-4111-8111-111111111111";
+		const accountId = "22222222-2222-4222-8222-222222222222";
+		apiFetch.mockImplementation(async (url: string) => {
+			if (url === "/api/credentials")
+				return [{ id: credentialId, label: "S3 storage", provider: "AWS_S3" }];
+			if (url === "/api/bitmovin-accounts")
+				return [{ id: accountId, label: "Test account" }];
+			return [];
+		});
+		const plan = buildPlan({
+			...DEFAULT_WIZARD_STATE,
+			accountId,
+			name: "Storage focus",
+			inputFiles: [
+				{
+					key: "main",
+					inputKey: "main",
+					kind: "S3",
+					credentialId,
+					bucket: "input",
+					path: "source.mp4",
+				},
+			],
+			output: {
+				...DEFAULT_WIZARD_STATE.output,
+				credentialId,
+				bucket: "output",
+				basePath: "folder",
+			},
+			additionalOutputs: [
+				{ credentialId, kind: "S3", bucket: "mirror", name: "Mirror Output" },
+			],
+		});
+		renderWithQuery(<VodWizard copiedJob={{ id: "storage-focus", plan }} />);
+		await screen.findByDisplayValue("Storage focus");
+		await userEvent.click(screen.getByRole("button", { name: step }));
+		const row = screen.getByRole("group", { name: summary });
+		await userEvent.click(
+			within(row).getByRole("button", { name: "Enter manually" }),
+		);
+		const input = document.getElementById(id);
+		if (!input) throw new Error(id);
+		await userEvent.clear(input);
+		await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+		await userEvent.click(screen.getByRole("button", { name: issue }));
+		await waitFor(() => expect(document.getElementById(id)).toHaveFocus());
+		if (step === "4. Output") {
+			expect(
+				screen.getByRole("group", {
+					name: id === "wz-out-bucket" ? /^mirror$/ : /^output \/ /,
+				}),
+			).toBeVisible();
+		} else {
+			// A same-step jump from the preview must reopen a partial summary too.
+			await userEvent.click(
+				screen.getByRole("button", { name: "Show summary" }),
+			);
+			expect(document.getElementById(id)).toBeNull();
+			openVodPlanPreview();
+			await userEvent.click(
+				screen.getByRole("button", { name: "Go to field" }),
+			);
+			await waitFor(() => expect(document.getElementById(id)).toHaveFocus());
+		}
 	});
 
 	it("navigates: the output step's base-path field accepts a placeholder path", async () => {
@@ -355,15 +476,26 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			expect(screen.queryByRole("button", { name: action })).toBeNull();
 		}
 		fireEvent.click(steps.getByRole("button", { name: "3. Ladder" }));
+		const caption = screen.getByText(
+			"Caption conversion and output (optional)",
+			{ selector: "summary" },
+		);
+		expect(caption.closest("details")).not.toHaveAttribute("open");
+		fireEvent.click(caption);
 		expect(
 			screen.getByRole("button", { name: "Add caption output" }),
 		).toBeVisible();
 		fireEvent.click(steps.getByRole("button", { name: "5. Packaging" }));
+		const bif = screen.getByText("BIF thumbnails (optional)", {
+			selector: "summary",
+		});
+		expect(bif.closest("details")).not.toHaveAttribute("open");
+		fireEvent.click(bif);
 		expect(
 			screen.getByRole("button", { name: "Add BIF thumbnails" }),
 		).toBeVisible();
 		fireEvent.click(steps.getByRole("button", { name: "6. Encoding" }));
-		const triggers = screen.getByText("SCTE-35 triggers", {
+		const triggers = screen.getByText("SCTE-35 triggers (optional)", {
 			selector: "summary",
 		});
 		const customData = screen.getByText("Custom data (0)", {
@@ -394,7 +526,10 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 			}),
 		);
 		expect(sources).toHaveAttribute("aria-current", "step");
-		expect(screen.getByText("Keyframes — ad cues (1)")).toBeInTheDocument();
+		expect(
+			screen.getByText("Keyframes — ad cues (1)").closest("details"),
+		).toHaveAttribute("open");
+		expect(screen.getByLabelText("Key", { selector: "input" })).toHaveFocus();
 	});
 
 	it.each([
@@ -515,6 +650,48 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		);
 	});
 
+	it("announces public read beside the selected ACL and keeps mirror rows accessible across disclosure changes", async () => {
+		const user = userEvent.setup();
+		renderWithQuery(<VodWizard flow="streaming" />);
+		await user.click(screen.getByRole("button", { name: "4. Output" }));
+		const acl = screen.getByRole("checkbox", { name: /ACL PUBLIC_READ/ });
+		if (!acl.hasAttribute("aria-describedby")) await user.click(acl);
+		expect(acl).toBeChecked();
+		expect(acl).toHaveAccessibleDescription(
+			/Adding a playback URL does not change access/,
+		);
+		await user.click(acl);
+		expect(acl).not.toHaveAccessibleDescription();
+		const summary = screen.getByText("Additional delivery mirrors (optional)", {
+			selector: "summary",
+		});
+		expect(summary.closest("details")).not.toHaveAttribute("open");
+		await user.click(summary);
+		await user.click(
+			screen.getByRole("button", { name: "Add delivery mirror" }),
+		);
+		expect(summary).toHaveTextContent("Additional delivery mirrors (1)");
+		const mirror = document.getElementById("wz-mirror-0-bucket");
+		if (!mirror) throw new Error("Missing mirror location");
+		fireEvent.change(mirror, { target: { value: "archive" } });
+		await user.click(summary);
+		expect(summary.closest("details")).not.toHaveAttribute("open");
+		await user.click(summary);
+		expect(mirror).toHaveValue("archive");
+		await user.click(screen.getByRole("button", { name: "8. Review" }));
+		await user.click(
+			screen.getByRole("button", {
+				name: /Output.*Delivery mirror 1.*Choose the output credential/,
+			}),
+		);
+		expect(document.getElementById("wz-mirror-0-cred")).toHaveFocus();
+		expect(
+			screen
+				.getByText("Additional delivery mirrors (1)", { selector: "summary" })
+				.closest("details"),
+		).toHaveAttribute("open");
+	});
+
 	it("the delivery-mirrors note rides its ? (review-uibatch #9)", async () => {
 		renderWithQuery(<VodWizard />);
 		const [outputTab] = screen.getAllByRole("button", { name: /output/i });
@@ -527,7 +704,7 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		).not.toBeInTheDocument();
 		await userEvent.click(
 			screen.getByRole("button", {
-				name: /Delivery mirrors — more information/i,
+				name: /Delivery mirrors \(optional\) — more information/i,
 			}),
 		);
 		expect(
@@ -670,6 +847,7 @@ it("reveals the muxing field identified by an issue in Review", async () => {
 		screen.getByRole("region", { name: "v360-leg1" }),
 	).getByLabelText("Fragment duration (ms)");
 	expect(fragmentDuration).toHaveValue(0);
+	expect(fragmentDuration).toHaveFocus();
 	expect(fragmentDuration.closest("details")).toHaveAttribute("open");
 	const primaryOutput = within(screen.getByRole("region", { name: "v360" }));
 	expect(
@@ -1032,6 +1210,27 @@ describe("VodWizard — cached template revision stays bound to its body", () =>
 });
 
 describe("wizard reference-data recovery", () => {
+	it.each([
+		403, 503,
+	])("distinguishes list errors from unselected credentials (%s)", async (status) => {
+		apiFetch.mockImplementation(async (url: string) => {
+			if (url === "/api/credentials")
+				throw new ApiError(status, "Synthetic error");
+			return [];
+		});
+		renderWithQuery(<VodWizard />);
+		await userEvent.click(screen.getByRole("button", { name: "4. Output" }));
+		const field = screen.getByLabelText("Credential");
+		await waitFor(() =>
+			expect(field).toHaveDisplayValue(
+				status === 403
+					? "You don’t have access to this list."
+					: "Could not load this list. Try again.",
+			),
+		);
+		expect(field).toHaveValue("");
+	});
+
 	it.each([
 		["/api/bitmovin-accounts", "Could not load Bitmovin accounts"],
 		["/api/credentials", "Could not load credentials"],

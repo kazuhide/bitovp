@@ -133,21 +133,23 @@ export function PerTitleSimulatorFiles({
 		</>
 	);
 	return (
-		<details className="space-y-3 border-b border-zinc-800 pb-4 text-xs text-zinc-400">
+		<details className="border-b border-zinc-800 pb-4 text-xs text-zinc-400">
 			<summary className="cursor-pointer">{copy.requirementFiles}</summary>
-			{fileControls}
-			{status !== "idle" ? (
-				<p
-					role={status === "error" ? "alert" : "status"}
-					className={`text-xs ${status === "error" ? "text-red-300" : "text-zinc-400"}`}
-				>
-					{status === "error"
-						? copy.fileError
-						: status === "loading"
-							? copy.fileLoading
-							: copy.fileLoaded}
-				</p>
-			) : null}
+			<div className="mt-3 space-y-3">
+				{fileControls}
+				{status !== "idle" ? (
+					<p
+						role={status === "error" ? "alert" : "status"}
+						className={`text-xs ${status === "error" ? "text-red-300" : "text-zinc-400"}`}
+					>
+						{status === "error"
+							? copy.fileError
+							: status === "loading"
+								? copy.fileLoading
+								: copy.fileLoaded}
+					</p>
+				) : null}
+			</div>
 		</details>
 	);
 }

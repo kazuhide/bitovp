@@ -30,7 +30,7 @@ export const liveSend = {
 	denied: "You need operator access to check this key.",
 	duration: "Signal duration",
 	elapsed: "Elapsed timer",
-	end: "The signal ends {n} seconds after you start it. Stop the cloud channel separately to end billing.",
+	end: "The test signal ends after {n} seconds.",
 	expired:
 		"The destination could not be verified. Check the current run again.",
 	ffmpeg: "FFmpeg test signal",
@@ -90,7 +90,8 @@ export const liveSend = {
 	software:
 		"Check that your local installation supports lavfi, libx264, AAC, the transport and the output format.",
 	spec: "Test only · {width}×{height} at {fps} fps (default 30), {kbps} kbps, AAC stereo 48 kHz at 128 kbps. Use a different source for quality comparisons.",
-	stop: "Stop sending in OBS or press Ctrl+C in the terminal. Then stop the channel on this page and confirm it has stopped.",
+	stop: "The channel keeps running after you stop sending. Stop streaming in OBS or press Ctrl+C in the terminal, then stop the channel and confirm it has stopped.",
+	stopActions: "Go to stop controls",
 	stopped: "The destination for this run is unavailable.",
 	terminalWarning:
 		"Process lists and terminal diagnostics can show the destination. Avoid shared computers and remove keys from any logs you keep.",

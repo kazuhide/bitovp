@@ -15,6 +15,7 @@ import {
 } from "@bitovp/core";
 import { type Ref, useMemo, useState } from "react";
 import {
+	type WizardNextInput,
 	WizardPlanIssues,
 	WizardPlanPreview,
 } from "@/components/wizard-plan-preview";
@@ -175,7 +176,6 @@ function effectiveSettings(
 		start.autoShutdownConfiguration as LiveChannelPlan["start"]["autoShutdown"];
 	const first = shutdown?.waitingForFirstConnectTimeoutMinutes;
 	const idle = shutdown?.bytesReadTimeoutSeconds;
-	const limit = shutdown?.streamTimeoutMinutes;
 	const outputs = new Map(
 		plan.outputs.map((out) => [
 			out.key,
@@ -225,9 +225,6 @@ function effectiveSettings(
 			values: [
 				...(first ? [t("liveEvaluation.first", { minutes: first })] : []),
 				...(idle ? [t("liveEvaluation.idle", { seconds: idle })] : []),
-				limit
-					? t("liveEvaluation.limit", { minutes: limit })
-					: t("liveEvaluation.unlimited"),
 			],
 		},
 		{
@@ -508,6 +505,8 @@ export function LivePlanPreview({
 	docked,
 	inDialog,
 	formErrorsInReview,
+	nextInput,
+	note,
 	tabState,
 	previewRef,
 }: {
@@ -515,6 +514,8 @@ export function LivePlanPreview({
 	docked?: boolean;
 	inDialog?: boolean;
 	formErrorsInReview?: boolean;
+	nextInput?: WizardNextInput;
+	note?: import("react").ReactNode;
 	tabState?: readonly [LivePlanPreviewTab, (tab: LivePlanPreviewTab) => void];
 	previewRef?: Ref<HTMLElement>;
 }) {
@@ -530,6 +531,7 @@ export function LivePlanPreview({
 	return (
 		<WizardPlanPreview<LivePlanPreviewTab>
 			kind="live"
+			nextInput={nextInput}
 			tabs={[{ id: "json" }, { id: "ops" }]}
 			tab={tab}
 			onTabChange={setTab}
@@ -537,7 +539,9 @@ export function LivePlanPreview({
 			operations={evaluation.ok ? evaluation.ops : undefined}
 			blocked={blocked}
 			diagnostics={
-				formErrorsInReview ? undefined : (
+				formErrorsInReview ? (
+					note
+				) : (
 					<LivePlanDiagnostics evaluation={evaluation} />
 				)
 			}

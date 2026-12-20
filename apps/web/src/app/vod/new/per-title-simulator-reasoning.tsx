@@ -316,157 +316,163 @@ export function PerTitleReasoning({
 					{actionLabel(firstSuggestion)}
 				</Button>
 			) : null}
-			<details className="space-y-3 border-t border-zinc-800 pt-4 text-xs text-zinc-400">
+			<details className="border-t border-zinc-800 pt-4 text-xs text-zinc-400">
 				<summary className="cursor-pointer">{copy.title}</summary>
-				<p className="text-xs text-zinc-300">{copy.objective}</p>
-				{derivation ? (
-					<>
-						{checked ? (
-							<p className="text-xs text-zinc-400">
-								{copy.methods[derivation.method]}
-							</p>
-						) : (
-							<p className="text-xs text-amber-300">{copy.unknown}</p>
-						)}
-						<details className="space-y-2 text-xs text-zinc-400">
-							<summary className="cursor-pointer">{copy.details}</summary>
-							<dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-zinc-900 p-3">
-								{[
-									[
-										copy.minimumL,
-										validRange
-											? number(goal.minBitrate / 1000)
-											: copy.undetermined,
-									],
-									[
-										copy.maximumU,
-										validRange
-											? number(goal.maxBitrate / 1000)
-											: copy.undetermined,
-									],
-									[
-										copy.span,
-										validRange
-											? `≈ ${number(goal.maxBitrate / goal.minBitrate)}`
-											: copy.undetermined,
-									],
-									[copy.requestedCount, requestedCount],
-									[
-										copy.requiredRows,
-										Number.isSafeInteger(derivation.requiredRowCount) &&
-										derivation.requiredRowCount >= 0
-											? number(derivation.requiredRowCount)
-											: copy.undetermined,
-									],
-									...(Number.isSafeInteger(derivation.desiredCount) &&
-									(derivation.desiredCount ?? 0) > 0
-										? [
-												[
-													copy.modelCount,
-													number(derivation.desiredCount as number),
-												],
-											]
-										: []),
-									[
-										copy.selectedMin,
-										validRange && ratio(derivation.selectedMinStep)
-											? `≈ ${number(derivation.selectedMinStep)}`
-											: copy.undetermined,
-									],
-									[
-										copy.selectedMax,
-										validRange && ratio(derivation.selectedMaxStep)
-											? `≈ ${number(derivation.selectedMaxStep)}`
-											: copy.undetermined,
-									],
-									...(validRange && lower !== undefined && ratio(lower)
-										? [[copy.lower, `≈ ${number(lower)}`]]
-										: []),
-									...(validRange && upper !== undefined && ratio(upper)
-										? [[copy.upper, `≈ ${number(upper)}`]]
-										: []),
-									...(validRange &&
-									derivation.maximumFeasibleStep !== undefined &&
-									ratio(derivation.maximumFeasibleStep)
-										? [
-												[
-													copy.checkedOrder,
-													`≈ ${number(derivation.maximumFeasibleStep)}`,
-												],
-											]
-										: []),
-									...(witness
-										? [
-												[
-													copy.witness,
-													witness
-														.map((point) => number(point / 1000))
-														.join(" → "),
-												],
-											]
-										: []),
-								].map(([label, value]) => (
-									<div key={label} className="contents">
-										<dt>{label}</dt>
-										<dd className="max-w-md break-words text-right tabular-nums text-zinc-200">
-											{value}
-										</dd>
-									</div>
-								))}
-							</dl>
-							<p>{copy.definitions}</p>
-							<p>{copy.precision}</p>
-							{derivation.method !== "joint-constraints" ? (
-								<p>{copy.capacity}</p>
-							) : null}
-							{interior ? <p>{copy.midpoint}</p> : null}
-							{witness ? <p>{copy.witnessHint}</p> : null}
-							{derivation.method !== "joint-constraints" &&
-							derivation.requiredRowCount > 1 ? (
-								<>
-									<p>{copy.intervals}</p>
-									<p>{copy.order}</p>
-								</>
-							) : null}
-						</details>
-					</>
-				) : null}
-				{copy.limit ? (
-					<p className="text-xs text-zinc-400">{copy.limit}</p>
-				) : null}
-				<div className="flex flex-wrap gap-3 text-xs text-emerald-400">
-					<a
-						href="https://developer.bitmovin.com/encoding/docs/per-title-configuration-options"
-						target="_blank"
-						rel="noreferrer"
-					>
-						{copy.source}
-					</a>
-					<a
-						href="https://developer.bitmovin.com/encoding/docs/constraining-bandwidth-in-per-title-encoding"
-						target="_blank"
-						rel="noreferrer"
-					>
-						{copy.constraints}
-					</a>
-				</div>
-				{suggestions.length ? (
-					<div className="space-y-3">
-						<h4 className="font-medium text-sm text-zinc-200">
-							{copy.suggestions}
-						</h4>
-						<p className="text-xs text-zinc-400">{copy.ranking}</p>
-						{suggestions[0] ? renderSuggestion(suggestions[0]) : null}
-						{suggestions.length > 1 ? (
-							<details className="space-y-3 text-xs text-zinc-400">
-								<summary className="cursor-pointer">
-									{copy.otherSuggestions}
-								</summary>
-								{suggestions.slice(1).map(renderSuggestion)}
+				<div className="mt-3 space-y-3">
+					<p className="text-xs text-zinc-300">{copy.objective}</p>
+					{derivation ? (
+						<>
+							{checked ? (
+								<p className="text-xs text-zinc-400">
+									{copy.methods[derivation.method]}
+								</p>
+							) : (
+								<p className="text-xs text-amber-300">{copy.unknown}</p>
+							)}
+							<details className="text-xs text-zinc-400">
+								<summary className="cursor-pointer">{copy.details}</summary>
+								<div className="mt-2 space-y-2">
+									<dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-zinc-900 p-3">
+										{[
+											[
+												copy.minimumL,
+												validRange
+													? number(goal.minBitrate / 1000)
+													: copy.undetermined,
+											],
+											[
+												copy.maximumU,
+												validRange
+													? number(goal.maxBitrate / 1000)
+													: copy.undetermined,
+											],
+											[
+												copy.span,
+												validRange
+													? `≈ ${number(goal.maxBitrate / goal.minBitrate)}`
+													: copy.undetermined,
+											],
+											[copy.requestedCount, requestedCount],
+											[
+												copy.requiredRows,
+												Number.isSafeInteger(derivation.requiredRowCount) &&
+												derivation.requiredRowCount >= 0
+													? number(derivation.requiredRowCount)
+													: copy.undetermined,
+											],
+											...(Number.isSafeInteger(derivation.desiredCount) &&
+											(derivation.desiredCount ?? 0) > 0
+												? [
+														[
+															copy.modelCount,
+															number(derivation.desiredCount as number),
+														],
+													]
+												: []),
+											[
+												copy.selectedMin,
+												validRange && ratio(derivation.selectedMinStep)
+													? `≈ ${number(derivation.selectedMinStep)}`
+													: copy.undetermined,
+											],
+											[
+												copy.selectedMax,
+												validRange && ratio(derivation.selectedMaxStep)
+													? `≈ ${number(derivation.selectedMaxStep)}`
+													: copy.undetermined,
+											],
+											...(validRange && lower !== undefined && ratio(lower)
+												? [[copy.lower, `≈ ${number(lower)}`]]
+												: []),
+											...(validRange && upper !== undefined && ratio(upper)
+												? [[copy.upper, `≈ ${number(upper)}`]]
+												: []),
+											...(validRange &&
+											derivation.maximumFeasibleStep !== undefined &&
+											ratio(derivation.maximumFeasibleStep)
+												? [
+														[
+															copy.checkedOrder,
+															`≈ ${number(derivation.maximumFeasibleStep)}`,
+														],
+													]
+												: []),
+											...(witness
+												? [
+														[
+															copy.witness,
+															witness
+																.map((point) => number(point / 1000))
+																.join(" → "),
+														],
+													]
+												: []),
+										].map(([label, value]) => (
+											<div key={label} className="contents">
+												<dt>{label}</dt>
+												<dd className="max-w-md break-words text-right tabular-nums text-zinc-200">
+													{value}
+												</dd>
+											</div>
+										))}
+									</dl>
+									<p>{copy.definitions}</p>
+									<p>{copy.precision}</p>
+									{derivation.method !== "joint-constraints" ? (
+										<p>{copy.capacity}</p>
+									) : null}
+									{interior ? <p>{copy.midpoint}</p> : null}
+									{witness ? <p>{copy.witnessHint}</p> : null}
+									{derivation.method !== "joint-constraints" &&
+									derivation.requiredRowCount > 1 ? (
+										<>
+											<p>{copy.intervals}</p>
+											<p>{copy.order}</p>
+										</>
+									) : null}
+								</div>
 							</details>
-						) : null}
+						</>
+					) : null}
+					{copy.limit ? (
+						<p className="text-xs text-zinc-400">{copy.limit}</p>
+					) : null}
+					<div className="flex flex-wrap gap-3 text-xs text-emerald-400">
+						<a
+							href="https://developer.bitmovin.com/encoding/docs/per-title-configuration-options"
+							target="_blank"
+							rel="noreferrer"
+						>
+							{copy.source}
+						</a>
+						<a
+							href="https://developer.bitmovin.com/encoding/docs/constraining-bandwidth-in-per-title-encoding"
+							target="_blank"
+							rel="noreferrer"
+						>
+							{copy.constraints}
+						</a>
 					</div>
-				) : null}
+					{suggestions.length ? (
+						<div className="space-y-3">
+							<h4 className="font-medium text-sm text-zinc-200">
+								{copy.suggestions}
+							</h4>
+							<p className="text-xs text-zinc-400">{copy.ranking}</p>
+							{suggestions[0] ? renderSuggestion(suggestions[0]) : null}
+							{suggestions.length > 1 ? (
+								<details className="text-xs text-zinc-400">
+									<summary className="cursor-pointer">
+										{copy.otherSuggestions}
+									</summary>
+									<div className="mt-3 space-y-3">
+										{suggestions.slice(1).map(renderSuggestion)}
+									</div>
+								</details>
+							) : null}
+						</div>
+					) : null}
+				</div>
 			</details>
 		</div>
 	);

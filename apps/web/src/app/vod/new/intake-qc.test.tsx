@@ -53,6 +53,12 @@ describe("input QC wizard", () => {
 	it("offers a native selector and keyboard help, and clears a prior pass when rechecking", async () => {
 		const user = userEvent.setup();
 		renderWithQuery(<TestControl />);
+		const summary = screen.getByText("Input QC before encoding (optional)", {
+			selector: "summary",
+		});
+		expect(summary.closest("details")).not.toHaveAttribute("open");
+		await user.click(summary);
+		expect(summary.closest("details")).toHaveAttribute("open");
 		const select = screen.getByRole("combobox", {
 			name: "Input QC before encoding",
 		});
@@ -100,6 +106,11 @@ describe("input QC wizard", () => {
 	it("opens a scan dialog only on demand and never converts a pending or failed lookup into permission", async () => {
 		const user = userEvent.setup();
 		renderWithQuery(<TestControl />, "ja");
+		await user.click(
+			screen.getByText("エンコード前の入力 QC（任意）", {
+				selector: "summary",
+			}),
+		);
 		mock.request.mockResolvedValueOnce({ status: "NOT_FOUND" });
 		await user.selectOptions(
 			screen.getByRole("combobox", { name: "エンコード前の入力 QC" }),
@@ -137,6 +148,14 @@ describe("input QC wizard", () => {
 		);
 		view.rerender(<TestControl enabled={false} />);
 		expect(screen.getByRole("status")).toHaveTextContent("QC disabled");
+		expect(
+			screen
+				.getByText(/Input QC before encoding .*QC disabled/, {
+					selector: "summary",
+				})
+				.closest("details"),
+		).toHaveAttribute("open");
+		expect(screen.queryByText(/optional/, { selector: "summary" })).toBeNull();
 		expect(screen.getByRole("combobox")).toHaveValue("required");
 	});
 	it("retains required and selected states across draft restoration", () => {

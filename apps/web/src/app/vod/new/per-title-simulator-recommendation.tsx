@@ -276,37 +276,39 @@ export function PerTitleRecommendation({
 			<PerTitleComplexity proposal={proposal} baseline={baseline} />
 			<PerTitleParameterView proposal={proposal} />
 			{children}
-			<details className="space-y-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+			<details className="border-t border-zinc-800 pt-3 text-xs text-zinc-400">
 				<summary className="cursor-pointer">{copy.apiParameters}</summary>
-				<p>{copy.modeGuidance[goal.strategy]}</p>
-				{locale === "en" ? <p>{copy.countScope}</p> : null}
-				<dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 pt-2">
-					<dt>{copy.minimumRatio}</dt>
-					<dd className="text-right tabular-nums text-zinc-100">
-						{positive(global.minBitrateStepSize)
-							? `≈ ${format(global.minBitrateStepSize)}`
-							: copy.unknown}
-					</dd>
-					<dt>{copy.maximumRatio}</dt>
-					<dd className="text-right tabular-nums text-zinc-100">
-						{positive(global.maxBitrateStepSize)
-							? `≈ ${format(global.maxBitrateStepSize)}`
-							: copy.unknown}
-					</dd>
-					{adjustmentRange ? (
-						<>
-							<dt>{copy.minimumStepRange}</dt>
-							<dd className="break-words text-right tabular-nums text-zinc-100">
-								{adjustmentRange}
-							</dd>
-						</>
-					) : null}
-				</dl>
-				<p>{copy.ratioHint}</p>
-				{adjustmentRange ? <p>{copy.minimumStepRangeHint}</p> : null}
-				{hasRequiredRows ? <p>{copy.requestedRangeHint}</p> : null}
-				{hasAutomaticTemplates ? <p>{copy.automaticCountHint}</p> : null}
-				{checkedCount ? <p>{copy.countCheckScope}</p> : null}
+				<div className="mt-2 space-y-2">
+					<p>{copy.modeGuidance[goal.strategy]}</p>
+					{locale === "en" ? <p>{copy.countScope}</p> : null}
+					<dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-2 pt-2">
+						<dt>{copy.minimumRatio}</dt>
+						<dd className="text-right tabular-nums text-zinc-100">
+							{positive(global.minBitrateStepSize)
+								? `≈ ${format(global.minBitrateStepSize)}`
+								: copy.unknown}
+						</dd>
+						<dt>{copy.maximumRatio}</dt>
+						<dd className="text-right tabular-nums text-zinc-100">
+							{positive(global.maxBitrateStepSize)
+								? `≈ ${format(global.maxBitrateStepSize)}`
+								: copy.unknown}
+						</dd>
+						{adjustmentRange ? (
+							<>
+								<dt>{copy.minimumStepRange}</dt>
+								<dd className="break-words text-right tabular-nums text-zinc-100">
+									{adjustmentRange}
+								</dd>
+							</>
+						) : null}
+					</dl>
+					<p>{copy.ratioHint}</p>
+					{adjustmentRange ? <p>{copy.minimumStepRangeHint}</p> : null}
+					{hasRequiredRows ? <p>{copy.requestedRangeHint}</p> : null}
+					{hasAutomaticTemplates ? <p>{copy.automaticCountHint}</p> : null}
+					{checkedCount ? <p>{copy.countCheckScope}</p> : null}
+				</div>
 			</details>
 		</section>
 	);

@@ -1,7 +1,7 @@
 export const liveEvaluation = {
 	general: "General streaming",
 	operations: "Contribution and operations",
-	platforms: "Relays and experiments",
+	platforms: "External origins and experiments",
 	chooseStorage:
 		"Choose an S3, S3-compatible, Google Cloud Storage or Azure Blob credential and specify the bucket or container.",
 	region:
@@ -33,7 +33,8 @@ export const liveEvaluation = {
 	unlimited: "No runtime limit",
 	paths: "Output paths",
 	recording: "Recording",
-	relay: "Dedicated relay · the same root is used on every broadcast.",
+	relay:
+		"Dedicated ingest endpoint · the same root is used on every broadcast.",
 	isolated: "Repeat broadcasts use separate run folders.",
 	demo: "The demo simulates storage browsing for S3 and Generic S3. It does not send video or contact the encoder.",
 } as const;
@@ -60,7 +61,7 @@ export const liveEvaluationSetup = {
 	"live-archive-mp4": "Live stream and MP4 recording",
 	"live-archive-mp4Help":
 		"Record one video and audio pair alongside the live stream. Play the MP4 file after stopping.",
-	"cmaf-abr-30fps": "MediaPackage v2 relay · 30 fps",
+	"cmaf-abr-30fps": "For MediaPackage v2 (CMAF, 30 fps)",
 	"cmaf-abr-30fpsHelp":
 		"Use fixed RTMPS and a Live Media Ingest relay. Send three video tracks and one audio track as 1.6 s CMAF segments.",
 } as const;

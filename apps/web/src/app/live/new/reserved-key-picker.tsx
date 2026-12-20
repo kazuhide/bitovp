@@ -256,30 +256,33 @@ function Picker({
 						</Button>
 					)}
 			</div>
-			<details className="space-y-2">
+			<details>
 				<summary className="cursor-pointer font-medium text-emerald-400">
 					{t("liveKeys.new")}
 				</summary>
-				<p className="break-all">
-					{accountLabel ?? account} · {pointName}
-				</p>
-				<p className="text-xs text-zinc-400">{t("liveKeys.stays")}</p>
-				<Input
-					disabled={pending}
-					value={draft}
-					aria-label={t("liveKeys.name")}
-					placeholder={t("liveKeys.name")}
-					maxLength={256}
-					onChange={(e) => setDraft(e.target.value)}
-				/>
-				<Button
-					size="sm"
-					disabled={!valid || pending}
-					onClick={() => void reserve()}
-				>
-					{t("liveKeys.create")}
-				</Button>
-				{uncertain ? <p role="alert">{t("liveKeys.check")}</p> : null}
+				<div className="mt-2 space-y-2">
+					<p className="break-all">
+						{accountLabel ?? account} · {pointName}
+					</p>
+					<p className="text-xs text-zinc-400">{t("liveKeys.stays")}</p>
+					<Input
+						disabled={pending}
+						value={draft}
+						aria-label={t("liveKeys.name")}
+						placeholder={t("liveKeys.name")}
+						maxLength={256}
+						onChange={(e) => setDraft(e.target.value)}
+					/>
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={!valid || pending}
+						onClick={() => void reserve()}
+					>
+						{t("liveKeys.create")}
+					</Button>
+					{uncertain ? <p role="alert">{t("liveKeys.check")}</p> : null}
+				</div>
 			</details>
 			{selected || uncertain ? (
 				<a

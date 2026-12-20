@@ -9,7 +9,6 @@ import { useId } from "react";
 import { AddMenu } from "@/components/ui/add-menu";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
 import type { MessageKey } from "@/lib/i18n";
 import { useT } from "@/lib/i18n/context";
@@ -510,7 +509,6 @@ export function SupplementalOutputs({
 }) {
 	const { t } = useT();
 	const baseId = useId();
-	const collapsible = purpose === "adCues";
 	const rows = state.supplements ?? [];
 	const { title, add: addLabel, kinds } = PURPOSES[purpose];
 	const singleKind = kinds.length === 1 ? kinds[0] : undefined;
@@ -536,50 +534,48 @@ export function SupplementalOutputs({
 		while (keys.has(`supplement-${n}`)) n++;
 		onPatch({ supplements: [...rows, newOutput(kind, `supplement-${n}`)] });
 	};
-	const content = (
-		<div className="min-w-0 space-y-3">
-			<div className="flex flex-wrap items-center gap-2">
-				{collapsible ? null : (
-					<h3
-						id={`${baseId}-heading`}
-						className="font-medium text-sm text-zinc-200"
-					>
-						{t(title)}
-					</h3>
-				)}
-				{purpose === "adCues" ? (
-					<HelpOverlay labelFor={t(title)}>
-						{t("vodSupplements.scte35TriggerHelp")}
-					</HelpOverlay>
-				) : null}
-				{!singleKind ? (
-					<>
-						<HelpOverlay labelFor={t(title)}>
-							{t("vodSupplements.sidecarHelp")}
-						</HelpOverlay>
-						<AddMenu
-							label={t(addLabel)}
-							disabled={rows.length >= 100}
-							actions={kinds.map((kind) => ({
-								key: kind,
-								label: t(OUTPUT_TYPES[kind]),
-								disabled: unavailable(kind),
-								onSelect: () => add(kind),
-							}))}
-						/>
-					</>
-				) : (
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={rows.length >= 100 || unavailable(singleKind)}
-						onClick={() => add(singleKind)}
-					>
-						<Plus aria-hidden="true" className="h-3.5 w-3.5" />
-						{t(addLabel)}
-					</Button>
-				)}
-			</div>
+	return (
+		<Collapsible
+			id={`wz-supplements-${purpose}`}
+			summary={
+				groupRows.length
+					? t("wizardVod.configured", {
+							title: t(title),
+							count: groupRows.length,
+						})
+					: t("wizardVod.optional", { title: t(title) })
+			}
+			initialOpen={groupRows.length > 0}
+			help={
+				purpose === "adCues"
+					? t("vodSupplements.scte35TriggerHelp")
+					: !singleKind
+						? t("vodSupplements.sidecarHelp")
+						: undefined
+			}
+		>
+			{!singleKind ? (
+				<AddMenu
+					label={t(addLabel)}
+					disabled={rows.length >= 100}
+					actions={kinds.map((kind) => ({
+						key: kind,
+						label: t(OUTPUT_TYPES[kind]),
+						disabled: unavailable(kind),
+						onSelect: () => add(kind),
+					}))}
+				/>
+			) : (
+				<Button
+					variant="secondary"
+					size="sm"
+					disabled={rows.length >= 100 || unavailable(singleKind)}
+					onClick={() => add(singleKind)}
+				>
+					<Plus aria-hidden="true" className="h-3.5 w-3.5" />
+					{t(addLabel)}
+				</Button>
+			)}
 			{groupRows.map((item, index) => {
 				const id = `${baseId}-${index}`;
 				const onChange = (next: WizardSupplement) =>
@@ -589,6 +585,7 @@ export function SupplementalOutputs({
 				const type = t(OUTPUT_TYPES[item.kind]);
 				return (
 					<fieldset
+						id={`wz-supplement-${rows.indexOf(item)}`}
 						key={item.key}
 						className="min-w-0 space-y-3 rounded-md border border-zinc-800 px-3 pb-3 pt-1"
 					>
@@ -693,6 +690,12 @@ export function SupplementalOutputs({
 								{outputKindHasAcl(state.output.kind) ? (
 									<Field
 										label={t("vodSupplements.access")}
+										hint={
+											item.acl === "PUBLIC_READ" ||
+											(item.acl === undefined && state.output.publicRead)
+												? t("wizardVod.publicRead")
+												: undefined
+										}
 										htmlFor={`${id}-acl`}
 									>
 										<SelectNative
@@ -733,11 +736,6 @@ export function SupplementalOutputs({
 					</fieldset>
 				);
 			})}
-		</div>
-	);
-	return collapsible ? (
-		<Collapsible summary={t(title)}>{content}</Collapsible>
-	) : (
-		<section aria-labelledby={`${baseId}-heading`}>{content}</section>
+		</Collapsible>
 	);
 }

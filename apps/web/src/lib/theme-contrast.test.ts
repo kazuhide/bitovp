@@ -33,6 +33,11 @@ function coloursFor(
 		"zinc-900": "#18181b",
 		"zinc-950": "#09090b",
 		"zinc-400": "#a1a1aa",
+		"zinc-200": "#e4e4e7",
+		"zinc-300": "#d4d4d8",
+		"zinc-800": "#27272a",
+		"emerald-400": "#00d492",
+		"red-400": "#ff6467",
 	};
 	const values = Object.assign(
 		{},
@@ -102,5 +107,45 @@ it.each([
 		expect(
 			contrast(value("zinc-100"), composite(value("zinc-950"), 0.95, media)),
 		).toBeGreaterThanOrEqual(4.5);
+	}
+});
+
+it.each([
+	"paper",
+	"neon",
+] as const)("distinguishes controls, focus, text and errors in %s", (theme) => {
+	const value = coloursFor(theme);
+	const oldSurface = theme === "paper" ? "zinc-950" : "zinc-900";
+	const previous = contrast(value("zinc-700"), value(oldSurface));
+	expect(previous).toBeCloseTo(theme === "paper" ? 2.98 : 2.94, 2);
+	expect(previous).toBeLessThan(3);
+	const hover = value(theme === "neon" ? "action-hover" : "emerald-500");
+	expect(contrast("#ffffff", hover)).toBeGreaterThanOrEqual(4.5);
+	for (const surface of ["zinc-950", "zinc-900"]) {
+		for (const fill of [hover, value("emerald-600")]) {
+			expect(contrast(fill, value(surface))).toBeGreaterThanOrEqual(3);
+		}
+	}
+	for (const surface of ["zinc-950", "zinc-900", "zinc-800"]) {
+		for (const edge of ["control-edge", "emerald-400", "red-400"]) {
+			expect(
+				contrast(value(edge), value(surface)),
+				edge,
+			).toBeGreaterThanOrEqual(3);
+		}
+		for (const text of ["zinc-200", "zinc-300", "zinc-100"]) {
+			expect(
+				contrast(value(text), value(surface)),
+				text,
+			).toBeGreaterThanOrEqual(4.5);
+		}
+	}
+	for (const surface of ["zinc-950", "zinc-900"]) {
+		for (const text of ["red-400", "emerald-400", "zinc-600"]) {
+			expect(
+				contrast(value(text), value(surface)),
+				text,
+			).toBeGreaterThanOrEqual(4.5);
+		}
 	}
 });

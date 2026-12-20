@@ -5,6 +5,28 @@
 @import "tailwindcss";
 @import "./live/metric-split.css";
 
+/* Only interactive edges need this stronger contrast. Keep decorative dividers unchanged. */
+@theme {
+	--color-control-edge: var(--color-zinc-700);
+	--color-action-hover: var(--color-emerald-500);
+}
+
+:root[data-theme="paper"] {
+	--color-control-edge: #6b788c;
+}
+
+:root[data-theme="neon"] {
+	--color-control-edge: #737380;
+	--color-action-hover: #078357;
+}
+
+@layer base {
+	summary:focus-visible {
+		outline: 2px solid var(--color-emerald-400);
+		outline-offset: 2px;
+	}
+}
+
 :root {
 	color-scheme: dark;
 	/* Readable helper copy and focus/border cues on the default dark surface. */

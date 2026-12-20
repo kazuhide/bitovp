@@ -183,6 +183,7 @@ function inputLocationLabel(kind: WizardInputFile["kind"], t: Translator) {
  */
 export function InputFilesEditor({
 	state,
+	credentialNotice,
 	credentials,
 	onPatch,
 	onBrowse,
@@ -191,6 +192,7 @@ export function InputFilesEditor({
 }: {
 	state: WizardState;
 	credentials: CredentialSummaryWire[];
+	credentialNotice?: string;
 	onPatch: (partial: Partial<WizardState>) => void;
 	onBrowse: (index: number) => void;
 	headingAction?: ReactNode;
@@ -321,6 +323,7 @@ export function InputFilesEditor({
 							) : null}
 						</div>
 						<StorageLocation
+							credentialNotice={credentialNotice}
 							idBase={`wz-in-${index}`}
 							credentials={credentials}
 							/*

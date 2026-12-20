@@ -63,6 +63,23 @@ function Harness(
 }
 
 describe("StorageLocation", () => {
+	it("keeps the saved value distinct from an empty selection and hides the ID while loading or unavailable", () => {
+		const selected = props({ credentialId: "missing-id", browsable: false });
+		const view = render(
+			<StorageLocation {...selected} credentialNotice="Loading…" />,
+		);
+		const control = screen.getByLabelText("Credential");
+		expect(control).toHaveDisplayValue("Loading…");
+		expect(control).toHaveValue("missing-id");
+		view.rerender(
+			<StorageLocation {...selected} credentialNotice="Access denied" />,
+		);
+		expect(control).toHaveDisplayValue("Access denied");
+		view.rerender(<StorageLocation {...selected} />);
+		expect(control).toHaveDisplayValue(/Saved credential unavailable/);
+		expect(screen.queryByText("missing-id")).toBeNull();
+		expect(selected.onCredentialChange).not.toHaveBeenCalled();
+	});
 	it("shows a browsed S3 location as a summary, with a manual toggle", () => {
 		render(
 			<StorageLocation

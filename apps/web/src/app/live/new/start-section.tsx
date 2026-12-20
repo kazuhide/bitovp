@@ -32,7 +32,14 @@ import type {
 } from "./build-live-plan";
 import { buildLiveChannelPlan, collapseGroup } from "./build-live-plan";
 
+import {
+	type PoisCredentialList,
+	PoisCredentialSelect,
+} from "./pois-credential-select";
+
 type StartSectionProps = {
+	estimate?: { value?: string; onChange: (value?: string) => void };
+	credentialList?: PoisCredentialList;
 	state: LiveWizardState;
 	onPatch: (partial: Partial<LiveWizardState>) => void;
 	/** The schedule's programEndAt when step 7 holds a valid slot — the cost
@@ -192,6 +199,8 @@ export function LiveStartSection({
 	state,
 	onPatch,
 	scheduledEndAt,
+	estimate,
+	credentialList,
 }: StartSectionProps) {
 	const { t } = useT();
 	const start = state.start;
@@ -569,7 +578,10 @@ export function LiveStartSection({
 				</div>
 			</div>
 
-			<Collapsible summary={t("wizardX.liveAdSignaling")}>
+			<Collapsible
+				summary={t("wizardX.liveAdSignaling")}
+				initialOpen={Boolean(esam)}
+			>
 				<div className="rounded-md border border-zinc-800 p-3">
 					<h4 className="font-medium text-xs text-zinc-300">
 						{t("ui.esamPoisScte250")}
@@ -612,20 +624,11 @@ export function LiveStartSection({
 								}
 							/>
 						</Field>
-						<Field
-							label={t("ui.poisCredentialId")}
-							htmlFor="lw-esam-cred"
-							help={t("ui.poisEndpointVaultCredentialUsernamePasswordI")}
-						>
-							<Input
-								id="lw-esam-cred"
-								placeholder="00000000-0000-4000-8000-000000000000"
-								value={esam?.poisCredentialId ?? ""}
-								onChange={(e) =>
-									patchEsam({ poisCredentialId: e.target.value || undefined })
-								}
-							/>
-						</Field>
+						<PoisCredentialSelect
+							id={esam?.poisCredentialId}
+							list={credentialList}
+							onChange={(poisCredentialId) => patchEsam({ poisCredentialId })}
+						/>
 					</div>
 				</div>
 
@@ -750,17 +753,23 @@ export function LiveStartSection({
 			{/* Cost estimate : pure client arithmetic over the
 			    account's rate card for a hypothetical duration — renders only
 			    when the in-progress state already builds a valid plan. */}
-			<EstimateBlock state={state} scheduledEndAt={scheduledEndAt ?? null} />
+			<EstimateBlock
+				estimate={estimate}
+				state={state}
+				scheduledEndAt={scheduledEndAt ?? null}
+			/>
 		</div>
 	);
 }
 
 function EstimateBlock({
+	estimate,
 	state,
 	scheduledEndAt,
 }: {
 	state: LiveWizardState;
 	scheduledEndAt: string | null;
+	estimate?: StartSectionProps["estimate"];
 }) {
 	const { t } = useT();
 	const plan = useMemo(() => {
@@ -778,6 +787,8 @@ function EstimateBlock({
 			</p>
 			<div className="mt-2">
 				<LiveCostEstimate
+					estimate={estimate}
+					canRecalculate={!!scheduledEndAt}
 					plan={plan}
 					bitmovinAccountId={state.accountId}
 					// Seeded from provision(now)→programEndAt + margin when a

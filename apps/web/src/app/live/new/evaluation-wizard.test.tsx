@@ -200,7 +200,7 @@ it("reviews the actual start settings and shared recording path after a rename a
 		"First connection within 15 min",
 		"No input for 300 s",
 		`event · video/${liveOutputName(name)}/archive/archive.mp4`,
-		/Charges may apply/,
+		/Provisioning starts immediately after creation/,
 		/Reusing this folder/,
 	])
 		expect(screen.getByText(text)).toBeVisible();
@@ -316,9 +316,9 @@ it.for([
 	const editedTime = "2032-09-01T20:45";
 	if (scenario === "old-exact") {
 		// Disabled schedule fields survive in a draft but are absent from the wire.
-		step("1. Basics");
+		step("8. Review");
 		const toggle = screen.getByRole("checkbox", {
-			name: /planned input feed, program and stop times/i,
+			name: /Set program times and automatic stop/i,
 		});
 		fireEvent.click(toggle);
 		const field = document.getElementById("sch-up");

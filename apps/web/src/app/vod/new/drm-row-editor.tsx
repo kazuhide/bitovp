@@ -110,6 +110,9 @@ function DrmAdvancedFields({
 				{aclPolicy !== "unsupported" ? (
 					<Field
 						label={t("wizard.drmDestinationAcl")}
+						hint={
+							row.acl === "PUBLIC_READ" ? t("wizardVod.publicRead") : undefined
+						}
 						htmlFor={`${idBase}-acl`}
 					>
 						<SelectNative

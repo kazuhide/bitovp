@@ -1,6 +1,7 @@
 "use client";
 
 import type { PerTitleGoal, PerTitleProposal } from "@bitovp/core";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Field } from "@/components/ui/field";
 import { InfoHint } from "@/components/ui/info-hint";
 import { SelectNative } from "@/components/ui/input";
@@ -226,16 +227,13 @@ export function PerTitleSettingControl({
 						</SelectNative>
 					</Field>
 				) : field.kind === "toggle" ? (
-					<Field htmlFor={id} label={title}>
-						<input
-							id={id}
-							aria-label={accessibleLabel}
-							type="checkbox"
-							checked={value === true}
-							onChange={(event) => changeValue(event.target.checked)}
-							className="h-4 w-4 accent-emerald-500"
-						/>
-					</Field>
+					<CheckboxField
+						id={id}
+						label={title}
+						aria-label={accessibleLabel}
+						checked={value === true}
+						onChange={changeValue}
+					/>
 				) : slider ? (
 					<PerTitleSimulatorBitrateField
 						id={id}

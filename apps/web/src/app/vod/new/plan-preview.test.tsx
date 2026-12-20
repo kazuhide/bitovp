@@ -54,6 +54,33 @@ const completeState: WizardState = {
 };
 
 describe("evaluateWizardState (plan preview state)", () => {
+	it("maps credential errors to editor rows after sorting input declarations and sharing an input", () => {
+		const [main] = completeState.inputFiles;
+		if (!main) throw new Error("Missing main input");
+		const result = evaluateWizardState({
+			...completeState,
+			inputFiles: [
+				{ ...main, inputDeclarationIndex: 1 },
+				{ ...main, key: "audio", path: "audio.aac", inputDeclarationIndex: 1 },
+				{
+					...main,
+					key: "other",
+					inputKey: "backup",
+					credentialId: "",
+					inputDeclarationIndex: 0,
+				},
+			],
+		});
+		if (result.ok)
+			throw new Error("Missing credential should block submission");
+		expect(result.inputIssues).toContainEqual(
+			expect.objectContaining({
+				path: ["inputs", 0, "credentialId"],
+				inputFileIndex: 2,
+			}),
+		);
+	});
+
 	it("keeps the intake requirement in the wizard and blocks compilation when no pass is selected", () => {
 		const waiting = evaluateWizardState({
 			...completeState,
@@ -403,7 +430,7 @@ describe("evaluateWizardState (plan preview state)", () => {
 		}
 		expect(evaluation.zodMessage.length).toBeGreaterThan(0);
 		render(<PlanPreview evaluation={evaluation} />);
-		expect(screen.getByText("incomplete")).toBeInTheDocument();
+		expect(screen.getByText("In progress")).toBeInTheDocument();
 	});
 });
 
@@ -461,7 +488,7 @@ describe("PlanPreview", () => {
 		render(
 			<PlanPreview evaluation={evaluateWizardState(DEFAULT_WIZARD_STATE)} />,
 		);
-		expect(screen.getByText("incomplete")).toBeInTheDocument();
+		expect(screen.getByText("In progress")).toBeInTheDocument();
 	});
 
 	it("keeps the release's YAML and JSON views available while entering required settings", async () => {

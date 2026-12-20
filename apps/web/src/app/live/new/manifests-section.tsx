@@ -1,12 +1,14 @@
 "use client";
 
 import { liveChannelPlanSchema, liveManifestSegmentLists } from "@bitovp/core";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { z } from "zod";
 import { COMPACT_NUMBER_INPUT_CLASS } from "@/app/vod/new/wizard-fields";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { Collapsible } from "@/components/ui/collapsible";
 import { Field } from "@/components/ui/field";
 import { HelpOverlay } from "@/components/ui/help-overlay";
-import { InfoHint } from "@/components/ui/info-hint";
+
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type {
@@ -63,6 +65,21 @@ const PDT_INTERVAL_MODES = new Set<LivePdtPlacementMode>([
 ]);
 
 /** Canonical enum order — the emitted list is sorted so it stays stable. */
+const markerNames: Record<LiveHlsMarkerType, string> = {
+	EXT_X_DATERANGE: "#EXT-X-DATERANGE",
+	EXT_X_CUE_OUT_IN: "#EXT-X-CUE-OUT / #EXT-X-CUE-IN",
+	EXT_OATCLS_SCTE35: "#EXT-OATCLS-SCTE35",
+	EXT_X_SPLICEPOINT_SCTE35: "#EXT-X-SPLICEPOINT-SCTE35",
+	EXT_X_SCTE35: "#EXT-X-SCTE35",
+};
+const markerHints = {
+	EXT_X_DATERANGE: "wizardGuide.dates",
+	EXT_X_CUE_OUT_IN: "wizardGuide.cues",
+	EXT_OATCLS_SCTE35: "wizardGuide.oatcls",
+	EXT_X_SPLICEPOINT_SCTE35: "wizardGuide.splice",
+	EXT_X_SCTE35: "wizardGuide.scteTag",
+} as const;
+
 const HLS_MARKER_TYPES: LiveHlsMarkerType[] = [
 	"EXT_X_CUE_OUT_IN",
 	"EXT_OATCLS_SCTE35",
@@ -125,13 +142,27 @@ export function LiveManifestsSection({
 								: {}),
 						},
 		});
+	const [editTags, setEditTags] = useState(false);
+	const showHls =
+		hls.enabled || state.manifests.additionalHls?.some((item) => item.enabled);
+	const showDash =
+		dash.enabled ||
+		state.manifests.additionalDash?.some((item) => item.enabled);
 	const markerOptions = state.adMarkerOptions;
+	const effectiveTags: LiveHlsMarkerType[] = markerOptions?.hlsMarkerTypes ?? [
+		"EXT_X_DATERANGE",
+	];
+	const showMarkers =
+		showHls ||
+		showDash ||
+		state.scte35AdMarkers ||
+		state.output.kind !== "LIVE_MEDIA_INGEST";
 	const patchMarkerOptions = (partial: Partial<LiveAdMarkerOptionsState>) =>
 		onPatch({
 			adMarkerOptions: collapseGroup({ ...markerOptions, ...partial }),
 		});
 	const toggleMarkerType = (type: LiveHlsMarkerType, on: boolean) => {
-		const current = markerOptions?.hlsMarkerTypes ?? [];
+		const current = effectiveTags;
 		const next = HLS_MARKER_TYPES.filter((candidate) =>
 			candidate === type ? on : current.includes(candidate),
 		);
@@ -167,7 +198,7 @@ export function LiveManifestsSection({
 				</label>
 				{hls.enabled ? (
 					<div className="mt-3 space-y-3">
-						<div className="grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
+						<div className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
 							<Field
 								label={t("ui.manifestName")}
 								htmlFor={`${idPrefix}-hls-mname`}
@@ -243,7 +274,7 @@ export function LiveManifestsSection({
 							timeshiftSec={hls.timeshift}
 							legs={manifestLegs(state, "HLS")}
 						/>
-						<div className="grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
+						<div className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
 							<Field
 								label={t("ui.liveEdgeOffsetS")}
 								htmlFor={`${idPrefix}-hls-edge`}
@@ -498,7 +529,7 @@ export function LiveManifestsSection({
 				</label>
 				{dash.enabled ? (
 					<div className="mt-3 space-y-3">
-						<div className="grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
+						<div className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
 							<Field
 								label={t("ui.manifestName")}
 								htmlFor={`${idPrefix}-dash-mname`}
@@ -683,147 +714,164 @@ export function LiveManifestsSection({
 				) : null}
 			</ManifestCard>
 
-			<ManifestCard kind="PRIMARY" selected={manifestKind}>
-				<label
-					htmlFor={`${idPrefix}-scte35`}
-					className="flex items-center gap-2 font-medium text-sm text-zinc-200"
-				>
-					<input
+			{showMarkers ? (
+				<ManifestCard kind="PRIMARY" selected={manifestKind}>
+					<CheckboxField
 						id={`${idPrefix}-scte35`}
-						type="checkbox"
-						className="h-4 w-4 accent-emerald-600"
+						label={t("ui.enableScte35AdMarkers")}
 						checked={state.scte35AdMarkers}
-						onChange={(e) => onPatch({ scte35AdMarkers: e.target.checked })}
+						onChange={(checked) => onPatch({ scte35AdMarkers: checked })}
+						help={
+							<>
+								{t("ui.outputsScte35MarkersSoAnInserted")}{" "}
+								<code>{t("ui.extXDaterange")}</code>{" "}
+								{t("ui.playlistTagsAreWrittenAtTheManifest")}{" "}
+								<code>{t("ui.emsg")}</code> {t("ui.carrierIsFmp4OnlyTsHasNo")}
+							</>
+						}
 					/>
-					{t("ui.enableScte35AdMarkers")}
-				</label>
-				<span className="mt-1 inline-flex">
-					<HelpOverlay
-						label={t("uiX.moreInformationFor", {
-							label: t("ui.enableScte35AdMarkers"),
-						})}
-					>
-						{t("ui.outputsScte35MarkersSoAnInserted")}{" "}
-						<code>{t("ui.extXDaterange")}</code>{" "}
-						{t("ui.playlistTagsAreWrittenAtTheManifest")}{" "}
-						<code>{t("ui.emsg")}</code> {t("ui.carrierIsFmp4OnlyTsHasNo")}
-					</HelpOverlay>
-				</span>
-				{state.scte35AdMarkers ? (
-					<div className="mt-3 space-y-3">
-						<div className="rounded-md border border-zinc-800 p-3">
-							<h4 className="font-medium text-xs text-zinc-300">
-								{t("uiX.hlsPlaylistMarkers")}{" "}
-								<span className="font-normal text-zinc-500">
-									{t("ui.defaultExtXDaterange")}
-								</span>
-							</h4>
-							<div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
-								{HLS_MARKER_TYPES.map((type) => (
-									<label
-										key={type}
-										htmlFor={`lw-scte-type-${type}`}
-										className="flex items-center gap-2 text-xs text-zinc-300"
-									>
-										<input
-											id={`lw-scte-type-${type}`}
-											type="checkbox"
-											className="h-3.5 w-3.5 accent-emerald-600"
-											checked={
-												markerOptions?.hlsMarkerTypes?.includes(type) === true
-											}
-											onChange={(e) => toggleMarkerType(type, e.target.checked)}
-										/>
-										<code>{type}</code>
-									</label>
-								))}
-							</div>
-							<p className="mt-2 text-[11px] text-zinc-500">
-								{t("ui.leaveEveryBoxClearToSendThe")}
-							</p>
-							<div className="mt-3 flex items-center gap-2">
-								<label
-									htmlFor={`${idPrefix}-scte-preannounce`}
-									className="flex items-center gap-2 text-sm text-zinc-300"
-								>
-									<input
+					{state.scte35AdMarkers && (
+						<div className="mt-3 space-y-4">
+							{showHls && (
+								<div className="space-y-3 border-zinc-800 border-t pt-3">
+									<h4 className="font-medium text-sm text-zinc-200">
+										{t("wizardGuide.hlsTags")}
+									</h4>
+									<div className="flex flex-wrap items-baseline gap-2 text-sm">
+										<code className="min-w-0 wrap-anywhere">
+											{effectiveTags.map((tag) => markerNames[tag]).join(" · ")}
+										</code>
+										{!markerOptions?.hlsMarkerTypes && (
+											<span className="text-xs text-zinc-400">
+												{t("wizardGuide.defaults")}
+											</span>
+										)}
+										<button
+											className="ml-auto text-emerald-400 text-xs hover:underline"
+											type="button"
+											aria-expanded={editTags}
+											onClick={() => setEditTags((v) => !v)}
+										>
+											{t("wizardGuide.changeFormat")}
+										</button>
+									</div>
+									{editTags && (
+										<div className="space-y-2 rounded-md border border-zinc-800 p-3">
+											{HLS_MARKER_TYPES.map((type) => (
+												<label
+													key={type}
+													className="flex items-start gap-2 text-xs text-zinc-300"
+												>
+													<input
+														id={`lw-scte-type-${type}`}
+														type="checkbox"
+														checked={effectiveTags.includes(type)}
+														onChange={(e) =>
+															toggleMarkerType(type, e.target.checked)
+														}
+														className="mt-0.5 size-4 shrink-0 accent-emerald-600"
+													/>
+													<span className="min-w-0">
+														<code className="wrap-anywhere">
+															{markerNames[type]}
+														</code>
+														<span className="ml-2 text-zinc-400">
+															{t(markerHints[type])}
+														</span>
+													</span>
+												</label>
+											))}
+											<p className="text-xs text-zinc-400">
+												{t("wizardGuide.lastTag")} {t("wizardGuide.checkTags")}
+											</p>
+											<button
+												type="button"
+												className="text-emerald-400 text-xs hover:underline"
+												onClick={() =>
+													patchMarkerOptions({ hlsMarkerTypes: undefined })
+												}
+											>
+												{t("wizardGuide.defaultTags")}
+											</button>
+										</div>
+									)}
+									<CheckboxField
 										id={`${idPrefix}-scte-preannounce`}
-										type="checkbox"
-										className="h-4 w-4 accent-emerald-600"
 										checked={markerOptions?.hlsDisablePreannouncing === true}
-										onChange={(e) =>
+										onChange={(checked) =>
 											patchMarkerOptions({
-												hlsDisablePreannouncing: e.target.checked
-													? true
-													: undefined,
+												hlsDisablePreannouncing: checked ? true : undefined,
 											})
 										}
+										label={t("ui.disablePreAnnouncing")}
+										help={t("ui.byDefaultAMarkerAppearsInThe")}
 									/>
-									{t("ui.disablePreAnnouncing")}
-								</label>
-								<InfoHint
-									text={t("ui.byDefaultAMarkerAppearsInThe")}
-									label={t("ui.disablePreAnnouncingMoreInformation")}
-								/>
-							</div>
-						</div>
-						<div className="rounded-md border border-zinc-800 p-3">
-							<h4 className="font-medium text-xs text-zinc-300">
-								{t("uiX.dashSignalling")}{" "}
-								<span className="font-normal text-zinc-500">
-									{t("ui.defaultsSinglePeriodXmlBin")}
-								</span>
-							</h4>
-							<div className="mt-3 grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
-								<Field
-									label={t("ui.periodOption")}
-									htmlFor={`${idPrefix}-scte-period`}
-									help={t("ui.singlePeriodKeepsOneContinuousPeriodMulti")}
+								</div>
+							)}
+							{showDash && (
+								<Collapsible
+									summary={[
+										t("uiX.dashSignalling"),
+										t(
+											markerOptions?.dashPeriodOption === "MULTI_PERIOD"
+												? "wizardGuide.multiPeriod"
+												: "wizardGuide.singlePeriod",
+										),
+										markerOptions?.dashEventStreamSignalling ?? "XML_BIN",
+									].join(" · ")}
 								>
-									<SelectNative
-										id={`${idPrefix}-scte-period`}
-										value={markerOptions?.dashPeriodOption ?? ""}
-										onChange={(e) =>
-											patchMarkerOptions({
-												dashPeriodOption:
-													(e.target
-														.value as LiveAdMarkerOptionsState["dashPeriodOption"]) ||
-													undefined,
-											})
-										}
-									>
-										<option value="">{t("ui.defaultSinglePeriod")}</option>
-										<option value="SINGLE_PERIOD">SINGLE_PERIOD</option>
-										<option value="MULTI_PERIOD">MULTI_PERIOD</option>
-									</SelectNative>
-								</Field>
-								<Field
-									label={t("ui.eventStreamSignalling")}
-									htmlFor={`${idPrefix}-scte-eventstream`}
-									help={t("ui.xmlBinCarriesTheBinarySpliceInfo")}
-								>
-									<SelectNative
-										id={`${idPrefix}-scte-eventstream`}
-										value={markerOptions?.dashEventStreamSignalling ?? ""}
-										onChange={(e) =>
-											patchMarkerOptions({
-												dashEventStreamSignalling:
-													(e.target
-														.value as LiveAdMarkerOptionsState["dashEventStreamSignalling"]) ||
-													undefined,
-											})
-										}
-									>
-										<option value="">{t("ui.defaultXmlBin")}</option>
-										<option value="XML">XML</option>
-										<option value="XML_BIN">XML_BIN</option>
-									</SelectNative>
-								</Field>
-							</div>
+									<div className="mt-3 grid min-w-0 items-start gap-3 @min-[34rem]/wizard:grid-cols-2">
+										<Field
+											label={t("ui.periodOption")}
+											htmlFor={`${idPrefix}-scte-period`}
+											help={t("ui.singlePeriodKeepsOneContinuousPeriodMulti")}
+										>
+											<SelectNative
+												id={`${idPrefix}-scte-period`}
+												value={markerOptions?.dashPeriodOption ?? ""}
+												onChange={(e) =>
+													patchMarkerOptions({
+														dashPeriodOption:
+															(e.target
+																.value as LiveAdMarkerOptionsState["dashPeriodOption"]) ||
+															undefined,
+													})
+												}
+											>
+												<option value="">{t("ui.defaultSinglePeriod")}</option>
+												<option value="SINGLE_PERIOD">SINGLE_PERIOD</option>
+												<option value="MULTI_PERIOD">MULTI_PERIOD</option>
+											</SelectNative>
+										</Field>
+										<Field
+											label={t("ui.eventStreamSignalling")}
+											htmlFor={`${idPrefix}-scte-eventstream`}
+											help={t("ui.xmlBinCarriesTheBinarySpliceInfo")}
+										>
+											<SelectNative
+												id={`${idPrefix}-scte-eventstream`}
+												value={markerOptions?.dashEventStreamSignalling ?? ""}
+												onChange={(e) =>
+													patchMarkerOptions({
+														dashEventStreamSignalling:
+															(e.target
+																.value as LiveAdMarkerOptionsState["dashEventStreamSignalling"]) ||
+															undefined,
+													})
+												}
+											>
+												<option value="">{t("ui.defaultXmlBin")}</option>
+												<option value="XML">XML</option>
+												<option value="XML_BIN">XML_BIN</option>
+											</SelectNative>
+										</Field>
+									</div>
+								</Collapsible>
+							)}
 						</div>
-					</div>
-				) : null}
-			</ManifestCard>
+					)}
+				</ManifestCard>
+			) : null}
 
 			{!manifestKind &&
 			![

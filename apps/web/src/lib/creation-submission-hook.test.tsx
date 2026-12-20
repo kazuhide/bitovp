@@ -5,6 +5,9 @@ import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { messagesFor } from "@/lib/i18n/messages";
 import { SESSION_QUERY_KEY } from "./auth/use-session";
+import { createSubmissionClient } from "./creation-submission";
+import { canonicalCreateRequestJson } from "./creation-submission-contract";
+import { creationIntentDigest, sha256 } from "./creation-submission-digest";
 import { useCreationSubmission } from "./creation-submission-hook";
 import { LocaleProvider } from "./i18n/context";
 
@@ -50,6 +53,35 @@ beforeEach(() => {
 	sessionStorage.clear();
 	session.current = trusted();
 	send.mockResolvedValue({ id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1" });
+});
+
+it.each([
+	"wizard:new",
+	"wizard:preset:moq",
+])("uses a restored intent only for inspection of its own scope (%s)", async (target) => {
+	const intent = { plan: { customData: { "2": "second", "10": "tenth" } } };
+	const prior = createSubmissionClient(["org", "user", "live", target], {
+		storage: sessionStorage,
+		send,
+	});
+	send.mockRejectedValueOnce(new Error("lost"));
+	await expect(
+		prior.submit(intent, undefined, { currentLiveWizard: true }),
+	).rejects.toThrow("lost");
+	const key = send.mock.calls[0]?.[1].headers["Idempotency-Key"];
+	const view = renderHook(() => useCreationSubmission("live", "wizard:new"), {
+		wrapper,
+	});
+	await view.result.current.inspectLiveWizard(target, key, { request: intent });
+	expect(send).toHaveBeenCalledTimes(2);
+	expect(send.mock.calls[1]?.[1].headers["Idempotency-Key"]).toBe(key);
+	expect(JSON.parse(send.mock.calls[1]?.[1].body)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest:
+			target === "wizard:new"
+				? await sha256(canonicalCreateRequestJson(intent))
+				: await creationIntentDigest(intent),
+	});
 });
 
 it("blocks a queued creation when the live session query has paused before React re-renders", async () => {

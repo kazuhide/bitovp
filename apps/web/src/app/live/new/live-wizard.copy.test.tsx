@@ -6,7 +6,11 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { SESSION_QUERY_KEY } from "@/lib/auth/use-session";
 import { createSubmissionClient } from "@/lib/creation-submission";
-import { CREATE_SESSION_HEADER } from "@/lib/creation-submission-contract";
+import {
+	CREATE_SESSION_HEADER,
+	canonicalCreateRequestJson,
+} from "@/lib/creation-submission-contract";
+import { sha256 } from "@/lib/creation-submission-digest";
 import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
 import {
 	buildLiveChannelPlan,
@@ -15,13 +19,17 @@ import {
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import { LiveWizard } from "./live-wizard";
 
-const { apiFetch, push } = vi.hoisted(() => ({
+const { apiFetch, push, rtmpInputs } = vi.hoisted(() => ({
+	rtmpInputs: vi.fn(),
 	apiFetch: vi.fn(),
 	push: vi.fn(),
 }));
 vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),
-	apiFetch: (...args: unknown[]) => apiFetch(...args),
+	apiFetch: (...args: unknown[]) =>
+		String(args[0]).startsWith("/api/live/rtmp-inputs?")
+			? rtmpInputs()
+			: apiFetch(...args),
 }));
 vi.mock("next/navigation", () => ({
 	useRouter: () => ({ push, replace: vi.fn() }),
@@ -30,6 +38,10 @@ vi.mock("next/navigation", () => ({
 beforeEach(() => {
 	vi.clearAllMocks();
 	sessionStorage.clear();
+	rtmpInputs.mockResolvedValue({
+		items: [{ id: "00000000-0000-4000-8000-000000000001" }],
+		totalCount: 1,
+	});
 });
 
 it("shows the existing refusal when source conversion cannot rebuild an unresolved output", async () => {
@@ -282,6 +294,31 @@ function mockChannelCopy(plan: ReturnType<typeof rtmpCopyPlan>) {
 		return [];
 	});
 }
+
+it("allows an unchanged channel pin in the raw editor during an outage, but not after a JSON edit", async () => {
+	const plan = rtmpCopyPlan();
+	plan.liveInput.inputId = "12a38608-04f2-4f1e-832a-95aee7d9d95b";
+	plan.muxings[0].name = "Existing muxing";
+	mockChannelCopy(plan);
+	rtmpInputs.mockRejectedValue(new TypeError("offline"));
+	renderWithQuery(<LiveWizard duplicateFrom={sourceChannelId} />);
+	const edit = await screen.findByRole("button", { name: "Edit JSON" });
+	const option = await screen.findByRole("checkbox", {
+		name: "Use saved input",
+	});
+	expect(option).not.toBeChecked();
+	fireEvent.click(option);
+	fireEvent.click(edit);
+	loadJson({ ...plan, name: "Changed" });
+	await screen.findByRole("button", { name: "Edit JSON" });
+	await screen.findByText("Could not verify the input list");
+	expect(
+		screen.queryByRole("checkbox", { name: "Use saved input" }),
+	).toBeNull();
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+		false,
+	);
+});
 
 it.each([
 	["AC3", "DD"],
@@ -767,6 +804,46 @@ it.each([
 	expect(JSON.parse(call.body)).toEqual({
 		mode: "inspectLiveCreation",
 		requestDigest: state.pending[0].digest,
+	});
+});
+
+it.each([
+	"form",
+	"json",
+])("checks the matching wire digest from an older ordinary %s receipt in Review", async (editor) => {
+	const raw = rtmpCopyPlan();
+	raw.bitmovin.customData = { "2": "second", "10": "tenth" };
+	if (editor === "json") raw.muxings[0].name = "Keep this name";
+	const plan = editor === "json" ? raw : rebuiltCopy(raw);
+	const previous = await lostRequest(plan);
+	const scope = 'bitovp.creation-intent:["org","user","live","wizard:new"]';
+	const stored = JSON.parse(sessionStorage.getItem(scope) ?? "");
+	delete stored.pending[0].currentLiveReceipt;
+	sessionStorage.setItem(scope, JSON.stringify(stored));
+	const wire = await sha256(canonicalCreateRequestJson({ plan }));
+	expect(wire).not.toBe(stored.pending[0].digest);
+	await openCopy(raw);
+	if (editor === "form") {
+		await screen.findByLabelText("Channel name");
+		fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	} else await screen.findByRole("button", { name: "Edit JSON" });
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Check previous submission" }),
+	);
+	await waitFor(() =>
+		expect(push).toHaveBeenCalledWith(`/live/${newChannelId}`),
+	);
+	const posts = apiFetch.mock.calls.filter(
+		([, init]) => init?.method === "POST",
+	);
+	expect(posts).toHaveLength(1);
+	const call = posts[0]?.[1];
+	expect(new Headers(call.headers).get("Idempotency-Key")).toBe(
+		new Headers(previous[1].headers).get("Idempotency-Key"),
+	);
+	expect(JSON.parse(call.body)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: wire,
 	});
 });
 

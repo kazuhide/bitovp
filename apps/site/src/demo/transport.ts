@@ -15,6 +15,8 @@ import type {
 	HeartbeatLogResponse,
 	HeartbeatLogRow,
 } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
+import { canonicalCreateRequestJson } from "@/lib/creation-submission-contract";
+import { sha256 } from "@/lib/creation-submission-digest";
 import { deliveryTerms, liveDeliveryFilter } from "@/lib/live-delivery";
 import { createDemoAdminRoutes } from "./admin-routes";
 import { createDemoExperimentRoutes } from "./experiment-routes";
@@ -89,6 +91,10 @@ const entrySchema = z.strictObject({
 	createdAt: storedTime,
 	status: z.enum(["AUTO", "FINISHED", "CANCELED", "RUNNING", "STOPPED"]),
 	requestKey: z.string().min(1).max(200).optional(),
+	requestDigest: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
 	generation: z.number().int().nonnegative().max(1000).optional(),
 	runCreatedAt: storedTime.optional(),
 	runEndedAt: storedTime.optional(),
@@ -898,6 +904,7 @@ export function createDemoTransport(
 		raw: unknown,
 		requestKey?: string,
 		schedule?: Entry["schedule"],
+		requestDigest?: string,
 	) {
 		const kind = operation === "re-run-as-new" ? "vod" : operation;
 		const plan = parsePlan(kind, raw);
@@ -951,7 +958,7 @@ export function createDemoTransport(
 			plan,
 			createdAt: now(),
 			status: "AUTO",
-			...(requestKey ? { requestKey } : {}),
+			...(requestKey ? { requestKey, requestDigest } : {}),
 			...(schedule ? { schedule } : {}),
 		};
 		const next = { ...state, entries: [entry, ...state.entries] };
@@ -1084,6 +1091,26 @@ export function createDemoTransport(
 			});
 		if (path === "/api/dashboard/usage/backfill" && (get || method === "POST"))
 			return json({ job: null });
+		if (get && path === "/api/live/rtmp-inputs") {
+			const account = url.searchParams.get("bitmovinAccountId");
+			const inputs =
+				account === DEMO_ACCOUNT_ID
+					? [
+							{ id: "ee120001-a013-4460-b512-d495fbad0111", name: "Studio A" },
+							{ id: "ee120002-a013-4460-b512-d495fbad0222", name: "Studio B" },
+						]
+					: account
+						? [{ id: "ee120003-a013-4460-b512-d495fbad0333", name: "Studio C" }]
+						: [];
+			const offset = Number(url.searchParams.get("offset") ?? 0);
+			const limit = Number(url.searchParams.get("limit") ?? 100);
+			return json({
+				totalCount: inputs.length,
+				offset,
+				limit,
+				items: inputs.slice(offset, offset + limit),
+			});
+		}
 		if (get && path === "/api/infrastructure/infrastructures")
 			return json({ items: [], skipped: [] });
 		if (
@@ -1147,6 +1174,39 @@ export function createDemoTransport(
 			}
 			if (!id && method === "POST") {
 				const input = await body(request);
+				const requestKey = request.headers.get("Idempotency-Key") ?? undefined;
+				if (kind === "live" && "mode" in input) {
+					// Like the real read-only POST, even a malformed lookup must
+					// never fall through to create, assign a key or arm a schedule.
+					if (
+						!requestKey ||
+						input.mode !== "inspectLiveCreation" ||
+						Object.keys(input).length !== 2 ||
+						typeof input.requestDigest !== "string" ||
+						!/^[a-f0-9]{64}$/.test(input.requestDigest)
+					)
+						return error(400);
+					const existing = state.entries.find(
+						(entry) => entry.kind === "live" && entry.requestKey === requestKey,
+					);
+					if (!existing)
+						return json(
+							{
+								error: "Creation not confirmed",
+								details: { code: "CREATE_REQUEST_NOT_FOUND" },
+							},
+							404,
+						);
+					if (existing.requestDigest !== input.requestDigest)
+						return json(
+							{
+								error: "Receipt mismatch",
+								details: { code: "CREATE_REQUEST_CONFLICT" },
+							},
+							409,
+						);
+					return json({ id: existing.id });
+				}
 				const schedule =
 					kind === "live" && input.schedule != null
 						? liveOps.parseProgram(input.schedule)
@@ -1156,8 +1216,11 @@ export function createDemoTransport(
 					create(
 						kind,
 						input.plan,
-						request.headers.get("Idempotency-Key") ?? undefined,
+						requestKey,
 						schedule,
+						kind === "live" && requestKey
+							? await sha256(canonicalCreateRequestJson(input))
+							: undefined,
 					),
 					201,
 				);

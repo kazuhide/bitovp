@@ -23,16 +23,16 @@ export function AddMenu({
 	disabled?: boolean;
 }) {
 	return (
-		<div className="inline-flex shrink-0 items-center">
+		<div className="inline-flex min-w-0 max-w-full items-stretch">
 			{primary ? (
 				<Button
 					size="sm"
 					variant="secondary"
 					onClick={primary.onSelect}
 					disabled={disabled || primary.disabled}
-					className="rounded-r-none"
+					className="h-auto min-h-8 min-w-0 whitespace-normal rounded-r-none py-1"
 				>
-					<Plus aria-hidden="true" className="h-3.5 w-3.5" />
+					<Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
 					{primary.label}
 				</Button>
 			) : null}
@@ -44,15 +44,26 @@ export function AddMenu({
 							variant="secondary"
 							disabled={disabled}
 							aria-label={label}
-							className="rounded-l-none border-l-0"
+							className="h-auto min-h-8 shrink-0 rounded-l-none border-l-0"
 						>
-							<ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+							<ChevronDown
+								aria-hidden="true"
+								className="h-3.5 w-3.5 shrink-0"
+							/>
 						</Button>
 					) : (
-						<Button size="sm" variant="secondary" disabled={disabled}>
-							<Plus aria-hidden="true" className="h-3.5 w-3.5" />
+						<Button
+							size="sm"
+							variant="secondary"
+							disabled={disabled}
+							className="h-auto min-h-8 min-w-0 whitespace-normal py-1"
+						>
+							<Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
 							{label}
-							<ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+							<ChevronDown
+								aria-hidden="true"
+								className="h-3.5 w-3.5 shrink-0"
+							/>
 						</Button>
 					)}
 				</DropdownMenu.Trigger>

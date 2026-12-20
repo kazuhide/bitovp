@@ -819,10 +819,37 @@ test("configure and submit VOD", async ({ browser }, info) => {
 	}
 });
 
+// These two flows use synthetic account records. Only the input lookup is
+// stubbed here. The installed Live journey uses its own RTMP provider.
+async function syntheticLiveInputs(page: Page, accountId: string) {
+	const reads: string[] = [];
+	await page.route("**/api/live/rtmp-inputs?*", async (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (url.origin !== fixture.baseURL || request.method() !== "GET")
+			return route.fallback();
+		reads.push(url.searchParams.get("bitmovinAccountId") ?? "");
+		if (reads.at(-1) !== accountId || url.searchParams.get("offset") !== "0")
+			return route.fulfill({
+				status: 404,
+				json: { error: "Unexpected lookup" },
+			});
+		return route.fulfill({
+			json: {
+				items: [{ id: "00000000-0000-4000-8000-000000000003", name: "Studio" }],
+				offset: 0,
+				totalCount: 1,
+			},
+		});
+	});
+	return reads;
+}
+
 test("configure and submit Live and inspect heartbeat", async ({
 	browser,
 }, info) => {
 	const { context, page, unexpected } = await open(browser);
+	const inputLookups = await syntheticLiveInputs(page, ACCOUNT);
 	const submitted: {
 		plan: ReturnType<typeof liveChannelPlanSchema.parse>;
 		key: string;
@@ -948,6 +975,8 @@ test("configure and submit Live and inspect heartbeat", async ({
 		const creation = only(submitted);
 		expect(creation.key).toMatch(/^[a-f0-9]{64}$/);
 		expect(creation.plan.liveInput.kind).toBe("RTMP");
+		expect(creation.plan.liveInput).not.toHaveProperty("inputId");
+		expect(inputLookups).toEqual([ACCOUNT, ACCOUNT]);
 		expect(creation.plan.renditions[0]).toMatchObject({
 			width: 1280,
 			height: 720,
@@ -1392,6 +1421,10 @@ test("persist Live through the authenticated submission API", async ({
 }) => {
 	const { context, page, unexpected } = await openSubmission(browser);
 	try {
+		const inputLookups = await syntheticLiveInputs(
+			page,
+			syntheticProvider.accountId,
+		);
 		const creationHeaders = await verifiedCreationHeaders(context);
 		const plan = nonpaidLivePlan(
 			syntheticProvider.accountId,
@@ -1437,6 +1470,10 @@ test("persist Live through the authenticated submission API", async ({
 		expect(response.status()).toBe(201);
 		const requestPlan = response.request().postDataJSON().plan;
 		expect(liveChannelPlanSchema.parse(requestPlan)).toEqual(plan);
+		expect(inputLookups).toEqual([
+			syntheticProvider.accountId,
+			syntheticProvider.accountId,
+		]);
 		const { id } = await response.json();
 		expect(id).toMatch(/^[a-f0-9-]{36}$/);
 		await expect(page).toHaveURL(`${fixture.baseURL}/live/${id}`);

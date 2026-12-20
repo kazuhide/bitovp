@@ -155,7 +155,7 @@ export function AnalysisData({
 	};
 	return (
 		<details
-			className="space-y-2 text-sm"
+			className="text-sm"
 			onToggle={(event) => {
 				if (event.target === event.currentTarget)
 					setOpen(event.currentTarget.open);
@@ -165,7 +165,7 @@ export function AnalysisData({
 				{t("library.analysisAll")}
 			</summary>
 			{open && (
-				<>
+				<div className="mt-2 space-y-2">
 					<p className="text-xs text-zinc-400">
 						{t(
 							data.source === "PROVIDER"
@@ -176,7 +176,7 @@ export function AnalysisData({
 					<div className="max-h-[40rem] space-y-3 overflow-auto">
 						<AnalysisNode key={data.source} name="$" value={data.data} />
 					</div>
-				</>
+				</div>
 			)}
 		</details>
 	);

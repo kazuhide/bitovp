@@ -60,31 +60,35 @@ export function LiveMirrorSection({
 			aria-label={title ?? t("liveMirror.title")}
 			className="space-y-3 border-zinc-800 border-t pt-4"
 		>
-			<div className="flex items-center gap-2">
-				<label
-					htmlFor={`${idPrefix}-enabled`}
-					className="flex items-center gap-2 text-sm text-zinc-300"
-				>
-					<input
-						id={`${idPrefix}-enabled`}
-						type="checkbox"
-						className="h-4 w-4 accent-emerald-600"
-						checked={!!mirror}
-						disabled={!!mirror && disableRemoval}
-						onChange={(e) =>
-							onPatch({
-								mirror: e.target.checked
-									? { ...DEFAULT_LIVE_WIZARD_STATE.output, basePath: "" }
-									: undefined,
-							})
-						}
-					/>
-					{t("liveMirror.enable")}
-				</label>
-				<HelpOverlay labelFor={t("liveMirror.enable")}>
-					{t("liveMirror.help")}
-				</HelpOverlay>
-			</div>
+			{onRemove ? (
+				<h4 className="font-medium text-sm">{title}</h4>
+			) : (
+				<div className="flex items-center gap-2">
+					<label
+						htmlFor={`${idPrefix}-enabled`}
+						className="flex items-center gap-2 text-sm text-zinc-300"
+					>
+						<input
+							id={`${idPrefix}-enabled`}
+							type="checkbox"
+							className="h-4 w-4 accent-emerald-600"
+							checked={!!mirror}
+							disabled={!!mirror && disableRemoval}
+							onChange={(e) =>
+								onPatch({
+									mirror: e.target.checked
+										? { ...DEFAULT_LIVE_WIZARD_STATE.output, basePath: "" }
+										: undefined,
+								})
+							}
+						/>
+						{t("liveMirror.enable")}
+					</label>
+					<HelpOverlay labelFor={t("liveMirror.enable")}>
+						{t("liveMirror.help")}
+					</HelpOverlay>
+				</div>
+			)}
 			{disableRemoval ? (
 				<p className="text-xs text-zinc-400">{t("liveOutputs.referenced")}</p>
 			) : null}

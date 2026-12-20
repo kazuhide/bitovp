@@ -321,14 +321,14 @@ it("switches to a manifest-free MoQ plan and keeps storage ACL and name-based fo
 	fireEvent.click(
 		screen.getByLabelText("ACL PUBLIC_READ (request public read access)"),
 	);
-	fireEvent.click(
-		screen.getByRole("checkbox", { name: "Also deliver to storage" }),
-	);
+	fireEvent.click(screen.getByRole("button", { name: /Add storage mirror/ }));
 	fireEvent.click(screen.getByRole("button", { name: "7. Manifests" }));
 	fireEvent.change(screen.getByLabelText("Output destination"), {
 		target: { value: "mirror-1" },
 	});
-	fireEvent.click(screen.getByRole("checkbox", { name: /Enable SCTE-35/i }));
+	fireEvent.click(
+		screen.getByRole("checkbox", { name: /Use SCTE-35 for ad markers/i }),
+	);
 	fireEvent.click(screen.getByRole("button", { name: "4. Output" }));
 	fireEvent.change(
 		screen.getByLabelText("Credential", { selector: "#lw-out-cred" }),
@@ -344,10 +344,12 @@ it("switches to a manifest-free MoQ plan and keeps storage ACL and name-based fo
 	fireEvent.change(screen.getByLabelText("Output destination"), {
 		target: { value: "origin" },
 	});
-	fireEvent.click(screen.getByRole("checkbox", { name: /Enable SCTE-35/i }));
+	fireEvent.click(
+		screen.getByRole("checkbox", { name: /Use SCTE-35 for ad markers/i }),
+	);
 	fireEvent.click(screen.getByRole("button", { name: "4. Output" }));
 	fireEvent.click(
-		screen.getByRole("checkbox", { name: "Also deliver to storage" }),
+		screen.getByRole("button", { name: /Remove storage mirror/ }),
 	);
 	fireEvent.click(screen.getByRole("button", { name: "1. Basics" }));
 	fireEvent.change(screen.getByLabelText("Channel name"), {
@@ -499,11 +501,11 @@ describe("live wizard — output destinations (owner, 2026-08-21)", () => {
 	it("adds and removes later mirrors without changing the first destination", async () => {
 		await outputCredentialSelect();
 		await userEvent.click(
-			screen.getByRole("checkbox", { name: "Also deliver to storage" }),
+			screen.getByRole("button", { name: /Add storage mirror/ }),
 		);
 		await userEvent.type(
 			within(
-				screen.getByRole("region", { name: "Storage mirror" }),
+				screen.getByRole("region", { name: "Storage mirror 1" }),
 			).getByLabelText("Bucket"),
 			"first-bucket",
 		);
@@ -514,7 +516,7 @@ describe("live wizard — output destinations (owner, 2026-08-21)", () => {
 		expect(within(second).queryByLabelText("Resource name")).toBeNull();
 		expect(
 			within(
-				screen.getByRole("region", { name: "Storage mirror" }),
+				screen.getByRole("region", { name: "Storage mirror 1" }),
 			).queryByLabelText("Resource name"),
 		).toBeNull();
 		await userEvent.selectOptions(
@@ -533,7 +535,7 @@ describe("live wizard — output destinations (owner, 2026-08-21)", () => {
 		).not.toBeInTheDocument();
 		expect(
 			within(
-				screen.getByRole("region", { name: "Storage mirror" }),
+				screen.getByRole("region", { name: "Storage mirror 1" }),
 			).getByLabelText("Bucket"),
 		).toHaveValue("first-bucket");
 	});
@@ -601,12 +603,12 @@ describe("live wizard — output destinations (owner, 2026-08-21)", () => {
 	it("authors an optional storage mirror and lets the MP4 archive reuse it", async () => {
 		const primary = await outputCredentialSelect();
 		await userEvent.selectOptions(primary, "cred-msl");
-		const enable = screen.getByRole("checkbox", {
-			name: "Also deliver to storage",
-		});
-		expect(enable).not.toBeChecked();
+		const enable = screen.getByRole("button", { name: /Add storage mirror/ });
+		expect(
+			screen.queryByRole("region", { name: "Storage mirror 1" }),
+		).toBeNull();
 		await userEvent.click(enable);
-		const mirror = screen.getByRole("region", { name: "Storage mirror" });
+		const mirror = screen.getByRole("region", { name: "Storage mirror 1" });
 		const select = within(mirror).getByLabelText("Credential");
 		expect(
 			within(select).queryByRole("option", { name: /akamai-msl4|widevine/ }),
@@ -626,7 +628,7 @@ describe("live wizard — output destinations (owner, 2026-08-21)", () => {
 		expect(destination.value).toBe("mirror-1");
 		await userEvent.click(screen.getByRole("button", { name: /^4\. Output$/ }));
 		expect(
-			screen.getByRole("checkbox", { name: "Also deliver to storage" }),
+			screen.getByRole("button", { name: /Remove storage mirror/ }),
 		).toBeDisabled();
 		await userEvent.click(
 			screen.getByRole("button", { name: /^5\. Packaging$/ }),
@@ -697,7 +699,7 @@ describe("live wizard — output destinations (owner, 2026-08-21)", () => {
 describe("live wizard — Origin credential transitions", () => {
 	const storageId = "44444444-4444-4444-8444-444444444444";
 	const originId = "77777777-7777-4777-8777-777777777777";
-	async function showStep(name: "Output" | "Manifests") {
+	async function showStep(name: "Output" | "Manifests" | "Encoding") {
 		const [step] = screen.getAllByRole("button", {
 			name: new RegExp(`^\\d+\\. ${name}$`),
 		});
@@ -777,12 +779,20 @@ describe("live wizard — Origin credential transitions", () => {
 	it("keeps Origin SCTE-35 passthrough separate from playlist markers and storage outputs", async () => {
 		const select = await mountStorageDraft();
 		const checkbox = () =>
-			screen.queryByRole("checkbox", { name: "SCTE-35 passthrough" });
+			screen.queryByRole("checkbox", {
+				name: "Forward input SCTE-35 to the origin",
+			});
 		expect(checkbox()).toBeNull();
 		await userEvent.selectOptions(select, originId);
+		expect(checkbox()).not.toBeVisible();
+		await userEvent.click(
+			screen.getByText("Metadata forwarding (optional)", {
+				selector: "summary",
+			}),
+		);
 		expect(checkbox()).not.toBeChecked();
 		const toggle = screen.getByRole("checkbox", {
-			name: "SCTE-35 passthrough",
+			name: "Forward input SCTE-35 to the origin",
 		});
 		for (const enabled of [true, false]) {
 			await userEvent.click(toggle);
@@ -810,29 +820,61 @@ describe("live wizard — Origin credential transitions", () => {
 		);
 	});
 
-	it("offers Nielsen ID3 metadata only for Origin and leaves it off by default", async () => {
+	it("edits ID3 only under Nielsen and confirms clearing forwarding on either parent change", async () => {
 		const select = await mountStorageDraft();
 		const checkbox = () =>
-			screen.queryByRole("checkbox", { name: /Nielsen ID3/ });
+			screen.queryByRole("checkbox", {
+				name: "Send ID3 on the metadata track",
+			});
 		expect(checkbox()).toBeNull();
 		await userEvent.selectOptions(select, originId);
-		expect(checkbox()).not.toBeChecked();
+		expect(checkbox()).toBeNull();
 		expect((await previewPlan()).outputs[0]).not.toHaveProperty(
 			"id3Passthrough",
 		);
+		await showStep("Encoding");
 		await userEvent.click(
-			screen.getByRole("checkbox", { name: /Nielsen ID3/ }),
+			screen.getByText("Nielsen PCM to ID3", { selector: "summary" }),
 		);
+		expect(checkbox()).toBeNull();
+		const parent = screen.getByLabelText(
+			"Convert Nielsen audio watermarks to ID3 tags",
+		);
+		await userEvent.click(parent);
+		fireEvent.change(screen.getByLabelText("Nielsen distributor ID"), {
+			target: { value: "test" },
+		});
+		expect(checkbox()).not.toBeChecked();
+		await userEvent.click(
+			screen.getByLabelText("Send ID3 on the metadata track"),
+		);
+		expect(
+			screen.getByText("Audio segments will not include ID3."),
+		).toBeVisible();
 		expect((await previewPlan()).outputs[0]).toMatchObject({
 			id3Passthrough: true,
 		});
-		expect(screen.getByText(/Enable Nielsen.*Encoding/)).toBeVisible();
-		await userEvent.selectOptions(select, storageId);
-		expect(checkbox()).toBeNull();
-		await userEvent.keyboard("{Escape}");
-		expect((await previewPlan()).outputs[0]).not.toHaveProperty(
-			"id3Passthrough",
-		);
+		const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+		try {
+			await userEvent.click(parent);
+			expect(checkbox()).toBeChecked();
+			await showStep("Output");
+			const destination = screen.getByLabelText("Credential", {
+				selector: "#lw-out-cred",
+			});
+			await userEvent.selectOptions(destination, storageId);
+			expect(destination).toHaveValue(originId);
+			expect(confirm).toHaveBeenCalledTimes(2);
+			confirm.mockReturnValue(true);
+			await userEvent.selectOptions(destination, storageId);
+			expect(destination).toHaveValue(storageId);
+			await userEvent.keyboard("{Escape}");
+			expect((await previewPlan()).outputs[0]).not.toHaveProperty(
+				"id3Passthrough",
+			);
+		} finally {
+			confirm.mockRestore();
+		}
 	});
 
 	it.each([
@@ -1253,7 +1295,7 @@ describe("live wizard — MSL delivery format (restored 2026-08-21)", () => {
  * wizard connects them. Drop the `autoShutdown` prop at the call site and the
  * rule tests all stay green.
  */
-describe("live wizard — Encoding auto-shutdown reaches the schedule in Basics", () => {
+describe("live wizard — Encoding auto-shutdown reaches the schedule in Review", () => {
 	async function fillShutdownThenSlot(streamTimeoutMinutes: string) {
 		renderWithQuery(<LiveWizard />);
 		const startStep = (
@@ -1271,14 +1313,14 @@ describe("live wizard — Encoding auto-shutdown reaches the schedule in Basics"
 
 		const scheduleStep = (
 			await screen.findAllByRole("button", {
-				name: /^\d+\. Basics$/,
+				name: /^\d+\. Review$/,
 			})
 		)[0];
-		if (!scheduleStep) throw new Error("no Basics step button");
+		if (!scheduleStep) throw new Error("no Review step button");
 		await userEvent.click(scheduleStep);
 		await userEvent.click(
 			await screen.findByRole("checkbox", {
-				name: /planned input feed, program and stop times/i,
+				name: /Set program times and automatic stop/i,
 			}),
 		);
 		for (const [id, value] of [

@@ -481,13 +481,13 @@ function MoqPlaybackAttempt({
 					archiveSaves={archiveSaves}
 				/>
 			) : null}
-			<details key="live" open={active} className="min-w-0 space-y-2">
+			<details key="live" open={active} className="min-w-0">
 				<DetailSummary className={active ? "hidden" : undefined}>
 					MoQ / Web X · {t("moqPlayback.stopped")}
 				</DetailSummary>
 				<div
 					data-moq-live-layout
-					className="grid min-w-0 items-start gap-5 @3xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
+					className="mt-2 grid min-w-0 items-start gap-5 @3xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
 				>
 					<div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950/35">
 						<section
@@ -600,7 +600,7 @@ function MoqPlaybackAttempt({
 					) : null}
 				</div>
 				{trace || configuration || relay ? (
-					<details className="min-w-0 text-xs">
+					<details className="mt-2 min-w-0 text-xs">
 						<DetailSummary>{t("moqPlayback.playerDetails")}</DetailSummary>
 						<div className="mt-2 space-y-2">
 							{trace ? (
@@ -618,7 +618,7 @@ function MoqPlaybackAttempt({
 						</div>
 					</details>
 				) : null}
-				<div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-500">
+				<div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-500">
 					{recordingState === "idle" || recordingState === "unavailable" ? (
 						<p
 							aria-live="polite"

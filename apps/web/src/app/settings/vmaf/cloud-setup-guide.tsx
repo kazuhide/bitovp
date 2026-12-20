@@ -66,24 +66,23 @@ export function CloudSetupGuide({ provider }: { provider: Provider }) {
 			<ol className="space-y-4">
 				{(["Image", "Compute", "Storage", "Auth"] as const).map((part, i) => (
 					<li key={part}>
-						<details
-							open={i === 0}
-							className="space-y-2 border-zinc-800 border-l-2 pl-3"
-						>
+						<details open={i === 0} className="border-zinc-800 border-l-2 pl-3">
 							<summary className="cursor-pointer font-medium text-sm">
 								{t(`vmafSetup.${guide.prefix}${part}Title`)}
 							</summary>
-							<p className="text-sm text-zinc-400 leading-relaxed">
-								{t(`vmafSetup.${guide.prefix}${part}Body`)}
-							</p>
-							<a
-								className="text-xs text-zinc-300 underline underline-offset-4"
-								href={guide.links[i]}
-								target="_blank"
-								rel="noopener noreferrer"
-							>
-								{t("vmafSetup.officialInstructions")}
-							</a>
+							<div className="mt-2 space-y-2">
+								<p className="text-sm text-zinc-400 leading-relaxed">
+									{t(`vmafSetup.${guide.prefix}${part}Body`)}
+								</p>
+								<a
+									className="text-xs text-zinc-300 underline underline-offset-4"
+									href={guide.links[i]}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									{t("vmafSetup.officialInstructions")}
+								</a>
+							</div>
 						</details>
 					</li>
 				))}

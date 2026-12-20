@@ -1,7 +1,7 @@
 "use client";
 
 import type { EncodingPlanInput } from "@bitovp/core";
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
@@ -13,17 +13,20 @@ export function NielsenWatermarking({
 	value,
 	hasAudio,
 	live = false,
+	children,
 	onChange,
 }: {
 	value: Nielsen;
 	hasAudio: boolean;
 	live?: boolean;
+	children?: ReactNode;
 	onChange: (next: Nielsen) => void;
 }) {
 	const { t } = useT();
 	const id = useId();
 	return (
 		<Collapsible
+			id={live ? "lw-nielsen" : undefined}
 			summary={t("nielsen.title") + (value ? t("wizardX.onSuffix") : "")}
 			help={t(live ? "nielsen.liveHelp" : "nielsen.help")}
 		>
@@ -66,6 +69,7 @@ export function NielsenWatermarking({
 					/>
 				</Field>
 			)}
+			{value && children}
 		</Collapsible>
 	);
 }

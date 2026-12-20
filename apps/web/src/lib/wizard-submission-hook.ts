@@ -22,14 +22,14 @@ export function useWizardSubmission<T>(
 	});
 	return {
 		...mutation,
-		mutate() {
+		mutate(onSettled?: () => void) {
 			let send: () => Promise<T>;
 			try {
 				send = prepare();
 			} catch (error) {
 				send = () => Promise.reject(error);
 			}
-			mutation.mutate({ send, finishDraft: afterSubmission() });
+			mutation.mutate({ send, finishDraft: afterSubmission() }, { onSettled });
 		},
 	};
 }

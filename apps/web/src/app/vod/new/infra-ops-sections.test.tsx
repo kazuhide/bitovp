@@ -390,6 +390,31 @@ describe("ManifestSection — #129 help overlays", () => {
 		).toBeInTheDocument();
 	});
 
+	it.each([
+		"JUST_IN_TIME",
+		"POST_ENCODING",
+	] as const)("shows the effective timing when closed, and opening does not patch %s", (timing) => {
+		const onPatch = vi.fn();
+		render(
+			<ManifestSection state={{ ...baseState, timing }} onPatch={onPatch} />,
+		);
+		const summary = screen.getByText(/^Generation timing \(optional\)/, {
+			selector: "summary",
+		});
+		expect(summary).toHaveTextContent(
+			timing === "JUST_IN_TIME" ? "At encoding start" : "After encoding",
+		);
+		expect(summary.closest("details")).not.toHaveAttribute("open");
+		fireEvent.click(summary);
+		expect(
+			screen.getByRole("radio", {
+				name:
+					timing === "JUST_IN_TIME" ? "At encoding start" : "After encoding",
+			}),
+		).toBeChecked();
+		fireEvent.click(summary);
+		expect(onPatch).not.toHaveBeenCalled();
+	});
 	it("the C1 timing note rides the generation-timing ?", async () => {
 		const { default: userEvent } = await import("@testing-library/user-event");
 		render(<ManifestSection state={baseState} onPatch={vi.fn()} />);
@@ -398,7 +423,7 @@ describe("ManifestSection — #129 help overlays", () => {
 		).not.toBeInTheDocument();
 		await userEvent.click(
 			screen.getByRole("button", {
-				name: /Generation timing — more information/i,
+				name: /Generation timing .*At encoding start — more information/i,
 			}),
 		);
 		expect(

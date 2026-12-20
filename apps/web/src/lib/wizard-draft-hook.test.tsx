@@ -24,7 +24,7 @@ const { session } = vi.hoisted(() => ({
 }));
 vi.mock("./auth/use-session", () => ({ useSession: () => session }));
 
-import { useWizardDraft } from "./wizard-draft-hook";
+import { type LiveDraftRevision, useWizardDraft } from "./wizard-draft-hook";
 
 const key = draftKey(["org", "user"], "vod", "new");
 const value = { ...DEFAULT_WIZARD_STATE, name: "current" };
@@ -38,6 +38,81 @@ beforeEach(() => {
 	session.data.isImpersonating = false;
 });
 afterEach(() => vi.useRealTimers());
+
+it("never claims an unaccepted original when undoing to a fresh Live working copy", async () => {
+	const original = draftKey(["org", "user"], "live", "preset:moq");
+	const saved = writeWizardDraft(
+		original,
+		"live",
+		{ ...newLiveState("moq"), name: "Previous" },
+		0,
+	);
+	function mount(resume?: LiveDraftRevision) {
+		const livePreset = { resume };
+		return renderHook(() =>
+			useWizardDraft({
+				kind: "live",
+				context: "preset:moq",
+				value: newLiveState("moq"),
+				step: 0,
+				onRestore: vi.fn(),
+				livePreset,
+			}),
+		);
+	}
+	const before = mount();
+	act(() => before.result.current.continueLive());
+	const revision = await before.result.current.prepareLivePreset("new");
+	if (!revision) throw new Error("Missing draft revision");
+	before.unmount();
+	const undo = mount(revision);
+	expect(undo.result.current.available).toBe(false);
+	await act(async () => {
+		await undo.result.current.afterSubmission()?.();
+	});
+	expect(localStorage.getItem(original)).toBe(saved);
+});
+
+it("restricts preset receipt cleanup to the submitted version in the specified slot", async () => {
+	vi.stubGlobal("crypto", webcrypto);
+	const source = draftKey(["org", "user"], "live", "new");
+	const target = draftKey(["org", "user"], "live", "preset:moq");
+	const working = `${target}:working`;
+	const sent = newLiveState("moq");
+	const current = writeWizardDraft(source, "live", sent, 0);
+	const sibling = writeWizardDraft(
+		working,
+		"live",
+		{ ...sent, name: "Sibling" },
+		0,
+	);
+	writeWizardDraft(target, "live", sent, 0);
+	const submitted = renderHook(() =>
+		useWizardDraft({
+			kind: "live",
+			context: "preset:moq",
+			value: sent,
+			step: 0,
+			onRestore: vi.fn(),
+		}),
+	);
+	const digest = await submitted.result.current.liveSubmissionDigest();
+	if (!digest) throw new Error("missing digest");
+	submitted.unmount();
+	const view = renderHook(() =>
+		useWizardDraft({
+			kind: "live",
+			context: "new",
+			value: sent,
+			step: 0,
+			onRestore: vi.fn(),
+		}),
+	);
+	await view.result.current.finishRecoveredLive(digest, "preset:moq");
+	expect(localStorage.getItem(target)).toBeNull();
+	expect(localStorage.getItem(working)).toBe(sibling);
+	expect(localStorage.getItem(source)).toBe(current);
+});
 it.for([
 	"first save",
 	"same form",

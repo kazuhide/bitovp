@@ -58,6 +58,10 @@ async function addCaptionOutput(
 	user: ReturnType<typeof userEvent.setup>,
 	name: string,
 ) {
+	const empty = screen.queryByText("Caption conversion and output (optional)", {
+		selector: "summary",
+	});
+	if (empty && !empty.closest("details")?.open) await user.click(empty);
 	await user.click(screen.getByRole("button", { name: "Add caption output" }));
 	await user.click(screen.getByRole("menuitem", { name }));
 }
@@ -138,7 +142,7 @@ it("flags malformed VOD signals and removes only the selected trigger from the p
 	const user = userEvent.setup();
 	renderLocalized(<Harness purpose="adCues" />);
 	await user.click(
-		screen.getByText("SCTE-35 triggers", { selector: "summary" }),
+		screen.getByText("SCTE-35 triggers (optional)", { selector: "summary" }),
 	);
 	const add = screen.getByRole("button", { name: "Add SCTE-35 trigger" });
 	await user.click(add);
@@ -191,7 +195,7 @@ it("registers a VOD SCTE-35 trigger through the ordinary wizard and draft", asyn
 	const user = userEvent.setup();
 	renderLocalized(<Harness purpose="adCues" />);
 	await user.click(
-		screen.getByText("SCTE-35 triggers", { selector: "summary" }),
+		screen.getByText("SCTE-35 triggers (optional)", { selector: "summary" }),
 	);
 	await user.click(screen.getByRole("button", { name: "Add SCTE-35 trigger" }));
 	const item = within(screen.getByRole("group", { name: "SCTE-35 trigger" }));
@@ -252,6 +256,10 @@ it("offers CEA embedding only on renditions accepted by the plan validator", asy
 			onPatch={onPatch}
 		/>,
 	);
+	const empty = screen.queryByText("Caption conversion and output (optional)", {
+		selector: "summary",
+	});
+	if (empty && !empty.closest("details")?.open) await user.click(empty);
 	await user.click(screen.getByRole("button", { name: "Add caption output" }));
 	expect(
 		screen.getByRole("menuitem", { name: "Embed SCC as CEA-608/708" }),
@@ -582,6 +590,11 @@ it("authors SCC position and explicit false formatting controls independently of
 it("offers BIF aspect mode only when both thumbnail dimensions are present", async () => {
 	const user = userEvent.setup();
 	renderLocalized(<Harness purpose="thumbnails" />);
+	const summary = screen.getByText("BIF thumbnails (optional)", {
+		selector: "summary",
+	});
+	expect(summary.closest("details")).not.toHaveAttribute("open");
+	await user.click(summary);
 	await user.click(screen.getByRole("button", { name: "Add BIF thumbnails" }));
 	const item = within(screen.getByRole("group", { name: "BIF thumbnails" }));
 	await user.selectOptions(item.getByLabelText("Video rendition"), "v720");

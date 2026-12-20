@@ -97,6 +97,20 @@ export function useCreationSubmission(
 			return null;
 		}
 	}
+	function wizardClient(target: string) {
+		if (
+			kind !== "live" ||
+			!context.startsWith("wizard:") ||
+			!target.startsWith("wizard:")
+		)
+			throw new CreationSubmissionError("storage");
+		const { identity, headers, beforeSend } = authorize();
+		return createSubmissionClient([...identity, kind, target], {
+			storage: sessionStorage,
+			headers,
+			beforeSend,
+		});
+	}
 	function reservationState() {
 		try {
 			const client = reservationClient();
@@ -123,11 +137,34 @@ export function useCreationSubmission(
 	}
 	return {
 		...reservationState(),
+		liveWizardRequests(target = context) {
+			try {
+				return wizardClient(target).liveWizardRequests();
+			} catch {
+				return null;
+			}
+		},
+		async inspectLiveWizard(
+			target: string,
+			requestKey: string,
+			restored?: { request: unknown; equivalentLiveRequest?: unknown },
+		) {
+			// The currently open form can explain a legacy digest only in its own scope.
+			const match = target === context ? restored : undefined;
+			return wizardClient(target).recoverReservedLive(
+				match?.request,
+				undefined,
+				match?.equivalentLiveRequest,
+				undefined,
+				requestKey,
+			);
+		},
 		async recoverReservedLive(
 			intent?: unknown,
 			buildBody?: CreationBody,
 			equivalentLiveRequest?: unknown,
 			relayRootBuild?: CreationBody,
+			wizardRequestKey?: string,
 		) {
 			const { identity, headers, beforeSend } = authorize();
 			try {
@@ -140,6 +177,7 @@ export function useCreationSubmission(
 					buildBody,
 					equivalentLiveRequest,
 					relayRootBuild,
+					wizardRequestKey,
 				);
 			} catch (error) {
 				if (
@@ -165,8 +203,13 @@ export function useCreationSubmission(
 			intent: unknown,
 			buildBody?: CreationBody,
 			compatibility?: CreationCompatibility,
+			checkCurrent?: () => void,
 		): Promise<T> {
-			const { identity, headers, beforeSend } = authorize();
+			const { identity, headers, beforeSend: checkSession } = authorize();
+			function beforeSend() {
+				checkSession();
+				checkCurrent?.();
+			}
 			if (prepareSeed && !seed)
 				throw (
 					seedError ??

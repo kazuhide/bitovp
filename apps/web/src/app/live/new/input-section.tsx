@@ -26,9 +26,16 @@ import {
 	streamKeyManagedByIngestPoint,
 } from "./build-live-plan";
 import { ReservedKeyPicker } from "./reserved-key-picker";
+import type { RtmpSelection } from "./rtmp-input";
+import { RtmpInputPicker } from "./rtmp-input-picker";
 import { clearReservedKeySelection } from "./static-key-choice";
 
 type InputSectionProps = {
+	rtmpChoice?: RtmpSelection;
+	onAccount?: () => void;
+	onRemovePoint?: (
+		point: LiveWizardState["redundantRtmp"]["staticIngestPoints"][number],
+	) => void;
 	state: LiveWizardState;
 	accountLabel?: string;
 	reservationNames?: Record<string, string>;
@@ -42,14 +49,14 @@ const INPUT_KINDS: {
 	hintKey: MessageKey;
 }[] = [
 	{
-		value: "RTMP",
-		labelKey: "ui.rtmp",
-		hintKey: "ui.accountDefaultRtmpInputResolvedByListing",
-	},
-	{
 		value: "REDUNDANT_RTMP",
 		labelKey: "ui.redundantRtmp",
 		hintKey: "ui.multipleIngestPointsWithAutomaticFailover",
+	},
+	{
+		value: "RTMP",
+		labelKey: "ui.rtmp",
+		hintKey: "ui.accountDefaultRtmpInputResolvedByListing",
 	},
 	{
 		value: "SRT",
@@ -69,6 +76,9 @@ function numberOrUndefined(raw: string): number | undefined {
 }
 
 export function InputSection({
+	rtmpChoice,
+	onAccount,
+	onRemovePoint,
 	accountLabel,
 	reservationNames,
 	state,
@@ -139,7 +149,7 @@ export function InputSection({
 			>
 				<SelectNative
 					id="lw-input-kind"
-					className="w-52 max-w-full"
+					className="w-full"
 					value={state.inputKind}
 					onChange={(e) =>
 						onPatch({
@@ -158,7 +168,13 @@ export function InputSection({
 								kind.value !== "HLS"
 							}
 						>
-							{t(kind.labelKey)}
+							{kind.value === "REDUNDANT_RTMP"
+								? t(
+										redundant.pointsMode === "STATIC"
+											? "wizardGuide.fixed"
+											: "wizardGuide.dynamic",
+									)
+								: t(kind.labelKey)}
 						</option>
 					))}
 				</SelectNative>
@@ -167,7 +183,22 @@ export function InputSection({
 				<p className="text-sm text-zinc-400">{t("aisaLive.supportedInputs")}</p>
 			) : null}
 
-			{state.inputKind === "RTMP" ? (
+			{state.inputKind === "RTMP" && rtmpChoice && !state.aisaLive?.enabled ? (
+				<RtmpInputPicker
+					choice={rtmpChoice}
+					onAccount={onAccount}
+					onSelect={(inputId) => onPatch({ rtmp: { inputId } })}
+					onFixed={() =>
+						onPatch({
+							inputKind: "REDUNDANT_RTMP",
+							redundantRtmp: {
+								...clearReservedKeySelection(state).redundantRtmp,
+								pointsMode: "STATIC",
+							},
+						})
+					}
+				/>
+			) : state.inputKind === "RTMP" ? (
 				<div className="space-y-3">
 					<Field
 						label={t("ui.rtmpInputId")}
@@ -181,7 +212,6 @@ export function InputSection({
 						<Input
 							id="lw-rtmp-input-id"
 							className="max-w-sm"
-							placeholder="00000000-0000-4000-8000-000000000000"
 							value={state.rtmp.inputId}
 							onChange={(e) =>
 								onPatch({ rtmp: { ...state.rtmp, inputId: e.target.value } })
@@ -193,82 +223,6 @@ export function InputSection({
 
 			{state.inputKind === "REDUNDANT_RTMP" ? (
 				<div className="space-y-3">
-					{redundant.pointsMode === "STATIC" && (
-						<p className="font-medium text-sm">{t("liveKeys.recommended")}</p>
-					)}
-					<details
-						open={redundant.pointsMode === "DYNAMIC"}
-						className="space-y-3"
-					>
-						<summary className="cursor-pointer text-zinc-400 text-sm">
-							{t("liveKeys.advanced")}
-						</summary>
-						<div className="grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
-							<Field
-								label={t("ui.inputName")}
-								htmlFor="lw-rr-name"
-								help={t("uiX.emptyRedundantRtmpInput")}
-							>
-								<Input
-									id="lw-rr-name"
-									value={redundant.name}
-									onChange={(e) => patchRedundant({ name: e.target.value })}
-								/>
-							</Field>
-							<Field
-								label={t("ui.delayThresholdS")}
-								htmlFor="lw-rr-delay"
-								help={t("ui.secondsWithoutSignalBeforeSwitchingIngestPoi")}
-							>
-								<Input
-									id="lw-rr-delay"
-									type="number"
-									className={COMPACT_NUMBER_INPUT_CLASS}
-									value={redundant.delayThreshold ?? ""}
-									onChange={(e) =>
-										patchRedundant({
-											delayThreshold: numberOrUndefined(e.target.value),
-										})
-									}
-								/>
-							</Field>
-						</div>
-						<fieldset>
-							<legend className="flex items-center gap-1.5 font-medium text-xs text-zinc-300">
-								{t("uiX.ingestPoint")}
-								<HelpOverlay labelFor={t("uiX.ingestPoint")}>
-									{t("ui.ingestPointsExactlyOneModeTheSdk")}
-								</HelpOverlay>
-							</legend>
-							<div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
-								{(
-									[
-										["DYNAMIC", t("wizardX.dynamicIngest")],
-										["STATIC", t("wizardX.staticIngest")],
-									] as const
-								).map(([mode, label]) => (
-									<label
-										key={mode}
-										className="flex items-center gap-2 text-sm text-zinc-300"
-									>
-										<input
-											type="radio"
-											name="lw-rr-mode"
-											className="h-4 w-4 accent-emerald-600"
-											checked={redundant.pointsMode === mode}
-											onChange={() =>
-												patchRedundant({
-													...clearReservedKeySelection(state).redundantRtmp,
-													pointsMode: mode,
-												})
-											}
-										/>
-										{label}
-									</label>
-								))}
-							</div>
-						</fieldset>
-					</details>
 					{redundant.pointsMode === "DYNAMIC" ? (
 						<div className="space-y-2">
 							<code className="block break-all text-xs text-zinc-400">
@@ -350,20 +304,15 @@ export function InputSection({
 						</div>
 					) : (
 						<div className="space-y-2">
-							<CopyableId
-								value={STATIC_INGEST_URL}
-								label={t("liveKeys.recommended")}
-							/>
-							{redundant.staticIngestPoints.some(
-								(p) => p.streamKeyType === "GENERATE",
-							) && (
-								<p className="text-sm text-zinc-400">
-									{t("liveKeys.automatic")}
+							<div className="space-y-1">
+								<p className="font-medium text-xs text-zinc-300">
+									{t("wizardGuide.server")}
 								</p>
-							)}
-							{!state.accountId && (
-								<p className="text-sm text-zinc-400">{t("liveKeys.account")}</p>
-							)}
+								<CopyableId
+									value={STATIC_INGEST_URL}
+									label={t("wizardGuide.server")}
+								/>
+							</div>
 							{redundant.staticIngestPoints.length === 2 && (
 								<div className="flex flex-wrap items-center gap-2">
 									<Button
@@ -399,11 +348,11 @@ export function InputSection({
 								<FieldRow key={index}>
 									<div className="min-w-0 flex-[1_1_10rem]">
 										<Field
-											label={t("uiX.namedNField", {
-												item: t("uiX.staticPoint"),
-												n: index + 1,
-												field: t("uiX.nameField"),
-											})}
+											label={
+												t("wizardGuide.point", { number: index + 1 }) +
+												" · " +
+												t("uiX.nameField")
+											}
 											htmlFor={`lw-rr-sname-${index}`}
 										>
 											<Input
@@ -473,25 +422,39 @@ export function InputSection({
 											/>
 										</div>
 									) : null}
-									<FieldRowAction>
-										<RowRemoveButton
-											label={t("uiX.removeNamedN", {
-												item: t("uiX.staticPoint"),
-												n: index + 1,
-											})}
-											onClick={() =>
-												patchRedundant({
-													staticIngestPoints:
-														redundant.staticIngestPoints.filter(
-															(_, i) => i !== index,
-														),
-												})
-											}
-										/>
-									</FieldRowAction>
+									{redundant.staticIngestPoints.length > 1 && (
+										<FieldRowAction>
+											<RowRemoveButton
+												label={t("uiX.removeNamedN", {
+													item: t("uiX.staticPoint"),
+													n: index + 1,
+												})}
+												onClick={() => {
+													if (onRemovePoint) {
+														onRemovePoint(point);
+														return;
+													}
+													patchRedundant({
+														staticIngestPoints:
+															redundant.staticIngestPoints.filter(
+																(p) => p !== point,
+															),
+													});
+												}}
+											/>
+										</FieldRowAction>
+									)}
 								</FieldRow>
 							))}
+							{redundant.staticIngestPoints.some(
+								(p) => p.streamKeyType === "GENERATE",
+							) && (
+								<p className="text-xs text-zinc-400">
+									{t("wizardGuide.automatic")}
+								</p>
+							)}
 							<Button
+								id="lw-rr-add"
 								variant="secondary"
 								size="sm"
 								onClick={() =>
@@ -511,10 +474,87 @@ export function InputSection({
 									})
 								}
 							>
-								{t("ui.addStaticPoint")}
+								{t("wizardGuide.add")}
 							</Button>
 						</div>
 					)}
+					<details open={redundant.pointsMode === "DYNAMIC"}>
+						<summary className="cursor-pointer break-words text-zinc-300 text-sm">
+							{t("liveKeys.advanced")}
+							{redundant.pointsMode === "STATIC" && (
+								<span className="ml-3 text-xs text-zinc-400">
+									{t("wizardGuide.count", {
+										count: redundant.staticIngestPoints.length,
+									})}
+								</span>
+							)}
+						</summary>
+						<div className="mt-3 grid min-w-0 gap-3 @min-[32rem]/wizard:grid-cols-2">
+							<Field
+								label={t("ui.inputName")}
+								htmlFor="lw-rr-name"
+								help={t("uiX.emptyRedundantRtmpInput")}
+							>
+								<Input
+									id="lw-rr-name"
+									value={redundant.name}
+									onChange={(e) => patchRedundant({ name: e.target.value })}
+								/>
+							</Field>
+							<Field
+								label={t("ui.delayThresholdS")}
+								htmlFor="lw-rr-delay"
+								help={t("ui.secondsWithoutSignalBeforeSwitchingIngestPoi")}
+							>
+								<Input
+									id="lw-rr-delay"
+									type="number"
+									className={COMPACT_NUMBER_INPUT_CLASS}
+									value={redundant.delayThreshold ?? ""}
+									onChange={(e) =>
+										patchRedundant({
+											delayThreshold: numberOrUndefined(e.target.value),
+										})
+									}
+								/>
+							</Field>
+						</div>
+						<fieldset className="mt-3">
+							<legend className="flex items-center gap-1.5 font-medium text-xs text-zinc-300">
+								{t("uiX.ingestPoint")}
+								<HelpOverlay labelFor={t("uiX.ingestPoint")}>
+									{t("ui.ingestPointsExactlyOneModeTheSdk")}
+								</HelpOverlay>
+							</legend>
+							<div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+								{(
+									[
+										["DYNAMIC", t("wizardX.dynamicIngest")],
+										["STATIC", t("wizardX.staticIngest")],
+									] as const
+								).map(([mode, label]) => (
+									<label
+										key={mode}
+										className="flex items-center gap-2 text-sm text-zinc-300"
+									>
+										<input
+											type="radio"
+											name="lw-rr-mode"
+											className="h-4 w-4 accent-emerald-600"
+											checked={redundant.pointsMode === mode}
+											onChange={() =>
+												patchRedundant({
+													...clearReservedKeySelection(state).redundantRtmp,
+													pointsMode: mode,
+												})
+											}
+										/>
+										{label}
+									</label>
+								))}
+							</div>
+						</fieldset>
+					</details>
 				</div>
 			) : null}
 

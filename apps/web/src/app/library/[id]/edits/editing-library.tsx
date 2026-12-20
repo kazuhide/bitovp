@@ -281,14 +281,13 @@ function ManualSourceTools({
 	const [open, setOpen] = useState(false);
 	if (!enabled) return children;
 	return (
-		<details
-			className="space-y-4"
-			onToggle={(event) => setOpen(event.currentTarget.open)}
-		>
+		<details onToggle={(event) => setOpen(event.currentTarget.open)}>
 			<summary className="cursor-pointer text-sm text-zinc-300">
 				{label}
 			</summary>
-			<div hidden={!open}>{children}</div>
+			<div className="mt-4" hidden={!open}>
+				{children}
+			</div>
 		</details>
 	);
 }

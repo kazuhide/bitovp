@@ -505,6 +505,16 @@ describe("packaging and encoding audit regressions", () => {
 				onPatch={onPatch}
 			/>,
 		);
+		expect(
+			screen
+				.getByText(/Generation timing .*After encoding/, {
+					selector: "summary",
+				})
+				.closest("details"),
+		).toHaveAttribute("open");
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"Previews require generation at encoding start.",
+		);
 		const placement = screen.getByLabelText("Start placement");
 		expect(placement).toHaveValue("PREVIEW");
 		fireEvent.change(placement, { target: { value: "" } });

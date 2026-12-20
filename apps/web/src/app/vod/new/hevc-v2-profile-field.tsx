@@ -5,8 +5,8 @@ import {
 	INTERNAL_HEVC_V2_DEFAULT_ENCODER_VERSION,
 	type InternalHevcV2,
 } from "@bitovp/core";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Field } from "@/components/ui/field";
-import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 
@@ -81,38 +81,20 @@ export function HevcV2ProfileField({
 			</Field>
 		);
 	return (
-		<>
-			<div className="flex flex-wrap items-center gap-2">
-				<label className="flex items-center gap-2 text-sm text-zinc-300">
-					<input
-						type="checkbox"
-						className="h-4 w-4 accent-emerald-600"
-						checked={!!profile}
-						aria-describedby={profileAlone ? "wz-bcf-alone" : undefined}
-						onChange={(event) =>
-							onChange(
-								event.target.checked
-									? { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION }
-									: undefined,
-							)
-						}
-					/>
-					{t("hevcV2.bcfOverride")}
-				</label>
-				<HelpOverlay
-					label={t("uiX.moreInformationFor", {
-						label: t("hevcV2.bcfOverride"),
-					})}
-				>
-					{help}
-				</HelpOverlay>
-				{input}
-			</div>
-			{profileAlone ? (
-				<p id="wz-bcf-alone" role="alert" className="text-red-400 text-xs">
-					{t("vodFlow.bcfOverrideAlone")}
-				</p>
-			) : null}
-		</>
+		<div className="flex flex-wrap items-start gap-2">
+			<CheckboxField
+				id="wz-hevc-v2"
+				label={t("hevcV2.bcfOverride")}
+				help={help}
+				error={profileAlone ? t("vodFlow.bcfOverrideAlone") : undefined}
+				checked={!!profile}
+				onChange={(checked) =>
+					onChange(
+						checked ? { bcfVersion: INTERNAL_HEVC_V2_BCF_VERSION } : undefined,
+					)
+				}
+			/>
+			{input}
+		</div>
 	);
 }

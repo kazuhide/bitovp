@@ -855,9 +855,9 @@ export function CompositionInspector(props: Props) {
 								.join(" · ") || "0"}
 						</p>
 					</fieldset>
-					<details className="space-y-3">
+					<details>
 						<summary className="cursor-pointer text-sm">{c.style}</summary>
-						<div className="grid grid-cols-2 gap-2">
+						<div className="mt-3 grid grid-cols-2 gap-2">
 							{(["x", "y", "w", "h"] as const).map((key, index) =>
 								number(
 									[c.horizontal, c.vertical, c.width, c.height][index] ?? key,

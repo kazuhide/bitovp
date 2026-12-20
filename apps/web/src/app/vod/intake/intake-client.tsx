@@ -717,29 +717,31 @@ export function IntakeClient({ copy }: { copy: IntakeCopy }) {
 							<details
 								open={mappingOpen}
 								onToggle={(event) => setMappingOpen(event.currentTarget.open)}
-								className="space-y-2 rounded-lg border border-zinc-700 p-3"
+								className="rounded-lg border border-zinc-700 p-3"
 							>
 								<summary className="cursor-pointer font-medium text-sm">
 									{copy.mapping}
 								</summary>
-								<label
-									htmlFor="intake-mapping"
-									className="block text-xs text-zinc-400"
-								>
-									{copy.mappingHint}
-								</label>
-								<Textarea
-									id="intake-mapping"
-									{...description("intake-mapping")}
-									aria-label={copy.mapping}
-									className="w-full resize-y font-mono text-xs"
-									rows={6}
-									maxLength={48 * 1024}
-									value={mapping}
-									onChange={(event) => {
-										setMapping(event.target.value);
-									}}
-								/>
+								<div className="mt-2 space-y-2">
+									<label
+										htmlFor="intake-mapping"
+										className="block text-xs text-zinc-400"
+									>
+										{copy.mappingHint}
+									</label>
+									<Textarea
+										id="intake-mapping"
+										{...description("intake-mapping")}
+										aria-label={copy.mapping}
+										className="w-full resize-y font-mono text-xs"
+										rows={6}
+										maxLength={48 * 1024}
+										value={mapping}
+										onChange={(event) => {
+											setMapping(event.target.value);
+										}}
+									/>
+								</div>
 							</details>
 						</div>
 					</section>

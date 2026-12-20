@@ -155,6 +155,20 @@ describe("external send controls", () => {
 			expect(JSON.stringify(writeText.mock.calls)).not.toContain(secret);
 		}
 	});
+	it("keeps separate stop guidance by the actual sending instructions", async () => {
+		renderWithQuery(
+			<>
+				<section id="sec-actions" aria-label="Actions" tabIndex={-1} />
+				<ChannelSendControls {...props} />
+			</>,
+		);
+		fireEvent.click(await screen.findByRole("button", { name: open }));
+		expect(screen.getByText(/channel keeps running/)).toBeInTheDocument();
+		expect(screen.queryByLabelText("Terminal shell")).toBeNull();
+		fireEvent.click(button("Go to stop controls"));
+		expect(screen.getByRole("region", { name: "Actions" })).toHaveFocus();
+		expect(writeText).not.toHaveBeenCalled();
+	});
 	it("keeps guidance optional on GPUs and removes stale copies on point changes", async () => {
 		let current = true;
 		const plan = withInput({

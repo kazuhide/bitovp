@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
 import { LOCALES, messagesFor, translate } from "@/lib/i18n";
 import { renderWithQuery } from "@/test/render";
+import { ReviewTiming } from "./review-timing";
 
 const apiFetch = vi.fn(async () => []);
 vi.mock("@/lib/api", async (orig) => ({
@@ -325,7 +326,7 @@ describe("ScheduleSection", () => {
 		).toHaveAttribute("href", "/live/feeders");
 		await userEvent.click(
 			screen.getByRole("button", {
-				name: /入力送出・番組・停止の予定を設定.*説明/,
+				name: /番組時刻と自動停止を設定する.*説明/,
 			}),
 		);
 		expect(
@@ -607,4 +608,37 @@ it("CPU-only keeps scheduling without the feeder link", () => {
 	);
 	expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0);
 	expect(document.querySelector('a[href="/live/feeders"]')).toBeNull();
+});
+
+it("warns about provisioning time across midnight without mutating a valid 20-minute slot", () => {
+	const now = vi
+		.spyOn(Date, "now")
+		.mockReturnValue(new Date("2030-01-03T23:30").valueOf());
+	try {
+		const draft = {
+			...DRAFT,
+			streamUpLocal: "2030-01-03T23:50",
+			programStartLocal: "2030-01-03T23:55",
+			programEndLocal: "2030-01-04T00:10",
+		};
+		const onPatch = vi.fn();
+		const shutdown = { streamTimeoutMinutes: 30 };
+		expect(scheduleFromDraft(draft, shutdown).ok).toBe(true);
+		renderWithQuery(
+			<ReviewTiming draft={draft} onPatch={onPatch} shutdown={shutdown} />,
+		);
+		expect(screen.getByText(/will reach its runtime limit/)).toBeVisible();
+		expect(screen.getByText(/Device time zone/)).toBeVisible();
+		expect(screen.getByText("Runtime limit · 30 min")).toBeVisible();
+		expect(onPatch).not.toHaveBeenCalled();
+	} finally {
+		now.mockRestore();
+	}
+});
+
+it("keeps the scheduled stop distinct from an unset encoder timeout", () => {
+	renderWithQuery(<ReviewTiming draft={DRAFT} onPatch={vi.fn()} />);
+	expect(screen.queryByText("No runtime limit")).toBeNull();
+	expect(screen.getByText("No additional encoder time limit")).toBeVisible();
+	expect(screen.getByText(/Runtime-limit estimate/i)).toBeVisible();
 });

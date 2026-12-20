@@ -601,7 +601,25 @@ async function verifyCollectionToolbars(
 		await button(vodTimeline.ordinary).click();
 
 		await step.nth(3).click();
-		await check(wizard.deliveryMirrors, [wizard.addDeliveryMirror]);
+		const mirrors = page.locator("#wz-mirrors > summary");
+		const addMirror = button(wizard.addDeliveryMirror);
+		await expect(mirrors).toContainText(wizard.deliveryMirrors);
+		await expect(addMirror).toBeHidden();
+		await expect(mirrors).toHaveCSS("margin-bottom", "0px");
+		await mirrors.press("Enter");
+		await centerInWindow(addMirror);
+		const [mirrorBox, addBox] = await Promise.all([
+			visibleBox(mirrors),
+			visibleActionBox(addMirror),
+		]);
+		expect(addBox.x).toBeGreaterThanOrEqual(mirrorBox.x);
+		expect(addBox.x + addBox.width).toBeLessThanOrEqual(
+			mirrorBox.x + mirrorBox.width,
+		);
+		expect(addBox.y).toBeGreaterThanOrEqual(mirrorBox.y + mirrorBox.height);
+		await verifyNoDocumentOverflow(page);
+		await mirrors.press("Space");
+		await expect(addMirror).toBeHidden();
 		await step.nth(4).click();
 		await check(wizard.thumbnails, [wizard.addThumbnail]);
 		await check(wizard.spritesTrickPlay, [wizard.addSprite]);
@@ -720,7 +738,9 @@ async function verifyEncodingDisclosures(page: Page, locale: string) {
 	const sibling = summary(
 		japanese ? "ラベルとインフラ" : "Labels & infrastructure",
 	);
-	const triggers = summary(japanese ? "SCTE-35 トリガー" : "SCTE-35 triggers");
+	const triggers = summary(
+		japanese ? "SCTE-35 トリガー（任意）" : "SCTE-35 triggers (optional)",
+	);
 	const customData = summary(
 		japanese ? "カスタムデータ（0件）" : "Custom data (0)",
 	);
@@ -853,6 +873,28 @@ export async function verifyWizardLayout(
 			};
 			await record?.(measurement);
 			expect(measurement.documentWidth).toBeLessThanOrEqual(width);
+			if (screen === "vod" && (width === 320 || width === 1440)) {
+				await withLargeText(page, async () => {
+					await verifyNoDocumentOverflow(page);
+					const version = page.locator("#wz-version");
+					await expect(version).toBeVisible();
+					const room = await version.evaluate((select: HTMLSelectElement) => {
+						const style = getComputedStyle(select);
+						const ctx = document.createElement("canvas").getContext("2d");
+						if (!ctx) throw new Error("Cannot measure version label");
+						ctx.font = style.font;
+						const label = select.selectedOptions[0]?.text;
+						if (!label) throw new Error("No selected encoder version");
+						return (
+							select.clientWidth -
+							Number.parseFloat(style.paddingLeft) -
+							Number.parseFloat(style.paddingRight) -
+							ctx.measureText(label).width
+						);
+					});
+					expect(room).toBeGreaterThanOrEqual(0);
+				});
+			}
 			if (!besidePlan) expect(measurement.stepRows).toBe(1);
 			if (width >= DESKTOP_CONTENT_WIDTH) {
 				if (!besidePlan) expect(measurement.nameY).toBeLessThanOrEqual(150);
@@ -939,6 +981,12 @@ export async function verifyWizardLayout(
 		await page.setViewportSize({ width: 320, height: 640 });
 		await next.click();
 		await expect(buttons.nth(1)).toHaveAttribute("aria-current", "step");
+		if (screen === "vod") {
+			await withLargeText(page, async () => {
+				await expect(page.locator("#wz-streams-title")).toBeVisible();
+				await verifyNoDocumentOverflow(page);
+			});
+		}
 		const navigationHeight = await page
 			.getByRole("banner")
 			.evaluate((header) => header.getBoundingClientRect().bottom);

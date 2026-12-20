@@ -12,6 +12,7 @@ type PlanFormCheck = {
 	step: number;
 	message: string;
 	muxing?: MuxingFormTarget;
+	fieldId?: string;
 };
 
 const sources = new Set([
@@ -27,6 +28,42 @@ const sources = new Set([
 	"audioMixStreams",
 ]);
 const packaging = new Set(["muxings", "drm", "thumbnails", "sprites"]);
+
+// Keep step-only fallbacks for paths that have no visible form control.
+function fieldTarget(
+	path: readonly PropertyKey[],
+	inputFileIndex?: number,
+): string | undefined {
+	const [root, index, key] = path;
+	if (root === "name") return "wz-name";
+	if (root === "intakeQc") return "wz-input-qc";
+	if (root === "bitmovin") {
+		if (index === "accountId") return "wz-account";
+		if (index === "cloudRegion") return "wz-region";
+		if (index === "encoderVersion") return "wz-version";
+	}
+	if (typeof index !== "number") return;
+	if (root === "supplements") return `wz-supplement-${index}`;
+	if (root === "keyframes" && (key === "key" || key === "time"))
+		return `wz-kf-${index}-${key}`;
+	if (root === "ingest" && key === "inputPath" && inputFileIndex !== undefined)
+		return `wz-in-${inputFileIndex}-path`;
+	if (root === "inputs" && inputFileIndex === undefined) return;
+	if (root !== "inputs" && root !== "outputs" && root !== "deliveryMirrors")
+		return;
+	const base =
+		root === "inputs"
+			? `wz-in-${inputFileIndex}`
+			: root === "deliveryMirrors"
+				? `wz-mirror-${index}`
+				: index === 0
+					? "wz-out"
+					: `wz-mirror-${index - 1}`;
+	if (key === "bucket" || key === "container" || key === "host")
+		return `${base}-bucket`;
+	if (key === "basePath" || key === "path") return `${base}-path`;
+	if (key === "credentialId") return `${base}-cred`;
+}
 
 function fieldLocation(
 	path: readonly PropertyKey[],
@@ -84,11 +121,14 @@ export function vodFormChecks(
 	if (!state.accountId)
 		checks.push({
 			step: 0,
+			fieldId: "wz-account",
 			message: t("wizard.selectABitmovinAccountInStep1"),
 		});
 	if (evaluation.ok) return checks;
 	const known = new Set<string>();
 	for (const issue of evaluation.inputIssues ?? []) {
+		const fieldId = fieldTarget(issue.path, issue.inputFileIndex);
+		if (fieldId === "wz-account" && !state.accountId) continue;
 		const [step, field] = fieldLocation(
 			issue.path,
 			fileLayout,
@@ -111,17 +151,39 @@ export function vodFormChecks(
 						.filter(Boolean)
 						.join(" · ")
 				: undefined;
-		const message = location
-			? `${location} — ${issue.message}`
-			: field === "wizard.reviewInputLocation" ||
-					field === "wizard.reviewOutputLocation"
-				? t(field)
-				: field
-					? `${t(field)} — ${issue.message}`
-					: issue.message;
+		const detail =
+			issue.path[0] === "ingest" && issue.path[2] === "inputPath"
+				? t("wizardVod.pathRequired")
+				: (issue.path[0] === "inputs" || issue.path[0] === "outputs") &&
+						issue.path[2] === "bucket"
+					? t("wizardVod.bucketRequired")
+					: location
+						? `${location} — ${issue.message}`
+						: field === "wizard.reviewInputLocation" ||
+								field === "wizard.reviewOutputLocation"
+							? t(field)
+							: field
+								? `${t(field)} — ${issue.message}`
+								: issue.message;
+		const [root, index] = issue.path;
+		const mirror =
+			typeof index === "number"
+				? root === "outputs" && index > 0
+					? index
+					: root === "deliveryMirrors"
+						? index + 1
+						: undefined
+				: undefined;
+		const row =
+			mirror !== undefined
+				? `${t("wizard.deliveryMirror")} ${mirror}`
+				: issue.inputFileIndex !== undefined && state.inputFiles.length > 1
+					? t("wizardX.inputFileN", { n: issue.inputFileIndex + 1 })
+					: undefined;
+		const message = row ? `${row} — ${detail}` : detail;
 		const key = `${step}-${message}`;
 		if (!known.has(key)) {
-			checks.push({ step, message, muxing });
+			checks.push({ step, message, muxing, fieldId });
 			known.add(key);
 		}
 	}
@@ -133,7 +195,11 @@ export function VodReviewFormChecks({
 	onOpenStep,
 }: {
 	checks: readonly (PlanFormCheck & { label: string })[];
-	onOpenStep: (step: number, muxing?: MuxingFormTarget) => void;
+	onOpenStep: (
+		step: number,
+		muxing?: MuxingFormTarget,
+		fieldId?: string,
+	) => void;
 }) {
 	if (checks.length === 0) return null;
 
@@ -162,13 +228,13 @@ export function VodReviewFormChecks({
 										: undefined
 								}
 							>
-								{issues.map(({ message, muxing }) => (
+								{issues.map(({ message, muxing, fieldId }) => (
 									<li key={message}>
 										<button
 											type="button"
 											aria-label={`${label} ${message}`}
 											className="wrap-anywhere text-left align-top hover:underline focus-visible:outline-2 focus-visible:outline-emerald-500"
-											onClick={() => onOpenStep(step, muxing)}
+											onClick={() => onOpenStep(step, muxing, fieldId)}
 										>
 											{message}
 										</button>

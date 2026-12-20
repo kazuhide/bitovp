@@ -34,11 +34,13 @@ export function EditingDetails({
 	children: ReactNode;
 }) {
 	return (
-		<details className="min-w-0 space-y-3 text-zinc-400">
+		<details className="min-w-0 text-zinc-400">
 			<summary className="cursor-pointer text-pretty text-xs leading-relaxed">
 				{summary}
 			</summary>
-			<EditingHelpText>{children}</EditingHelpText>
+			<div className="mt-3">
+				<EditingHelpText>{children}</EditingHelpText>
+			</div>
 		</details>
 	);
 }

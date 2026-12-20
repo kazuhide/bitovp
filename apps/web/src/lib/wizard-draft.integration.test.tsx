@@ -5,6 +5,7 @@ import {
 	DEFAULT_LIVE_WIZARD_STATE,
 } from "@/app/live/new/build-live-plan";
 import { LiveWizard } from "@/app/live/new/live-wizard";
+import { EMPTY_SCHEDULE_DRAFT } from "@/app/live/new/schedule-section";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -15,6 +16,8 @@ import {
 	OPERATOR_SESSION,
 	renderWithOperatorSession as renderWithQuery,
 } from "@/test/render";
+import { canonicalCreateRequestJson } from "./creation-submission-contract";
+import { creationIntentDigest, sha256 } from "./creation-submission-digest";
 import {
 	draftFingerprint,
 	draftKey,
@@ -77,13 +80,20 @@ beforeEach(() => {
 	sessionStorage.clear();
 	vi.clearAllMocks();
 	apiFetch.mockImplementation(async (url: string) =>
-		url === "/api/auth/session"
-			? OPERATOR_SESSION
-			: url === "/api/credentials"
-				? [{ id: credentialId, label: "Storage", provider: "AWS_S3" }]
-				: url === "/api/bitmovin-accounts"
-					? [{ id: accountId, name: "Account" }]
-					: [],
+		url.startsWith("/api/live/rtmp-inputs?")
+			? {
+					items: [
+						{ id: "00000000-0000-4000-8000-000000000003", name: "Studio" },
+					],
+					totalCount: 1,
+				}
+			: url === "/api/auth/session"
+				? OPERATOR_SESSION
+				: url === "/api/credentials"
+					? [{ id: credentialId, label: "Storage", provider: "AWS_S3" }]
+					: url === "/api/bitmovin-accounts"
+						? [{ id: accountId, name: "Account" }]
+						: [],
 	);
 });
 it("VOD restores manually, retains failed submissions, and clears on success before a pending save", async () => {
@@ -283,7 +293,10 @@ it("preserves source hydration and manual edits, and refuses an edit draft from 
 	fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
 	expect(screen.getByLabelText(/job name/i)).toHaveValue("Edited copy");
 });
-it("Live restores safe fields and step, requires its secret again, retains failure and clears successful creation", async () => {
+it.each([
+	"same draft",
+	"sibling edit",
+] as const)("Live restores safe fields and step, retains an unknown submission and clears only after confirming it (%s)", async (scenario) => {
 	const key = draftKey(["org", "user"], "live", "new");
 	writeWizardDraft(
 		key,
@@ -291,6 +304,9 @@ it("Live restores safe fields and step, requires its secret again, retains failu
 		{
 			...DEFAULT_LIVE_WIZARD_STATE,
 			name: "Saved live",
+			// The Live editor projects its schedule even when it is disabled.
+			// A receipt is bound to that exact projection, independent of step.
+			schedule: EMPTY_SCHEDULE_DRAFT,
 			accountId,
 			inputKind: "RTMP",
 			output: {
@@ -302,6 +318,9 @@ it("Live restores safe fields and step, requires its secret again, retains failu
 		},
 		5,
 	);
+	const original = readWizardDraft(key, "live");
+	expect(original?.step).toBe(5);
+	const originalDigest = await creationIntentDigest([key, original?.value]);
 	renderWithQuery(<LiveWizard />);
 	expect(screen.getByRole("textbox", { name: /channel name/i })).toHaveValue(
 		"",
@@ -353,28 +372,62 @@ it("Live restores safe fields and step, requires its secret again, retains failu
 	);
 	expect(firstLiveKey).toMatch(/^[a-f0-9]{64}$/);
 	expect(readWizardDraft(key, "live")?.value.name).toBe("Saved live");
+	const receipt = JSON.parse(
+		sessionStorage.getItem(
+			'bitovp.creation-intent:["org","user","live","wizard:new"]',
+		) ?? "null",
+	);
+	expect(receipt?.pending?.[0]?.draftDigest).toBe(originalDigest);
+	// Another tab can edit even a disabled schedule during recovery. Its
+	// submitted plan would be identical, but the editor state is distinct.
+	const sibling =
+		scenario === "sibling edit"
+			? writeWizardDraft(
+					key,
+					"live",
+					{
+						...original?.value,
+						schedule: {
+							...EMPTY_SCHEDULE_DRAFT,
+							programStartLocal: "2032-09-01T20:45",
+						},
+					},
+					5,
+				)
+			: null;
+	if (scenario === "sibling edit") expect(sibling).toBeTruthy();
 	apiFetch.mockImplementation(async (url: string, init?: RequestInit) =>
 		url === "/api/live-channels" && init?.method === "POST"
 			? { id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeea" }
 			: readResponse?.(url, init),
 	);
-	fireEvent.click(submit);
-	await waitFor(() =>
-		expect(push).toHaveBeenCalledWith(
-			"/live/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeea",
-		),
+	expect(submit).toBeDisabled();
+	const lookup = await screen.findByRole("button", {
+		name: /Check creation result/,
+	});
+	await waitFor(() => expect(lookup).toBeEnabled());
+	fireEvent.click(lookup);
+	expect(
+		await screen.findByRole("link", { name: "Open the created channel" }),
+	).toHaveAttribute("href", "/live/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeea");
+	const posts = apiFetch.mock.calls.filter(
+		([url, init]) => url === "/api/live-channels" && init?.method === "POST",
 	);
-	const retriedLivePost = apiFetch.mock.calls
-		.filter(
-			([url, init]) => url === "/api/live-channels" && init?.method === "POST",
-		)
-		.at(-1);
-	expect(new Headers(retriedLivePost?.[1].headers).get("Idempotency-Key")).toBe(
+	expect(posts).toHaveLength(2);
+	const inspection = posts[1]?.[1];
+	expect(new Headers(inspection.headers).get("Idempotency-Key")).toBe(
 		firstLiveKey,
 	);
-	expect(retriedLivePost?.[1].body).toBe(firstLivePost?.[1].body);
+	expect(JSON.parse(inspection.body)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: await sha256(
+			canonicalCreateRequestJson(JSON.parse(firstLivePost?.[1].body)),
+		),
+	});
+	expect(inspection.body).not.toContain("reentered");
 	await act(async () => new Promise((resolve) => setTimeout(resolve, 350)));
-	expect(localStorage.getItem(key)).toBeNull();
+	if (scenario === "same draft") expect(localStorage.getItem(key)).toBeNull();
+	else expect(localStorage.getItem(key)).toBe(sibling);
 });
 it("keeps a cleared timeout cleared after saving and returning to the same Live copy context", async () => {
 	const id = "55555555-5555-4555-8555-555555555555";

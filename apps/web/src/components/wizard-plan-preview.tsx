@@ -43,6 +43,38 @@ export function WizardPlanIssues({
 	);
 }
 
+export type WizardNextInput = {
+	label: string;
+	stepLabel: string;
+	sameStep: boolean;
+	onSelect: () => void;
+	summary?: ReactNode;
+};
+
+function NextInput({ next }: { next: WizardNextInput }) {
+	const { t } = useT();
+	return (
+		<div className="min-w-0 space-y-3 border-zinc-800 border-t pt-3 text-sm">
+			{next.summary}
+			<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+				<span className="text-xs text-zinc-400">{t("wizardGuide.next")}</span>
+				<span className="min-w-0 flex-1 wrap-anywhere text-zinc-200">
+					{next.label}
+				</span>
+				<button
+					type="button"
+					onClick={next.onSelect}
+					className="rounded font-medium text-emerald-400 text-xs underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4"
+				>
+					{next.sameStep
+						? t("wizardGuide.go")
+						: t("wizardGuide.open", { step: next.stepLabel })}
+				</button>
+			</div>
+		</div>
+	);
+}
+
 export function WizardPlanPreview<Tab extends PreviewTab>({
 	kind,
 	tabs,
@@ -53,6 +85,7 @@ export function WizardPlanPreview<Tab extends PreviewTab>({
 	operations,
 	blocked,
 	diagnostics,
+	nextInput,
 	docked,
 	hideHeading,
 	previewRef,
@@ -66,12 +99,14 @@ export function WizardPlanPreview<Tab extends PreviewTab>({
 	operations?: readonly CompiledOperation[];
 	blocked: boolean;
 	diagnostics?: ReactNode;
+	nextInput?: WizardNextInput;
 	docked?: boolean;
 	hideHeading?: boolean;
 	previewRef?: Ref<HTMLElement>;
 }) {
 	const { t } = useT();
 	const header = useRef<HTMLDivElement>(null);
+	const guide = nextInput;
 	const testIdPrefix = kind === "vod" ? "plan" : "live-plan";
 
 	useEffect(() => {
@@ -138,8 +173,8 @@ export function WizardPlanPreview<Tab extends PreviewTab>({
 						{t("wizard.planPreview")}
 					</h2>
 				)}
-				{!operations ? (
-					<Badge tone="error">{t("wizard.incomplete")}</Badge>
+				{guide || !operations ? (
+					<Badge>{t("wizardGuide.editing")}</Badge>
 				) : blocked ? (
 					<Badge tone="error">{t("wizard.blocked")}</Badge>
 				) : (
@@ -170,7 +205,9 @@ export function WizardPlanPreview<Tab extends PreviewTab>({
 					) : null}
 				</div>
 			</div>
-			{docked && diagnostics ? (
+			{guide ? (
+				<NextInput next={guide} />
+			) : docked && diagnostics ? (
 				<section
 					aria-label={t("wizard.planValidation")}
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: Give keyboard users access to the independently scrolling diagnostics.

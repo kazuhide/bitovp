@@ -2,7 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { type Locale, messagesFor } from "@/lib/i18n";
-import { renderWithQuery } from "@/test/render";
+import { OPERATOR_SESSION, renderWithQuery } from "@/test/render";
 
 const apiFetch = vi.fn();
 vi.mock("@/lib/api", async (original) => ({
@@ -117,7 +117,9 @@ it.each([
 	await showStep(3);
 	const originMessages = messagesFor(locale).liveOrigin;
 	await userEvent.click(
-		screen.getByText(originMessages.title, { selector: "summary" }),
+		screen.getByText(new RegExp(messagesFor(locale).wizardGuide.playback), {
+			selector: "summary",
+		}),
 	);
 	const originHls = screen.getByRole("textbox", { name: originMessages.hls });
 	fireEvent.change(originHls, {
@@ -143,9 +145,13 @@ it.each([
 	expect(input("lw-hls-timeshift")).toHaveValue(120);
 	await showStep(3);
 	expect(input("lw-out-base")).toHaveValue("delivery");
-	await userEvent.click(
-		screen.getByText(originMessages.title, { selector: "summary" }),
-	);
+	expect(
+		screen
+			.getByText(new RegExp(messagesFor(locale).wizardGuide.playback), {
+				selector: "summary",
+			})
+			.closest("details"),
+	).toHaveAttribute("open");
 	expect(screen.getByRole("textbox", { name: originMessages.hls })).toHaveValue(
 		"https://view.example.com/hls",
 	);
@@ -172,7 +178,9 @@ it("opens the live CMAF sample as an editable two-rendition ladder", async () =>
 it("keeps the selected preview tab and shows validation in Review", async () => {
 	renderWithQuery(<LiveWizard />);
 	expect(screen.queryByTestId("live-plan-preview")).not.toBeInTheDocument();
-	expect(screen.getByText("Schedule", { exact: true })).toBeVisible();
+	expect(
+		screen.queryByLabelText("Set program times and automatic stop"),
+	).toBeNull();
 	const showPlan = screen.getByRole("button", { name: "Show plan" });
 	await userEvent.click(showPlan);
 	const dialog = screen.getByRole("dialog", { name: "Plan preview" });
@@ -186,5 +194,127 @@ it("keeps the selected preview tab and shows validation in Review", async () => 
 	expect(showPlan).toHaveFocus();
 	await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
 	expect(screen.getByTestId("live-plan-ops")).toBeVisible();
-	expect(screen.getByText(/^name:/)).toHaveAttribute("role", "alert");
+	expect(screen.queryByText(/^name:/)).toBeNull();
+	expect(
+		screen.getByLabelText("Set program times and automatic stop"),
+	).toBeVisible();
+	await userEvent.click(
+		screen.getByRole("button", { name: /Channel name · Open Basics/ }),
+	);
+	expect(input("lw-name")).toHaveFocus();
+	await userEvent.click(screen.getByRole("button", { name: "Back to review" }));
+	expect(screen.getByTestId("live-plan-ops")).toBeVisible();
+});
+
+it("keeps one named static input through add, repeated remove and an explicit dynamic round trip", async () => {
+	renderWithQuery(<LiveWizard />);
+	await userEvent.click(screen.getByRole("button", { name: "2. Sources" }));
+	const kind = document.getElementById("lw-input-kind");
+	if (!(kind instanceof HTMLSelectElement))
+		throw new Error("Missing input type");
+	expect(kind.options[0]?.label).toBe(
+		"Redundant RTMP (fixed RTMPS, recommended)",
+	);
+	expect(
+		screen.queryByRole("button", { name: /Remove Static point/ }),
+	).toBeNull();
+	await userEvent.click(screen.getByRole("button", { name: "Add input" }));
+	expect(
+		screen.getAllByRole("button", { name: /Remove Static point/ }),
+	).toHaveLength(2);
+	const backup = input("lw-rr-sname-1");
+	fireEvent.change(backup, { target: { value: "survivor" } });
+	const remove = screen.getByRole("button", { name: "Remove Static point 1" });
+	fireEvent.click(remove);
+	fireEvent.click(remove);
+	expect(input("lw-rr-sname-0")).toHaveValue("survivor");
+	expect(
+		screen.queryByRole("button", { name: /Remove Static point/ }),
+	).toBeNull();
+	await userEvent.click(
+		screen.getByText(/Advanced input settings/, { selector: "summary" }),
+	);
+	await userEvent.click(screen.getByRole("radio", { name: "Dynamic" }));
+	expect(screen.queryByText(/^rtmps:\/\//)).toBeNull();
+	await userEvent.click(screen.getByRole("radio", { name: "Static" }));
+	expect(input("lw-rr-sname-0")).toHaveValue("survivor");
+	expect(screen.getByText(/^rtmps:\/\//)).toBeVisible();
+});
+it("clears the old input when the account changes even with RTMP temporarily hidden", async () => {
+	const accounts = [
+		"00000000-0000-4000-8000-000000000001",
+		"00000000-0000-4000-8000-000000000002",
+	];
+	apiFetch.mockImplementation(async (url: string) => {
+		if (url === "/api/auth/session") return OPERATOR_SESSION;
+		if (url === "/api/bitmovin-accounts")
+			return accounts.map((id, i) => ({ id, label: `Studio ${i}` }));
+		if (url.startsWith("/api/live/rtmp-inputs?"))
+			return {
+				items: accounts.map((id) => ({ name: "Studio", id })),
+				totalCount: 2,
+			};
+		return [];
+	});
+	renderWithQuery(<LiveWizard />);
+	await screen.findByRole("option", { name: "Studio 0" });
+	const change = (id: string, value: string) =>
+		fireEvent.change(screen.getByLabelText(/./, { selector: `#${id}` }), {
+			target: { value },
+		});
+	const step = (n: string) =>
+		fireEvent.click(screen.getByRole("button", { name: n }));
+	change("lw-account", accounts[0] ?? "");
+	step("2. Sources");
+	expect(
+		apiFetch.mock.calls.some(([url]) =>
+			url.startsWith("/api/live/rtmp-inputs?"),
+		),
+	).toBe(false);
+	change("lw-input-kind", "RTMP");
+	const list = await screen.findByRole("combobox", {
+		name: "Select an RTMP input",
+	});
+	fireEvent.change(list, { target: { value: accounts[0] } });
+	expect(list).toHaveValue(accounts[0]);
+	step("1. Basics");
+	change("lw-account", accounts[0] ?? "");
+	step("2. Sources");
+	expect(screen.getByLabelText("Select an RTMP input")).toHaveValue(
+		accounts[0],
+	);
+	change("lw-input-kind", "HLS");
+	step("1. Basics");
+	change("lw-account", accounts[1] ?? "");
+	step("2. Sources");
+	change("lw-input-kind", "RTMP");
+	expect(
+		await screen.findByRole("combobox", { name: "Select an RTMP input" }),
+	).toHaveValue("");
+	expect(
+		apiFetch.mock.calls
+			.filter(([url]) => url.startsWith("/api/live/rtmp-inputs?"))
+			.map(([url]) =>
+				new URL(url, "https://example.test").searchParams.get(
+					"bitmovinAccountId",
+				),
+			),
+	).toEqual(accounts);
+});
+
+it("opens playback settings and focuses DASH when only DASH needs correction", async () => {
+	renderWithQuery(<LiveWizard />);
+	await userEvent.click(screen.getByRole("button", { name: "4. Output" }));
+	await userEvent.click(
+		screen.getByText(/^Playback URLs/, { selector: "summary" }),
+	);
+	const dash = screen.getByLabelText("DASH playback URL");
+	fireEvent.change(dash, { target: { value: "broken" } });
+	expect(dash).toHaveAttribute("aria-invalid", "true");
+	await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	await userEvent.click(
+		screen.getByRole("button", { name: "Playback URLs · Open Output" }),
+	);
+	expect(screen.getByLabelText("DASH playback URL")).toHaveFocus();
+	expect(screen.getByLabelText("DASH playback URL")).toHaveValue("broken");
 });

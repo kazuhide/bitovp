@@ -13,6 +13,8 @@ export type CreationSeed = { createdAt: number; nonce: string };
 export type CreationBody = (seed: CreationSeed, snapshot: unknown) => unknown;
 export type CreationCompatibility = {
 	currentLiveWizard?: true;
+	/** A normal Live wizard creation must be recoverable even without a reserved key. */
+	protectWizard?: true;
 	reservedLive?: boolean;
 	dedicatedRelay?: "launch" | "retry" | "separate";
 	/** Only when both forms normalize to exactly the same Live plan. */
@@ -70,6 +72,10 @@ const pendingSchema = baseSchema.extend({
 	requestKey: z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/),
 	format: z.literal("effective-template").optional(),
 	currentLiveWizard: z.literal(true).optional(),
+	wizardDigest: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
 	// A digest of the final wire request (after template expansion) is enough
 	// to retrieve the original channel even if the draft or key status changed.
 	reservedDigest: z
@@ -137,11 +143,19 @@ export function createSubmissionClient(
 		receipt: PendingCreation,
 		body: unknown,
 		replayOnly = false,
+		freshWizard = false,
 	) {
 		const digest = replayOnly
 			? await sha256(canonicalCreateRequestJson(body))
 			: undefined;
-		beforeSend?.();
+		try {
+			beforeSend?.();
+		} catch (error) {
+			// The final synchronous form/session check ran before transport.
+			// A fresh local abort has no server outcome to look up.
+			if (freshWizard) forgetReservation(receipt, true);
+			throw error;
+		}
 		return send(endpoint, {
 			method: replayOnly ? "GET" : "POST",
 			headers: {
@@ -254,7 +268,42 @@ export function createSubmissionClient(
 		delete item.lookupMiss;
 		write(current);
 	}
+	function checkWizardRetry(
+		state: SubmissionState,
+		digest: string,
+		strict: boolean,
+	) {
+		if (!wizard) return;
+		const outstanding = state.pending.filter((item) => !item.spent);
+		// Also protect a pending normal creation if the editor subsequently
+		// switched to JSON. Dedicated import/copy compatibility stays separate.
+		if (!strict) {
+			if (outstanding.some((item) => item.wizardDigest))
+				throw new CreationSubmissionError("pendingReservation");
+			return;
+		}
+		if (
+			outstanding.length > 1 ||
+			outstanding.some((item) => item.digest !== digest || !item.lookupMiss)
+		)
+			throw new CreationSubmissionError("pendingReservation");
+	}
 	return {
+		liveWizardRequests() {
+			return wizard
+				? read()
+						.pending.filter((item) => !item.spent)
+						.map((item) => ({
+							requestKey: item.requestKey,
+							lookupMiss: item.lookupMiss === true,
+							kind: item.reservedDigest
+								? ("reserved" as const)
+								: item.currentLiveReceipt
+									? ("ordinary" as const)
+									: ("legacy" as const),
+						}))
+				: [];
+		},
 		canInspectSingleLegacyWizard() {
 			return Boolean(wizard && legacyLiveReceipts(read().pending).length === 1);
 		},
@@ -287,11 +336,39 @@ export function createSubmissionClient(
 			build?: CreationBody,
 			equivalentLiveRequest?: unknown,
 			relayRootBuild?: CreationBody,
+			wizardRequestKey?: string,
 		) {
 			let buildRoot: (() => unknown) | undefined;
 			let matchesLegacyWizard = false;
 			let receipt = reservedReceipt();
 			let requestDigest = receipt?.reservedDigest;
+			if (wizardRequestKey !== undefined) {
+				const selected = wizard
+					? read().pending.filter(
+							(item) => item.requestKey === wizardRequestKey,
+						)
+					: [];
+				receipt = selected[0];
+				if (selected.length !== 1 || !receipt || receipt.spent || build)
+					throw new CreationSubmissionError("pendingReservation");
+				requestDigest = receipt.reservedDigest ?? receipt.wizardDigest;
+				if (!requestDigest) {
+					// An older wizard kept only the intent hash. JSON.stringify orders
+					// integer keys numerically, while the server orders them lexically.
+					// Without an exact match we can only inspect the stored hash.
+					requestDigest = receipt.digest;
+					for (const candidate of [intent, equivalentLiveRequest]) {
+						if (candidate === undefined) continue;
+						const serialized = canonicalJson(candidate);
+						if ((await sha256(serialized)) !== receipt.digest) continue;
+						requestDigest = await sha256(
+							canonicalCreateRequestJson(JSON.parse(serialized)),
+						);
+						matchesLegacyWizard = true;
+						break;
+					}
+				}
+			}
 			if (wizard && receipt?.reservedDigest && !receipt.currentLiveReceipt) {
 				// The first version with wire digests did not bind the generated
 				// folder or draft. Only a matching current request can supply them.
@@ -373,14 +450,18 @@ export function createSubmissionClient(
 					}),
 				);
 				if (!result.success) throw new CreationSubmissionError("response");
+				if (wizardRequestKey !== undefined) beforeSend?.();
 				forgetReservation(receipt, true);
 				return { ...result.data, ...metadata(receipt, matchesLegacyWizard) };
 			} catch (error) {
+				if (wizardRequestKey !== undefined) beforeSend?.();
 				recordDeletion(receipt, error, matchesLegacyWizard);
 				// A miss can race the initial commit. Permit only an identical,
 				// reviewed retry with the original request key.
 				if (
-					(previous.reservedDigest || template) &&
+					(previous.reservedDigest ||
+						template ||
+						wizardRequestKey !== undefined) &&
 					error instanceof ApiError &&
 					error.status === 404 &&
 					creationErrorCode(error) === CREATE_REQUEST_NOT_FOUND
@@ -469,6 +550,14 @@ export function createSubmissionClient(
 							wire = alternate;
 						}
 					}
+					const protect = !!(
+						wizard &&
+						!buildBody &&
+						compatibility?.protectWizard
+					);
+					const wizardDigest = protect
+						? await sha256(canonicalCreateRequestJson(JSON.parse(wire)))
+						: undefined;
 					const outstanding = reservedReceipt();
 					if (
 						outstanding &&
@@ -478,6 +567,8 @@ export function createSubmissionClient(
 					)
 						throw new CreationSubmissionError("pendingReservation");
 					let current = read();
+					checkWizardRetry(current, digest, protect);
+					let fresh = false;
 					let pending = current.pending.find(
 						(entry) => entry.digest === digest,
 					);
@@ -571,10 +662,12 @@ export function createSubmissionClient(
 						const nonce = requestKey.slice(0, 32);
 						// Other intents can finish hashing while this one derives its seed.
 						current = read();
+						checkWizardRetry(current, digest, protect);
 						pending = current.pending.find((entry) => entry.digest === digest);
 						if (!pending) {
 							if (current.pending.length >= 100)
 								throw new CreationSubmissionError("pendingLimit");
+							fresh = true;
 							pending = {
 								...base,
 								digest,
@@ -585,6 +678,17 @@ export function createSubmissionClient(
 									? { currentLiveWizard: true as const }
 									: compatibility && { format: "effective-template" as const }),
 							};
+							// One durable write before dispatch, including the wire hash.
+							// A quota failure cannot strand a partial wizard receipt.
+							if (protect && wizardDigest) {
+								const draft = liveDraft.safeParse(compatibility);
+								if (!draft.success)
+									throw new CreationSubmissionError("storage");
+								Object.assign(pending, draft.data);
+								if (compatibility?.reservedLive)
+									pending.reservedDigest = wizardDigest;
+								else pending.wizardDigest = wizardDigest;
+							}
 							write({ ...current, pending: [...current.pending, pending] });
 						}
 					}
@@ -593,7 +697,42 @@ export function createSubmissionClient(
 							? build(pending, JSON.parse(wire))
 							: JSON.parse(wire);
 						const reserved = live && compatibility?.reservedLive && !relayRetry;
-						if (reserved || relayRetry) {
+						if (protect) {
+							if (!fresh) {
+								const storedWire =
+									pending.reservedDigest ?? pending.wizardDigest;
+								if (
+									pending.spent ||
+									!pending.lookupMiss ||
+									pending.digest !== digest ||
+									!wizardDigest ||
+									(storedWire && storedWire !== wizardDigest)
+								)
+									throw new CreationSubmissionError("pendingReservation");
+								beforeSend?.();
+								// A verified same-intent retry upgrades the old receipt before
+								// dispatch, so a second lost response needs no restored plan.
+								if (!storedWire) {
+									if (reserved) pending.reservedDigest = wizardDigest;
+									else pending.wizardDigest = wizardDigest;
+								}
+								// An identical retry confirms the generated folder, but cannot
+								// establish which local draft produced the original wire payload.
+								if (
+									!pending.generatedParent &&
+									compatibility?.generatedParent !== undefined
+								) {
+									const parent = liveDraft.shape.generatedParent.safeParse(
+										compatibility.generatedParent,
+									);
+									if (!parent.success)
+										throw new CreationSubmissionError("storage");
+									pending.generatedParent = parent.data;
+								}
+								delete pending.lookupMiss;
+								write(current);
+							}
+						} else if (reserved || relayRetry) {
 							const fingerprint = await sha256(
 								canonicalCreateRequestJson(payload),
 							);
@@ -638,9 +777,14 @@ export function createSubmissionClient(
 							pending = target;
 						}
 						try {
-							result = await sendRequest(pending, payload, replayOnly);
+							result = await sendRequest(
+								pending,
+								payload,
+								replayOnly,
+								fresh && wizard,
+							);
 						} catch (error) {
-							if (reserved || relayRetry)
+							if (reserved || relayRetry || protect)
 								recordDeletion(
 									pending,
 									error,
@@ -669,13 +813,15 @@ export function createSubmissionClient(
 							// Only an explicit rejection of the initial request is conclusive.
 							// Disconnects and provider timeouts retain the receipt.
 							if (
-								reserved &&
-								!outstanding &&
 								error instanceof ApiError &&
 								[400, 403, 404, 409, 422].includes(error.status) &&
 								creationErrorCode(error) !== "CREATE_REQUEST_CONFLICT"
-							)
-								forgetReservation(pending, false);
+							) {
+								// Imports and AISA share the normal wizard’s receipt scope.
+								if (wizard && fresh) forgetReservation(pending, true);
+								else if (!protect && reserved && !outstanding)
+									forgetReservation(pending, false);
+							}
 							if (
 								replayOnly &&
 								creationErrorCode(error) === CREATE_REQUEST_NOT_FOUND

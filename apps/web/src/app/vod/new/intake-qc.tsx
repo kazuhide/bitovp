@@ -8,9 +8,10 @@ import {
 } from "@bitovp/core";
 import { useMutation } from "@tanstack/react-query";
 import Link from "next/link";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { FileQcStartDialog } from "@/app/storage/file-qc-start-dialog";
 import { Button } from "@/components/ui/button";
+import { Collapsible } from "@/components/ui/collapsible";
 import { Field } from "@/components/ui/field";
 import { SelectNative } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
@@ -83,7 +84,7 @@ export function IntakeQcControl({
 	>;
 	onChange(value: IntakeQcSelection | undefined): void;
 }) {
-	const id = useId();
+	const id = "wz-input-qc";
 	const { locale, t } = useT();
 	const labels = messages[locale];
 	const enabled = useQcVmafEnabled();
@@ -150,82 +151,99 @@ export function IntakeQcControl({
 		result?.status !== "REVIEW_REQUIRED" &&
 		result?.status !== "GATEWAY_UNAVAILABLE";
 	return (
-		<div className="flex min-w-0 flex-wrap items-start gap-3">
-			<Field label={labels.title} htmlFor={id} tooltip={labels.help}>
-				<SelectNative
-					id={id}
-					disabled={lookup.isPending}
-					value={state.intakeQc ? "required" : "off"}
-					onChange={(event) => {
-						if (event.target.value === "off") {
-							lookup.reset();
-							onChange(undefined);
-						} else check();
-					}}
-				>
-					<option value="off">{labels.off}</option>
-					<option value="required" disabled={!enabled}>
-						{labels.required}
-					</option>
-				</SelectNative>
-			</Field>
-			{state.intakeQc ? (
-				<>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={!source || !enabled || lookup.isPending}
-						onClick={check}
+		<Collapsible
+			id="wz-intake-qc"
+			summary={
+				state.intakeQc
+					? t("wizardVod.setting", { title: labels.title, value: status })
+					: t("wizardVod.optional", { title: labels.title })
+			}
+			initialOpen={!!state.intakeQc}
+			expandOnError={
+				!!state.intakeQc &&
+				(!selected ||
+					!enabled ||
+					!source ||
+					(!!result && result.status !== "PASSED"))
+			}
+		>
+			<div className="flex min-w-0 flex-wrap items-start gap-3">
+				<Field label={labels.title} htmlFor={id} tooltip={labels.help}>
+					<SelectNative
+						id={id}
+						disabled={lookup.isPending}
+						value={state.intakeQc ? "required" : "off"}
+						onChange={(event) => {
+							if (event.target.value === "off") {
+								lookup.reset();
+								onChange(undefined);
+							} else check();
+						}}
 					>
-						{labels.check}
-					</Button>
-					<div
-						role="status"
-						className="flex min-h-8 min-w-0 flex-wrap items-center gap-2 text-sm"
-					>
-						<span
-							className={
-								selected && enabled && source
-									? result?.status === "PASSED"
-										? "text-emerald-200"
-										: "text-zinc-300"
-									: "text-amber-200"
-							}
-						>
-							{status}
-						</span>
-						{reportId ? (
-							<Link
-								href={`/qc/files/${reportId}`}
-								target="_blank"
-								rel="noopener noreferrer"
-								className="text-sky-200 underline"
-							>
-								{labels.report}
-							</Link>
-						) : null}
-					</div>
-					{canInspect ? (
+						<option value="off">{labels.off}</option>
+						<option value="required" disabled={!enabled}>
+							{labels.required}
+						</option>
+					</SelectNative>
+				</Field>
+				{state.intakeQc ? (
+					<>
 						<Button
 							variant="secondary"
 							size="sm"
-							onClick={() => setStart(true)}
+							disabled={!source || !enabled || lookup.isPending}
+							onClick={check}
 						>
-							{labels.start}
+							{labels.check}
 						</Button>
-					) : null}
-					{start && source ? (
-						<FileQcStartDialog
-							target={{
-								credentialId: source.credentialId,
-								bucket: source.bucket,
-								objectKey: source.objectKey,
-							}}
-							onClose={() => setStart(false)}
-						/>
-					) : null}
-				</>
-			) : null}
-		</div>
+						<div
+							role="status"
+							className="flex min-h-8 min-w-0 flex-wrap items-center gap-2 text-sm"
+						>
+							<span
+								className={
+									selected && enabled && source
+										? result?.status === "PASSED"
+											? "text-emerald-200"
+											: "text-zinc-300"
+										: "text-amber-200"
+								}
+							>
+								{status}
+							</span>
+							{reportId ? (
+								<Link
+									href={`/qc/files/${reportId}`}
+									target="_blank"
+									rel="noopener noreferrer"
+									className="text-sky-200 underline"
+								>
+									{labels.report}
+								</Link>
+							) : null}
+						</div>
+						{canInspect ? (
+							<Button
+								variant="secondary"
+								size="sm"
+								onClick={() => setStart(true)}
+							>
+								{labels.start}
+							</Button>
+						) : null}
+						{start && source ? (
+							<FileQcStartDialog
+								target={{
+									credentialId: source.credentialId,
+									bucket: source.bucket,
+									objectKey: source.objectKey,
+								}}
+								onClose={() => setStart(false)}
+							/>
+						) : null}
+					</>
+				) : null}
+			</div>
+		</Collapsible>
 	);
 }

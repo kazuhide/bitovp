@@ -460,10 +460,13 @@ it("repairs a keyframe validation issue in Sources while preserving the input ti
 	await step(/Review/);
 	fireEvent.click(screen.getByRole("button", { name: keyframeIssue }));
 	const timeline = screen.getByRole("region", { name: "Input timeline" });
-	fireEvent.click(screen.getByText("Keyframes — ad cues (1)"));
+	expect(
+		screen.getByText("Keyframes — ad cues (1)").closest("details"),
+	).toHaveAttribute("open");
 	const key = container.querySelector<HTMLInputElement>("#wz-kf-0-key");
 	if (!key) throw new Error("Missing keyframe key");
 	expect(key).toBeVisible();
+	expect(key).toHaveFocus();
 	fireEvent.change(key, { target: { value: "opening-cue" } });
 	expect(screen.getByRole("region", { name: "Input timeline" })).toBe(timeline);
 	expect(JSON.parse(readVodPlanJson())).toMatchObject({

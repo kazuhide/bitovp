@@ -612,6 +612,11 @@ export function LadderSection({
 									<div className="min-w-22 flex-1">
 										<Field
 											label={t("wizard.bitrateBps")}
+											help={
+												perTitle
+													? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
+													: undefined
+											}
 											htmlFor={`wz-v-${index}-bitrate`}
 											hint={
 												codec === "AV1" && !perTitle && video.bitrate === null
@@ -626,17 +631,8 @@ export function LadderSection({
 												aria-label={t("wizardX.videoNBitrate", {
 													n: index + 1,
 												})}
-												title={
-													perTitle
-														? t("wizard.perTitleLeavesBitrateToTheAlgorithm")
-														: undefined
-												}
 												placeholder={
-													perTitle
-														? ja
-															? "Per-Title にお任せ"
-															: "Per-Title"
-														: undefined
+													perTitle ? t("wizard.autoNull") : undefined
 												}
 												disabled={perTitle || codec === "H262"}
 												value={perTitle ? "" : (video.bitrate ?? "")}
@@ -2077,7 +2073,7 @@ type ManifestSectionProps = {
 
 /**
  * JIT-only start-request placement select for an HLS/DASH manifest row.
- * Rendered ONLY under JUST_IN_TIME timing (callers guard) and never for
+ * Shown for JUST_IN_TIME and for repairing saved placements, never for
  * SMOOTH (the API has no smooth preview list). Unset = today's behavior
  * (the manifest rides the vod* list); explicit "VOD" is kept distinct so
  * a plan carrying it round-trips verbatim.
@@ -2228,40 +2224,54 @@ export function ManifestSection({ state, onPatch }: ManifestSectionProps) {
 				</p>
 			) : null}
 			{hasManifests && !qcOnly ? (
-				<fieldset className="min-w-0 border-zinc-800 border-b pb-3">
-					<legend className="flex items-center gap-1.5 font-medium text-xs text-zinc-300">
-						{t("wizard.generationTiming")}
-						<HelpOverlay
-							label={t("uiX.moreInformationFor", {
-								label: t("wizard.generationTiming"),
-							})}
-						>
-							{t("wizard.perTitleAndMultiEncodingPlansMust")}
-						</HelpOverlay>
-					</legend>
-					<div className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
-						{(
-							[
-								["JUST_IN_TIME", t("wizard.justInTimeWithTheEncodingStart")],
-								["POST_ENCODING", t("wizard.postEncodingAfterFinished")],
-							] as const
-						).map(([value, label]) => (
-							<label
-								key={value}
-								className="flex items-center gap-2 text-sm text-zinc-300"
-							>
-								<input
-									type="radio"
-									name="wz-timing"
-									className="h-4 w-4 shrink-0 accent-emerald-600"
-									checked={state.timing === value}
-									onChange={() => onPatch({ timing: value })}
-								/>
-								{label}
-							</label>
-						))}
-					</div>
-				</fieldset>
+				<Collapsible
+					id="wz-timing"
+					summary={t("wizardVod.setting", {
+						title: t("wizardVod.optional", {
+							title: t("wizard.generationTiming"),
+						}),
+						value: t(
+							jit
+								? "wizard.justInTimeWithTheEncodingStart"
+								: "wizard.postEncodingAfterFinished",
+						),
+					})}
+					help={t("wizard.perTitleAndMultiEncodingPlansMust")}
+					expandOnError={
+						!jit
+							? hasPreviewPlacement
+							: Boolean(
+									state.startOptions?.perTitle ||
+										state.sources?.encodings?.length,
+								)
+					}
+				>
+					<fieldset className="min-w-0">
+						<legend className="sr-only">{t("wizard.generationTiming")}</legend>
+						<div className="flex flex-wrap gap-x-6 gap-y-2">
+							{(
+								[
+									["JUST_IN_TIME", t("wizard.justInTimeWithTheEncodingStart")],
+									["POST_ENCODING", t("wizard.postEncodingAfterFinished")],
+								] as const
+							).map(([value, label]) => (
+								<label
+									key={value}
+									className="flex items-center gap-2 text-sm text-zinc-300"
+								>
+									<input
+										type="radio"
+										name="wz-timing"
+										className="h-4 w-4 shrink-0 accent-emerald-600"
+										checked={state.timing === value}
+										onChange={() => onPatch({ timing: value })}
+									/>
+									{label}
+								</label>
+							))}
+						</div>
+					</fieldset>
+				</Collapsible>
 			) : null}
 			{!jit && !qcOnly && hasPreviewPlacement ? (
 				<p role="alert" className="text-amber-400 text-xs">

@@ -360,6 +360,92 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		expect(preview).not.toBeInTheDocument();
 	});
 
+	it.each([
+		[
+			"2. Sources",
+			/^input \/ /,
+			"wz-in-0-path",
+			/Sources Enter an input object path/,
+		],
+		[
+			"4. Output",
+			/^output \/ /,
+			"wz-out-bucket",
+			/Output Enter the bucket name/,
+		],
+		[
+			"4. Output",
+			/^mirror$/,
+			"wz-mirror-0-bucket",
+			/Output Delivery mirror 1 .* Enter the bucket name/,
+		],
+	] as const)("reveals just the invalid S3 field when returning to %s (%s) from Review", async (step, summary, id, issue) => {
+		const credentialId = "11111111-1111-4111-8111-111111111111";
+		const accountId = "22222222-2222-4222-8222-222222222222";
+		apiFetch.mockImplementation(async (url: string) => {
+			if (url === "/api/credentials")
+				return [{ id: credentialId, label: "S3 storage", provider: "AWS_S3" }];
+			if (url === "/api/bitmovin-accounts")
+				return [{ id: accountId, label: "Test account" }];
+			return [];
+		});
+		const plan = buildPlan({
+			...DEFAULT_WIZARD_STATE,
+			accountId,
+			name: "Storage focus",
+			inputFiles: [
+				{
+					key: "main",
+					inputKey: "main",
+					kind: "S3",
+					credentialId,
+					bucket: "input",
+					path: "source.mp4",
+				},
+			],
+			output: {
+				...DEFAULT_WIZARD_STATE.output,
+				credentialId,
+				bucket: "output",
+				basePath: "folder",
+			},
+			additionalOutputs: [
+				{ credentialId, kind: "S3", bucket: "mirror", name: "Mirror Output" },
+			],
+		});
+		renderWithQuery(<VodWizard copiedJob={{ id: "storage-focus", plan }} />);
+		await screen.findByDisplayValue("Storage focus");
+		await userEvent.click(screen.getByRole("button", { name: step }));
+		const row = screen.getByRole("group", { name: summary });
+		await userEvent.click(
+			within(row).getByRole("button", { name: "Enter manually" }),
+		);
+		const input = document.getElementById(id);
+		if (!input) throw new Error(id);
+		await userEvent.clear(input);
+		await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+		await userEvent.click(screen.getByRole("button", { name: issue }));
+		await waitFor(() => expect(document.getElementById(id)).toHaveFocus());
+		if (step === "4. Output") {
+			expect(
+				screen.getByRole("group", {
+					name: id === "wz-out-bucket" ? /^mirror$/ : /^output \/ /,
+				}),
+			).toBeVisible();
+		} else {
+			// A same-step jump from the preview must reopen a partial summary too.
+			await userEvent.click(
+				screen.getByRole("button", { name: "Show summary" }),
+			);
+			expect(document.getElementById(id)).toBeNull();
+			openVodPlanPreview();
+			await userEvent.click(
+				screen.getByRole("button", { name: "Go to field" }),
+			);
+			await waitFor(() => expect(document.getElementById(id)).toHaveFocus());
+		}
+	});
+
 	it("navigates: the output step's base-path field accepts a placeholder path", async () => {
 		renderWithQuery(<VodWizard />);
 		// Jump via the stepper to Output (step 3).

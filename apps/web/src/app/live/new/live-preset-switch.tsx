@@ -29,6 +29,7 @@ type Arguments = {
 	history: LivePresetHistory;
 	snapshot: LivePresetSnapshot;
 	creation: Creation;
+	restoredIntent: () => Parameters<Creation["inspectLiveWizard"]>[2];
 	draft: ReturnType<typeof useWizardDraft>;
 	finish: (receipt: LiveReceiptMetadata, context?: string) => Promise<void>;
 };
@@ -38,6 +39,7 @@ export function useLivePresetSwitch({
 	history,
 	snapshot,
 	creation,
+	restoredIntent,
 	draft,
 	finish,
 }: Arguments) {
@@ -146,6 +148,7 @@ export function useLivePresetSwitch({
 						: undefined;
 				history.replace(nextLivePreset(move.preset, snapshot, account), {
 					...snapshot,
+					initialPrefix: history.current?.initialPrefix,
 					revision,
 				});
 			}
@@ -166,6 +169,7 @@ export function useLivePresetSwitch({
 					const channel = await creation.inspectLiveWizard(
 						scope,
 						receipt.requestKey,
+						owner ? undefined : restoredIntent(),
 					);
 					if (!mounted.current) return;
 					await finish(channel, owner);

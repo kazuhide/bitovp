@@ -40,7 +40,8 @@ export async function listRtmpInputs(
 				offline:
 					!signal.aborted &&
 					(e instanceof TypeError ||
-						(e instanceof ApiError && e.status >= 500)),
+						// The proxy also uses 502 for upstream permission and quota failures.
+						(e instanceof ApiError && (e.status === 503 || e.status === 504))),
 			};
 		}
 		const parsed = pageSchema.safeParse(body);
@@ -88,10 +89,14 @@ export function useRtmpSelection({
 }: Params) {
 	const [attempt, retry] = useState(0);
 	// Object identity distinguishes A -> B -> A, even if the first fetch ignores abort.
-	const selection = useMemo(
-		() => ({ active, account, identity, source, attempt }),
-		[active, account, identity, source, attempt],
+	const scope = useMemo(
+		() => ({ active, account, identity, source }),
+		[active, account, identity, source],
 	);
+	const selection = useMemo(() => ({ scope, attempt }), [scope, attempt]);
+	// A retry may recover from an outage with a different automatic destination.
+	// Preserve the observed ID across retries, never across account/plan changes.
+	const [observed, observe] = useState<{ scope: typeof scope; id: string }>();
 	const [reply, setReply] = useState<{
 		selection: typeof selection;
 		result: Result;
@@ -142,12 +147,24 @@ export function useRtmpSelection({
 		)
 			revoke(saved);
 	}, [saved, trusted, result, id]);
+	const automatic =
+		!id && result.kind === "ready" && result.items.length === 1
+			? result.items[0]
+			: undefined;
+	useLayoutEffect(() => {
+		if (automatic && observed?.scope !== scope)
+			observe({ scope, id: automatic.id });
+	}, [scope, automatic, observed]);
+	const replacement =
+		automatic && observed?.scope === scope && !same(automatic.id, observed.id)
+			? automatic
+			: undefined;
 	const mayUseSaved = trusted && result.kind === "failed" && result.offline;
 	const fallback = mayUseSaved && confirmed === selection;
 	const valid =
 		!active ||
 		fallback ||
-		(result.kind === "ready" && matches(result.items, id));
+		(!replacement && result.kind === "ready" && matches(result.items, id));
 	const current = () => live.current === snapshot;
 	async function verify(plan: unknown) {
 		if (!active) return current();
@@ -189,6 +206,10 @@ export function useRtmpSelection({
 		id,
 		active,
 		valid,
+		replacement,
+		confirmReplacement: () => {
+			if (replacement && current()) observe({ scope, id: replacement.id });
+		},
 		mayUseSaved,
 		fallback,
 		current,

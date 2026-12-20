@@ -61,7 +61,11 @@ export function ReviewTiming({
 				<span>
 					{limit
 						? t("liveEvaluation.limit", { minutes: limit })
-						: t("liveEvaluation.unlimited")}
+						: t(
+								draft.enabled
+									? "wizardGuide.encoderLimit"
+									: "liveEvaluation.unlimited",
+							)}
 				</span>
 				{onCap ? (
 					<Button variant="ghost" size="sm" onClick={onCap}>

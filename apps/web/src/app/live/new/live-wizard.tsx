@@ -160,7 +160,7 @@ import { missingPoisCredential } from "./pois-credential-select";
 import { useReservationReview } from "./reservation-review";
 import { ReviewTiming } from "./review-timing";
 import { useRtmpSelection } from "./rtmp-input";
-import { RtmpInputPicker } from "./rtmp-input-picker";
+import { RtmpInputPicker, RtmpReplacement } from "./rtmp-input-picker";
 import {
 	EMPTY_SCHEDULE_DRAFT,
 	type ScheduleDraft,
@@ -406,23 +406,26 @@ function LiveWizardForm({
 		restorePlanFocus,
 	} = useWizardPlanPlacement();
 	const planPreviewTab = useState<LivePlanPreviewTab>("json");
-	const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft>(
+	const formSchedule = useState<ScheduleDraft>(
 		history.current?.schedule ?? EMPTY_SCHEDULE_DRAFT,
 	);
 	const nameEdited = useRef(history.current?.nameEdited ?? false);
 	const livePresetDraft = useRef({ resume: history.current?.revision });
-	const [state, setFormState] = useState<LiveWizardState>(() => {
-		if (history.current) return history.current.state;
+	// Draft restoration preserves excluded fields from its base. Undo may
+	// contain a different account and in-memory keys, so use it only for display.
+	const [pristine] = useState<LiveWizardState>(() => {
 		const initial = newLiveState(
 			initialPreset,
-			isStorageLivePreset(initialPreset)
-				? initialOutputPrefix
-				: initialRelayPrefix,
+			history.current?.initialPrefix ??
+				(isStorageLivePreset(initialPreset)
+					? initialOutputPrefix
+					: initialRelayPrefix),
 		);
 		return initialAisaEnabled && configuredAisa && aisaFeatureUserId
 			? setAisaLiveEnabled({ ...initial, inputKind: "RTMP" }, true)
 			: initial;
 	});
+	const [state, setFormState] = useState(history.current?.state ?? pristine);
 	const setState = useCallback((update: SetStateAction<LiveWizardState>) => {
 		setFormState((previous) =>
 			clearUnsupportedLiveDrmAcls(
@@ -432,13 +435,21 @@ function LiveWizardForm({
 			),
 		);
 	}, []);
-	const draftBase = useRef(state);
+	const draftBase = useRef(pristine);
 	const [appliedDraftContext, setAppliedDraftContext] = useState<string | null>(
 		null,
 	);
 	// Plans the form cannot round-trip remain in expert mode for verbatim
 	// preview and submission until edited as JSON or discarded.
 	const [imported, setImported] = useState<ImportedLivePlan | null>(null);
+	// A JSON document has its own program slot. Editing it must not discard
+	// the intended stop, or replace the form's slot if the import is discarded.
+	const jsonSchedule = useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
+	const [scheduleDraft, setScheduleDraft] = imported
+		? jsonSchedule
+		: formSchedule;
+	const [jsonSlot, setJsonSlot] = jsonSchedule;
+	const [, setFormSlot] = formSchedule;
 	const [showImport, setShowImport] = useState(false);
 	const [importGeneration, setImportGeneration] = useState(0);
 	const [fileToLoad, setFileToLoad] = useState<ImportedLivePlan | null>(null);
@@ -540,6 +551,23 @@ function LiveWizardForm({
 		setDuplicateAwaitingReceipt(false);
 		setAppliedDuplicate(duplicateFrom);
 		const name = duplicate.data.name ?? duplicateFrom;
+		// A saved input belongs to the fetched channel, regardless of whether its
+		// plan can round-trip through the form. File edits never acquire this trust.
+		const original = liveChannelPlanSchema.safeParse(duplicate.data.plan);
+		const pinned = original.success ? original.data : undefined;
+		setSavedPin(
+			identity &&
+				pinned?.bitmovin.accountId &&
+				pinned.liveInput.kind === "RTMP" &&
+				pinned.liveInput.inputId
+				? {
+						account: pinned.bitmovin.accountId,
+						id: pinned.liveInput.inputId,
+						identity,
+					}
+				: undefined,
+		);
+
 		if (form.mode === "form") {
 			editablePlanSource.current = {
 				duplicateFrom,
@@ -552,17 +580,6 @@ function LiveWizardForm({
 			if (hasRelayLayout(form.state))
 				setCopiedPrefix(form.state.output.basePath);
 			const cloned = clearReservedKeySelection(form.state);
-			if (
-				cloned.inputKind === "RTMP" &&
-				cloned.rtmp.inputId &&
-				cloned.accountId &&
-				identity
-			)
-				setSavedPin({
-					account: cloned.accountId,
-					id: cloned.rtmp.inputId,
-					identity,
-				});
 			setState(cloned);
 			setImported(null);
 			draftBase.current = cloned;
@@ -623,11 +640,12 @@ function LiveWizardForm({
 			};
 			setState(editor.state);
 			draftBase.current = editor.state;
-			setScheduleDraft(EMPTY_SCHEDULE_DRAFT);
+			setFormSlot(imported ? jsonSlot : EMPTY_SCHEDULE_DRAFT);
 			setStep(0);
 			setImported(null);
 			setImportLoadedForEditing(true);
 		} else {
+			if (!imported) setJsonSlot(EMPTY_SCHEDULE_DRAFT);
 			setImported({
 				...fileToLoad,
 				formFields: editor.fields,
@@ -635,12 +653,18 @@ function LiveWizardForm({
 				rawNoticeKey: editor.rawNoticeKey,
 			});
 		}
-		setScheduleDraft(EMPTY_SCHEDULE_DRAFT);
 		setEstimate(undefined);
 		rememberDisclosure({});
 		setFileToLoad(null);
 		setShowImport(false);
-	}, [fileToLoad, creation.liveReceiptStatus, duplicateFrom, setState]);
+	}, [
+		fileToLoad,
+		creation.liveReceiptStatus,
+		duplicateFrom,
+		setState,
+		imported,
+		jsonSlot,
+	]);
 	const allCredentials = credentials.data ?? [];
 	const isMoq = state.output.kind === "MOQ";
 	const hasStorageMirrors = Boolean(
@@ -889,7 +913,19 @@ function LiveWizardForm({
 		if (receipt.draftDigest)
 			await draft.finishRecoveredLive(receipt.draftDigest, otherContext);
 	}
+	const restoredIntent = () =>
+		evaluation.ok && scheduleVerdict.ok
+			? liveWizardIntent(
+					state,
+					imported,
+					editablePlanSource.current,
+					duplicateFrom,
+					evaluation.plan,
+					scheduleVerdict.schedule,
+				)
+			: undefined;
 	const switching = useLivePresetSwitch({
+		restoredIntent,
 		enabled: normalWizard,
 		history,
 		creation,
@@ -909,17 +945,8 @@ function LiveWizardForm({
 		() => {
 			const legacy =
 				(creation.hasLegacyLiveReceipt || creation.hasReservationReceipt) &&
-				keyReview.required &&
-				evaluation.ok &&
-				scheduleVerdict.ok
-					? liveWizardIntent(
-							state,
-							imported,
-							editablePlanSource.current,
-							duplicateFrom,
-							evaluation.plan,
-							scheduleVerdict.schedule,
-						)
+				keyReview.required
+					? restoredIntent()
 					: undefined;
 			return async () => {
 				const channel = await creation.recoverReservedLive(
@@ -1403,6 +1430,7 @@ function LiveWizardForm({
 			label: t("wizard.bitmovinAccount"),
 		},
 		!rtmp.valid &&
+			!rtmp.replacement &&
 			!!state.accountId && {
 				step: 1,
 				id: "lw-rtmp-choice",
@@ -2557,6 +2585,7 @@ function LiveWizardForm({
 
 					{step === REVIEW_STEP && !imported ? (
 						<div id="lw-review" tabIndex={-1} className="space-y-3">
+							<RtmpReplacement choice={rtmp} />
 							{!aisaRequested && missing.length > 0 ? (
 								<section className="space-y-2 rounded-md border border-zinc-800 px-3 py-3">
 									<h3 className="font-medium text-amber-400 text-sm">

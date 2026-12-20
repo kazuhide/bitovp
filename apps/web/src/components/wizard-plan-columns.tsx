@@ -181,8 +181,12 @@ export function useWizardPlanPlacement(fullWidth = false) {
 				const target = element.matches(interactive)
 					? element
 					: (element.querySelector<HTMLElement>(
+							":enabled[aria-invalid=true]",
+						) ??
+						element.querySelector<HTMLElement>(
 							"input:not([type=hidden]):enabled,select:enabled,textarea:enabled",
-						) ?? element.querySelector<HTMLElement>(`${interactive},summary`));
+						) ??
+						element.querySelector<HTMLElement>(`${interactive},summary`));
 				if (target && !target.closest("[hidden],[inert]")) {
 					target.focus({ preventScroll: true });
 					if (document.activeElement === target) {

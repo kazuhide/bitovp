@@ -126,6 +126,13 @@ it("never pins a sole input automatically and requires fresh confirmation when r
 	expect(plan().liveInput).not.toHaveProperty("inputId");
 	expect(await verify(() => result.current.verify(plan()))).toBe(false);
 	expect(result.current.result).toEqual({ kind: "ready", items: [row(2)] });
+	expect(result.current.valid).toBe(false);
+	expect(await result.current.verify(plan())).toBe(false);
+	expect(apiFetch).toHaveBeenCalledTimes(2);
+	renderWithQuery(<RtmpInputPicker choice={result.current} />);
+	expect(screen.getByRole("alert")).toHaveTextContent("Studio · 00000002");
+	fireEvent.click(screen.getByRole("button", { name: "Use this input" }));
+	expect(result.current.valid).toBe(true);
 	expect(await verify(() => result.current.verify(plan()))).toBe(true);
 });
 it("distinguishes namesakes and verifies the chosen input and effective account on the wire", async () => {
@@ -181,7 +188,7 @@ it("only accepts explicit consent to keep an unchanged trusted ID during an outa
 	expect(result.current.mayUseSaved).toBe(false);
 });
 it.each([
-	401, 403, 404,
+	401, 403, 404, 429, 500, 502,
 ])("does not bypass a %d or known mismatch on retry", async (code) => {
 	apiFetch
 		.mockRejectedValueOnce(new ApiError(code, "rejected"))
@@ -215,5 +222,22 @@ it("refuses a disappeared pin even after an outage", async () => {
 	await waitFor(() => expect(result.current.result.kind).toBe("ready"));
 	act(() => result.current.retry());
 	await waitFor(() => expect(result.current.result.kind).toBe("failed"));
+	expect(result.current.mayUseSaved).toBe(false);
+});
+
+it("does not carry outage consent through an ambiguous upstream denial at preflight", async () => {
+	apiFetch
+		.mockRejectedValueOnce(new ApiError(504, "timeout"))
+		.mockRejectedValueOnce(new ApiError(502, "upstream failure"))
+		.mockRejectedValue(new TypeError("offline"));
+	const { result } = renderHook(() => useRtmpSelection(initialProps));
+	await waitFor(() => expect(result.current.mayUseSaved).toBe(true));
+	act(() => result.current.allowSaved(true));
+	expect(await verify(() => result.current.verify(plan(id(1))))).toBe(false);
+	expect(result.current.valid).toBe(false);
+	act(() => result.current.retry());
+	await waitFor(() =>
+		expect(result.current.result).toEqual({ kind: "failed", offline: true }),
+	);
 	expect(result.current.mayUseSaved).toBe(false);
 });

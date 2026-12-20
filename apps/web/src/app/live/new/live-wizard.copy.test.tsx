@@ -15,7 +15,8 @@ import {
 import { tryImportLiveChannelIntoWizard } from "./live-plan-to-wizard";
 import { LiveWizard } from "./live-wizard";
 
-const { apiFetch, push } = vi.hoisted(() => ({
+const { apiFetch, push, rtmpInputs } = vi.hoisted(() => ({
+	rtmpInputs: vi.fn(),
 	apiFetch: vi.fn(),
 	push: vi.fn(),
 }));
@@ -23,10 +24,7 @@ vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),
 	apiFetch: (...args: unknown[]) =>
 		String(args[0]).startsWith("/api/live/rtmp-inputs?")
-			? Promise.resolve({
-					items: [{ id: "00000000-0000-4000-8000-000000000001" }],
-					totalCount: 1,
-				})
+			? rtmpInputs()
 			: apiFetch(...args),
 }));
 vi.mock("next/navigation", () => ({
@@ -36,6 +34,10 @@ vi.mock("next/navigation", () => ({
 beforeEach(() => {
 	vi.clearAllMocks();
 	sessionStorage.clear();
+	rtmpInputs.mockResolvedValue({
+		items: [{ id: "00000000-0000-4000-8000-000000000001" }],
+		totalCount: 1,
+	});
 });
 
 it("shows the existing refusal when source conversion cannot rebuild an unresolved output", async () => {
@@ -288,6 +290,31 @@ function mockChannelCopy(plan: ReturnType<typeof rtmpCopyPlan>) {
 		return [];
 	});
 }
+
+it("allows an unchanged channel pin in the raw editor during an outage, but not after a JSON edit", async () => {
+	const plan = rtmpCopyPlan();
+	plan.liveInput.inputId = "12a38608-04f2-4f1e-832a-95aee7d9d95b";
+	plan.muxings[0].name = "Existing muxing";
+	mockChannelCopy(plan);
+	rtmpInputs.mockRejectedValue(new TypeError("offline"));
+	renderWithQuery(<LiveWizard duplicateFrom={sourceChannelId} />);
+	const edit = await screen.findByRole("button", { name: "Edit JSON" });
+	const option = await screen.findByRole("checkbox", {
+		name: "Use saved input",
+	});
+	expect(option).not.toBeChecked();
+	fireEvent.click(option);
+	fireEvent.click(edit);
+	loadJson({ ...plan, name: "Changed" });
+	await screen.findByRole("button", { name: "Edit JSON" });
+	await screen.findByText("Could not verify the input list");
+	expect(
+		screen.queryByRole("checkbox", { name: "Use saved input" }),
+	).toBeNull();
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+		false,
+	);
+});
 
 it.each([
 	["AC3", "DD"],

@@ -18,6 +18,8 @@ import type { ScheduleDraft } from "./schedule-section";
 
 export type LivePresetSnapshot = {
 	preset?: LivePreset;
+	/** Generated once at selection, before the user can edit the output. */
+	initialPrefix?: string;
 	state: LiveWizardState;
 	schedule?: ScheduleDraft;
 	nameEdited: boolean;
@@ -39,7 +41,7 @@ function fresh(preset?: LivePreset) {
 		isStorageLivePreset(preset) || preset === "mediapackage-v1"
 			? `live/${crypto.randomUUID()}`
 			: undefined;
-	return newLiveState(preset, prefix);
+	return { state: newLiveState(preset, prefix), initialPrefix: prefix };
 }
 
 export function nextLivePreset(
@@ -47,7 +49,7 @@ export function nextLivePreset(
 	source: LivePresetSnapshot,
 	account?: BitmovinAccountDto,
 ): LivePresetSnapshot {
-	const state = fresh(preset);
+	const { state, initialPrefix } = fresh(preset);
 	if (account && account.id === source.state.accountId) {
 		state.accountId = account.id;
 		state.cloudRegion = account.defaults?.cloudRegion ?? state.cloudRegion;
@@ -66,6 +68,7 @@ export function nextLivePreset(
 	}
 	return {
 		preset,
+		initialPrefix,
 		state: syncArchivePath(state),
 		nameEdited: source.nameEdited,
 	};
@@ -84,7 +87,7 @@ export function useLivePresetHistory(
 		// Do not render another user's captured fields, even for one frame.
 		setSelection({
 			owner,
-			current: { preset, state: fresh(preset), nameEdited: false },
+			current: { preset, ...fresh(preset), nameEdited: false },
 		});
 	}
 	return {

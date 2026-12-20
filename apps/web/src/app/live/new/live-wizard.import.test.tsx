@@ -271,6 +271,73 @@ it("imports into editable wizard and saves edited plan separately without creati
 		plan: { name: "Edited imported Live" },
 	});
 });
+it.each([
+	"discard",
+	"submit",
+	"form",
+])("isolates a JSON schedule and retains the stop across editing (%s)", async (action) => {
+	const raw = plan();
+	raw.muxings[0].name = "Imported muxing";
+	raw.start.autoShutdown = { streamTimeoutMinutes: 10 };
+	const previous = apiFetch.getMockImplementation();
+	apiFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+		url === "/api/live-channels"
+			? { id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee9" }
+			: previous?.(url, init),
+	);
+	renderWithQuery(<LiveWizard />);
+	const review = () =>
+		fireEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	const field = (key: string) =>
+		document.getElementById(key) as HTMLInputElement;
+	const enable = () => fireEvent.click(field("lw-schedule-enabled"));
+	const fill = (key: string, value: string) =>
+		fireEvent.change(field(key), { target: { value } });
+	review();
+	enable();
+	fill("sch-end", "2038-01-01T12:00");
+	load(raw);
+	await screen.findByRole("button", { name: "Edit JSON" });
+	expect(field("lw-schedule-enabled")).not.toBeChecked();
+	enable();
+	fill("sch-up", "2038-01-02T10:00");
+	fill("sch-start", "2038-01-02T10:05");
+	fill("sch-end", "2038-01-02T10:30");
+	fireEvent.click(screen.getByRole("button", { name: "Edit JSON" }));
+	raw.start.autoShutdown.streamTimeoutMinutes = 90;
+	if (action === "form") delete raw.muxings[0].name;
+	fireEvent.change(screen.getByLabelText("Live channel plan JSON"), {
+		target: { value: JSON.stringify(raw) },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Load plan" }));
+	if (action === "form") {
+		await screen.findByLabelText("Channel name");
+		review();
+	} else await screen.findByRole("button", { name: "Edit JSON" });
+	expect(field("lw-schedule-enabled")).toBeChecked();
+	expect(field("sch-end").value).toBe("2038-01-02T10:30");
+	if (action === "discard") {
+		fireEvent.click(screen.getByRole("button", { name: "Discard import" }));
+		expect(field("sch-end").value).toBe("2038-01-01T12:00");
+		load(raw);
+		await screen.findByRole("button", { name: "Edit JSON" });
+		expect(field("lw-schedule-enabled")).not.toBeChecked();
+	} else if (action === "submit") {
+		const create = screen.getByRole("button", {
+			name: "Create channel (imported plan)",
+		});
+		await waitFor(() => expect(create).toBeEnabled());
+		fireEvent.click(create);
+		await waitFor(() => expect(push).toHaveBeenCalled());
+		const write = apiFetch.mock.calls.find(
+			([url, init]) => url === "/api/live-channels" && init?.method === "POST",
+		);
+		expect(JSON.parse(write?.[1].body).schedule.programEndAt).toBe(
+			new Date("2038-01-02T10:30").toISOString(),
+		);
+	}
+});
+
 it("keeps repeated rendition keys in the JSON editor for repair", async () => {
 	const raw = plan();
 	raw.renditions.splice(2, 0, { ...raw.renditions[1] });

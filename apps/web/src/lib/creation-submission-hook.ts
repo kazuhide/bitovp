@@ -144,11 +144,17 @@ export function useCreationSubmission(
 				return null;
 			}
 		},
-		async inspectLiveWizard(target: string, requestKey: string) {
+		async inspectLiveWizard(
+			target: string,
+			requestKey: string,
+			restored?: { request: unknown; equivalentLiveRequest?: unknown },
+		) {
+			// The currently open form can explain a legacy digest only in its own scope.
+			const match = target === context ? restored : undefined;
 			return wizardClient(target).recoverReservedLive(
+				match?.request,
 				undefined,
-				undefined,
-				undefined,
+				match?.equivalentLiveRequest,
 				undefined,
 				requestKey,
 			);

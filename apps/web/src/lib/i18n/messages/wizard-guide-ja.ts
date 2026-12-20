@@ -23,6 +23,8 @@ export const wizardGuide = {
 	notFound: "現在のアカウントの入力を選び直してください。",
 	saved: "保存済みの指定を照合できませんでした",
 	confirm: "保存済みの指定を使う",
+	changedInput: "RTMP の自動選択先が変わりました。",
+	acceptInput: "この入力で続ける",
 	recheck: "入力の登録内容が変わりました。送信先を確認してください。",
 	raw: "プランの RTMP 入力とアカウントを確認してから、原文を修正して再度取り込んでください。",
 	target: "配信先",
@@ -67,6 +69,7 @@ export const wizardGuide = {
 	need: "{field}を確認してください",
 	noInput: "入力の停止や接続待ちの時間によっては、上限より先に停止します。",
 	demo: "デモの模擬操作です。チャンネルの起動や課金は発生しません。",
+	encoderLimit: "エンコーダーによる追加の時間制限なし",
 	editJSON: "上限はプランの JSON で変更できます。",
 	checkTags:
 		"タグの出力を停止する場合は「SCTE-35 を広告マーカーに反映」をオフにします。",

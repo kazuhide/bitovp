@@ -282,7 +282,10 @@ export function createSubmissionClient(
 				throw new CreationSubmissionError("pendingReservation");
 			return;
 		}
-		if (outstanding.some((item) => item.digest !== digest || !item.lookupMiss))
+		if (
+			outstanding.length > 1 ||
+			outstanding.some((item) => item.digest !== digest || !item.lookupMiss)
+		)
 			throw new CreationSubmissionError("pendingReservation");
 	}
 	return {
@@ -340,16 +343,31 @@ export function createSubmissionClient(
 			let receipt = reservedReceipt();
 			let requestDigest = receipt?.reservedDigest;
 			if (wizardRequestKey !== undefined) {
-				receipt = wizard
-					? read().pending.find(
-							(item) => !item.spent && item.requestKey === wizardRequestKey,
+				const selected = wizard
+					? read().pending.filter(
+							(item) => item.requestKey === wizardRequestKey,
 						)
-					: undefined;
-				if (!receipt) throw new CreationSubmissionError("pendingReservation");
-				// A pre-marker wizard sent its intent verbatim. New receipts
-				// always record the exact canonical wire hash, even after edits.
-				requestDigest =
-					receipt.reservedDigest ?? receipt.wizardDigest ?? receipt.digest;
+					: [];
+				receipt = selected[0];
+				if (selected.length !== 1 || !receipt || receipt.spent || build)
+					throw new CreationSubmissionError("pendingReservation");
+				requestDigest = receipt.reservedDigest ?? receipt.wizardDigest;
+				if (!requestDigest) {
+					// An older wizard kept only the intent hash. JSON.stringify orders
+					// integer keys numerically, while the server orders them lexically.
+					// Without an exact match we can only inspect the stored hash.
+					requestDigest = receipt.digest;
+					for (const candidate of [intent, equivalentLiveRequest]) {
+						if (candidate === undefined) continue;
+						const serialized = canonicalJson(candidate);
+						if ((await sha256(serialized)) !== receipt.digest) continue;
+						requestDigest = await sha256(
+							canonicalCreateRequestJson(JSON.parse(serialized)),
+						);
+						matchesLegacyWizard = true;
+						break;
+					}
+				}
 			}
 			if (wizard && receipt?.reservedDigest && !receipt.currentLiveReceipt) {
 				// The first version with wire digests did not bind the generated
@@ -681,15 +699,23 @@ export function createSubmissionClient(
 						const reserved = live && compatibility?.reservedLive && !relayRetry;
 						if (protect) {
 							if (!fresh) {
+								const storedWire =
+									pending.reservedDigest ?? pending.wizardDigest;
 								if (
 									pending.spent ||
 									!pending.lookupMiss ||
-									(pending.reservedDigest ??
-										pending.wizardDigest ??
-										pending.digest) !== wizardDigest
+									pending.digest !== digest ||
+									!wizardDigest ||
+									(storedWire && storedWire !== wizardDigest)
 								)
 									throw new CreationSubmissionError("pendingReservation");
 								beforeSend?.();
+								// A verified same-intent retry upgrades the old receipt before
+								// dispatch, so a second lost response needs no restored plan.
+								if (!storedWire) {
+									if (reserved) pending.reservedDigest = wizardDigest;
+									else pending.wizardDigest = wizardDigest;
+								}
 								delete pending.lookupMiss;
 								write(current);
 							}
@@ -778,7 +804,8 @@ export function createSubmissionClient(
 								[400, 403, 404, 409, 422].includes(error.status) &&
 								creationErrorCode(error) !== "CREATE_REQUEST_CONFLICT"
 							) {
-								if (protect && fresh) forgetReservation(pending, true);
+								// Imports and AISA share the normal wizard’s receipt scope.
+								if (wizard && fresh) forgetReservation(pending, true);
 								else if (!protect && reserved && !outstanding)
 									forgetReservation(pending, false);
 							}

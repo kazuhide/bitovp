@@ -301,3 +301,20 @@ it("clears the old input when the account changes even with RTMP temporarily hid
 			),
 	).toEqual(accounts);
 });
+
+it("opens playback settings and focuses DASH when only DASH needs correction", async () => {
+	renderWithQuery(<LiveWizard />);
+	await userEvent.click(screen.getByRole("button", { name: "4. Output" }));
+	await userEvent.click(
+		screen.getByText(/^Playback URLs/, { selector: "summary" }),
+	);
+	const dash = screen.getByLabelText("DASH playback URL");
+	fireEvent.change(dash, { target: { value: "broken" } });
+	expect(dash).toHaveAttribute("aria-invalid", "true");
+	await userEvent.click(screen.getByRole("button", { name: "8. Review" }));
+	await userEvent.click(
+		screen.getByRole("button", { name: "Playback URLs · Open Output" }),
+	);
+	expect(screen.getByLabelText("DASH playback URL")).toHaveFocus();
+	expect(screen.getByLabelText("DASH playback URL")).toHaveValue("broken");
+});

@@ -142,7 +142,11 @@ import {
 } from "./sources-section";
 import { SpritesSection } from "./sprites-section";
 import { StandaloneVodAnalysisOptions } from "./standalone-vod-analysis-options";
-import { GcsRegionControl, StorageLocation } from "./storage-location";
+import {
+	GcsRegionControl,
+	StorageLocation,
+	storageFieldTarget,
+} from "./storage-location";
 import {
 	BROWSABLE_STORAGE_PROVIDERS,
 	inputKindForProvider,
@@ -716,7 +720,7 @@ export function VodWizard({
 		goToWizardField(
 			target === 4 && muxing
 				? () => revealMuxingIssue(muxingEditor.current, muxing)
-				: (fieldId ?? "wz-step"),
+				: storageFieldTarget(fieldId ?? "wz-step"),
 			step === target ? undefined : navigate,
 		);
 	};

@@ -635,3 +635,10 @@ it("warns about provisioning time across midnight without mutating a valid 20-mi
 		now.mockRestore();
 	}
 });
+
+it("keeps the scheduled stop distinct from an unset encoder timeout", () => {
+	renderWithQuery(<ReviewTiming draft={DRAFT} onPatch={vi.fn()} />);
+	expect(screen.queryByText("No runtime limit")).toBeNull();
+	expect(screen.getByText("No additional encoder time limit")).toBeVisible();
+	expect(screen.getByText(/Runtime-limit estimate/i)).toBeVisible();
+});

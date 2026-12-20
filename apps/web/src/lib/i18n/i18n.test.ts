@@ -279,7 +279,7 @@ describe("catalogue parity", () => {
 		// Includes the Live receipt check and relay retry actions.
 		// Includes clearing unavailable SCTE-35 targets and confirming all manifests.
 		// Short wizard labels and accessible control names.
-		pinWithDriftAid(short.size, 4828, "short");
+		pinWithDriftAid(short.size, 4831, "short");
 	});
 
 	/**

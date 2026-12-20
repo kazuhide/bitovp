@@ -6,6 +6,23 @@ import { Input, SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
 import type { RtmpSelection } from "./rtmp-input";
 
+export function RtmpReplacement({ choice }: { choice: RtmpSelection }) {
+	const { t } = useT();
+	const item = choice.replacement;
+	if (!item) return null;
+	return (
+		<div className="flex flex-wrap items-center gap-2 text-sm">
+			<p role="alert" className="wrap-anywhere text-amber-400">
+				{t("wizardGuide.changedInput")}{" "}
+				{[item.name?.trim(), item.id.slice(-8)].filter(Boolean).join(" · ")}
+			</p>
+			<Button variant="secondary" size="sm" onClick={choice.confirmReplacement}>
+				{t("wizardGuide.acceptInput")}
+			</Button>
+		</div>
+	);
+}
+
 export function RtmpInputPicker({
 	choice,
 	onSelect,
@@ -80,6 +97,8 @@ export function RtmpInputPicker({
 						</Button>
 					) : null}
 				</div>
+			) : choice.replacement ? (
+				<RtmpReplacement choice={choice} />
 			) : items.length === 1 && !id ? (
 				<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 					<span>{t("wizardGuide.auto")}</span>
@@ -108,7 +127,10 @@ export function RtmpInputPicker({
 					{t("wizardGuide.notFound")}
 				</p>
 			) : null}
-			{!onSelect && !choice.valid && result.kind === "ready" ? (
+			{!onSelect &&
+			!choice.valid &&
+			!choice.replacement &&
+			result.kind === "ready" ? (
 				<p role="alert">{t("wizardGuide.raw")}</p>
 			) : null}
 			{onSelect && result.kind !== "idle" && (

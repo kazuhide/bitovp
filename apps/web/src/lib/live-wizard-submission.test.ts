@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { createSubmissionClient } from "./creation-submission";
 import { canonicalCreateRequestJson } from "./creation-submission-contract";
-import { sha256 } from "./creation-submission-digest";
+import { creationIntentDigest, sha256 } from "./creation-submission-digest";
 
 const identity = ["org", "user", "live", "wizard:preset:moq"];
 const options = {
@@ -23,11 +23,11 @@ const reload = (scope = identity, beforeSend?: () => void) =>
 const payload = (index: number) => JSON.parse(send.mock.calls[index]?.[1].body);
 const key = (index: number) =>
 	send.mock.calls[index]?.[1].headers["Idempotency-Key"];
-const inspect = (requestKey: string) =>
+const inspect = (requestKey: string, intent?: unknown, equivalent?: unknown) =>
 	reload().recoverReservedLive(
+		intent,
 		undefined,
-		undefined,
-		undefined,
+		equivalent,
 		undefined,
 		requestKey,
 	);
@@ -109,6 +109,101 @@ it.each([
 	expect(reload().liveWizardRequests()).toEqual([]);
 });
 
+const numeric = {
+	plan: { ...request.plan, customData: { "2": "second", "10": "tenth" } },
+};
+
+it.each([
+	"exact",
+	"equivalent",
+])("uses the wire digest of the %s restored intent for an older ordinary receipt", async (kind) => {
+	const wire = await sha256(canonicalCreateRequestJson(numeric));
+	const intent = await creationIntentDigest(numeric);
+	expect(wire).not.toBe(intent);
+	await expect(
+		reload().submit(numeric, undefined, { currentLiveWizard: true }),
+	).rejects.toThrow("lost");
+	const conflict = new ApiError(409, "conflict", {
+		code: "CREATE_REQUEST_CONFLICT",
+	});
+	send.mockRejectedValueOnce(conflict);
+	await expect(inspect(key(0), other)).rejects.toBe(conflict);
+	expect(payload(1)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: intent,
+	});
+	await expect(reload().submit(numeric, undefined, options)).rejects.toThrow(
+		"pendingReservation",
+	);
+	send.mockResolvedValueOnce(channel);
+	const result =
+		kind === "exact"
+			? await inspect(key(0), numeric)
+			: await inspect(key(0), other, numeric);
+	expect(result.id).toBe(channel.id);
+	expect(payload(2)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: wire,
+	});
+	expect(key(1)).toBe(key(0));
+	expect(key(2)).toBe(key(0));
+	expect(reload().liveWizardRequests()).toEqual([]);
+});
+
+it("upgrades an old ordinary receipt on an identical retry after a miss, even if the reply is lost", async () => {
+	await expect(
+		reload().submit(numeric, undefined, { currentLiveWizard: true }),
+	).rejects.toThrow("lost");
+	send.mockRejectedValueOnce(missing);
+	await expect(inspect(key(0))).rejects.toThrow("pendingReservation");
+	await expect(reload().submit(other, undefined, options)).rejects.toThrow(
+		"pendingReservation",
+	);
+	await expect(reload().submit(numeric, undefined, options)).rejects.toThrow(
+		"lost",
+	);
+	expect(key(2)).toBe(key(0));
+	expect(payload(2)).toEqual(numeric);
+	expect(reload().liveWizardRequests()).toEqual([
+		{ kind: "ordinary", requestKey: key(0), lookupMiss: false },
+	]);
+	expect(JSON.stringify(sessionStorage)).not.toContain("second");
+	send.mockResolvedValueOnce(channel);
+	await inspect(key(0));
+	expect(key(3)).toBe(key(0));
+	expect(payload(3)).toEqual({
+		mode: "inspectLiveCreation",
+		requestDigest: await sha256(canonicalCreateRequestJson(numeric)),
+	});
+});
+
+it.each([
+	"duplicate key",
+	"different wire digest",
+])("never retries ambiguous wizard records (%s)", async (reason) => {
+	await expect(
+		reload().submit(numeric, undefined, { currentLiveWizard: true }),
+	).rejects.toThrow("lost");
+	const stored = sessionStorage.key(0);
+	if (!stored) throw new Error("missing receipt");
+	const saved = JSON.parse(sessionStorage.getItem(stored) ?? "");
+	saved.pending[0].lookupMiss = true;
+	if (reason === "duplicate key") saved.pending.push({ ...saved.pending[0] });
+	else
+		saved.pending[0].wizardDigest = await sha256(
+			canonicalCreateRequestJson(other),
+		);
+	sessionStorage.setItem(stored, JSON.stringify(saved));
+	if (reason === "duplicate key")
+		await expect(inspect(key(0), numeric)).rejects.toThrow(
+			"pendingReservation",
+		);
+	await expect(reload().submit(numeric, undefined, options)).rejects.toThrow(
+		"pendingReservation",
+	);
+	expect(send).toHaveBeenCalledTimes(1);
+});
+
 it.each([
 	false,
 	true,
@@ -153,6 +248,38 @@ it.each([
 	expect(reload().liveWizardRequests()).toEqual([
 		{ kind: "ordinary", requestKey: key(1), lookupMiss: false },
 	]);
+});
+
+it.each([
+	["raw import", undefined],
+	["editable import or AISA", { currentLiveWizard: true }],
+	["reserved import", { currentLiveWizard: true, reservedLive: true }],
+] as const)("unblocks normal creation after a rejected %s in the same wizard", async (_, compatibility) => {
+	const scope = ["org", "user", "live", "wizard:new"];
+	const rejection = new ApiError(422, "invalid schedule");
+	send.mockRejectedValueOnce(rejection);
+	await expect(
+		reload(scope).submit(request, undefined, compatibility),
+	).rejects.toBe(rejection);
+	expect(reload(scope).liveWizardRequests()).toEqual([]);
+	send.mockResolvedValueOnce(channel);
+	await expect(
+		reload(scope).submit(other, undefined, options),
+	).resolves.toEqual(channel);
+	expect(key(1)).not.toBe(key(0));
+});
+
+it("retains an unresolved import when another import is rejected", async () => {
+	await expect(reload().submit(request)).rejects.toThrow("lost");
+	const prior = reload().liveWizardRequests();
+	expect(prior).toHaveLength(1);
+	send.mockRejectedValueOnce(new ApiError(422, "invalid schedule"));
+	await expect(reload().submit(other)).rejects.toThrow("invalid schedule");
+	expect(reload().liveWizardRequests()).toEqual(prior);
+	await expect(reload().submit(other, undefined, options)).rejects.toThrow(
+		"pendingReservation",
+	);
+	expect(send).toHaveBeenCalledTimes(2);
 });
 
 it("keeps ambiguous responses and access failures until an explicit deletion", async () => {

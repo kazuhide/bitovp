@@ -158,6 +158,96 @@ it("switches A to B to C, undoes to B once, then offers A's saved draft", async 
 	noSubmission();
 });
 
+it.each([
+	["same", accountId],
+	["different", "00000000-0000-4000-8000-000000000604"],
+	["removed", "00000000-0000-4000-8000-000000000605"],
+	["omitted", undefined],
+] as const)("restores a newer draft over Undo without carrying an RTMP key (%s account)", async (scenario, savedAccount) => {
+	const api = apiFetch.getMockImplementation();
+	apiFetch.mockImplementation(async (url: string) =>
+		url === "/api/bitmovin-accounts" && scenario === "different"
+			? [
+					{ id: accountId, label: "Account" },
+					{ id: savedAccount, label: "Another account" },
+				]
+			: api?.(url),
+	);
+	renderWithQuery(<LiveWizard />);
+	await screen.findByRole("option", { name: "Account" });
+	change("lw-account", accountId);
+	change("lw-name", "Original form");
+	step("2. Sources");
+	change("lw-input-kind", "RTMP");
+	change("lw-streamkey", "UndoOnlyKey");
+	step("1. Basics");
+	change("lw-preset", "moq");
+	await selected("moq");
+	expect(localStorage.getItem(key("new"))).not.toContain("UndoOnlyKey");
+	// A second tab replaces the source draft while this tab edits MoQ.
+	const saved = writeWizardDraft(
+		key("new"),
+		"live",
+		{
+			...newLiveState(),
+			inputKind: "RTMP",
+			name: "Another tab",
+			accountId: savedAccount,
+		},
+		0,
+	);
+	step("Undo");
+	await selected("");
+	expect(document.getElementById("lw-name")).toHaveValue("Original form");
+	fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	await screen.findByDisplayValue("Another tab");
+	expect(document.getElementById("lw-account")).toHaveValue(savedAccount ?? "");
+	if (scenario === "removed")
+		expect(document.getElementById("lw-account")).toHaveAttribute(
+			"aria-invalid",
+			"true",
+		);
+	expect(localStorage.getItem(key("new"))).toBe(saved);
+	step("2. Sources");
+	expect(document.getElementById("lw-streamkey")).toHaveValue("");
+	noSubmission();
+});
+
+it("uses the selected preset's generated folder when a replacement draft lacks its output", async () => {
+	renderWithQuery(
+		<LiveWizard
+			initialPreset="live-archive-mp4"
+			initialOutputPrefix="live/initial"
+		/>,
+	);
+	await screen.findByRole("option", { name: "Account" });
+	change("lw-preset", "ott-1080p-abr");
+	await selected("ott-1080p-abr");
+	step("4. Output");
+	const folder = document.getElementById("lw-out-base");
+	if (!(folder instanceof HTMLInputElement))
+		throw new Error("Missing output folder");
+	const generated = folder.value;
+	expect(generated).toMatch(/^live\/[a-f0-9-]{36}$/);
+	change("lw-out-base", "live/edited");
+	step("1. Basics");
+	change("lw-preset", "moq");
+	await selected("moq");
+	writeWizardDraft(
+		key("preset:ott-1080p-abr"),
+		"live",
+		{ ...newLiveState("ott-1080p-abr"), output: undefined },
+		3,
+	);
+	step("Undo");
+	await selected("ott-1080p-abr");
+	fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	await waitFor(() =>
+		expect(document.getElementById("lw-out-base")).toHaveValue(generated),
+	);
+	noSubmission();
+});
+
 it("uses fresh generated names, retains an unresolved target immediately on undo", async () => {
 	const saved = writeWizardDraft(
 		key("preset:moq"),

@@ -943,9 +943,21 @@ function LiveWizardForm({
 		(creation.hasLegacyLiveReceipt && keyReview.required);
 	const recovery = useWizardSubmission(
 		() => {
+			// An old ordinary creation has no wire digest. Inspect its original
+			// key even if the open form can no longer reproduce its exact body.
+			const single =
+				creation.canInspectSingleLegacyWizard &&
+				!creation.hasReservationReceipt &&
+				!keyReview.required;
+			const receipts = single
+				? creation.liveWizardRequests()?.filter((r) => r.kind === "legacy")
+				: undefined;
+			const requestKey =
+				receipts?.length === 1 ? receipts[0]?.requestKey : undefined;
 			const legacy =
-				(creation.hasLegacyLiveReceipt || creation.hasReservationReceipt) &&
-				keyReview.required
+				requestKey ||
+				((creation.hasLegacyLiveReceipt || creation.hasReservationReceipt) &&
+					keyReview.required)
 					? restoredIntent()
 					: undefined;
 			return async () => {
@@ -953,6 +965,8 @@ function LiveWizardForm({
 					legacy?.request,
 					undefined,
 					legacy?.equivalentLiveRequest,
+					undefined,
+					requestKey,
 				);
 				await finishLiveReceipt(channel);
 				return channel;

@@ -159,6 +159,13 @@ it("upgrades an old ordinary receipt on an identical retry after a miss, even if
 	await expect(reload().submit(other, undefined, options)).rejects.toThrow(
 		"pendingReservation",
 	);
+	await expect(
+		reload().submit(numeric, undefined, {
+			...options,
+			generatedParent: "live/custom/output",
+		}),
+	).rejects.toThrow("storage");
+	expect(send).toHaveBeenCalledTimes(2);
 	await expect(reload().submit(numeric, undefined, options)).rejects.toThrow(
 		"lost",
 	);
@@ -169,7 +176,10 @@ it("upgrades an old ordinary receipt on an identical retry after a miss, even if
 	]);
 	expect(JSON.stringify(sessionStorage)).not.toContain("second");
 	send.mockResolvedValueOnce(channel);
-	await inspect(key(0));
+	const recovered = await inspect(key(0));
+	expect(recovered.generatedParent).toBe(options.generatedParent);
+	// The same wire plan cannot prove which original form draft was sent.
+	expect(recovered.draftDigest).toBeUndefined();
 	expect(key(3)).toBe(key(0));
 	expect(payload(3)).toEqual({
 		mode: "inspectLiveCreation",

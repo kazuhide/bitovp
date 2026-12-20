@@ -164,6 +164,7 @@ export function useCreationSubmission(
 			buildBody?: CreationBody,
 			equivalentLiveRequest?: unknown,
 			relayRootBuild?: CreationBody,
+			wizardRequestKey?: string,
 		) {
 			const { identity, headers, beforeSend } = authorize();
 			try {
@@ -176,6 +177,7 @@ export function useCreationSubmission(
 					buildBody,
 					equivalentLiveRequest,
 					relayRootBuild,
+					wizardRequestKey,
 				);
 			} catch (error) {
 				if (

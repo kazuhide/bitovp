@@ -716,6 +716,19 @@ export function createSubmissionClient(
 									if (reserved) pending.reservedDigest = wizardDigest;
 									else pending.wizardDigest = wizardDigest;
 								}
+								// An identical retry confirms the generated folder, but cannot
+								// establish which local draft produced the original wire payload.
+								if (
+									!pending.generatedParent &&
+									compatibility?.generatedParent !== undefined
+								) {
+									const parent = liveDraft.shape.generatedParent.safeParse(
+										compatibility.generatedParent,
+									);
+									if (!parent.success)
+										throw new CreationSubmissionError("storage");
+									pending.generatedParent = parent.data;
+								}
 								delete pending.lookupMiss;
 								write(current);
 							}

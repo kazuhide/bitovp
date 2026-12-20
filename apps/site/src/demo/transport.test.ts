@@ -816,6 +816,113 @@ describe("isolated demo transport", () => {
 		expect(assetFetch).toHaveBeenCalledTimes(1);
 	});
 
+	it("refuses QC-bearing VOD submissions when QC is disabled but keeps plain plans and confirmed receipts", async () => {
+		const { transport, advance, storage, assetFetch } = fixture();
+		const path = "/api/encoding-jobs";
+		const plan = demoVodPlan();
+		const measured = { ...plan, qc: { vmaf: true } };
+		const replay = () =>
+			transport.fetch(path, post({ plan: measured }, "measured"));
+		const initial = await replay();
+		expect(initial.status).toBe(201);
+		const { id } = await initial.json();
+		advance(9_000);
+		transport.runtime.setFlags({ qcVmaf: false, gpu: false });
+		const saved = storage.getItem(DEMO_STORAGE_KEY);
+		expect(await (await replay()).json()).toEqual({ id });
+		const gate = {
+			rules: [{ metric: "VMAF_MEAN", scope: "OVERALL", gte: 80 }],
+			onFail: "MARK_ONLY",
+		};
+		for (const fields of [
+			{ qc: { vmaf: true } },
+			{ qc: { vmaf: false, psnr: true } },
+			{ qc: { vmaf: false, banding: true } },
+			{ qc: { vmaf: false, gate } },
+			{ qc: { vmaf: false, fileQc: {} } },
+			{
+				intakeQc: {
+					reportId: crypto.randomUUID(),
+					targetDigest: "a".repeat(64),
+				},
+			},
+		]) {
+			const blocked = await transport.fetch(
+				path,
+				post({ plan: { ...plan, ...fields } }),
+			);
+			expect(blocked.status, JSON.stringify(fields)).toBe(422);
+			expect((await blocked.json()).error).toMatch(/Settings.*qc/);
+		}
+		const rerun = () =>
+			transport.fetch(`${path}/${id}/re-run-as-new`, post({}));
+		expect((await rerun()).status).toBe(400);
+		expect(storage.getItem(DEMO_STORAGE_KEY)).toBe(saved);
+		expect((await transport.fetch(path, post({ plan }))).status).toBe(201);
+		const automatic = { backend: "LOCAL", localMode: "AUTO" };
+		const dormant = { ...plan, qc: { vmaf: false, execution: automatic } };
+		expect((await transport.fetch(path, post({ plan: dormant }))).status).toBe(
+			201,
+		);
+		transport.runtime.setFlags({ qcVmaf: true });
+		expect((await rerun()).status).toBe(201);
+		expect(
+			(
+				await transport.fetch(
+					path,
+					post({ plan: { ...plan, qc: { vmaf: true, execution: automatic } } }),
+				)
+			).status,
+		).toBe(409);
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
+
+	it("holds Watch arrivals and work order previews that use QC after it is switched off", async () => {
+		const { transport, storage, assetFetch } = fixture();
+		const get = async (url: string) => (await transport.fetch(url)).json();
+		const [rule] = await get("/api/watch-rules");
+		const path = `/api/presets/${rule.presetId}`;
+		const template = await get(path);
+		const updated = await transport.fetch(path, {
+			method: "PATCH",
+			body: JSON.stringify({
+				expectedUpdatedAt: template.updatedAt,
+				plan: { ...template.body, qc: { vmaf: true } },
+			}),
+		});
+		expect(updated.status).toBe(200);
+		transport.runtime.setFlags({ qcVmaf: false });
+		const saved = storage.getItem(DEMO_STORAGE_KEY);
+		const simulate = () =>
+			transport.fetch(`/api/watch-rules/${rule.id}/simulate`, post({}));
+		expect((await simulate()).status).toBe(422);
+		expect(storage.getItem(DEMO_STORAGE_KEY)).toBe(saved);
+		expect((await get("/api/watch-rules"))[0].objects).toEqual(rule.objects);
+		const order = await transport.fetch(
+			"/api/work-orders",
+			post({
+				format: "JSON",
+				document: JSON.stringify([
+					{ id: "one", source: "samples/bbb-10s-1080p.mp4" },
+				]),
+				defaultTemplateId: rule.presetId,
+				aisaSelection: "OFF",
+				seed: "a".repeat(32),
+				pricing: {
+					monthlyRepeats: 1,
+					aisaBilling: "CONTRACT",
+					paygAisaAllowanceMinutes: 0,
+				},
+			}),
+		);
+		const [row] = (await order.json()).rows;
+		expect(row.errors).toContain("QC_DISABLED");
+		expect(row.launchDigest).toBeUndefined();
+		transport.runtime.setFlags({ qcVmaf: true });
+		expect((await simulate()).ok).toBe(true);
+		expect(assetFetch).not.toHaveBeenCalled();
+	});
+
 	it("creates, progresses, replays, and reloads a VOD job entirely in local storage", async () => {
 		const context = fixture();
 		const plan = demoVodPlan();
@@ -1080,7 +1187,7 @@ describe("isolated demo transport", () => {
 		).toEqual(created.id);
 	});
 
-	it("rejects runtime cap edits rather than confirming an unenforced limit", async () => {
+	it("persists simulated runtime cap edits on the demo channel", async () => {
 		const { transport, assetFetch } = fixture();
 		const response = await transport.fetch(
 			`/api/live-channels/${DEMO_LIVE_CHANNEL_ID}`,
@@ -1089,16 +1196,17 @@ describe("isolated demo transport", () => {
 				body: JSON.stringify({ maxRunMinutes: 5 }),
 			},
 		);
-		expect(response.status).toBe(501);
-		expect((await response.json()).error).toMatch(/runtime|cap|limit/i);
+		expect(response.status).toBe(200);
+		expect((await response.json()).maxRunMinutes).toBe(5);
 		const channel = await (
 			await transport.fetch(`/api/live-channels/${DEMO_LIVE_CHANNEL_ID}`)
 		).json();
-		expect(channel.maxRunMinutes).toBeNull();
+		expect(channel.maxRunMinutes).toBe(5);
+		expect(channel.health.maxRunMinutes).toBe(5);
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 
-	it("rejects schedule mutations and keeps the Live schedule list safe to render", async () => {
+	it("rejects invalid schedule mutations and keeps the Live schedule list safe to render", async () => {
 		const { transport, assetFetch } = fixture();
 		const path = `/api/live-channels/${DEMO_LIVE_CHANNEL_ID}/schedules`;
 		const responses = [];
@@ -1107,18 +1215,18 @@ describe("isolated demo transport", () => {
 				await transport.fetch(path, post({ action: "START", autoLeadTime })),
 			);
 		}
-		expect(responses.map((response) => response.status)).toEqual([501, 501]);
+		expect(responses.map((response) => response.status)).toEqual([400, 400]);
 		for (const response of responses)
 			expect((await response.json()).error).toMatch(/schedul/i);
 		expect(await (await transport.fetch(path)).json()).toEqual([]);
 		const deleted = await transport.fetch(`${path}/demo-schedule`, {
 			method: "DELETE",
 		});
-		expect(deleted.status).toBe(501);
+		expect(deleted.status).toBe(404);
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 
-	it("rejects scheduled Live creation without creating a channel or ignoring the schedule", async () => {
+	it("rejects incomplete scheduled Live creation without creating a channel or ignoring the schedule", async () => {
 		const { transport, storage, assetFetch } = fixture();
 		const before = await (await transport.fetch("/api/live-channels")).json();
 		const response = await transport.fetch(
@@ -1128,8 +1236,8 @@ describe("isolated demo transport", () => {
 				schedule: { streamUpAt: "2026-10-20T06:00:00.000Z" },
 			}),
 		);
-		expect(response.status).toBe(501);
-		expect((await response.json()).error).toMatch(/Schedule actions/);
+		expect(response.status).toBe(400);
+		expect((await response.json()).error).toMatch(/schedule/);
 		const after = await (await transport.fetch("/api/live-channels")).json();
 		expect(after.items.map((row: { id: string }) => row.id)).toEqual(
 			before.items.map((row: { id: string }) => row.id),

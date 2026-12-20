@@ -5,6 +5,14 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect } from "@playwright/test";
 import { assertUnbrokenWord, runGuideSmoke } from "./guide-smoke.mjs";
+import { smokeAdmin } from "./site-smoke-admin.mjs";
+import { smokeExperiments } from "./site-smoke-experiments.mjs";
+import { smokeLive } from "./site-smoke-live.mjs";
+import { smokePresets } from "./site-smoke-presets.mjs";
+import { smokeQuality } from "./site-smoke-quality.mjs";
+import { smokeSettings } from "./site-smoke-settings.mjs";
+import { smokeStorage } from "./site-smoke-storage.mjs";
+import { smokeTimeline } from "./site-smoke-timeline.mjs";
 import { runVodDraftBrowserPbt } from "./vod-draft-browser-pbt.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -82,7 +90,6 @@ const locales = {
 		useAsInput: "Use as input",
 		exportAudioOnly: "Export audio only",
 		inspectSource: "Inspect source tracks",
-		operationNotice: /No cloud request was sent/,
 		close: "Close",
 		summary: "Show summary",
 		manual: "Enter manually",
@@ -129,7 +136,6 @@ const locales = {
 		useAsInput: "入力に使う",
 		exportAudioOnly: "音声のみ書き出す",
 		inspectSource: "入力の音声トラックを検査",
-		operationNotice: "この操作はインストール版で利用できます。",
 		close: "閉じる",
 		summary: "概要を表示",
 		manual: "手入力する",
@@ -287,7 +293,7 @@ async function tryFileQc(page, localeBase) {
 	).toBeVisible();
 	await expect(
 		main.getByRole("combobox", { name: /Remediation recipe|処理の種類/ }),
-	).toHaveCount(0);
+	).toHaveCount(1);
 	await main.locator('a[href="#/demo/qc/files"]').click();
 	await main.locator('a[href="#/demo/qc/profiles"]').click();
 	await expect(
@@ -459,10 +465,13 @@ async function runLocale(locale, copy) {
 	const waitForWizardAutosave = (kind, slot, markers) =>
 		page.waitForFunction(
 			({ suffix, markers }) =>
-				Object.keys(localStorage).some((key) => {
-					if (!key.startsWith("bitovp.wizard-draft:") || !key.endsWith(suffix))
+				Object.keys(sessionStorage).some((key) => {
+					if (
+						!key.startsWith("bitovp.pages-demo.ui:bitovp.wizard-draft:") ||
+						!key.endsWith(suffix)
+					)
 						return false;
-					const saved = localStorage.getItem(key);
+					const saved = sessionStorage.getItem(key);
 					return saved && markers.every((marker) => saved.includes(marker));
 				}),
 			{ suffix: `,${JSON.stringify(kind)},${JSON.stringify(slot)}]`, markers },
@@ -686,7 +695,7 @@ async function runLocale(locale, copy) {
 			.evaluate((node) => node === document.activeElement),
 		"The app skip link focuses main content",
 	);
-	const unsupported = await page.evaluate(async (id) => {
+	const updatedCap = await page.evaluate(async (id) => {
 		const response = await fetch(`/api/live-channels/${id}`, {
 			method: "PATCH",
 			headers: { "content-type": "application/json" },
@@ -694,10 +703,8 @@ async function runLocale(locale, copy) {
 		});
 		return response.status;
 	}, channelId);
-	assert.equal(unsupported, 501);
-	await expect(page.locator(".demo-notice")).toHaveText(
-		locale === "ja" ? copy.operationNotice : /runtime caps/i,
-	);
+	assert.ok(updatedCap >= 200 && updatedCap < 300);
+	await expect(page.locator(".demo-notice")).toHaveCount(0);
 	if (locale === "ja") {
 		await expect(page.locator(".demo-limits")).toContainText(
 			"稼働時間の上限設定",
@@ -950,15 +957,15 @@ async function runLocale(locale, copy) {
 			await fetch("/api/auth/session")
 		).json();
 		for (const slot of ["new", "new:file"]) {
-			const key = `bitovp.wizard-draft:${JSON.stringify([organizationId, effectiveUserId, "vod", slot])}`;
-			localStorage.removeItem(key);
-			localStorage.removeItem(`${key}:working`);
+			const key = `bitovp.pages-demo.ui:bitovp.wizard-draft:${JSON.stringify([organizationId, effectiveUserId, "vod", slot])}`;
+			sessionStorage.removeItem(key);
+			sessionStorage.removeItem(`${key}:working`);
 		}
 	});
 	await visit("/vod/new?flow=streaming");
 	await stepCount(8);
 
-	// A simulated inspection refusal re-renders the demo shell, even though the
+	// A simulated inspection re-renders the demo shell, even though the
 	// flow change only replaced the address of the currently mounted wizard.
 	const draftBitrate = "1750000";
 	await page.locator("#wz-name").fill(copy.vodName);
@@ -973,10 +980,10 @@ async function runLocale(locale, copy) {
 	await picker.locator("#picker-bucket").selectOption("demo-media");
 	await picker.getByRole("button", { name: "samples/", exact: true }).click();
 	await picker
-		.getByRole("row", { name: /big-buck-bunny-10s\.mp4/ })
+		.getByRole("row", { name: /bbb-10s-1080p\.mp4/ })
 		.getByRole("button", { name: copy.useAsInput, exact: true })
 		.click();
-	const sourcePath = "samples/big-buck-bunny-10s.mp4";
+	const sourcePath = "samples/bbb-10s-1080p.mp4";
 	await expect(page.locator("#wz-in-0-path")).toHaveValue(sourcePath);
 	await step(/^3\. /);
 	await page
@@ -988,7 +995,10 @@ async function runLocale(locale, copy) {
 	await page
 		.getByRole("button", { name: copy.inspectSource, exact: true })
 		.click();
-	await expect(page.locator(".demo-notice")).toHaveText(copy.operationNotice);
+	await expect(page.locator('#wz-copy-track option[value="0"]')).toHaveText(
+		"1 · AAC",
+	);
+	await expect(page.locator(".demo-notice")).toHaveCount(0);
 	await expect(audioMode).toHaveValue("COPY");
 	assert.equal(page.url(), fileUrl);
 	await chooseFlow("streaming");
@@ -1132,6 +1142,84 @@ async function runLocale(locale, copy) {
 	console.log(
 		`PASS (${locale}): Report downloads stay local; resetting does not remove unrelated browser data.`,
 	);
+	if (!capture) {
+		const setGpu = async (enabled) => {
+			const label = page.locator(".demo-mode label").nth(enabled ? 0 : 1);
+			await label.click();
+			await expect(label.locator("input")).toBeChecked();
+		};
+		await page.evaluate(() => {
+			sessionStorage.setItem("unrelated-demo-smoke-marker", "preserve");
+		});
+		const denyMedia = () => {
+			new MutationObserver((records) => {
+				for (const record of records)
+					for (const el of record.addedNodes) {
+						if (
+							el instanceof Element &&
+							(el.matches("video,audio") || el.querySelector("video,audio"))
+						)
+							console.error("A real media player was mounted");
+					}
+			}).observe(document, { subtree: true, childList: true });
+			window.addEventListener("bitovp:demo-limitation", () =>
+				console.error("Unexpected unsupported demo operation"),
+			);
+		};
+		await page.addInitScript(denyMedia);
+		await page.evaluate(denyMedia);
+		for (const scenario of [
+			smokeTimeline,
+			smokeSettings,
+			smokeLive,
+			smokeQuality,
+			smokeStorage,
+			smokePresets,
+			smokeExperiments,
+			smokeAdmin,
+		]) {
+			await scenario({ page, visit, locale, setGpu });
+			await setGpu(false);
+			await Promise.all([
+				page.waitForEvent("load"),
+				page.getByRole("button", { name: copy.reset, exact: true }).click(),
+			]);
+			await expect(page.locator('.demo-mode [value="gpu"]')).toBeChecked();
+			await expect(page.locator("main h1").first()).toBeVisible();
+			const clean = await page.evaluate(async () => {
+				const list = async (path) => await (await fetch(path)).json();
+				const jobs = await list("/api/encoding-jobs");
+				const rules = await list("/api/watch-rules");
+				const templates = await list("/api/presets");
+				return {
+					jobs: (jobs.items ?? jobs).length,
+					templates: templates.length,
+					rules: rules.length,
+					held: rules[0].objectCounts.ERROR,
+					preserved: sessionStorage.getItem("unrelated-demo-smoke-marker"),
+					stale: [
+						...Object.keys(localStorage),
+						...Object.keys(sessionStorage),
+					].filter(
+						(k) =>
+							k.startsWith("bitovp.pages-demo.") ||
+							k.startsWith("bitovp.wizard-draft:"),
+					),
+				};
+			});
+			assert.deepEqual(clean, {
+				jobs: 3,
+				templates: 1,
+				rules: 1,
+				held: 1,
+				preserved: "preserve",
+				stale: [],
+			});
+			console.log(
+				`PASS (${locale}): ${scenario.name}, reset, no retained changes.`,
+			);
+		}
+	}
 	await context.close();
 }
 

@@ -4,13 +4,9 @@ import {
 	standardFileQcProfileSchema,
 } from "@bitovp/core";
 import { z } from "zod";
-import type { FileQcProfileItem } from "@/app/qc/files/file-qc-shared";
-import {
-	demoFileQcSamples,
-	fileQcDetail,
-	fileQcListItem,
-} from "./file-qc-fixtures";
-import type { DemoRecord } from "./fixtures";
+import { fileQcDetail } from "./file-qc-fixtures";
+import { createFileOperations } from "./file-qc-operations";
+import type { DemoRouteOptions } from "./runtime";
 
 const profilesPath = "/api/file-qc/profiles";
 const jobsPath = "/api/file-qc/jobs";
@@ -38,17 +34,10 @@ const updateProfile = fields
 	.extend({ expectedRevision: z.int().positive() })
 	.refine((data) => Object.keys(data).length > 1);
 
-export function createDemoFileQcRoutes({
-	json,
-	readBody,
-	now,
-}: {
-	json: (value: unknown, status?: number) => Response;
-	readBody: (request: Request) => Promise<DemoRecord>;
-	now: () => number;
-}) {
-	let samples = demoFileQcSamples(now());
-	const profiles: FileQcProfileItem[] = [];
+export function createDemoFileQcRoutes(options: DemoRouteOptions) {
+	const { json, readBody, now } = options;
+	const ops = createFileOperations(options);
+	const { profiles } = ops;
 	const error = (status: number, message: string) =>
 		json({ error: message }, status);
 
@@ -79,6 +68,7 @@ export function createDemoFileQcRoutes({
 				isBuiltIn: false,
 			};
 			profiles.push(profile);
+			ops.save();
 			return json(profile, 201);
 		}
 		const profileId = /^\/api\/file-qc\/profiles\/([^/]+)$/.exec(path)?.[1];
@@ -92,32 +82,55 @@ export function createDemoFileQcRoutes({
 				return error(409, "The profile has changed.");
 			Object.assign(profile, changes);
 			profile.revision++;
+			ops.save();
 			return json(profile);
 		}
 
-		if (path === jobsPath && method === "GET")
-			return json({
-				items: samples.map((sample) =>
-					fileQcListItem(
-						sample,
-						url.searchParams.get("includeSummary") === "1",
-					),
-				),
-			});
+		if (path === "/api/file-qc/specs" && method === "GET")
+			return json({ items: [] });
+		if (path === jobsPath && method === "POST")
+			return ops.start(await readBody(request));
+		if (path === jobsPath && method === "GET") {
+			const { searchParams } = url;
+			const direction = searchParams.get("direction");
+			const status = searchParams.get("status");
+			const items = ops
+				.reports()
+				.map((s) => ops.listItem(s, searchParams.get("includeSummary") === "1"))
+				.filter(
+					(j) =>
+						(!direction || j.direction === direction) &&
+						(!status || j.status === status),
+				);
+			return json({ items });
+		}
 		const job =
-			/^\/api\/file-qc\/jobs\/([^/]+)(?:\/(remediations|findings\/([^/]+)))?$/.exec(
+			/^\/api\/file-qc\/jobs\/([^/]+)(?:\/(cancel|report|remediations|findings\/([^/]+)|remediations\/([^/]+)\/cancel))?$/.exec(
 				path,
 			);
 		if (!job) return;
-		const sample = samples.find((s) => s.id === job[1]);
+		const sample = ops.reports().find((s) => s.id === job[1]);
 		if (!sample) return error(404, "File QC report not found.");
 		if (method === "GET" && !job[2] && !url.searchParams.has("series"))
+			return json(fileQcDetail(sample, ops.stage(sample)));
+		if (
+			method === "GET" &&
+			job[2] === "report" &&
+			url.searchParams.get("format") === "json" &&
+			ops.listItem(sample).status === "FINISHED"
+		)
 			return json(fileQcDetail(sample));
-		if (method === "GET" && job[2] === "remediations")
-			return json({ jobs: [] });
+		if (job[2] === "remediations") {
+			if (method === "GET") return ops.history(sample);
+			if (method === "POST") return ops.repair(sample, await readBody(request));
+		}
+		if (method === "POST" && (job[2] === "cancel" || job[4]))
+			return ops.cancel(sample, job[4]);
 		if (method === "PATCH" && job[3]) {
 			const result = reviewSchema.safeParse(await readBody(request));
 			if (!result.success) return error(400, "Invalid finding review.");
+			if (ops.listItem(sample).status !== "FINISHED")
+				return error(409, "Wait for this scan to finish.");
 			const finding = sample.findings.find((f) => f.id === job[3]);
 			if (!finding) return error(404, "Finding not found.");
 			const { expectedReviewedAt, reviewStatus, reviewNote } = result.data;
@@ -137,14 +150,9 @@ export function createDemoFileQcRoutes({
 					expectedReviewedAt ? Date.parse(expectedReviewedAt) + 1 : 0,
 				),
 			).toISOString();
+			ops.save();
 			return json(finding);
 		}
 	}
-	return {
-		route,
-		reset() {
-			samples = demoFileQcSamples(now());
-			profiles.length = 0;
-		},
-	};
+	return { route, reset: ops.reset };
 }

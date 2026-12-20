@@ -1,8 +1,12 @@
 import {
-	DEFAULT_BRANDING_SETTINGS,
 	encodingPlanSchema,
+	type LiveChannelPlan,
+	LiveStreamKeyError,
 	liveChannelPlanSchema,
 	liveOriginPlaybackSchema,
+	liveProgramScheduleSchema,
+	mapDestinations,
+	planLocalGpuDisabledIssue,
 	providerHeartbeatEvents,
 	summarizeRunHeartbeats,
 } from "@bitovp/core";
@@ -12,36 +16,44 @@ import type {
 	HeartbeatLogRow,
 } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
 import { deliveryTerms, liveDeliveryFilter } from "@/lib/live-delivery";
+import { createDemoAdminRoutes } from "./admin-routes";
+import { createDemoExperimentRoutes } from "./experiment-routes";
 import { createDemoFeederRoutes } from "./feeder-routes";
-import { createDemoFileQcRoutes } from "./file-qc-routes";
 import {
 	DEMO_ACCOUNT_ID,
-	DEMO_BUCKET,
-	DEMO_GENERIC_S3_ID,
 	DEMO_LIVE_CHANNEL_ID,
 	DEMO_ORGANIZATION_ID,
 	DEMO_STORAGE_ID,
 	DEMO_USER_ID,
 	DEMO_VMAF_JOB_ID,
 	DEMO_VOD_JOB_ID,
-	DEMO_VOD_SAMPLE_KEY,
 	type DemoRecord,
-	demoAccount,
 	demoChannels,
-	demoCredentials,
 	demoHealth,
 	demoHeartbeatHistory,
 	demoJobs,
 	demoSession,
 	demoUsage,
-	demoVmafReport,
+	demoVodPlan,
 	heartbeatRaw,
 	initialDemoRunId,
 	liveRecord,
 	vodRecord,
 } from "./fixtures";
+import { createDemoIntakeRoutes } from "./intake-routes";
 import { createDemoLibraryRoutes } from "./library-routes";
+import { demoMetricResponse } from "./live-metrics";
+import { createDemoLiveOps } from "./live-ops-routes";
+import { createDemoPresetRoutes } from "./preset-routes";
+import { createDemoRuntime, type DemoArea } from "./runtime";
+import { createSettingsRoutes, DEMO_TEMPLATE_ID } from "./settings-routes";
+import { createDemoStartupProbes } from "./startup-probes";
+import { createDemoStorageRoutes } from "./storage-routes";
+import { createDemoStreamKeys } from "./stream-keys";
+import { clearTabBeforeReload } from "./tab";
+import { createDemoQualityRoutes, vodRequestsQc } from "./vmaf-routes";
 import { createDemoVodInputRoutes } from "./vod-input-routes";
+import { demoPlanStorageAvailable } from "./vod-input-samples";
 
 export const DEMO_STORAGE_KEY = "bitovp.pages-demo.v2";
 export const DEMO_LIMITATION_EVENT = "bitovp:demo-limitation";
@@ -53,44 +65,12 @@ const SIMULATED_VOD_FINISH_MS = 8_000;
 const SIMULATED_HEARTBEAT_MS = 30_000;
 const MAX_HEARTBEAT_LOG_ROWS = 200;
 const MAX_ARCHIVED_RUNS = 5;
+const STORAGE_UNAVAILABLE =
+	"Select a registered demo storage connection for each input and output.";
 const DEMO_LIMITATION =
 	"This operation is not available in the browser demo. No cloud request was sent.";
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-// The demo keeps only fictitious, session-local metadata. No reveal route.
-const keyPage = z.strictObject({
-	bitmovinAccountId: z.literal(DEMO_ACCOUNT_ID),
-	type: z.literal("RESERVED"),
-	limit: z.coerce.number().int().min(1).max(100).default(20),
-	offset: z.coerce.number().int().nonnegative().default(0),
-});
-const keyRequest = z.discriminatedUnion("mode", [
-	z.strictObject({
-		mode: z.literal("inspectForLive"),
-		bitmovinAccountId: z.literal(DEMO_ACCOUNT_ID),
-		streamKeyId: z.uuid(),
-	}),
-	z.strictObject({
-		mode: z.literal("reserveForLive"),
-		bitmovinAccountId: z.literal(DEMO_ACCOUNT_ID),
-		name: z
-			.string()
-			.max(256)
-			.regex(/^[^\p{Cc}]+$/u)
-			.trim()
-			.min(1),
-	}),
-]);
-function demoStreamKey(name: string, assigned = false) {
-	return {
-		id: crypto.randomUUID(),
-		name,
-		type: "RESERVED",
-		status: assigned ? "ASSIGNED" : "UNASSIGNED",
-		...(assigned && { assignedEncodingId: crypto.randomUUID() }),
-	};
-}
-
 const storedTime = z.number().finite().nonnegative();
 const runSchema = z.strictObject({
 	id: z.uuid(),
@@ -102,8 +82,10 @@ const runSchema = z.strictObject({
 const entrySchema = z.strictObject({
 	id: z.uuid(),
 	kind: z.enum(["vod", "live"]),
+	purpose: z.literal("PROBE").optional(),
 	plan: z.unknown(),
 	originPlayback: liveOriginPlaybackSchema.optional(),
+	schedule: liveProgramScheduleSchema.optional(),
 	createdAt: storedTime,
 	status: z.enum(["AUTO", "FINISHED", "CANCELED", "RUNNING", "STOPPED"]),
 	requestKey: z.string().min(1).max(200).optional(),
@@ -314,6 +296,15 @@ function currentDemoRun(entry: Entry): DemoRun {
 	};
 }
 
+// A restart refreshes the ingest session, not the airing's runtime cap.
+// Only the first airing waits for simulated provisioning.
+function firstRunningAt(run: DemoRun) {
+	return Math.min(
+		run.runningSince,
+		run.createdAt + (run.seq === 1 ? SIMULATED_START_MS : 0),
+	);
+}
+
 function simulatedObservationTime(run: DemoRun, now: number) {
 	return Math.max(run.createdAt, run.endedAt ?? now);
 }
@@ -328,17 +319,16 @@ function demoRunRecord(entry: Entry, run: DemoRun, now: number) {
 	);
 }
 
-function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
+function simulatedVodStatus(entry: Entry, now: number) {
+	if (entry.status !== "AUTO") return entry.status;
 	const elapsed = now - entry.createdAt;
+	if (elapsed < SIMULATED_START_MS) return "QUEUED";
+	return elapsed < SIMULATED_VOD_FINISH_MS ? "RUNNING" : "FINISHED";
+}
+
+function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	if (entry.kind === "vod") {
-		const status =
-			entry.status === "AUTO"
-				? elapsed < SIMULATED_START_MS
-					? "QUEUED"
-					: elapsed < SIMULATED_VOD_FINISH_MS
-						? "RUNNING"
-						: "FINISHED"
-				: entry.status;
+		const status = simulatedVodStatus(entry, now);
 		const row = vodRecord(
 			entry.id,
 			entry.plan,
@@ -352,7 +342,8 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 			).toISOString();
 		return row;
 	}
-	const row = demoRunRecord(entry, currentDemoRun(entry), now);
+	const run = currentDemoRun(entry);
+	const row = demoRunRecord(entry, run, now);
 	row.serverNow = new Date(now).toISOString();
 	// External playback stays disabled in Pages. Supply the edited values for display and copies only.
 	if (entry.originPlayback)
@@ -364,6 +355,8 @@ function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	row.createdAt = new Date(entry.createdAt).toISOString();
 	const health = row.health as DemoRecord;
 	health.activeFeeders = activeFeeders;
+	if (health.runningSince)
+		health.runningSince = new Date(firstRunningAt(run)).toISOString();
 	return row;
 }
 
@@ -386,31 +379,46 @@ export function createDemoTransport(
 		options.origin ?? globalThis.location?.origin ?? "https://demo.invalid";
 	const assetBase = options.assetBase ?? "/bitovp/";
 	let state = restore(options.storage, now());
-	const templates: DemoRecord[] = [];
-	const initialKeys = [
-		demoStreamKey("Demo primary"),
-		demoStreamKey("Demo backup"),
-		demoStreamKey("Demo event", true),
-	];
-	const streamKeys = [...initialKeys];
-	const deletedReports = new Set<string>();
+	function seedTemplates(): DemoRecord[] {
+		return [
+			{
+				id: DEMO_TEMPLATE_ID,
+				name: "Watch · H.264 ABR",
+				kind: "FULL_PLAN",
+				body: encodingPlanSchema.parse(
+					mapDestinations(demoVodPlan(), (dest) => ({
+						...dest,
+						acl: "PRIVATE",
+					})),
+				),
+				revision: 2,
+				createdAt: new Date(now()).toISOString(),
+				updatedAt: new Date(now()).toISOString(),
+			},
+		];
+	}
+
 	const heartbeatSnapshots = new Map<string, HeartbeatSnapshot>();
 	const activityListeners = new Set<
 		ReadableStreamDefaultController<Uint8Array>
 	>();
 	const transitionTimers = new Set<ReturnType<typeof setTimeout>>();
 	let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+	let liveTimer: ReturnType<typeof setTimeout> | undefined;
+	let liveWakeAt: number | undefined;
 	const encoder = new TextEncoder();
 
 	function clearTransitions() {
 		for (const timer of transitionTimers) clearTimeout(timer);
 		transitionTimers.clear();
+		clearTimeout(liveTimer);
+		liveWakeAt = undefined;
 	}
 
 	function publishActivity(
-		area: Entry["kind"] | "library" | "qc",
+		area: DemoArea,
 		channelId?: string,
-		kind: "channel" | "heartbeat" = "channel",
+		kind: "channel" | "heartbeat" | "schedule" = "channel",
 		runId?: string,
 	) {
 		const change = channelId ? { area, kind, channelId, runId } : { area };
@@ -505,9 +513,28 @@ export function createDemoTransport(
 		});
 	}
 
-	const demoRouteOptions = { json, readBody: body, now };
+	const runtime = createDemoRuntime({
+		now,
+		storage: options.storage,
+		publish: publishActivity,
+	});
+	const templates = runtime.read("templates", seedTemplates());
+	function createDemoVod(name: string, plan = demoVodPlan()) {
+		return create("vod", { ...plan, name }).id;
+	}
+	function vodStatus(id: string) {
+		const entry = state.entries.find(
+			(item) => item.kind === "vod" && item.id === id,
+		);
+		return entry ? simulatedVodStatus(entry, now()) : undefined;
+	}
+	const finishedVod = (id: string) => vodStatus(id) === "FINISHED";
+	const demoRouteOptions = { json, readBody: body, now, runtime, finishedVod };
+	const streamKeys = createDemoStreamKeys(demoRouteOptions);
+	const quality = createDemoQualityRoutes(demoRouteOptions);
 	const feeders = createDemoFeederRoutes({
 		...demoRouteOptions,
+		assignedKeys: streamKeys.list,
 		findChannel: (id) => {
 			const entry = state.entries.find(
 				(item) => item.kind === "live" && item.id === id,
@@ -515,9 +542,76 @@ export function createDemoTransport(
 			return entry ? record(entry, now()) : undefined;
 		},
 	});
+	const liveOps = createDemoLiveOps({
+		...demoRouteOptions,
+		createDemoVod,
+		capture: quality.capture,
+		hasSession: feeders.hasSession,
+		feed: feeders.scheduledFeed,
+		persistChannel: persist,
+		transition: (id, action, at) => liveAction(id, { action }, at).ok,
+	});
+	function projectedRecord(entry: Entry, timestamp: number) {
+		if (entry.kind !== "live") return record(entry, timestamp);
+		return liveOps.decorate(
+			record(entry, timestamp, feeders.activeCount(entry.id)),
+		);
+	}
+	function prepareStreamKeys(entry: Entry) {
+		const encodingId = String(record(entry, now()).bitmovinEncodingId);
+		const commit = streamKeys.prepareAssignment(encodingId, entry.plan);
+		if (commit === null)
+			throw new DemoRequestError(409, "The demo holds up to 100 stream keys.");
+		return commit;
+	}
+	const settings = createSettingsRoutes({
+		...demoRouteOptions,
+		vodStatus,
+		createDemoVod,
+		templates,
+	});
+	const startup = createDemoStartupProbes({
+		...demoRouteOptions,
+		addProbes(batch) {
+			if (state.entries.length + batch.length > MAX_RECORDS) return false;
+			const next = { ...state, entries: [...batch, ...state.entries] };
+			if (JSON.stringify(next).length > MAX_STORED_CHARACTERS) return false;
+			state = next;
+			persist();
+			return true;
+		},
+	});
 	const demoRoutes = [
+		settings,
+		startup,
+		createDemoAdminRoutes({
+			...demoRouteOptions,
+			credentialInUse: (id: string) =>
+				startup.credentialInUse(id) ||
+				state.entries.some((entry) =>
+					JSON.stringify(entry.plan).includes(JSON.stringify(id)),
+				),
+		}),
+		createDemoStorageRoutes({ ...demoRouteOptions, containsSecret }),
+		createDemoIntakeRoutes({
+			...demoRouteOptions,
+			containsSecret,
+			templates,
+			createVod: (plan, key) => create("vod", plan, key).id,
+			vodStatus,
+		}),
+		createDemoPresetRoutes({
+			...demoRouteOptions,
+			containsSecret,
+			templates,
+			inUse: settings.presetInUse,
+			presetCompatible: settings.presetCompatible,
+			onPresetChange: settings.onPresetChange,
+		}),
+		createDemoExperimentRoutes({ ...demoRouteOptions, containsSecret }),
+		streamKeys,
 		feeders,
-		createDemoFileQcRoutes(demoRouteOptions),
+		quality,
 		createDemoVodInputRoutes(demoRouteOptions),
 		createDemoLibraryRoutes(demoRouteOptions),
 	];
@@ -548,10 +642,10 @@ export function createDemoTransport(
 		return entry;
 	}
 
-	function liveAction(id: string, action: unknown) {
+	function liveAction(id: string, input: DemoRecord, timestamp = now()) {
+		const { action } = input;
 		const entry = find(id, "live");
 		const latest = currentDemoRun(entry);
-		const timestamp = now();
 		const observedAt = simulatedObservationTime(latest, timestamp);
 		const updated = { ...entry, run: latest };
 		let evicted: string | undefined;
@@ -598,12 +692,17 @@ export function createDemoTransport(
 				updated.status = "RUNNING";
 				break;
 			default:
-				return error(501);
+				return liveOps.action(record(entry, timestamp), input) ?? error(501);
 		}
-		if (action !== "stop")
+		if (action !== "stop") {
+			if (!demoPlanStorageAvailable(runtime, entry.plan as LiveChannelPlan))
+				return error(422, STORAGE_UNAVAILABLE);
 			updated.generation = Math.min(1000, (entry.generation ?? 0) + 1);
+		}
 		delete updated.runCreatedAt;
 		delete updated.runEndedAt;
+		const assignKeys =
+			action === "start" ? prepareStreamKeys(updated) : undefined;
 		const previous = state;
 		state = {
 			...state,
@@ -615,11 +714,63 @@ export function createDemoTransport(
 			state = previous;
 			throw err;
 		}
-		if (evicted) heartbeatSnapshots.delete(evicted);
-		feeders.stopChannel(id);
+		if (evicted) {
+			heartbeatSnapshots.delete(evicted);
+			liveOps.prune(id, evicted);
+		}
+		if (action === "stop")
+			streamKeys.release(String(record(entry, timestamp).bitmovinEncodingId));
+		else assignKeys?.();
+		feeders.stopChannel(id, timestamp);
 		publishActivity("live", id);
 		reconcileHeartbeats();
 		return json({ ok: true, id, simulated: true });
+	}
+
+	// A suspended or reloaded tab catches up in chronological order. Re-read
+	// after each action: it may create a new run with its own deadline or free
+	// the key required by another channel. Ties release before assigning.
+	function reconcileLiveClock() {
+		const cutoff = now();
+		for (;;) {
+			const [due] = state.entries
+				.flatMap((entry) => {
+					if (entry.kind !== "live") return [];
+					const run = currentDemoRun(entry);
+					const plan = entry.plan as LiveChannelPlan;
+					const deadline = liveOps.deadline(
+						entry.id,
+						run,
+						firstRunningAt(run),
+						plan.start.autoShutdown?.streamTimeoutMinutes,
+					);
+					return deadline ? [deadline] : [];
+				})
+				.sort(
+					(a, b) =>
+						a.at - b.at ||
+						Number(a.item?.action === "START") -
+							Number(b.item?.action === "START"),
+				);
+			if (!due || due.at > cutoff) {
+				const next = activityListeners.size ? due?.at : undefined;
+				if (next === liveWakeAt) return;
+				clearTimeout(liveTimer);
+				liveWakeAt = next;
+				if (next !== undefined)
+					liveTimer = setTimeout(
+						() => {
+							liveWakeAt = undefined;
+							reconcileLiveClock();
+						},
+						Math.min(2_147_483_647, next - now()),
+					);
+				return;
+			}
+			const entry = find(due.id, "live");
+			liveOps.fire(due, record(entry, due.at), entry.schedule);
+			if (due.item) publishActivity("live", due.id, "schedule");
+		}
 	}
 
 	async function heartbeatSampleId(runId: string, index: number) {
@@ -742,14 +893,29 @@ export function createDemoTransport(
 		return json(response);
 	}
 
-	function create(kind: Entry["kind"], raw: unknown, requestKey?: string) {
+	function create(
+		operation: Entry["kind"] | "re-run-as-new",
+		raw: unknown,
+		requestKey?: string,
+		schedule?: Entry["schedule"],
+	) {
+		const kind = operation === "re-run-as-new" ? "vod" : operation;
 		const plan = parsePlan(kind, raw);
+		if (
+			kind === "vod" &&
+			"qc" in plan &&
+			planLocalGpuDisabledIssue(plan, runtime.gpu())
+		)
+			throw new DemoRequestError(409, "LOCAL_GPU_DISABLED");
 		if (requestKey) {
 			const prior = state.entries.find(
 				(entry) => entry.requestKey === requestKey && entry.kind === kind,
 			);
 			if (prior) {
-				if (JSON.stringify(prior.plan) !== JSON.stringify(plan))
+				if (
+					JSON.stringify(prior.plan) !== JSON.stringify(plan) ||
+					JSON.stringify(prior.schedule) !== JSON.stringify(schedule)
+				)
 					throw new DemoRequestError(
 						409,
 						"This demo request key already belongs to another plan.",
@@ -757,6 +923,23 @@ export function createDemoTransport(
 				return { id: prior.id };
 			}
 		}
+		if (!demoPlanStorageAvailable(runtime, plan))
+			throw new DemoRequestError(
+				operation === "re-run-as-new" ? 400 : 422,
+				STORAGE_UNAVAILABLE,
+			);
+		// An existing receipt is still readable. Refuse new QC work without
+		// changing the submitted plan, including Watch and work order plans.
+		if (
+			kind === "vod" &&
+			!runtime.qcVmaf() &&
+			("qc" in plan || "intakeQc" in plan) &&
+			vodRequestsQc(plan)
+		)
+			throw new DemoRequestError(
+				operation === "re-run-as-new" ? 400 : 422,
+				"QC/VMAF is turned off. Enable it in Settings or remove the plan's qc or intakeQc settings.",
+			);
 		if (state.entries.length >= MAX_RECORDS)
 			throw new DemoRequestError(
 				409,
@@ -769,6 +952,7 @@ export function createDemoTransport(
 			createdAt: now(),
 			status: "AUTO",
 			...(requestKey ? { requestKey } : {}),
+			...(schedule ? { schedule } : {}),
 		};
 		const next = { ...state, entries: [entry, ...state.entries] };
 		if (JSON.stringify(next).length > MAX_STORED_CHARACTERS)
@@ -776,8 +960,18 @@ export function createDemoTransport(
 				413,
 				"The demo's local data limit was reached. Reset it to continue.",
 			);
+		const saveProgram = schedule
+			? liveOps.prepareProgram(schedule, plan, entry.createdAt)
+			: undefined;
+		if (typeof saveProgram === "string")
+			throw new DemoRequestError(422, saveProgram);
+		const assignKeys = kind === "live" ? prepareStreamKeys(entry) : undefined;
 		state = next;
 		persist();
+		if (kind === "live") {
+			assignKeys?.();
+			saveProgram?.(entry.id, currentDemoRun(entry).id);
+		}
 		publishActivity(entry.kind, entry.kind === "live" ? entry.id : undefined);
 		scheduleTransitions(entry);
 		return { id: entry.id };
@@ -821,95 +1015,18 @@ export function createDemoTransport(
 			const response = await handler.route(request, url);
 			if (response) return response;
 		}
+		if (get && path === "/api/live-channels/moq-readiness")
+			return json({
+				status: "publisher-only",
+				issues: ["subscriber-url-missing"],
+			});
+		if (get && path === "/api/live/inputs")
+			return json({
+				items: [{ id: DEMO_STORAGE_ID, name: "Demo input", type: "S3" }],
+				totalCount: 1,
+				truncated: false,
+			});
 		if (get && path === "/api/auth/session") return json(demoSession);
-		if (get && path === "/api/settings/branding")
-			return json({ ...DEFAULT_BRANDING_SETTINGS, displayName: "bitovp demo" });
-		if (get && path === "/api/bitmovin-accounts")
-			return json([demoAccount(timestamp)]);
-		if (get && path === `/api/bitmovin-accounts/${DEMO_ACCOUNT_ID}`)
-			return json(demoAccount(timestamp));
-		if (path === "/api/live/stream-keys" && get) {
-			const query = keyPage.safeParse(Object.fromEntries(url.searchParams));
-			if (!query.success) return error(400);
-			const { limit, offset } = query.data;
-			return json({
-				items: streamKeys.slice(offset, offset + limit),
-				totalCount: streamKeys.length,
-				limit,
-				offset,
-			});
-		}
-		if (path === "/api/live/stream-keys" && method === "POST") {
-			const parsed = keyRequest.safeParse(await body(request));
-			if (!parsed.success) return error(400);
-			const data = parsed.data;
-			if (data.mode === "inspectForLive") {
-				const key = streamKeys.find((key) => key.id === data.streamKeyId);
-				return key ? json(key) : error(404);
-			}
-			if (containsSecret(data.name)) return error(400);
-			const key = demoStreamKey(data.name);
-			streamKeys.unshift(key);
-			return json(key, 201);
-		}
-		if (get && path === "/api/credentials")
-			return json(demoCredentials(timestamp));
-		const storage =
-			/^\/api\/credentials\/([^/]+)\/storage\/(buckets|objects)$/.exec(path);
-		if (
-			get &&
-			storage &&
-			(storage[1] === DEMO_STORAGE_ID || storage[1] === DEMO_GENERIC_S3_ID)
-		) {
-			if (storage[2] === "buckets") return json({ buckets: [DEMO_BUCKET] });
-			const prefix = url.searchParams.get("prefix") ?? "";
-			const keys = [DEMO_VOD_SAMPLE_KEY, "encodings/", "live/studio/"];
-			const prefixes = [
-				...new Set(
-					keys
-						.filter((key) => key.startsWith(prefix))
-						.map((key) => {
-							const next = key.indexOf("/", prefix.length);
-							return next >= 0 ? key.slice(0, next + 1) : "";
-						})
-						.filter(Boolean),
-				),
-			];
-			return json({
-				prefixes,
-				objects: keys
-					.filter(
-						(key) =>
-							!key.endsWith("/") &&
-							key.startsWith(prefix) &&
-							!key.slice(prefix.length).includes("/"),
-					)
-					.map((key) => ({
-						key,
-						size: 3_200_000,
-						lastModified: new Date(timestamp - 86_400_000).toISOString(),
-					})),
-			});
-		}
-		if (get && path === "/api/storage-presets")
-			return json([
-				{
-					id: "demo-input",
-					name: "Sample input",
-					credentialId: DEMO_STORAGE_ID,
-					bucket: DEMO_BUCKET,
-					prefix: "samples/",
-					role: "INPUT",
-				},
-				{
-					id: "demo-output",
-					name: "Demo output",
-					credentialId: DEMO_STORAGE_ID,
-					bucket: DEMO_BUCKET,
-					prefix: "encodings/",
-					role: "OUTPUT",
-				},
-			]);
 		if (get && path === "/api/dashboard/usage") {
 			const from =
 				url.searchParams.get("from") ?? utcDay(timestamp - 29 * 86_400_000);
@@ -967,7 +1084,6 @@ export function createDemoTransport(
 			});
 		if (path === "/api/dashboard/usage/backfill" && (get || method === "POST"))
 			return json({ job: null });
-		if (get && path === "/api/vmaf-compute-profiles") return page([]);
 		if (get && path === "/api/infrastructure/infrastructures")
 			return json({ items: [], skipped: [] });
 		if (
@@ -975,100 +1091,11 @@ export function createDemoTransport(
 			[
 				"/api/infrastructure/static-ips",
 				"/api/infrastructure/prewarmed-pools",
-				"/api/live/inputs",
+
 				"/api/live/stream-keys",
 			].includes(path)
 		)
 			return page([]);
-		if (get && path === "/api/storage-inspections")
-			return json({ items: [], latest: null });
-		if (get && path === "/api/sample-presets") return json([]);
-		if (get && path.startsWith("/api/sample-presets/")) {
-			const { samplePresetPlan } = await import("@bitovp/core/presets");
-			const plan = samplePresetPlan(
-				decodeURIComponent(path.slice("/api/sample-presets/".length)),
-			);
-			return plan
-				? json(plan)
-				: error(404, "This sample preset was not found.");
-		}
-		if (path === "/api/presets" && get) return json(templates);
-		if (path === "/api/presets" && method === "POST") {
-			const input = await body(request);
-			if (templates.length >= 10)
-				return error(409, "The demo holds up to ten templates per visit.");
-			const raw = input.plan ?? input.body;
-			const kind =
-				input.kind === "LIVE" ||
-				(raw && typeof raw === "object" && "liveInput" in raw)
-					? "live"
-					: "vod";
-			const plan = parsePlan(kind, raw);
-			const template = {
-				id: crypto.randomUUID(),
-				name:
-					typeof input.name === "string"
-						? input.name.slice(0, 120)
-						: "Demo template",
-				kind: kind.toUpperCase(),
-				body: plan,
-				revision: 1,
-				createdAt: new Date(timestamp).toISOString(),
-				updatedAt: new Date(timestamp).toISOString(),
-			};
-			templates.push(template);
-			return json(template, 201);
-		}
-		if (get && path.startsWith("/api/presets/")) {
-			const template = templates.find((item) => item.id === path.split("/")[3]);
-			return template
-				? json(template)
-				: error(404, "This demo template was not found.");
-		}
-		if (get && path === "/api/vmaf-jobs") {
-			const { results, ...report } = demoVmafReport(timestamp);
-			const encodingId = url.searchParams.get("encodingJobId");
-			return page(
-				!deletedReports.has(report.id) &&
-					(!encodingId || encodingId === report.encodingJobId)
-					? [
-							{
-								...report,
-								renditionMeans: results.map((result) => ({
-									label: result.renditionRef.label,
-									mean: result.pooled.mean,
-								})),
-								renditionBanding: results.map(({ renditionRef, pooled }) => ({
-									label: renditionRef.label,
-									mean: pooled.banding.mean,
-									max: pooled.banding.max,
-								})),
-							},
-						]
-					: [],
-			);
-		}
-		if (path.startsWith("/api/vmaf-jobs/")) {
-			const id = path.split("/")[3];
-			if (id !== DEMO_VMAF_JOB_ID || deletedReports.has(id))
-				return error(404, "This demo report was not found.");
-			if (get && path === `/api/vmaf-jobs/${id}`)
-				return json(demoVmafReport(timestamp));
-			if (method === "DELETE" && path === `/api/vmaf-jobs/${id}`) {
-				deletedReports.add(id);
-				return new Response(null, { status: 204 });
-			}
-			if (get && path.endsWith("/export")) {
-				const report = demoVmafReport(timestamp);
-				if (url.searchParams.get("format") === "csv")
-					return new Response(
-						`Illustrative demo scores; not measured results\nheight,bitrate,mean\n${report.results.map((result) => `${result.renditionRef.height},${result.renditionRef.bitrate},${result.pooled.mean}`).join("\n")}\n`,
-						{ headers: { "content-type": "text/csv" } },
-					);
-				return json({ illustrative: true, ...report });
-			}
-		}
-
 		const resource = path.match(
 			/^\/api\/(encoding-jobs|live-channels)(?:\/([^/]+))?(?:\/(.*))?$/,
 		);
@@ -1082,8 +1109,19 @@ export function createDemoTransport(
 						? liveDeliveryFilter(url.searchParams.get("delivery"))
 						: undefined;
 				const criteria = delivery && deliveryTerms(delivery);
+				const probes =
+					kind === "live"
+						? (url.searchParams.get("probes") ?? "exclude")
+						: "exclude";
+				if (!["exclude", "include", "only"].includes(probes))
+					return error(400, "Invalid demo probe filter.");
 				let items = state.entries
 					.filter((entry) => entry.kind === kind)
+					.filter(
+						(entry) =>
+							probes === "include" ||
+							(entry.purpose === "PROBE") === (probes === "only"),
+					)
 					.filter(({ plan }) => {
 						if (!criteria) return true;
 						const parsed = liveChannelPlanSchema.safeParse(plan);
@@ -1097,13 +1135,7 @@ export function createDemoTransport(
 						);
 					})
 					.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
-					.map((entry) =>
-						record(
-							entry,
-							timestamp,
-							kind === "live" ? feeders.activeCount(entry.id) : 0,
-						),
-					);
+					.map((entry) => projectedRecord(entry, timestamp));
 				const status = url.searchParams.get("status");
 				const query = url.searchParams.get("q")?.toLowerCase();
 				if (status) items = items.filter((item) => item.status === status);
@@ -1115,31 +1147,29 @@ export function createDemoTransport(
 			}
 			if (!id && method === "POST") {
 				const input = await body(request);
-				if (
-					kind === "live" &&
-					input.schedule !== undefined &&
-					input.schedule !== null
-				)
-					return error(
-						501,
-						"Live schedules are not simulated in the browser demo. Turn off Schedule actions to create a demo channel. No channel was created and no cloud request was sent.",
-					);
+				const schedule =
+					kind === "live" && input.schedule != null
+						? liveOps.parseProgram(input.schedule)
+						: undefined;
+				if (schedule instanceof Response) return schedule;
 				return json(
 					create(
 						kind,
 						input.plan,
 						request.headers.get("Idempotency-Key") ?? undefined,
+						schedule,
 					),
 					201,
 				);
 			}
 			if (!id) return error(405);
 			const entry = find(id, kind);
-			const row = record(
+			const raw = record(
 				entry,
 				timestamp,
 				kind === "live" ? feeders.activeCount(id) : 0,
 			);
+			const row = kind === "live" ? liveOps.decorate(raw) : raw;
 			if (!suffix && get) return json(row);
 			if (!suffix && method === "DELETE") {
 				if (
@@ -1156,6 +1186,8 @@ export function createDemoTransport(
 					])
 						heartbeatSnapshots.delete(run.id);
 					feeders.deleteChannel(id);
+					liveOps.deleteChannel(id);
+					streamKeys.release(String(row.bitmovinEncodingId));
 				}
 				persist();
 				return new Response(null, { status: 204 });
@@ -1189,16 +1221,13 @@ export function createDemoTransport(
 					}
 					return json({ id, originPlayback: entry.originPlayback });
 				}
-				return error(
-					501,
-					"Runtime caps are not simulated in the browser demo. No limit was saved and no cloud request was sent.",
-				);
+				return liveOps.patch(raw, input);
 			}
 			if (kind === "vod") {
 				if (suffix === "analysis" && get)
 					return json({ enabled: false, source: null });
 				if (suffix === "re-run-as-new" && method === "POST")
-					return json(create("vod", entry.plan), 201);
+					return json(create("re-run-as-new", entry.plan), 201);
 				if (suffix === "cancel" && method === "POST") {
 					entry.status = "CANCELED";
 					persist();
@@ -1207,16 +1236,28 @@ export function createDemoTransport(
 			}
 			if (kind === "live") {
 				if (suffix === "actions" && method === "POST")
-					return liveAction(id, (await body(request)).action);
+					return liveAction(id, await body(request));
 				const latest = currentDemoRun(entry);
 				const runs = [latest, ...(entry.archivedRuns ?? [])];
 				const monitoringPath = suffix?.match(
-					/^runs\/([^/]+)\/(heartbeats|health|heartbeat-receipts)$/,
+					/^runs\/([^/]+)\/(heartbeats|health|heartbeat-receipts|metrics)$/,
 				);
-				if (monitoringPath && get) {
+				if (
+					monitoringPath &&
+					(get || (method === "HEAD" && monitoringPath[2] === "metrics"))
+				) {
 					const selected = runs.find((run) => run.id === monitoringPath[1]);
 					if (!selected)
 						return error(404, "This run was not found on the demo channel.");
+					if (monitoringPath[2] === "metrics")
+						return demoMetricResponse(
+							request,
+							url,
+							selected === latest
+								? row
+								: demoRunRecord(entry, selected, timestamp),
+							timestamp,
+						);
 					if (monitoringPath[2] === "heartbeats")
 						return heartbeatLog(entry, selected, url, timestamp);
 					if (monitoringPath[2] === "health")
@@ -1236,7 +1277,8 @@ export function createDemoTransport(
 						runs: runs.map((run) =>
 							run === latest
 								? row.currentRun
-								: demoRunRecord(entry, run, timestamp).currentRun,
+								: liveOps.decorate(demoRunRecord(entry, run, timestamp))
+										.currentRun,
 						),
 					});
 				if (suffix === "heartbeats" && get) {
@@ -1255,25 +1297,11 @@ export function createDemoTransport(
 						),
 					);
 				}
-				if (suffix === "schedules" && get) return json([]);
-				if (
-					!get &&
-					(suffix === "schedules" || suffix?.startsWith("schedules/"))
-				)
-					return error(
-						501,
-						"Live schedules are not simulated in the browser demo. No schedule was saved, changed, or removed and no cloud request was sent.",
-					);
-				if (
-					[
-						"dns-mappings",
-						"insertable-content",
-						"insertable-content/scheduled",
-						"insertable-content/normalizations",
-					].includes(suffix ?? "") &&
-					get
-				)
-					return page([]);
+				if (suffix === "dns-mappings" && get) return page([]);
+				if (suffix) {
+					const result = await liveOps.route(raw, suffix, request, url);
+					if (result) return result;
+				}
 			}
 		}
 		return error(501);
@@ -1300,8 +1328,13 @@ export function createDemoTransport(
 					: new Request(url, init);
 			if (request.signal.aborted)
 				throw new DOMException("The demo request was aborted.", "AbortError");
-			if (url.pathname === "/api" || url.pathname.startsWith("/api/"))
-				return await route(request, url);
+			if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
+				reconcileLiveClock();
+				const response = await route(request, url);
+				if (request.method !== "GET" || url.pathname === "/api/activity")
+					reconcileLiveClock();
+				return response;
+			}
 			const underBase = url.pathname.startsWith(
 				assetBase.endsWith("/") ? assetBase : `${assetBase}/`,
 			);
@@ -1312,7 +1345,7 @@ export function createDemoTransport(
 			if (
 				request.method === "GET" &&
 				(underBase || devAsset) &&
-				/\.(?:js|mjs|ts|tsx|css|woff2?|svg|png|jpe?g|webp|avif|ico|mp4|m4s|m3u8|mpd|vtt|json)$|^\/@(?:vite\/client|react-refresh)$/.test(
+				/\.(?:js|mjs|ts|tsx|css|woff2?|svg|png|jpe?g|webp|avif|ico|json)$|^\/@(?:vite\/client|react-refresh)$/.test(
 					url.pathname,
 				) &&
 				options.assetFetch
@@ -1326,6 +1359,11 @@ export function createDemoTransport(
 		} catch (failure) {
 			if (failure instanceof DOMException && failure.name === "AbortError")
 				throw failure;
+			if (failure instanceof LiveStreamKeyError)
+				return json(
+					{ error: failure.message, details: { code: failure.code } },
+					failure.status,
+				);
 			return error(
 				failure instanceof DemoRequestError ? failure.status : 400,
 				failure instanceof DemoRequestError
@@ -1336,15 +1374,16 @@ export function createDemoTransport(
 	};
 	return {
 		fetch: demoFetch,
+		runtime,
 		reset() {
 			state = initialState(now());
 			clearTransitions();
 			reconcileHeartbeats();
-			templates.length = 0;
-			deletedReports.clear();
+			templates.splice(0, templates.length, ...seedTemplates());
 			heartbeatSnapshots.clear();
-			streamKeys.splice(0, streamKeys.length, ...initialKeys);
+
 			for (const handler of demoRoutes) handler.reset();
+			runtime.reset();
 			try {
 				options.storage?.removeItem(DEMO_STORAGE_KEY);
 			} catch {
@@ -1356,8 +1395,8 @@ export function createDemoTransport(
 
 let installed: ReturnType<typeof createDemoTransport> | undefined;
 
-export function installDemoTransport(): void {
-	if (installed) return;
+export function installDemoTransport() {
+	if (installed) return installed.runtime;
 	let storage: Store | undefined;
 	try {
 		storage = window.sessionStorage;
@@ -1386,9 +1425,11 @@ export function installDemoTransport(): void {
 		}
 		return response;
 	};
+	return installed.runtime;
 }
 
 export function resetDemoData(): void {
+	clearTabBeforeReload();
 	installed?.reset();
 	try {
 		const prefix = `bitovp.wizard-draft:[${JSON.stringify(DEMO_ORGANIZATION_ID)},${JSON.stringify(DEMO_USER_ID)},`;
@@ -1402,3 +1443,9 @@ export function resetDemoData(): void {
 }
 
 export { DEMO_LIVE_CHANNEL_ID, DEMO_VMAF_JOB_ID, DEMO_VOD_JOB_ID };
+
+export function restartDemo() {
+	resetDemoData();
+	window.location.hash = "#/demo";
+	window.location.reload();
+}

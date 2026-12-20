@@ -151,6 +151,20 @@ export function demoLivePlan() {
 		buildLiveChannelPlan({
 			...structuredClone(DEFAULT_LIVE_WIZARD_STATE),
 			name: "Live studio · monitoring example",
+			redundantRtmp: {
+				...DEFAULT_LIVE_WIZARD_STATE.redundantRtmp,
+				pointsMode: "DYNAMIC",
+				ingestPoints: [
+					{ applicationName: "live", streamKey: "demo-stream-key" },
+					{ applicationName: "backup", streamKey: "demo-backup-key" },
+				],
+			},
+			scte35AdMarkers: true,
+			start: {
+				...DEFAULT_LIVE_WIZARD_STATE.start,
+				streamKey: "demo",
+				adInsertion: { enableEsamMediaPointInsertion: true },
+			},
 			accountId: DEMO_ACCOUNT_ID,
 			cloudRegion: "AWS_EU_WEST_1",
 			encoderVersion: "STABLE",
@@ -609,9 +623,8 @@ export const DEMO_QUALITY_RENDITIONS = [
 ] as const;
 
 /** Illustrative scores for exploring the report UI, not measured results. */
-export function demoVmafReport(now = Date.now()) {
+export function demoVmafReport(now = Date.now(), variation = 0, fps = 24) {
 	const model = "vmaf_v0.6.1";
-	const fps = 24;
 	const frameCount = 10 * fps;
 	const thresholds = { warningThreshold: 5, failureThreshold: 10 };
 	const preview = { unavailableReason: "MISSING_PROVENANCE" } as const;
@@ -619,12 +632,16 @@ export function demoVmafReport(now = Date.now()) {
 		({ id, height, bitrate, base }, index) => {
 			// The same high-motion passage has a larger impact on lower bitrates.
 			const frames = Array.from({ length: frameCount }, (_, frameNum) => {
-				const motion = Math.max(0, 1 - Math.abs(frameNum - 138) / 25);
+				const motion = Math.max(
+					0,
+					1 - Math.abs((frameNum * 24) / fps - 138) / 25,
+				);
 				const loss = (index + 1) * (9 * motion + 2 * Math.sin(frameNum / 15));
 				return {
 					frameNum,
-					vmaf: base - loss + Math.sin(frameNum / 3),
-					psnr: 42 - index * 5 - loss / 4 + Math.cos(frameNum / 9),
+					vmaf: base - variation - loss + Math.sin(frameNum / 3),
+					psnr:
+						42 - variation / 3 - index * 5 - loss / 4 + Math.cos(frameNum / 9),
 				};
 			});
 			const pooled = computePooled(frames);
@@ -652,7 +669,11 @@ export function demoVmafReport(now = Date.now()) {
 					// Use the next timestamp as an exact, exclusive interval end.
 					durationSeconds: (frameNum + 1) / fps - timestampSeconds,
 					cambi:
-						(index + 1) * (1 + 3 * fade + 0.4 * Math.sin(timestampSeconds * 4)),
+						(index + 1) *
+						(1 +
+							variation / 8 +
+							3 * fade +
+							0.4 * Math.sin(timestampSeconds * 4)),
 				};
 			});
 			const banding = computeBandingPooled(bands);

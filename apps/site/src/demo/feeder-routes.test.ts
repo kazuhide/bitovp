@@ -182,3 +182,37 @@ describe("simulated pseudo-live file input", () => {
 		});
 	});
 });
+
+it("checks the GPU for a new input and takeover while keeping diagnostics and stop available", async () => {
+	const { transport, assetFetch } = fixture();
+	const body = {
+		...sampleRequest,
+		source: { ...sampleRequest.source, key: "samples/bbb-10s-1080p.mp4" },
+	};
+	transport.runtime.setFlags({ gpu: false });
+	expect((await transport.fetch(sessions, post(body))).status).toBe(409);
+	transport.runtime.setFlags({ gpu: true });
+	const { id } = await (await transport.fetch(sessions, post(body))).json();
+	transport.runtime.setFlags({ gpu: false });
+	const switched = await transport.fetch(
+		sessions,
+		post({ ...body, switchFromActive: true }),
+	);
+	expect(switched.status).toBe(409);
+	expect(await switched.json()).toMatchObject({ code: "LOCAL_GPU_DISABLED" });
+	expect(
+		await (await transport.fetch(`${sessions}/${id}`)).json(),
+	).toMatchObject({ status: "PUSHING", sourceKey: body.source.key });
+	expect(
+		(await transport.fetch(`${sessions}/${id}?diagnostics=1`)).status,
+	).toBe(200);
+	expect(
+		(
+			await transport.fetch(
+				`${sessions}/${id}/actions`,
+				post({ action: "stop" }),
+			)
+		).status,
+	).toBe(200);
+	expect(assetFetch).not.toHaveBeenCalled();
+});

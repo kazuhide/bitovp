@@ -254,7 +254,7 @@ async function exercise(page, base, copy, spec) {
 		const keys = Object.fromEntries(
 			flows.map((target) => [
 				target,
-				"bitovp.wizard-draft:" +
+				"bitovp.pages-demo.ui:bitovp.wizard-draft:" +
 					JSON.stringify([
 						...identity,
 						"vod",
@@ -267,7 +267,7 @@ async function exercise(page, base, copy, spec) {
 				return Object.fromEntries(
 					Object.entries(slots).map(([target, key]) => [
 						target,
-						JSON.parse(localStorage.getItem(key)),
+						JSON.parse(sessionStorage.getItem(key)),
 					]),
 				);
 			}, keys);

@@ -7,7 +7,7 @@ import {
 	startupProfile,
 } from "@bitovp/core";
 import { z } from "zod";
-import { DEMO_ACCOUNT_ID } from "./fixtures";
+import { DEMO_ACCOUNT_ID, DEMO_STORAGE_ID } from "./fixtures";
 import type { DemoRouteOptions } from "./runtime";
 import { availableDemoStorage } from "./vod-input-samples";
 
@@ -57,6 +57,20 @@ function probe(
 	observedAt: number,
 ) {
 	const id = crypto.randomUUID();
+	const plan = buildProbePlan({
+		name: `probe-${requestId.slice(0, 8)}-${region}-${number}`,
+		cloudRegion: region,
+		designation,
+		probeId: id,
+		streamKey: "demoprobe",
+	});
+	// The core probe uses S3. The other registered demo destinations use
+	// the S3-compatible output type, including when starting a new airing.
+	if (designation.credentialId !== DEMO_STORAGE_ID) {
+		plan.outputs = plan.outputs.map((output) =>
+			output.kind === "S3" ? { ...output, kind: "GENERIC_S3" } : output,
+		);
+	}
 	const createdAt = Math.max(0, observedAt - queueSeconds * 1000);
 	return {
 		id,
@@ -71,13 +85,7 @@ function probe(
 			runningSince: observedAt,
 			endedAt: observedAt,
 		},
-		plan: buildProbePlan({
-			name: `probe-${requestId.slice(0, 8)}-${region}-${number}`,
-			cloudRegion: region,
-			designation,
-			probeId: id,
-			streamKey: "demoprobe",
-		}),
+		plan,
 	};
 }
 

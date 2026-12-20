@@ -307,17 +307,19 @@ export function createDemoLiveOps(options: Options) {
 			}
 			return json({ ok: true, simulated: true }, 202);
 		}
-		function decorate() {
-			const program =
-				state.program?.runId === runId ||
+		function currentProgram() {
+			return state.program?.runId === runId ||
 				state.schedules.some(
 					(item) =>
 						item.derived &&
 						(item.targetRunId === runId ||
 							(item.status === "ARMED" && !current.endedAt)),
 				)
-					? state.program
-					: undefined;
+				? state.program
+				: undefined;
+		}
+		function decorate() {
+			const program = currentProgram();
 			const maxRunMinutes = state.maxRunMinutes ?? null;
 			const liveToVod = record.published
 				? publishRecord(
@@ -384,17 +386,12 @@ export function createDemoLiveOps(options: Options) {
 		function patch(body: DemoRecord) {
 			const input = capSchema.safeParse(body).data;
 			if (!input) return reject("Invalid demo runtime cap.");
-			if (
-				input.maxRunMinutes !== null &&
-				state.program &&
-				state.schedules.some(
-					(item) =>
-						item.derived && item.action === "STOP" && item.status === "ARMED",
-				)
-			) {
+			// Canceling a stop reservation does not cancel the programme itself.
+			const program = currentProgram();
+			if (input.maxRunMinutes !== null && program) {
 				const reason = programEndBeyondRunWindow(
 					liveRunWindow(null, capStart(), input),
-					Date.parse(state.program.programEndAt),
+					Date.parse(program.programEndAt),
 				);
 				if (reason)
 					return reject(
@@ -506,21 +503,38 @@ export function createDemoLiveOps(options: Options) {
 				return reject("Schedule a future time.");
 			// Provider time starts at provisioning, the operator cap at the first RUNNING snapshot.
 			const event = { action, fireAtMs: Date.parse(fireAt) };
-			const beyond =
-				scheduleBeyondRunWindow(
-					liveRunWindow(
-						liveRunWindowPlanFrom(row.plan),
-						Date.parse(String(current.createdAt)),
-						{ autoShutdownUpdate: current.endedAt ? null : record.shutdown },
-					),
-					event,
-				) ??
-				scheduleBeyondRunWindow(
-					liveRunWindow(null, capStart(), {
-						maxRunMinutes: state.maxRunMinutes,
-					}),
-					event,
-				);
+			const plan = liveRunWindowPlanFrom(row.plan);
+			const maxRunMinutes = state.maxRunMinutes;
+			const beyond = current.endedAt
+				? futureScheduleError()
+				: (scheduleBeyondRunWindow(
+						liveRunWindow(plan, Date.parse(String(current.createdAt)), {
+							autoShutdownUpdate: record.shutdown,
+						}),
+						event,
+					) ??
+					scheduleBeyondRunWindow(
+						liveRunWindow(null, capStart(), { maxRunMinutes }),
+						event,
+					));
+			function futureScheduleError() {
+				// An unbound row cannot inherit the ended run's clocks or updates.
+				// Walk the sorted reservations. START during a live run is a no-op.
+				let window: ReturnType<typeof liveRunWindow> | undefined;
+				for (const item of state.schedules) {
+					if (item.status !== "ARMED" || item.targetRunId) continue;
+					const at = Date.parse(item.fireAt);
+					if (at > event.fireAtMs) break;
+					if (item.action === "STOP") window = undefined;
+					if (
+						item.action === "START" &&
+						(!window || (window.endsAtMs !== null && window.endsAtMs <= at))
+					) {
+						window = liveRunWindow(plan, at, { maxRunMinutes });
+					}
+				}
+				return window ? scheduleBeyondRunWindow(window, event) : null;
+			}
 			if (beyond) return reject(beyond, 422, "SCHEDULE_OUTSIDE_RUN_WINDOW");
 			if (
 				action === "SLATE_IN" &&

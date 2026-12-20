@@ -125,6 +125,42 @@ describe("Pages startup probes", () => {
 		expect(await tab.get(destination)).toEqual({ designation: null });
 		expect(tab.assetFetch).not.toHaveBeenCalled();
 	});
+	it("restarts measured channels with the registered S3-compatible destination until removed", async () => {
+		const tab = fixture();
+		const { id } = await (
+			await tab.call("/api/credentials", "POST", {
+				provider: "GENERIC_S3",
+				label: "Demo · Studio · GENERIC_S3",
+			})
+		).json();
+		expect((await tab.save({ ...designation, credentialId: id })).ok).toBe(
+			true,
+		);
+		expect((await tab.run()).status).toBe(202);
+		tab.reload();
+		const { items } = await tab.get(only);
+		const path = `${channels}/${items[0].id}`;
+		const start = () =>
+			tab.call(`${path}/actions`, "POST", { action: "start" });
+		expect((await start()).ok).toBe(true);
+		const { plan } = await tab.get(path);
+		expect(plan.outputs).toMatchObject([
+			{ credentialId: id, kind: "GENERIC_S3" },
+		]);
+		expect(
+			(await tab.call(`${path}/actions`, "POST", { action: "stop" })).ok,
+		).toBe(true);
+		await tab.save();
+		const remove = () => tab.call(`/api/credentials/${id}`, "DELETE");
+		expect((await remove()).status).toBe(409);
+		for (const item of items) {
+			expect((await tab.call(`${channels}/${item.id}`, "DELETE")).ok).toBe(
+				true,
+			);
+		}
+		expect((await remove()).ok).toBe(true);
+		expect((await tab.call(channels, "POST", { plan })).status).toBe(422);
+	});
 	it("retains a designated connection until replaced and only accepts recoverable prefixes", async () => {
 		const tab = fixture();
 		const connection = await tab.call("/api/credentials", "POST", {

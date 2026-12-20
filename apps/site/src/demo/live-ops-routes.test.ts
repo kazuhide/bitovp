@@ -1039,6 +1039,55 @@ describe("Demo program deadlines", () => {
 			before,
 		);
 	});
+	it("protects the saved programme end even after canceling the automatic STOP", async () => {
+		const { post, get, demo, advance } = fixture();
+		const created = await post(channels, { plan: demoLivePlan(), schedule });
+		const path = `${channels}/${(await created.json()).id}`;
+		advance(5000);
+		const list = `${path}/schedules`;
+		const stop = (await get(list)).find(
+			(s: { action: string }) => s.action === "STOP",
+		);
+		expect(
+			(await demo.fetch(`${list}/${stop.id}`, { method: "DELETE" })).ok,
+		).toBe(true);
+		const before = await get(path);
+		expect(before.programEndAt).toBe(schedule.programEndAt);
+		const cap = (maxRunMinutes: number) =>
+			demo.fetch(path, {
+				method: "PATCH",
+				body: JSON.stringify({ maxRunMinutes }),
+			});
+		expect((await cap(10)).status).toBe(422);
+		expect((await get(path)).maxRunMinutes).toBe(before.maxRunMinutes);
+		expect((await cap(15)).ok).toBe(true);
+	});
+	it("evaluates a future STOP against its own scheduled START after a timeout", async () => {
+		const { post, get, demo, advance, open } = fixture();
+		const plan = demoLivePlan();
+		plan.start.autoShutdown = { streamTimeoutMinutes: 5 };
+		const path = `${channels}/${(await (await post(channels, { plan })).json()).id}`;
+		advance(300000);
+		expect((await get(path)).status).toBe("STOPPED");
+		expect(
+			(
+				await demo.fetch(path, {
+					method: "PATCH",
+					body: JSON.stringify({ maxRunMinutes: 4 }),
+				})
+			).ok,
+		).toBe(true);
+		const arm = (action: string, seconds: number) =>
+			post(`${path}/schedules`, { action, fireAt: time(seconds) });
+		expect((await arm("START", 600)).status).toBe(201);
+		expect((await arm("STOP", 840)).status).toBe(422);
+		expect((await arm("STOP", 720)).status).toBe(201);
+		advance(420000);
+		expect(await (await open().fetch(path)).json()).toMatchObject({
+			status: "STOPPED",
+			currentRun: { endedAt: time(720) },
+		});
+	});
 	it("accepts a conditional timeout, protects the programme on edits and rejects impossible manual actions only for this airing", async () => {
 		const { post, get, demo, advance } = fixture();
 		const plan = demoLivePlan();

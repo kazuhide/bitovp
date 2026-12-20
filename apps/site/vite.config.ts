@@ -2,6 +2,8 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/postcss";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { sampleOnly } from "./src/demo/admin-plugin";
+import { storagePlugin } from "./src/demo/storage-plugin";
 import { SITE_BASE } from "./src/site-config";
 
 const local = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -9,6 +11,8 @@ const local = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 export default defineConfig({
 	base: SITE_BASE,
 	plugins: [
+		storagePlugin(),
+		sampleOnly(),
 		{
 			name: "pages-tab-storage",
 			enforce: "pre",
@@ -33,6 +37,30 @@ export default defineConfig({
 	envPrefix: "BITOVP_SITE_PUBLIC_",
 	resolve: {
 		alias: [
+			{
+				find: "@/components/ui/new-credential-link",
+				replacement: local("./src/shims/add-connection.tsx"),
+			},
+			{
+				find: /^(?:pages-demo-cloud|\.\/(?:cloud-account-form|profile-form))$/,
+				replacement: local("./src/shims/demo-cloud.tsx"),
+			},
+			{
+				find: /^\.\/(?:aisa-live-player(?:-thumbnail)?|catalog-thumbnail-loader)$/,
+				replacement: local("./src/shims/playback-surface.tsx"),
+			},
+			{
+				find: "./moq-player-preview",
+				replacement: local("./src/demo/demo-moq-preview.tsx"),
+			},
+			{
+				find: /^\.\/(?:credential|bitmovin)-form$/,
+				replacement: local("./src/shims/demo-connection.tsx"),
+			},
+			{
+				find: /^(?:\.\/|\.\.\/jobs\/\[id\]\/|@\/app\/vod\/jobs\/\[id\]\/)playback-surface$/,
+				replacement: local("./src/shims/playback-surface.tsx"),
+			},
 			{
 				find: "./synchronized-playback",
 				replacement: local("./src/shims/synchronized-playback.tsx"),

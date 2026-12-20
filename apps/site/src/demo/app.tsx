@@ -40,7 +40,7 @@ import { DEMO_TEXT } from "./text";
 import {
 	DEMO_LIMITATION_EVENT,
 	installDemoTransport,
-	resetDemoData,
+	restartDemo,
 } from "./transport";
 import "./theme.css";
 import "./demo.css";
@@ -79,6 +79,15 @@ const Feeder = lazy(() =>
 	})),
 );
 const Library = lazy(() => import("./library-screen"));
+const StorageScreens = lazy(() => import("./storage-screens"));
+const LiveExtra = lazy(() => import("./live-extra-screen"));
+const Admin = lazy(() => import("./admin-screens"));
+const CompareOutputs = lazy(() =>
+	import("@/app/vod/compare/output-compare-client").then((m) => ({
+		default: m.OutputCompareClient,
+	})),
+);
+const Experiments = lazy(() => import("./experiments-screen"));
 const Samples = lazy(() => import("./samples-screen"));
 const LiveWizard = lazy(() =>
 	import("@/app/live/new/live-wizard").then((m) => ({ default: m.LiveWizard })),
@@ -174,16 +183,26 @@ function Screen({ route }: { route: string }) {
 	const [preferredFlow] = useState(() =>
 		path === "/vod/new" ? preference(VOD_FLOW_COOKIE) : undefined,
 	);
-	if (path === "/") return <Dashboard />;
+	if (path === "/" || /^\/verification(?:\/[^/]+)?$/.test(path))
+		return <Dashboard />;
 	if (path === "/vod/jobs") return <Jobs />;
+	if (
+		path === "/storage" ||
+		path === "/vod/intake" ||
+		(path === "/vod/new" && url.searchParams.has("demoSource"))
+	)
+		return <StorageScreens url={url} />;
+	if (path === "/vod/compare") return <CompareOutputs />;
+	if (path === "/encoding-experiments") return <Experiments />;
 	if (path === "/vod/new") {
 		const from = url.searchParams.get("from");
 		const presetName = url.searchParams.get("preset") ?? undefined;
 		// As in the app: the URL decides, then the flow last chosen in this browser.
-		const flow =
-			presetName === undefined
-				? resolveVodFlow(url.searchParams.get("flow"), preferredFlow)
-				: undefined;
+		const flow = !["preset", "deliveryPreset", "userPreset", "editPreset"].some(
+			(key) => url.searchParams.has(key),
+		)
+			? resolveVodFlow(url.searchParams.get("flow"), preferredFlow)
+			: undefined;
 		return from ? (
 			<CopyVodJob source={from} submitLabel={text.createJob} />
 		) : (
@@ -193,17 +212,23 @@ function Screen({ route }: { route: string }) {
 					replaceDemoBrowseUrl(demoHref(href), window.history.state)
 				}
 				presetName={presetName}
+				userPresetId={url.searchParams.get("userPreset") ?? undefined}
+				deliveryPresetId={url.searchParams.get("deliveryPreset") ?? undefined}
+				editPresetId={url.searchParams.get("editPreset") ?? undefined}
 				submitLabel={text.createJob}
 			/>
 		);
 	}
 	const job = /^\/vod\/jobs\/([^/]+)$/.exec(path);
 	if (job?.[1]) return <Job id={job[1]} />;
+	if (path === "/presets" || path === "/templates")
+		return <Samples url={url} />;
 	if (
-		path === "/presets" &&
-		(!url.searchParams.has("tab") || url.searchParams.get("tab") === "samples")
+		/^\/live\/(?:analyses(?:\/[^/]+)?|[^/]+\/runs\/[^/]+\/(?:metrics|moq))$/.test(
+			path,
+		)
 	)
-		return <Samples />;
+		return <LiveExtra url={url} />;
 	if (path === "/live") return <Channels />;
 	if (path === "/live/feeders") return <Feeders />;
 	const feeder = /^\/live\/feeders\/([^/]+)$/.exec(path);
@@ -248,6 +273,8 @@ function Screen({ route }: { route: string }) {
 		].includes(path)
 	)
 		return <Settings url={url} />;
+	if (path === "/settings" || path.startsWith("/settings/"))
+		return <Admin url={url} />;
 	if (path === "/library" || path.startsWith("/library/"))
 		return <Library url={url} />;
 	return <DemoScope />;
@@ -367,6 +394,16 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 			}
 			if (
 				url.origin === window.location.origin &&
+				/^\/(?:settings|vod|storage|qc|live|library|presets|templates|encoding-experiments)(?:\/|$)/.test(
+					url.pathname,
+				)
+			) {
+				event.preventDefault();
+				window.location.hash = demoHref(url.pathname + url.search);
+				return;
+			}
+			if (
+				url.origin === window.location.origin &&
 				url.pathname === window.location.pathname &&
 				url.hash.startsWith("#") &&
 				!url.hash.startsWith("#/demo")
@@ -413,6 +450,7 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 			<FeatureFlagsProvider
 				flags={{ ...DEFAULT_FEATURE_FLAGS, qcVmaf: flags.qcVmaf }}
 				localGpuEnabled={flags.gpu}
+				encodingExperiments
 			>
 				<ThemeProvider initialTheme={theme}>
 					<Providers organizationId={DEMO_ORGANIZATION_ID}>
@@ -442,14 +480,7 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 										<summary>{text.limitsLabel}</summary>
 										<p className="demo-limits">{text.limitsBody}</p>
 									</details>
-									<button
-										type="button"
-										onClick={() => {
-											resetDemoData();
-											window.location.hash = "#/demo";
-											window.location.reload();
-										}}
-									>
+									<button type="button" onClick={restartDemo}>
 										{text.reset}
 									</button>
 									<a href={localePath(locale)}>{text.about}</a>

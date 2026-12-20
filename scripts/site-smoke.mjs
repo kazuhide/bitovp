@@ -5,9 +5,13 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect } from "@playwright/test";
 import { assertUnbrokenWord, runGuideSmoke } from "./guide-smoke.mjs";
+import { smokeAdmin } from "./site-smoke-admin.mjs";
+import { smokeExperiments } from "./site-smoke-experiments.mjs";
 import { smokeLive } from "./site-smoke-live.mjs";
+import { smokePresets } from "./site-smoke-presets.mjs";
 import { smokeQuality } from "./site-smoke-quality.mjs";
 import { smokeSettings } from "./site-smoke-settings.mjs";
+import { smokeStorage } from "./site-smoke-storage.mjs";
 import { smokeTimeline } from "./site-smoke-timeline.mjs";
 import { runVodDraftBrowserPbt } from "./vod-draft-browser-pbt.mjs";
 
@@ -86,7 +90,6 @@ const locales = {
 		useAsInput: "Use as input",
 		exportAudioOnly: "Export audio only",
 		inspectSource: "Inspect source tracks",
-		operationNotice: /No cloud request was sent/,
 		close: "Close",
 		summary: "Show summary",
 		manual: "Enter manually",
@@ -133,7 +136,6 @@ const locales = {
 		useAsInput: "入力に使う",
 		exportAudioOnly: "音声のみ書き出す",
 		inspectSource: "入力の音声トラックを検査",
-		operationNotice: "この操作はインストール版で利用できます。",
 		close: "閉じる",
 		summary: "概要を表示",
 		manual: "手入力する",
@@ -963,7 +965,7 @@ async function runLocale(locale, copy) {
 	await visit("/vod/new?flow=streaming");
 	await stepCount(8);
 
-	// A simulated inspection refusal re-renders the demo shell, even though the
+	// A simulated inspection re-renders the demo shell, even though the
 	// flow change only replaced the address of the currently mounted wizard.
 	const draftBitrate = "1750000";
 	await page.locator("#wz-name").fill(copy.vodName);
@@ -993,7 +995,10 @@ async function runLocale(locale, copy) {
 	await page
 		.getByRole("button", { name: copy.inspectSource, exact: true })
 		.click();
-	await expect(page.locator(".demo-notice")).toHaveText(copy.operationNotice);
+	await expect(page.locator('#wz-copy-track option[value="0"]')).toHaveText(
+		"1 · AAC",
+	);
+	await expect(page.locator(".demo-notice")).toHaveCount(0);
 	await expect(audioMode).toHaveValue("COPY");
 	assert.equal(page.url(), fileUrl);
 	await chooseFlow("streaming");
@@ -1168,6 +1173,10 @@ async function runLocale(locale, copy) {
 			smokeSettings,
 			smokeLive,
 			smokeQuality,
+			smokeStorage,
+			smokePresets,
+			smokeExperiments,
+			smokeAdmin,
 		]) {
 			await scenario({ page, visit, locale, setGpu });
 			await setGpu(false);

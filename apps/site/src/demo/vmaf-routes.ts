@@ -83,7 +83,9 @@ export function createDemoQualityRoutes(
 		if (!endpoint.startsWith("/api/vmaf-")) return files.route(request, url);
 		if (!runtime.qcVmaf()) return error(404, "QC/VMAF is turned off.");
 		if (endpoint === "/api/vmaf-compute-profiles" && method === "GET")
-			return json({ items: [computeProfile] });
+			return json({
+				items: runtime.read("cloudDisabled", false) ? [] : [computeProfile],
+			});
 		if (endpoint === path && method === "GET") {
 			const encoding = url.searchParams.get("encodingJobId");
 			const items = reports
@@ -104,6 +106,11 @@ export function createDemoQualityRoutes(
 					{ code: "LOCAL_GPU_DISABLED", error: "Local GPU disabled." },
 					409,
 				);
+			if (
+				input.execution.backend === "CLOUD" &&
+				runtime.read("cloudDisabled", false)
+			)
+				return error(409, "Cloud profile disabled.");
 			if (!finishedVod(input.encodingJobId))
 				return error(409, "Select a finished encoding.");
 			const id = add(input);

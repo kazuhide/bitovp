@@ -15,9 +15,10 @@ export default function LiveOpsScreen({ id }: { id: string }) {
 	const { data } = useQuery({
 		queryKey: ["live-channel", id],
 		queryFn: () =>
-			apiFetch<{ demoOperations?: DemoLiveChanges }>(
-				`/api/live-channels/${id}`,
-			),
+			apiFetch<{
+				demoOperations?: DemoLiveChanges;
+				currentRun?: { id: string };
+			}>(`/api/live-channels/${id}`),
 		enabled: false,
 	});
 	const changes = data?.demoOperations;
@@ -46,6 +47,14 @@ export default function LiveOpsScreen({ id }: { id: string }) {
 								? "送出先は架空です。コマンドは表示例です。"
 								: "Ingest addresses and commands are examples only."}
 						</span>
+						{data?.currentRun?.id ? (
+							<Link
+								className="text-emerald-400 underline"
+								href={`/live/${id}/runs/${data.currentRun.id}/metrics`}
+							>
+								{ja ? "配信指標を見る" : "View run metrics"}
+							</Link>
+						) : null}
 						{changes.streamUpAt ? (
 							<span>
 								{ja ? "配信準備" : "Stream up"}{" "}

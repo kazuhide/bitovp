@@ -101,3 +101,19 @@
 		text-align: center;
 	}
 }
+
+@media (max-width: 640px) {
+	.demo-workspace
+		[role="tabpanel"]
+		.flex.items-start.justify-between:has(> .shrink-0),
+	.demo-workspace [role="tabpanel"] .flex.shrink-0.gap-2 {
+		flex-wrap: wrap;
+		max-width: 100%;
+	}
+	.demo-workspace main fieldset .grid.grid-cols-2.gap-1:has(label.font-mono) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.demo-workspace main fieldset label.font-mono {
+		overflow-wrap: anywhere;
+	}
+}

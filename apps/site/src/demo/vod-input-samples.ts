@@ -45,13 +45,20 @@ export const DEMO_VOD_SAMPLES = [
 	},
 ] as const;
 
+export const additionalStorageIds = Array.from(
+	{ length: 16 },
+	(_, index) =>
+		`de000000-0000-4000-8001-${String(index + 1).padStart(12, "0")}`,
+);
 export function isDemoStorage(location: {
 	credentialId: string;
 	bucket: string;
 }) {
 	return (
 		location.bucket === DEMO_BUCKET &&
-		[DEMO_STORAGE_ID, DEMO_GENERIC_S3_ID].includes(location.credentialId)
+		[DEMO_STORAGE_ID, DEMO_GENERIC_S3_ID, ...additionalStorageIds].includes(
+			location.credentialId,
+		)
 	);
 }
 

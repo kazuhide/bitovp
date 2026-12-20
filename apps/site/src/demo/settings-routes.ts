@@ -1,4 +1,10 @@
-import { type EncodingPlan, instantiateWatchPlan } from "@bitovp/core";
+import {
+	type EncodingPlan,
+	instantiateWatchPlan,
+	watchEventTriggerFor,
+	watchSelfIntersectionIssues,
+	watchTemplateIssues,
+} from "@bitovp/core";
 import { z } from "zod";
 import {
 	type WatchRuleCreate,
@@ -12,9 +18,16 @@ import {
 } from "./fixtures";
 import { liveSettingsRoutes } from "./live-settings-routes";
 import type { DemoRouteOptions } from "./runtime";
+import {
+	DEMO_OUTPUT_ID,
+	defaultOutput,
+	demoOutput,
+	storageProvider,
+} from "./storage-locations";
+import { isDemoStorage } from "./vod-input-samples";
 import { webhookRoutes } from "./webhook-routes";
 
-export const DEMO_OUTPUT_ID = "de000000-0000-4000-8000-000000000410";
+export { DEMO_OUTPUT_ID };
 export const DEMO_TEMPLATE_ID = "de000000-0000-4000-8000-000000000411";
 export const DEMO_RULE_ID = "de000000-0000-4000-8000-000000000412";
 const hold = "WATCH_CONFIG_REVISION_CHANGED";
@@ -79,7 +92,11 @@ export function createSettingsRoutes(options: SettingsOptions) {
 	const hooks = webhookRoutes(options);
 	const error = (status: number, code: string) =>
 		json({ error: code, code }, status);
-	function snapshot(rule: WatchRuleCreate, revision: number): Revision {
+	function snapshot(
+		rule: WatchRuleCreate,
+		revision: number,
+		output = demoOutput(runtime, rule.outputLocationPresetId),
+	): Revision {
 		const template = templates.find((t) => t.id === rule.presetId);
 		return {
 			revision,
@@ -88,9 +105,9 @@ export function createSettingsRoutes(options: SettingsOptions) {
 			presetRevision: Number(template?.revision ?? 1),
 			extensions: rule.extensions,
 			outputPrefixTemplate: rule.outputPrefixTemplate,
-			outputBucket: rule.outputLocationPresetId ? DEMO_BUCKET : null,
-			outputBasePrefix: rule.outputLocationPresetId ? "encodings/" : null,
-			outputCredentialId: rule.outputLocationPresetId ? DEMO_STORAGE_ID : null,
+			outputBucket: output?.bucket ?? null,
+			outputBasePrefix: output?.prefix ?? null,
+			outputCredentialId: output?.credentialId ?? null,
 		};
 	}
 	function seed(): Rule[] {
@@ -105,7 +122,7 @@ export function createSettingsRoutes(options: SettingsOptions) {
 			triggerMode: "AWS_S3_EVENT",
 			outputPrefixTemplate: "watch/{rule}/{basename}-{uuid}",
 		});
-		const current = snapshot(plan, 2);
+		const current = snapshot(plan, 2, defaultOutput);
 		return [
 			{
 				...plan,
@@ -189,11 +206,58 @@ export function createSettingsRoutes(options: SettingsOptions) {
 				})),
 		};
 	}
-	const valid = (input: Pick<Rule, "presetId" | "outputLocationPresetId">) =>
-		templates.some((t) => t.id === input.presetId && t.kind !== "LIVE") &&
-		(!input.outputLocationPresetId ||
-			input.outputLocationPresetId === DEMO_OUTPUT_ID);
+	function destination(current: Revision) {
+		return current.outputCredentialId
+			? { provider: storageProvider(current.outputCredentialId) }
+			: null;
+	}
+	function nextRevision(rule: Rule, current: Revision) {
+		rule.history.push(snapshot(rule, current.revision + 1));
+		// Keep snapshots still needed by pending approvals.
+		if (rule.history.length > 20)
+			rule.history = rule.history.filter(
+				(r) =>
+					r.revision > current.revision - 10 ||
+					rule.objects.some(
+						(o) => o.holdReason && o.acceptedConfigRevision === r.revision,
+					),
+			);
+	}
+	function valid(input: WatchRuleCreate, body?: unknown) {
+		const template = templates.find(
+			(t) => t.id === input.presetId && t.kind === "FULL_PLAN",
+		);
+		const credentialProvider = storageProvider(input.credentialId);
+		const current = snapshot(input, 0);
+		return (
+			!!template &&
+			isDemoStorage(input) &&
+			(input.triggerMode === "POLL" ||
+				input.triggerMode === watchEventTriggerFor(credentialProvider)) &&
+			(!input.outputLocationPresetId || !!current.outputCredentialId) &&
+			!watchTemplateIssues(body ?? template.body, { credentialProvider })
+				.length &&
+			!watchSelfIntersectionIssues(body ?? template.body, {
+				...input,
+				...current,
+				outputCredential: destination(current),
+			}).length
+		);
+	}
 	return {
+		presetInUse: (id: string) => rules.filter((r) => r.presetId === id).length,
+		presetCompatible: (id: string, body: unknown) =>
+			rules.every((rule) => rule.presetId !== id || valid(rule, body)),
+		onPresetChange(id: string) {
+			for (const rule of rules.filter((rule) => rule.presetId === id)) {
+				const current = rule.history.at(-1);
+				if (current) {
+					nextRevision(rule, current);
+					rule.syncVersion++;
+				}
+			}
+			save();
+		},
 		reset() {
 			rules = seed();
 		},
@@ -249,17 +313,7 @@ export function createSettingsRoutes(options: SettingsOptions) {
 					)
 						return error(422, "INVALID_RULE");
 					Object.assign(rule, patch.data);
-					rule.history.push(snapshot(rule, current.revision + 1));
-					// Keep snapshots still needed by pending approvals.
-					if (rule.history.length > 20)
-						rule.history = rule.history.filter(
-							(r) =>
-								r.revision > current.revision - 10 ||
-								rule.objects.some(
-									(o) =>
-										o.holdReason && o.acceptedConfigRevision === r.revision,
-								),
-						);
+					nextRevision(rule, current);
 				}
 				rule.syncVersion++;
 				save();
@@ -322,10 +376,8 @@ export function createSettingsRoutes(options: SettingsOptions) {
 				rule: {
 					...rule,
 					...current,
-					credentialProvider: "AWS_S3",
-					outputCredential: current.outputCredentialId
-						? { provider: "AWS_S3" }
-						: null,
+					credentialProvider: storageProvider(rule.credentialId),
+					outputCredential: destination(current),
 				},
 			});
 			if (!result.ok) return error(422, "INVALID_WATCH_TEMPLATE");

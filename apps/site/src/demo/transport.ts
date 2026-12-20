@@ -1,9 +1,9 @@
 import {
-	DEFAULT_BRANDING_SETTINGS,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
 	liveOriginPlaybackSchema,
 	liveProgramScheduleSchema,
+	mapDestinations,
 	planLocalGpuDisabledIssue,
 	providerHeartbeatEvents,
 	summarizeRunHeartbeats,
@@ -14,22 +14,19 @@ import type {
 	HeartbeatLogRow,
 } from "@/app/api/live-channels/[id]/runs/[runId]/heartbeats/route";
 import { deliveryTerms, liveDeliveryFilter } from "@/lib/live-delivery";
+import { createDemoAdminRoutes } from "./admin-routes";
+import { createDemoExperimentRoutes } from "./experiment-routes";
 import { createDemoFeederRoutes } from "./feeder-routes";
 import {
 	DEMO_ACCOUNT_ID,
-	DEMO_BUCKET,
-	DEMO_GENERIC_S3_ID,
 	DEMO_LIVE_CHANNEL_ID,
 	DEMO_ORGANIZATION_ID,
 	DEMO_STORAGE_ID,
 	DEMO_USER_ID,
 	DEMO_VMAF_JOB_ID,
 	DEMO_VOD_JOB_ID,
-	DEMO_VOD_SAMPLE_KEY,
 	type DemoRecord,
-	demoAccount,
 	demoChannels,
-	demoCredentials,
 	demoHealth,
 	demoHeartbeatHistory,
 	demoJobs,
@@ -41,19 +38,18 @@ import {
 	liveRecord,
 	vodRecord,
 } from "./fixtures";
+import { createDemoIntakeRoutes } from "./intake-routes";
 import { createDemoLibraryRoutes } from "./library-routes";
+import { demoMetricResponse } from "./live-metrics";
 import { createDemoLiveOps } from "./live-ops-routes";
+import { createDemoPresetRoutes } from "./preset-routes";
 import { createDemoRuntime, type DemoArea } from "./runtime";
-import {
-	createSettingsRoutes,
-	DEMO_OUTPUT_ID,
-	DEMO_TEMPLATE_ID,
-} from "./settings-routes";
+import { createSettingsRoutes, DEMO_TEMPLATE_ID } from "./settings-routes";
+import { createDemoStorageRoutes } from "./storage-routes";
 import { createDemoStreamKeys } from "./stream-keys";
 import { clearTabBeforeReload } from "./tab";
 import { createDemoQualityRoutes } from "./vmaf-routes";
 import { createDemoVodInputRoutes } from "./vod-input-routes";
-import { DEMO_VOD_SAMPLES } from "./vod-input-samples";
 
 export const DEMO_STORAGE_KEY = "bitovp.pages-demo.v2";
 export const DEMO_LIMITATION_EVENT = "bitovp:demo-limitation";
@@ -371,14 +367,19 @@ export function createDemoTransport(
 				id: DEMO_TEMPLATE_ID,
 				name: "Watch · H.264 ABR",
 				kind: "FULL_PLAN",
-				body: demoVodPlan(),
+				body: encodingPlanSchema.parse(
+					mapDestinations(demoVodPlan(), (dest) => ({
+						...dest,
+						acl: "PRIVATE",
+					})),
+				),
 				revision: 2,
 				createdAt: new Date(now()).toISOString(),
 				updatedAt: new Date(now()).toISOString(),
 			},
 		];
 	}
-	const templates = seedTemplates();
+
 	const heartbeatSnapshots = new Map<string, HeartbeatSnapshot>();
 	const activityListeners = new Set<
 		ReadableStreamDefaultController<Uint8Array>
@@ -495,6 +496,7 @@ export function createDemoTransport(
 		storage: options.storage,
 		publish: publishActivity,
 	});
+	const templates = runtime.read("templates", seedTemplates());
 	function createDemoVod(name: string, plan = demoVodPlan()) {
 		return create("vod", { ...plan, name }).id;
 	}
@@ -533,8 +535,36 @@ export function createDemoTransport(
 		const encodingId = String(record(entry, now()).bitmovinEncodingId);
 		streamKeys.assign(entry.id, encodingId, entry.plan);
 	}
+	const settings = createSettingsRoutes({
+		...demoRouteOptions,
+		createDemoVod,
+		templates,
+	});
 	const demoRoutes = [
-		createSettingsRoutes({ ...demoRouteOptions, createDemoVod, templates }),
+		settings,
+		createDemoAdminRoutes(demoRouteOptions),
+		createDemoStorageRoutes({ ...demoRouteOptions, containsSecret }),
+		createDemoIntakeRoutes({
+			...demoRouteOptions,
+			containsSecret,
+			templates,
+			createVod: (plan, key) => create("vod", plan, key).id,
+			vodStatus: (id) => {
+				const entry = state.entries.find(
+					(item) => item.id === id && item.kind === "vod",
+				);
+				return entry ? String(record(entry, now()).status) : undefined;
+			},
+		}),
+		createDemoPresetRoutes({
+			...demoRouteOptions,
+			containsSecret,
+			templates,
+			inUse: settings.presetInUse,
+			presetCompatible: settings.presetCompatible,
+			onPresetChange: settings.onPresetChange,
+		}),
+		createDemoExperimentRoutes({ ...demoRouteOptions, containsSecret }),
 		streamKeys,
 		feeders,
 		quality,
@@ -868,6 +898,11 @@ export function createDemoTransport(
 			const response = await handler.route(request, url);
 			if (response) return response;
 		}
+		if (get && path === "/api/live-channels/moq-readiness")
+			return json({
+				status: "publisher-only",
+				issues: ["subscriber-url-missing"],
+			});
 		if (get && path === "/api/live/inputs")
 			return json({
 				items: [{ id: DEMO_STORAGE_ID, name: "Demo input", type: "S3" }],
@@ -875,79 +910,6 @@ export function createDemoTransport(
 				truncated: false,
 			});
 		if (get && path === "/api/auth/session") return json(demoSession);
-		if (get && path === "/api/settings/branding")
-			return json({ ...DEFAULT_BRANDING_SETTINGS, displayName: "bitovp demo" });
-		if (get && path === "/api/bitmovin-accounts")
-			return json([demoAccount(timestamp)]);
-		if (get && path === `/api/bitmovin-accounts/${DEMO_ACCOUNT_ID}`)
-			return json(demoAccount(timestamp));
-		if (get && path === "/api/credentials")
-			return json(demoCredentials(timestamp));
-		const storage =
-			/^\/api\/credentials\/([^/]+)\/storage\/(buckets|objects)$/.exec(path);
-		if (
-			get &&
-			storage &&
-			(storage[1] === DEMO_STORAGE_ID || storage[1] === DEMO_GENERIC_S3_ID)
-		) {
-			if (storage[2] === "buckets") return json({ buckets: [DEMO_BUCKET] });
-			const prefix = url.searchParams.get("prefix") ?? "";
-			const keys = [
-				...DEMO_VOD_SAMPLES.map((sample) => sample.key),
-				"samples/demo-slate.jpg",
-				"samples/demo-slate.ts",
-				"encodings/",
-				"live/studio/",
-			];
-			if (prefix === DEMO_VOD_SAMPLE_KEY) keys.push(prefix);
-			const prefixes = [
-				...new Set(
-					keys
-						.filter((key) => key.startsWith(prefix))
-						.map((key) => {
-							const next = key.indexOf("/", prefix.length);
-							return next >= 0 ? key.slice(0, next + 1) : "";
-						})
-						.filter(Boolean),
-				),
-			];
-			return json({
-				prefixes,
-				objects: keys
-					.filter(
-						(key) =>
-							!key.endsWith("/") &&
-							key.startsWith(prefix) &&
-							!key.slice(prefix.length).includes("/"),
-					)
-					.map((key) => ({
-						key,
-						size:
-							DEMO_VOD_SAMPLES.find((sample) => sample.key === key)?.size ??
-							3_200_000,
-						lastModified: new Date(timestamp - 86_400_000).toISOString(),
-					})),
-			});
-		}
-		if (get && path === "/api/storage-presets")
-			return json([
-				{
-					id: "de000000-0000-4000-8000-000000000409",
-					label: "Sample input",
-					credentialId: DEMO_STORAGE_ID,
-					bucket: DEMO_BUCKET,
-					prefix: "samples/",
-					role: "INPUT",
-				},
-				{
-					id: DEMO_OUTPUT_ID,
-					label: "Demo output",
-					credentialId: DEMO_STORAGE_ID,
-					bucket: DEMO_BUCKET,
-					prefix: "encodings/",
-					role: "OUTPUT",
-				},
-			]);
 		if (get && path === "/api/dashboard/usage") {
 			const from =
 				url.searchParams.get("from") ?? utcDay(timestamp - 29 * 86_400_000);
@@ -1017,51 +979,6 @@ export function createDemoTransport(
 			].includes(path)
 		)
 			return page([]);
-		if (get && path === "/api/storage-inspections")
-			return json({ items: [], latest: null });
-		if (get && path === "/api/sample-presets") return json([]);
-		if (get && path.startsWith("/api/sample-presets/")) {
-			const { samplePresetPlan } = await import("@bitovp/core/presets");
-			const plan = samplePresetPlan(
-				decodeURIComponent(path.slice("/api/sample-presets/".length)),
-			);
-			return plan
-				? json(plan)
-				: error(404, "This sample preset was not found.");
-		}
-		if (path === "/api/presets" && get) return json(templates);
-		if (path === "/api/presets" && method === "POST") {
-			const input = await body(request);
-			if (templates.length >= 10)
-				return error(409, "The demo holds up to ten templates per visit.");
-			const raw = input.plan ?? input.body;
-			const kind =
-				input.kind === "LIVE" ||
-				(raw && typeof raw === "object" && "liveInput" in raw)
-					? "live"
-					: "vod";
-			const plan = parsePlan(kind, raw);
-			const template = {
-				id: crypto.randomUUID(),
-				name:
-					typeof input.name === "string"
-						? input.name.slice(0, 120)
-						: "Demo template",
-				kind: kind.toUpperCase(),
-				body: plan,
-				revision: 1,
-				createdAt: new Date(timestamp).toISOString(),
-				updatedAt: new Date(timestamp).toISOString(),
-			};
-			templates.push(template);
-			return json(template, 201);
-		}
-		if (get && path.startsWith("/api/presets/")) {
-			const template = templates.find((item) => item.id === path.split("/")[3]);
-			return template
-				? json(template)
-				: error(404, "This demo template was not found.");
-		}
 		const resource = path.match(
 			/^\/api\/(encoding-jobs|live-channels)(?:\/([^/]+))?(?:\/(.*))?$/,
 		);
@@ -1195,12 +1112,24 @@ export function createDemoTransport(
 				const latest = currentDemoRun(entry);
 				const runs = [latest, ...(entry.archivedRuns ?? [])];
 				const monitoringPath = suffix?.match(
-					/^runs\/([^/]+)\/(heartbeats|health|heartbeat-receipts)$/,
+					/^runs\/([^/]+)\/(heartbeats|health|heartbeat-receipts|metrics)$/,
 				);
-				if (monitoringPath && get) {
+				if (
+					monitoringPath &&
+					(get || (method === "HEAD" && monitoringPath[2] === "metrics"))
+				) {
 					const selected = runs.find((run) => run.id === monitoringPath[1]);
 					if (!selected)
 						return error(404, "This run was not found on the demo channel.");
+					if (monitoringPath[2] === "metrics")
+						return demoMetricResponse(
+							request,
+							url,
+							selected === latest
+								? row
+								: demoRunRecord(entry, selected, timestamp),
+							timestamp,
+						);
 					if (monitoringPath[2] === "heartbeats")
 						return heartbeatLog(entry, selected, url, timestamp);
 					if (monitoringPath[2] === "health")
@@ -1376,3 +1305,9 @@ export function resetDemoData(): void {
 }
 
 export { DEMO_LIVE_CHANNEL_ID, DEMO_VMAF_JOB_ID, DEMO_VOD_JOB_ID };
+
+export function restartDemo() {
+	resetDemoData();
+	window.location.hash = "#/demo";
+	window.location.reload();
+}

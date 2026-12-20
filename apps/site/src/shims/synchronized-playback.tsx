@@ -4,9 +4,18 @@ import type { SynchronizedPlayback as AppPlayback } from "@/app/vod/compare/sync
 import { Button } from "@/components/ui/button";
 import { SelectNative } from "@/components/ui/input";
 import { useT } from "@/lib/i18n/context";
-import { DEMO_QUALITY_RENDITIONS as renditions } from "../demo/fixtures";
+import { demoVmafReport } from "../demo/fixtures";
 import { BunnyCredit } from "../demo/still-credit";
 import { SITE_BASE } from "../site-config";
+
+// Derive the example ladder from the same illustrative frame series as the lab.
+const renditions = demoVmafReport(0).results.map(
+	({ renditionRef, pooled }) => ({
+		...renditionRef,
+		vmaf: pooled.mean,
+		psnr: pooled.psnr?.mean,
+	}),
+);
 
 // The same tick drives all columns. Never load an output URL in Pages.
 export function SynchronizedPlayback({
@@ -31,8 +40,8 @@ export function SynchronizedPlayback({
 		<div data-testid="synchronized-outputs" className="mt-4 space-y-3">
 			<p className="text-sm text-zinc-400">
 				{locale === "ja"
-					? "同じ時刻のサンプル静止画で解像度を比較できます。"
-					: "Compare sample stills at the same position across resolutions."}
+					? "同じ時刻のサンプル静止画と、解像度ごとの参考スコアを比較できます。"
+					: "Compare synchronized sample stills and example scores across resolutions."}
 			</p>
 			<div
 				className={`grid gap-4 ${outputs.length === 3 ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}
@@ -40,6 +49,7 @@ export function SynchronizedPlayback({
 				{outputs.map((output, index) => {
 					const side = sides[index] ?? "right";
 					const height = heights[index];
+					const scores = renditions.find((r) => r.height === height);
 					return (
 						<section
 							key={output.jobId}
@@ -76,6 +86,15 @@ export function SynchronizedPlayback({
 									))}
 								</SelectNative>
 							</label>
+							{scores && (
+								<p className="flex flex-wrap gap-x-3 text-xs text-zinc-300 tabular-nums">
+									<span>{(scores.bitrate / 1e6).toFixed(2)} Mb/s</span>
+									<span>VMAF {scores.vmaf.toFixed(2)}</span>
+									{scores.psnr !== undefined && (
+										<span>PSNR {scores.psnr.toFixed(2)} dB</span>
+									)}
+								</p>
+							)}
 						</section>
 					);
 				})}

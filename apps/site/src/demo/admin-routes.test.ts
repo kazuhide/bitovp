@@ -1,0 +1,176 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+	DEMO_ACCOUNT_ID,
+	DEMO_BUCKET,
+	DEMO_ORGANIZATION_ID,
+	DEMO_USER_ID,
+} from "./fixtures";
+import { createDemoTransport } from "./transport";
+
+function fixture() {
+	const saved = new Map<string, string>();
+	const storage = {
+		getItem: (k: string) => saved.get(k) ?? null,
+		setItem: (k: string, v: string) => saved.set(k, v),
+		removeItem: (k: string) => saved.delete(k),
+	};
+	const external = vi.fn<typeof fetch>();
+	function open() {
+		const tab = createDemoTransport({ storage, assetFetch: external });
+		const call = (path: string, method = "GET", raw?: unknown) =>
+			tab.fetch(`/api/${path}`, { method, body: JSON.stringify(raw) });
+		const get = async (path: string) => (await call(path)).json();
+		return { call, get, tab };
+	}
+	return { open, ...open(), saved, external };
+}
+describe("sample administration in a single tab", () => {
+	it("only switches new QC work and recording in this tab, including after a reload", async () => {
+		const { call, get, tab, open, saved, external } = fixture();
+		await call("settings/features", "PATCH", {
+			qcVmaf: false,
+			operationAnalytics: false,
+		});
+		expect((await call("vmaf-jobs")).status).toBe(404);
+		expect((await get("operation-analytics")).isCollecting).toBe(false);
+		const restored = open();
+		expect(restored.tab.runtime.qcVmaf()).toBe(false);
+		expect(fixture().tab.runtime.qcVmaf()).toBe(true);
+		await restored.call("settings/features", "PATCH", {
+			operationAnalytics: true,
+		});
+		expect(await restored.get("settings/features")).toEqual({
+			operationAnalytics: true,
+			qcVmaf: false,
+		});
+		tab.reset();
+		expect(saved.size).toBe(0);
+		expect(await open().get("settings/features")).toMatchObject({
+			qcVmaf: true,
+		});
+		expect(external).not.toHaveBeenCalled();
+	});
+	it("keeps sensitive values, personal information, credentials and access rules out of storage", async () => {
+		const { call, get, saved, external, open } = fixture();
+		const secret = "sampleInputThatMustNotBeStored";
+		for (const [path, body] of [
+			[
+				"bitmovin-accounts",
+				{ label: "Demo · Studio · Bitmovin", apiKey: secret },
+			],
+			["credentials", { label: "Demo · News · AWS_S3", secret }],
+			["settings/vmaf-credentials", { secret }],
+			["infrastructure/cloud-connect/aws", { account: { key: secret } }],
+		] as const)
+			expect((await call(path, "POST", body)).status).toBe(400);
+		await call("settings/branding", "PATCH", {
+			displayName: "Demo News",
+			iconDataUrl: secret,
+		});
+		await call("settings/player", "PATCH", {
+			provider: "bitmovin",
+			playerLicenseKey: secret,
+		});
+		await call("users", "POST", {
+			displayName: secret,
+			email: `${secret}@example.invalid`,
+			role: "OPERATOR",
+		});
+		await call(`organizations/${DEMO_ORGANIZATION_ID}`, "PATCH", {
+			allowedIpCidrs: [secret],
+		});
+		const made = await call("api-tokens", "POST", {
+			name: "Feed",
+			scope: "encoding-experiments",
+			role: "VIEWER",
+			expiresDays: 1,
+		});
+		expect(await made.json()).toMatchObject({ secret: "demo-only-no-access" });
+		const [token] = await get("api-tokens");
+		expect(token).toMatchObject({ role: "VIEWER", revokedAt: null });
+		await call("api-tokens/" + token.id, "DELETE");
+		expect((await open().get("api-tokens"))[0].revokedAt).toBeTruthy();
+		expect(await get("settings/branding")).toMatchObject({
+			displayName: "Demo News",
+			iconDataUrl: null,
+		});
+		expect(await get("settings/player")).toMatchObject({
+			provider: "bitmovin",
+			playerLicenseKey: "demo-only",
+		});
+		expect(JSON.stringify([...saved.values()])).not.toMatch(
+			/sampleInputThatMustNotBeStored|demo-only-no-access/,
+		);
+		expect(
+			(await call("users/" + DEMO_USER_ID, "PATCH", { active: false })).status,
+		).toBe(409);
+		expect(external).not.toHaveBeenCalled();
+	});
+	it("keeps examples out of the operational account selector and supports sample storage, notification toggles and read-only tests", async () => {
+		const { call, get, open, external } = fixture();
+		const sample = await (
+			await call("bitmovin-accounts", "POST", {
+				label: "Demo · Studio · Bitmovin",
+			})
+		).json();
+		expect(await get("bitmovin-accounts?examples=1")).toHaveLength(2);
+		expect((await get("bitmovin-accounts"))[0].id).toBe(DEMO_ACCOUNT_ID);
+		expect(await get("bitmovin-accounts")).toHaveLength(1);
+		expect(
+			await (await call(`bitmovin-accounts/${sample.id}/test`, "POST")).json(),
+		).toMatchObject({ ok: true });
+		await call("bitmovin-accounts/" + sample.id, "DELETE");
+		const target = await (
+			await call("credentials", "POST", {
+				label: "Demo · Studio · GENERIC_S3",
+				provider: "GENERIC_S3",
+			})
+		).json();
+		expect(await get(`credentials/${target.id}/storage/buckets`)).toEqual({
+			buckets: [DEMO_BUCKET],
+		});
+		await call("notifications/channels/alerts", "PATCH", { enabled: false });
+		expect((await open().get("notifications/channels"))[0].enabled).toBe(false);
+		expect(external).not.toHaveBeenCalled();
+	});
+	it("scopes an infrastructure example and disables a cloud measurement profile across views", async () => {
+		const { call, get, open, tab, external } = fixture();
+		const path = "infrastructure/cloud-connect/aws";
+		const sample = await (
+			await call(path, "POST", { account: { sample: true } })
+		).json();
+		expect((await open().get(path)).items).toHaveLength(1);
+		await call(path + "/" + sample.id, "DELETE");
+		expect((await get(path)).items).toHaveLength(0);
+		await call("settings/vmaf-profiles/demo-cloud", "DELETE");
+		expect((await get("vmaf-compute-profiles")).items).toHaveLength(0);
+		await call("settings/vmaf-profiles", "POST", { sample: true });
+		expect((await get("vmaf-compute-profiles")).items).toHaveLength(1);
+		tab.runtime.setFlags({ gpu: false });
+		expect(await get("settings/clip-editing")).toMatchObject({
+			configuration: "DISABLED",
+			worker: { readyCount: 0 },
+		});
+		expect(external).not.toHaveBeenCalled();
+	});
+	it("uses the bundled API inventory, applies CSV filters locally and never loads provider evidence", async () => {
+		const { call, get, external } = fixture();
+		const { current } = await get("settings/api-coverage");
+		expect(current.endpoints.length).toBe(current.summary.totalOperations);
+		const family = current.endpoints[0].family;
+		const res = await call(
+			`settings/api-coverage?format=csv&family=${encodeURIComponent(family)}`,
+		);
+		expect(res.headers.get("content-type")).toContain("text/csv");
+		expect((await res.text()).split("\r\n")).toHaveLength(
+			1 +
+				current.endpoints.filter((e: { family: string }) => e.family === family)
+					.length,
+		);
+		expect(
+			(await call("settings/api-coverage?format=csv&q=no_such_path_1729"))
+				.status,
+		).toBe(200);
+		expect(external).not.toHaveBeenCalled();
+	});
+});

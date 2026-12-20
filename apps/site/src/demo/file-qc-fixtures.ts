@@ -1,7 +1,10 @@
 import {
 	computeFileQcVerdict,
 	type FileQcFinding,
+	type QcProfileRules,
 	qcProfileRulesSchema,
+	type RemediationRecipe,
+	standardFileQcStageChecks,
 } from "@bitovp/core";
 import { clock } from "@/app/qc/files/[id]/review-clock";
 import type {
@@ -108,7 +111,88 @@ export function demoFileQcSamples(now: number) {
 		createdAt: now - (index + 1) * 60_000,
 	}));
 }
-type Sample = ReturnType<typeof demoFileQcSamples>[number];
+export type Sample = ReturnType<typeof demoFileQcSamples>[number] & {
+	objectKey?: string;
+	credentialId?: string;
+	width?: number;
+	durationMs?: number;
+	direction?: FileQcListItem["direction"];
+	referenceQcJobId?: string;
+	rules?: QcProfileRules;
+	canceledAt?: number;
+	requestKey?: string;
+	intent?: string;
+	centiLufs?: number;
+	peak?: number;
+	frameRate?: { num: number; den: number };
+	timecode?: string;
+	codec?: string;
+	audioPassthrough?: boolean;
+	corrected?: boolean;
+};
+
+export function audioLevels(sample: Sample) {
+	return {
+		integratedCentiLufs: sample.centiLufs ?? -2400,
+		truePeakCentiDbTp: sample.peak ?? (sample.name === "1080p" ? -70 : -270),
+	};
+}
+
+export function correctedSample(
+	source: Sample,
+	recipe: RemediationRecipe,
+	id: string,
+	createdAt: number,
+): Sample {
+	const loudness = recipe.kind === "LOUDNESS_2PASS_NORMALIZE" ? recipe : null;
+	const peak = loudness
+		? Math.round(loudness.truePeakDbtp * 100)
+		: audioLevels(source).truePeakCentiDbTp;
+	const output = structuredClone(source);
+	output.id = id;
+	output.createdAt = createdAt;
+	output.objectKey = `corrected/${id}/output.mp4`;
+	output.direction = "OUTPUT";
+	output.referenceQcJobId =
+		fileQcListItem(source).direction === "INTAKE"
+			? source.id
+			: source.referenceQcJobId;
+	delete output.requestKey;
+	delete output.intent;
+	output.corrected = true;
+	if (recipe.kind === "REMUX_TIMECODE") output.timecode = recipe.timecode;
+	if (recipe.kind === "HARD_TELECINE")
+		output.frameRate = { num: 30000, den: 1001 };
+	if (recipe.kind === "INVERSE_TELECINE")
+		output.frameRate = { num: 24000, den: 1001 };
+	if (recipe.kind === "NORMALIZE_INTERMEDIATE_CODEC")
+		output.codec = recipe.codec;
+	if (recipe.kind === "REMUX_AUDIO_PASSTHROUGH") output.audioPassthrough = true;
+	if (recipe.kind === "PILLARBOX_SCALE_PAD") {
+		output.height = recipe.height;
+		output.width = recipe.width;
+	}
+	if (loudness) {
+		output.centiLufs = Math.round(loudness.targetLufs * 100);
+		output.peak = peak;
+	}
+	output.findings = output.findings
+		.filter((f) => f.ruleId !== "AUDIO_TRUE_PEAK" || peak > -200)
+		.map((f) => {
+			if (f.ruleId === "AUDIO_TRUE_PEAK" && loudness) {
+				f.measured = { truePeakCentiDbTp: peak };
+				f.message = `The true peak is ${peak / 100} dBTP, above the -2 dBTP limit.`;
+			}
+			return {
+				...f,
+				id: crypto.randomUUID(),
+				reviewStatus: "OPEN",
+				reviewNote: null,
+				reviewedAt: null,
+			};
+		});
+	return output;
+}
 
 function verdictFinding(finding: FileQcFindingItem): FileQcFinding {
 	const { id, ruleId, severity, ignoredByRegion, reviewStatus } = finding;
@@ -128,28 +212,39 @@ function verdictFinding(finding: FileQcFindingItem): FileQcFinding {
 export function fileQcListItem(
 	sample: Sample,
 	includeSummary = false,
+	stage: 0 | 1 | 2 = 2,
 ): FileQcListItem {
-	const verdict = computeFileQcVerdict(
-		sample.findings.map(verdictFinding),
-		[],
-		false,
-	);
+	const status =
+		sample.canceledAt !== undefined
+			? "CANCELED"
+			: (["PENDING", "ANALYZING", "FINISHED"] as const)[stage];
+	const finishedAt =
+		sample.canceledAt ??
+		(stage === 2 ? sample.createdAt + (sample.objectKey ? 1800 : 15000) : null);
+	const verdict =
+		status !== "FINISHED"
+			? null
+			: computeFileQcVerdict(sample.findings.map(verdictFinding), [], false);
 	// Detections stay in the summary after review, as in the installed queue.
 	const lead = sample.findings[0];
 	return {
 		id: sample.id,
 		bucket: DEMO_BUCKET,
-		objectKey: `samples/big-buck-bunny-${sample.name}.mp4`,
-		direction: sample.name === "master" ? "INTAKE" : "OUTPUT",
-		status: "FINISHED",
-		progressPct: 100,
+		objectKey: sample.objectKey ?? `samples/big-buck-bunny-${sample.name}.mp4`,
+		direction:
+			sample.direction ?? (sample.name === "master" ? "INTAKE" : "OUTPUT"),
+		status,
+		progressPct: status === "CANCELED" ? 0 : stage * 50,
 		verdict,
 		encodingJobId: null,
-		referenceQcJobId: null,
+		referenceQcJobId: sample.referenceQcJobId ?? null,
 		createdAt: new Date(sample.createdAt).toISOString(),
-		finishedAt: new Date(sample.createdAt + 15_000).toISOString(),
-		cancelRequestedAt: null,
-		...(includeSummary && lead && verdict !== "PASS"
+		finishedAt: finishedAt === null ? null : new Date(finishedAt).toISOString(),
+		cancelRequestedAt:
+			sample.canceledAt === undefined
+				? null
+				: new Date(sample.canceledAt).toISOString(),
+		...(includeSummary && verdict && lead && verdict !== "PASS"
 			? {
 					queueSummary: {
 						count: sample.findings.length,
@@ -166,11 +261,21 @@ export function fileQcListItem(
 	};
 }
 
-export function fileQcDetail(sample: Sample): FileQcDetail {
-	const { height, findings, size } = sample;
-	const versionId = `demo-${sample.name}-v1`;
+export function fileQcDetail(
+	sample: Sample,
+	stage: 0 | 1 | 2 = 2,
+): FileQcDetail {
+	const { height, size } = sample;
+	const item = fileQcListItem(sample, false, stage);
+	const finished = item.status === "FINISHED";
+	const findings = finished ? sample.findings : [];
+	const structureOnly =
+		sample.rules &&
+		standardFileQcStageChecks(sample.rules.standardProfile, item.direction)
+			.signalScan === "STRUCTURE_ONLY";
+	const versionId = `demo-${sample.corrected ? sample.id : sample.name}-v1`;
 	return {
-		...fileQcListItem(sample),
+		...item,
 		findings,
 		error: null,
 		targetBytes: String(size),
@@ -190,58 +295,74 @@ export function fileQcDetail(sample: Sample): FileQcDetail {
 		},
 		profileSnapshot: {
 			formatVersion: 1,
-			rules: qcProfileRulesSchema.parse({
-				formatVersion: 1,
-				standardProfile: "FULL_SIGNAL_REVIEW",
-				rules: findings.map((f) => ({
-					id: f.ruleId,
-					severity: f.severity,
-					thresholds: f.expected,
-				})),
-			}),
+			rules:
+				sample.rules ??
+				qcProfileRulesSchema.parse({
+					formatVersion: 1,
+					standardProfile: "FULL_SIGNAL_REVIEW",
+					rules: findings.map((f) => ({
+						id: f.ruleId,
+						severity: f.severity,
+						thresholds: f.expected,
+					})),
+				}),
 		},
-		structuralProbe: {
-			container: { formats: ["mp4"], durationMs },
-			video: [
-				{
-					index: 0,
-					codec: "h264",
-					width: (height * 16) / 9,
-					height,
-					frameRate: { num: fps, den: 1 },
-					frameRateMode: "CFR",
-					attachedPicture: false,
-				},
-			],
-			audio: [
-				{
-					index: 1,
-					codec: "aac",
-					channels: 2,
-					channelLayout: "stereo",
-					sampleRate: 48_000,
-				},
-			],
-		},
-		signalSummary: {
-			durationMs,
-			audio: [
-				{
-					track: { stream: 1, isDolbyE: false },
-					loudnessSampleCount: 10,
-					phaseSampleCount: 0,
-					loudness: {
-						integratedCentiLufs: -2400,
-						truePeakCentiDbTp: sample.name === "1080p" ? -70 : -270,
+		structuralProbe: !finished
+			? null
+			: {
+					container: {
+						formats: ["mp4"],
+						durationMs: sample.durationMs ?? durationMs,
+						...(sample.timecode ? { timecode: sample.timecode } : {}),
 					},
+					video: [
+						{
+							index: 0,
+							codec: "h264",
+							...(sample.codec
+								? {
+										pixelFormat:
+											sample.codec === "H264_INTRA_10BIT"
+												? "yuv420p10le"
+												: "yuv420p",
+									}
+								: {}),
+							width: sample.width ?? (height * 16) / 9,
+							height,
+							frameRate: sample.frameRate ?? { num: fps, den: 1 },
+							frameRateMode: "CFR",
+							attachedPicture: false,
+						},
+					],
+					audio: [
+						{
+							index: 1,
+							codec: "aac",
+							channels: 2,
+							channelLayout: "stereo",
+							sampleRate: 48_000,
+						},
+					],
 				},
-			],
-		},
+		signalSummary:
+			!finished || structureOnly
+				? null
+				: {
+						durationMs: sample.durationMs ?? durationMs,
+						audio: [
+							{
+								track: { stream: 1, isDolbyE: false },
+								loudnessSampleCount: 10,
+								phaseSampleCount: 0,
+								loudness: audioLevels(sample),
+							},
+						],
+					},
 		findingCounts: {
-			FATAL: 0,
+			FATAL: findings.filter((f) => f.severity === "FATAL").length,
 			ERROR: findings.filter((f) => f.severity === "ERROR").length,
 			WARN: findings.filter((f) => f.severity === "WARN").length,
-			INFO: 0,
+			INFO: findings.filter((f) => f.severity === "INFO").length,
 		},
 		recommendedActions: null,
 	};

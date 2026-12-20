@@ -1,0 +1,565 @@
+import {
+	deriveProgramSchedule,
+	type LiveAutoShutdownUpdateReceipt,
+	type LiveProgramSchedule,
+	liveAutoShutdownUpdateParamsSchema,
+	liveChannelPlanSchema,
+	liveProgramScheduleSchema,
+	liveResetTimeshiftParamsSchema,
+	liveScte35ParamsSchema,
+	liveToVodFamilySupport,
+	liveToVodParamsSchema,
+	programScheduleWindowError,
+	resolveLiveToVodTarget,
+	type StepLogEntry,
+	supportsLiveResetOptions,
+} from "@bitovp/core";
+import { localGpuAllows } from "@bitovp/core/local-gpu";
+import { z } from "zod";
+import {
+	esamMediaPointCreateSchema,
+	type LiveScheduleDto,
+	liveScheduleArmSchema,
+} from "@/lib/live-runtime/schemas";
+import { normalizeLiveToVodView } from "@/lib/live-to-vod-public";
+import { DEMO_ACCOUNT_ID, type DemoRecord } from "./fixtures";
+import { demoMedia, liveSlates, type Slates } from "./live-slate-routes";
+import type { DemoRouteOptions } from "./runtime";
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const capSchema = z.strictObject({
+	maxRunMinutes: z.number().int().min(1).max(10080).nullable(),
+});
+const captureSchema = z.strictObject({
+	windowSeconds: z.number().int().min(10).max(600),
+});
+const requestKey = z.uuid();
+const rtmpPoints = z.array(z.number().int().nonnegative()).min(1).max(16);
+const MaxRows = 40;
+
+type Publish = {
+	id: string;
+	at: number;
+	families: ("HLS" | "DASH")[];
+	path: string;
+};
+type Cue = { cueDuration: number; manifestIds?: string[] };
+export type DemoLiveChanges = {
+	streamUpAt?: string;
+	cue?: Cue;
+	hasHls: boolean;
+	hlsSelected: boolean;
+	normalizing: boolean;
+	esamSignals?: number;
+	pointIndexes?: number[];
+	resets?: { at: string; archive: boolean; count: number };
+	vodId?: string;
+};
+type RunOps = {
+	steps: StepLogEntry[];
+	receipts: { key: string; payload: string }[];
+	slates: Slates;
+	shutdown?: LiveAutoShutdownUpdateReceipt;
+	cue?: Cue;
+	resets?: DemoLiveChanges["resets"];
+	pointIndexes?: number[];
+	published?: Publish;
+};
+type ChannelOps = {
+	program?: {
+		streamUpAt: string;
+		programStartAt: string;
+		programEndAt: string;
+		runId: string;
+	};
+	maxRunMinutes?: number | null;
+	schedules: LiveScheduleDto[];
+	runs: Record<string, RunOps>;
+};
+type Options = DemoRouteOptions & {
+	createDemoVod: (name: string) => string;
+	capture: (id: string) => string;
+	hasSession: (id: string) => boolean;
+};
+
+function arm(
+	action: LiveScheduleDto["action"],
+	fireAt: string,
+	now: number,
+): LiveScheduleDto {
+	return {
+		id: crypto.randomUUID(),
+		action,
+		fireAt,
+		status: "ARMED",
+		insertableContentId: null,
+		slateDurationSeconds: null,
+		firedAt: null,
+		note: null,
+		error: null,
+		outcome: "PENDING",
+		createdAt: iso(now),
+	};
+}
+
+function publishRecord(runId: string, publication: Publish, stage: 0 | 1 | 2) {
+	const { id, at, families, path } = publication;
+	return normalizeLiveToVodView({
+		projection: "PUBLIC_V1",
+		status: stage === 2 ? "FINISHED" : "RUNNING",
+		attemptId: id,
+		liveChannelRunId: runId,
+		path,
+		requestedAt: iso(at),
+		...(stage === 2 ? { finishedAt: iso(at + 1800) } : {}),
+		families: families.map((type) => ({
+			type,
+			status: stage === 0 ? "PENDING" : stage === 1 ? "RUNNING" : "FINISHED",
+			...(stage > 0 ? { manifestId: `demo-${id}-${type}` } : {}),
+			...(stage === 2
+				? {
+						url: `https://media.example.invalid/${id}/vod.${type === "HLS" ? "m3u8" : "mpd"}`,
+					}
+				: {}),
+		})),
+	});
+}
+
+export function createDemoLiveOps(options: Options) {
+	const { now, json, runtime, readBody } = options;
+	const reject = (message: string, status = 400, code?: string) =>
+		json(
+			{ error: message, ...(code ? { code, details: { code } } : {}) },
+			status,
+		);
+	const disabled = () =>
+		reject("Local GPU disabled.", 409, "LOCAL_GPU_DISABLED");
+	const stale = () =>
+		reject("Refresh the current demo run.", 409, "LIVE_ACTION_STATE_CHANGED");
+	function channel(id: string) {
+		const key = `live-ops.${id}`;
+		const state = runtime.read<ChannelOps>(key, { schedules: [], runs: {} });
+		function save() {
+			runtime.write(key, state);
+			runtime.notify("live", id);
+		}
+		return { state, save };
+	}
+	function parseProgram(raw: unknown): LiveProgramSchedule | Response {
+		const schedule = liveProgramScheduleSchema.safeParse(raw).data;
+		if (
+			!schedule ||
+			programScheduleWindowError(schedule, new Date(now())) ||
+			[schedule.slate, schedule.programFeed].some(
+				(media) => media && !demoMedia(media.source),
+			)
+		)
+			return reject("Invalid demo program schedule or source.");
+		if (schedule.programFeed && !localGpuAllows("FEEDER_START", runtime.gpu()))
+			return disabled();
+		return schedule;
+	}
+	function setProgram(
+		id: string,
+		runId: string,
+		schedule: LiveProgramSchedule,
+	) {
+		const { state, save } = channel(id);
+		const derived = deriveProgramSchedule(schedule, { provisionAtMs: now() });
+		const { streamUpAt, programStartAt, programEndAt } = schedule;
+		state.program = { streamUpAt, programStartAt, programEndAt, runId };
+		state.maxRunMinutes = derived.maxRunMinutes;
+		state.schedules = derived.rows.map(({ action, fireAt }) => ({
+			...arm(action, fireAt.toISOString(), now()),
+			...(action === "SLATE_IN"
+				? {
+						slateDurationSeconds: Math.floor(
+							(Date.parse(programStartAt) - fireAt.getTime()) / 1000,
+						),
+					}
+				: {}),
+		}));
+		save();
+	}
+	function context(row: DemoRecord) {
+		const id = String(row.id);
+		const current = row.currentRun as DemoRecord;
+		const runId = String(current.id);
+		const { state, save } = channel(id);
+		state.runs[runId] ??= {
+			steps: [],
+			receipts: [],
+			slates: { media: [], reservations: [] },
+		};
+		const record = state.runs[runId];
+		const steps = row.stepLog as StepLogEntry[];
+		const manifests = steps.filter(
+			(step) =>
+				step.status === "DONE" &&
+				(step.kind === "CREATE_MANIFEST_HLS" ||
+					step.kind === "CREATE_MANIFEST_DASH") &&
+				step.resourceId,
+		);
+		const badTargets = (ids?: string[]) =>
+			ids &&
+			(new Set(ids).size !== ids.length ||
+				ids.some((id) => !manifests.some((step) => step.resourceId === id)));
+		function log(kind: StepLogEntry["kind"], payload: DemoRecord) {
+			const at = iso(now());
+			record.steps.push({
+				step: `demo:${kind}:${crypto.randomUUID()}`,
+				kind,
+				status: "DONE",
+				payload: { at, ...payload },
+				refs: {},
+				startedAt: at,
+				finishedAt: at,
+			});
+			record.steps = record.steps.slice(-MaxRows);
+		}
+		function once(op: string, key: unknown, data: unknown, apply: () => void) {
+			if (!requestKey.safeParse(key).success)
+				return reject("Invalid operation id.");
+			const identity = `${op}:${key}`;
+			const previous = record.receipts.find((item) => item.key === identity);
+			const payload = JSON.stringify(data);
+			if (previous && previous.payload !== payload)
+				return reject("The request id was already used.", 409);
+			if (!previous) {
+				apply();
+				record.receipts.push({ key: identity, payload });
+				record.receipts = record.receipts.slice(-MaxRows);
+				save();
+			}
+			return json({ ok: true, simulated: true }, 202);
+		}
+		function decorate() {
+			const program =
+				state.program?.runId === runId ? state.program : undefined;
+			const maxRunMinutes = state.maxRunMinutes ?? null;
+			const liveToVod = record.published
+				? publishRecord(
+						runId,
+						record.published,
+						runtime.stage(record.published.at),
+					)
+				: null;
+			const common = {
+				stepLog: [...steps, ...record.steps],
+				liveToVod,
+				programStartAt: program?.programStartAt ?? null,
+				programEndAt: program?.programEndAt ?? null,
+			};
+			const demoOperations: DemoLiveChanges = {
+				streamUpAt: program?.streamUpAt,
+				hasHls: manifests.some((step) => step.kind === "CREATE_MANIFEST_HLS"),
+				hlsSelected: manifests.some(
+					(step) =>
+						step.kind === "CREATE_MANIFEST_HLS" &&
+						(!record.cue?.manifestIds ||
+							record.cue.manifestIds.includes(step.resourceId ?? "")),
+				),
+				normalizing: record.slates.media.some(
+					(media) =>
+						media.normalizationId && runtime.stage(media.createdAt) < 2,
+				),
+				esamSignals: record.steps
+					.filter((step) => step.kind === "ESAM_MEDIA_POINT")
+					.at(-1)?.payload.signalCount as number | undefined,
+				cue: record.cue,
+				pointIndexes: record.pointIndexes,
+				resets: record.resets,
+				vodId: record.published?.id,
+			};
+			return {
+				...row,
+				...common,
+				demoOperations,
+				currentRun: { ...current, ...common },
+				streamUpAt: program?.streamUpAt ?? null,
+				maxRunMinutes,
+				health: { ...(row.health as DemoRecord), maxRunMinutes },
+				liveToVodFamilies: liveToVodFamilySupport(steps),
+				nextSchedule:
+					state.schedules.find((item) => item.status === "ARMED") ?? null,
+			};
+		}
+		function patch(body: DemoRecord) {
+			const input = capSchema.safeParse(body).data;
+			if (!input) return reject("Invalid demo runtime cap.");
+			state.maxRunMinutes = input.maxRunMinutes;
+			save();
+			return json({ id, ...input });
+		}
+		function action(body: DemoRecord) {
+			if (row.status !== "RUNNING") return stale();
+			switch (body.action) {
+				case "scte35": {
+					const input = liveScte35ParamsSchema.safeParse(body).data;
+					if (body.expectedRunId !== undefined && body.expectedRunId !== runId)
+						return stale();
+					if (!input || badTargets(input.manifestIds))
+						return reject("Invalid demo cue or manifest.");
+					return once("cue", body.requestId, input, () => {
+						record.cue = input;
+						log("SCTE35_CUE", input);
+					});
+				}
+				case "update-rtmp-ingest": {
+					if (body.runId !== runId) return stale();
+					const points = rtmpPoints.safeParse(body.pointIndexes).data;
+					const liveInput = liveChannelPlanSchema.parse(row.plan).liveInput;
+					if (
+						!points ||
+						new Set(points).size !== points.length ||
+						liveInput.kind !== "REDUNDANT_RTMP" ||
+						points.some((index) => !liveInput.ingestPoints?.[index])
+					)
+						return reject("Select a dynamic demo ingest point.");
+					return once("rtmp", body.requestId, points, () => {
+						record.pointIndexes = points;
+					});
+				}
+				case "reset-timeshift": {
+					const { action: _, target, ...params } = body;
+					const binding = target as DemoRecord | undefined;
+					if (
+						binding?.runId !== runId ||
+						binding.encodingId !== row.bitmovinEncodingId ||
+						binding.generation !== row.liveEffectFenceVersion
+					)
+						return stale();
+					const input = liveResetTimeshiftParamsSchema.safeParse(params).data;
+					if (
+						!input ||
+						badTargets(input.manifestIds) ||
+						!supportsLiveResetOptions(row.plan, input) ||
+						(input.shiftProgressiveMuxingStartPosition &&
+							!steps.some((s) => s.kind === "CREATE_MUXING_MP4"))
+					)
+						return reject("Invalid demo DVR reset.");
+					record.resets = {
+						at: iso(now()),
+						archive: !!input.shiftProgressiveMuxingStartPosition,
+						count: (record.resets?.count ?? 0) + 1,
+					};
+					save();
+					return json({ ok: true, simulated: true }, 202);
+				}
+			}
+		}
+		function manualSchedule(suffix: string, method: string, body: DemoRecord) {
+			if (suffix === "schedules" && method === "GET")
+				return json(state.schedules);
+			if (method === "DELETE") {
+				const item = state.schedules.find(
+					(s) => suffix === `schedules/${s.id}`,
+				);
+				if (!item) return reject("Schedule not found.", 404);
+				if (item.status !== "ARMED")
+					return reject("This schedule is no longer armed.", 409);
+				item.status = "CANCELED";
+				save();
+				return json({ id: item.id });
+			}
+			if (method !== "POST" || suffix !== "schedules") return;
+			const input = liveScheduleArmSchema.safeParse(body).data;
+			if (!input) return reject("Invalid demo schedule.");
+			const {
+				action,
+				airAt,
+				deadlineMarginSeconds,
+				insertableContentId,
+				slateDurationSeconds,
+			} = input;
+			const leadSeconds = 300;
+			const autoLead =
+				input.autoLeadTime && airAt
+					? {
+							source: "DEFAULT",
+							leadSeconds,
+							p90Seconds: null,
+							n: 0,
+							fireAtMs: Date.parse(airAt) - leadSeconds * 1000,
+						}
+					: undefined;
+			const fireAt = autoLead ? iso(autoLead.fireAtMs) : input.fireAt;
+			if (!fireAt || Date.parse(fireAt) <= now())
+				return reject("Schedule a future time.");
+			if (
+				action === "SLATE_IN" &&
+				(input.bitmovinAccountId !== DEMO_ACCOUNT_ID ||
+					!slates.ready.some((media) => media.id === insertableContentId))
+			)
+				return reject("Choose a ready demo slate.");
+			state.schedules = state.schedules.filter(
+				(s) => s.status === "ARMED" || state.schedules.length < MaxRows,
+			);
+			if (state.schedules.length >= MaxRows)
+				return reject("Cancel an existing schedule first.", 409);
+			const item: LiveScheduleDto = {
+				...arm(action, fireAt, now()),
+				airAt,
+				deadlineMarginSeconds,
+				insertableContentId: insertableContentId ?? null,
+				slateDurationSeconds: slateDurationSeconds ?? null,
+			};
+			state.schedules.push(item);
+			state.schedules.sort(
+				(a, b) => Date.parse(a.fireAt) - Date.parse(b.fireAt),
+			);
+			save();
+			return json({ ...item, autoLead }, 201);
+		}
+		const slates = liveSlates(options, record.slates, (event) => {
+			if (event) log("SLATE_INSERTED", event);
+			save();
+		});
+		function route(suffix: string, method: string, body: DemoRecord, url: URL) {
+			if (suffix === "schedules" || suffix.startsWith("schedules/"))
+				return manualSchedule(suffix, method, body);
+			if (suffix.startsWith("insertable-content"))
+				return slates.route(suffix, method, body, url, row);
+			if (suffix === "auto-shutdown" && method === "GET") {
+				if (url.searchParams.get("runId") !== runId) return stale();
+				const receipt = record.shutdown ?? null;
+				const requestId = url.searchParams.get("requestId");
+				return json({
+					runId,
+					configuration:
+						receipt?.configuration ??
+						liveChannelPlanSchema.parse(row.plan).start.autoShutdown ??
+						null,
+					receipt,
+					revision: receipt?.requestId ?? null,
+					request:
+						receipt && requestId === receipt.requestId
+							? {
+									key: `manual:auto-shutdown:${id}:${requestId}`,
+									state: "ACKED",
+								}
+							: null,
+				});
+			}
+			if (method !== "POST") return;
+			if (suffix === "live-to-vod") {
+				if (row.status !== "STOPPED")
+					return reject("Stop the demo channel first.", 409);
+				const input = liveToVodParamsSchema.safeParse(body).data;
+				if (!input) return reject("Invalid Live-to-VOD settings.");
+				const { supported } = liveToVodFamilySupport(steps);
+				const families = input.manifests ?? supported;
+				const destination = resolveLiveToVodTarget(steps, input.path);
+				if (
+					!destination.ok ||
+					!families.length ||
+					families.some((f) => !supported.includes(f)) ||
+					new Set(families).size !== families.length
+				)
+					return reject("Choose a compatible recorded manifest and path.", 422);
+				if (record.published)
+					return reject(
+						"This recording already has a demo VOD job.",
+						409,
+						"L2V_ALREADY_RUNNING",
+					);
+				const vodId = options.createDemoVod(`${row.name} · Live-to-VOD`);
+				record.published = {
+					id: vodId,
+					families,
+					path: destination.target.path,
+					at: now(),
+				};
+				save();
+				return json({ id: vodId, status: "RUNNING" }, 202);
+			}
+			if (row.status !== "RUNNING") return stale();
+			if (suffix === "capture-vmaf") {
+				if (!localGpuAllows("LIVE_CAPTURE_VMAF", runtime.gpu()))
+					return disabled();
+				if (!runtime.qcVmaf() || !options.hasSession(id))
+					return reject("A demo file input and VMAF are required.", 409);
+				const input = captureSchema.safeParse(body).data;
+				if (!input) return reject("Invalid capture window.");
+				const jobId = options.capture(id);
+				if (!jobId)
+					return reject("Reset the demo to clear previous measurements.", 409);
+				return json(
+					{ id: jobId, ...input, status: "PENDING", mode: "LIVE" },
+					201,
+				);
+			}
+			if (suffix === "auto-shutdown") {
+				const { runId: expected, requestId, ...params } = body;
+				if (expected !== runId) return stale();
+				const input = liveAutoShutdownUpdateParamsSchema.safeParse(params).data;
+				if (!input || typeof requestId !== "string")
+					return reject("Invalid shutdown timer.");
+				if (
+					requestId !== record.shutdown?.requestId &&
+					(input.expectedRevision ?? null) !==
+						(record.shutdown?.requestId ?? null)
+				)
+					return stale();
+				return once("timer", requestId, input, () => {
+					const { configuration } = input;
+					const minutes = configuration.streamTimeoutMinutes;
+					const receipt = {
+						requestId,
+						configuration,
+						appliedAt: iso(now()),
+						scheduledShutdownAt: minutes ? iso(now() + minutes * 60000) : null,
+					};
+					record.shutdown = receipt;
+					log("LIVE_AUTO_SHUTDOWN_UPDATE", receipt);
+				});
+			}
+			if (suffix === "esam-media-point") {
+				if (body.expectedRunId !== undefined && body.expectedRunId !== runId)
+					return stale();
+				const point = esamMediaPointCreateSchema.safeParse(
+					body.mediaPoint,
+				).data;
+				if (
+					!point ||
+					body.bitmovinAccountId !== DEMO_ACCOUNT_ID ||
+					!liveChannelPlanSchema.parse(row.plan).start.adInsertion
+						?.enableEsamMediaPointInsertion
+				)
+					return reject("Invalid or disabled ESAM media point.");
+				log("ESAM_MEDIA_POINT", { signalCount: point.signals.length });
+				save();
+				return json(
+					{ insertedAt: iso(now()), encodingId: row.bitmovinEncodingId },
+					201,
+				);
+			}
+		}
+		return { route, action, patch, decorate };
+	}
+	return {
+		parseProgram,
+		setProgram,
+		decorate: (row: DemoRecord): DemoRecord => context(row).decorate(),
+		action: (row: DemoRecord, body: DemoRecord) => context(row).action(body),
+		patch: (row: DemoRecord, body: DemoRecord) => context(row).patch(body),
+		deleteChannel(id: string) {
+			runtime.write(`live-ops.${id}`, { runs: {}, schedules: [] });
+		},
+		prune(id: string, runId: string) {
+			const { state, save } = channel(id);
+			delete state.runs[runId];
+			save();
+		},
+		async route(row: DemoRecord, suffix: string, request: Request, url: URL) {
+			if (
+				!/^(?:schedules(?:\/[^/]+)?|auto-shutdown|capture-vmaf|live-to-vod|esam-media-point|insertable-content(?:\/.*)?)$/.test(
+					suffix,
+				)
+			)
+				return;
+			const input = request.method === "POST" ? await readBody(request) : {};
+			return context(row).route(suffix, request.method, input, url);
+		},
+	};
+}

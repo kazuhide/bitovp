@@ -1080,7 +1080,7 @@ describe("isolated demo transport", () => {
 		).toEqual(created.id);
 	});
 
-	it("rejects runtime cap edits rather than confirming an unenforced limit", async () => {
+	it("persists simulated runtime cap edits on the demo channel", async () => {
 		const { transport, assetFetch } = fixture();
 		const response = await transport.fetch(
 			`/api/live-channels/${DEMO_LIVE_CHANNEL_ID}`,
@@ -1089,16 +1089,17 @@ describe("isolated demo transport", () => {
 				body: JSON.stringify({ maxRunMinutes: 5 }),
 			},
 		);
-		expect(response.status).toBe(501);
-		expect((await response.json()).error).toMatch(/runtime|cap|limit/i);
+		expect(response.status).toBe(200);
+		expect((await response.json()).maxRunMinutes).toBe(5);
 		const channel = await (
 			await transport.fetch(`/api/live-channels/${DEMO_LIVE_CHANNEL_ID}`)
 		).json();
-		expect(channel.maxRunMinutes).toBeNull();
+		expect(channel.maxRunMinutes).toBe(5);
+		expect(channel.health.maxRunMinutes).toBe(5);
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 
-	it("rejects schedule mutations and keeps the Live schedule list safe to render", async () => {
+	it("rejects invalid schedule mutations and keeps the Live schedule list safe to render", async () => {
 		const { transport, assetFetch } = fixture();
 		const path = `/api/live-channels/${DEMO_LIVE_CHANNEL_ID}/schedules`;
 		const responses = [];
@@ -1107,18 +1108,18 @@ describe("isolated demo transport", () => {
 				await transport.fetch(path, post({ action: "START", autoLeadTime })),
 			);
 		}
-		expect(responses.map((response) => response.status)).toEqual([501, 501]);
+		expect(responses.map((response) => response.status)).toEqual([400, 400]);
 		for (const response of responses)
 			expect((await response.json()).error).toMatch(/schedul/i);
 		expect(await (await transport.fetch(path)).json()).toEqual([]);
 		const deleted = await transport.fetch(`${path}/demo-schedule`, {
 			method: "DELETE",
 		});
-		expect(deleted.status).toBe(501);
+		expect(deleted.status).toBe(404);
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 
-	it("rejects scheduled Live creation without creating a channel or ignoring the schedule", async () => {
+	it("rejects incomplete scheduled Live creation without creating a channel or ignoring the schedule", async () => {
 		const { transport, storage, assetFetch } = fixture();
 		const before = await (await transport.fetch("/api/live-channels")).json();
 		const response = await transport.fetch(
@@ -1128,8 +1129,8 @@ describe("isolated demo transport", () => {
 				schedule: { streamUpAt: "2026-10-20T06:00:00.000Z" },
 			}),
 		);
-		expect(response.status).toBe(501);
-		expect((await response.json()).error).toMatch(/Schedule actions/);
+		expect(response.status).toBe(400);
+		expect((await response.json()).error).toMatch(/schedule/);
 		const after = await (await transport.fetch("/api/live-channels")).json();
 		expect(after.items.map((row: { id: string }) => row.id)).toEqual(
 			before.items.map((row: { id: string }) => row.id),

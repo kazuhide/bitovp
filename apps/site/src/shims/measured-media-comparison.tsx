@@ -17,6 +17,7 @@ const stills = {
  * come from the active report, on each metric's own clock. */
 export function MeasuredMediaComparison({
 	clock,
+	initialIds,
 	metric,
 	scoreAt,
 	renderChart,
@@ -30,8 +31,13 @@ export function MeasuredMediaComparison({
 	const [selected, setSelected] = useState<number>();
 	const maximum =
 		clock?.kind === "frame" ? clock.max : (clock?.timestamps.length ?? 0) - 1;
-	if (!clock || maximum < 0)
-		return renderChart({ onPositionSelect: setSelected });
+	// Cross-report charts qualify rendition IDs with the job. Their synchronized
+	// output panel owns the stills, so don't query a bare single-report ID here.
+	if (!clock || maximum < 0 || initialIds)
+		return renderChart({
+			selectedPosition: selected,
+			onPositionSelect: setSelected,
+		});
 	const index =
 		selected ??
 		(clock.kind === "frame"

@@ -9,13 +9,17 @@ import {
 	useLayoutEffect,
 	useMemo,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { isStorageLivePreset } from "@/app/live/new/evaluation-presets";
 import { parseLivePreset } from "@/app/live/new/live-presets";
 import { AppShell } from "@/components/app-shell";
 import { Providers } from "@/components/providers";
 import { ThemeProvider } from "@/components/theme-provider";
-import { FeatureFlagsProvider } from "@/lib/feature-flags/context";
+import {
+	FeatureFlagsProvider,
+	useLocalGpuEnabled,
+} from "@/lib/feature-flags/context";
 import { LocaleProvider, persistLocale, useT } from "@/lib/i18n/context";
 import { messagesFor } from "@/lib/i18n/messages";
 import { resolveTheme, THEME_COOKIE } from "@/lib/theme";
@@ -31,10 +35,10 @@ import {
 	type SiteLocale,
 	USER_GUIDE_URLS,
 } from "../site-config";
+import { DEMO_ORGANIZATION_ID } from "./fixtures";
 import { DEMO_TEXT } from "./text";
 import {
 	DEMO_LIMITATION_EVENT,
-	DEMO_VMAF_JOB_ID,
 	installDemoTransport,
 	resetDemoData,
 } from "./transport";
@@ -63,11 +67,7 @@ const Channels = lazy(() =>
 		default: m.ChannelsClient,
 	})),
 );
-const Channel = lazy(() =>
-	import("@/app/live/[id]/channel-detail").then((m) => ({
-		default: m.ChannelDetail,
-	})),
-);
+const Channel = lazy(() => import("./live-ops-screen"));
 const Feeders = lazy(() =>
 	import("@/app/live/feeders/feeders-client").then((m) => ({
 		default: m.FeedersClient,
@@ -91,11 +91,13 @@ const QualityLab = lazy(() =>
 		default: m.VmafLabClient,
 	})),
 );
-const FileQc = lazy(() =>
-	import("@/app/qc/files/file-qc-client").then((m) => ({
-		default: m.FileQcClient,
+const QualityComparison = lazy(() =>
+	import("@/app/qc/compare/compare-client").then((m) => ({
+		default: m.CompareClient,
 	})),
 );
+const Settings = lazy(() => import("./settings-screens"));
+const FileQc = lazy(() => import("./file-qc-screen"));
 const FileQcDetail = lazy(() =>
 	import("@/app/qc/files/[id]/file-qc-detail-client").then((m) => ({
 		default: m.FileQcDetailClient,
@@ -168,6 +170,7 @@ function Screen({ route }: { route: string }) {
 	const text = DEMO_TEXT[locale];
 	const url = new URL(route, "https://demo.invalid");
 	const path = url.pathname;
+	const gpu = useLocalGpuEnabled();
 	const [preferredFlow] = useState(() =>
 		path === "/vod/new" ? preference(VOD_FLOW_COOKIE) : undefined,
 	);
@@ -182,11 +185,7 @@ function Screen({ route }: { route: string }) {
 				? resolveVodFlow(url.searchParams.get("flow"), preferredFlow)
 				: undefined;
 		return from ? (
-			<CopyVodJob
-				source={from}
-				submitLabel={text.createJob}
-				timelinePreviewNotice={text.timelinePreviewNotice}
-			/>
+			<CopyVodJob source={from} submitLabel={text.createJob} />
 		) : (
 			<VodWizard
 				flow={flow}
@@ -195,7 +194,6 @@ function Screen({ route }: { route: string }) {
 				}
 				presetName={presetName}
 				submitLabel={text.createJob}
-				timelinePreviewNotice={text.timelinePreviewNotice}
 			/>
 		);
 	}
@@ -234,13 +232,22 @@ function Screen({ route }: { route: string }) {
 	}
 	const channel = /^\/live\/([^/]+)$/.exec(path);
 	if (channel?.[1]) return <Channel id={channel[1]} />;
-	if (path === "/qc") return <QualityLab />;
+	if (path === "/qc") return <QualityLab key={String(gpu)} />;
 	if (path === "/qc/files") return <FileQc />;
 	if (path === "/qc/profiles") return <FileQcProfiles />;
 	const file = /^\/qc\/files\/([^/]+)$/.exec(path);
 	if (file?.[1]) return <FileQcDetail id={file[1]} />;
-	if (path === `/qc/${DEMO_VMAF_JOB_ID}`)
-		return <QualityReport id={DEMO_VMAF_JOB_ID} />;
+	if (path === "/qc/compare") return <QualityComparison />;
+	const report = /^\/qc\/([^/]+)$/.exec(path);
+	if (report?.[1]) return <QualityReport id={report[1]} />;
+	if (
+		[
+			"/settings/watch-folders",
+			"/settings/live",
+			"/settings/webhooks",
+		].includes(path)
+	)
+		return <Settings url={url} />;
 	if (path === "/library" || path.startsWith("/library/"))
 		return <Library url={url} />;
 	return <DemoScope />;
@@ -280,11 +287,45 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 		const app = messagesFor(locale);
 		return {
 			...app,
+			watch: {
+				...app.watch,
+				awsCharge:
+					locale === "ja"
+						? "承認した設定でデモジョブを作成します。料金は発生しません。"
+						: "Resume with the approved settings. Demo jobs are free.",
+				reArmCost:
+					locale === "ja"
+						? "{bucket}/{key} を {preset} で再度シミュレートします。"
+						: "Simulate {bucket}/{key} again with {preset}.",
+			},
+			settings: {
+				...app.settings,
+				leaveTheValueBlankAndBitmovin:
+					locale === "ja"
+						? "値は空欄でお試しください。架空のキーを発行します。"
+						: "Leave the value blank to generate a demo key.",
+			},
+			settingsForms: {
+				...app.settingsForms,
+				leaveTheValueBlankAndBitmovinGenerates:
+					locale === "ja"
+						? "デモ用の架空のキーです。割り当てを解除してから削除できます。"
+						: "These are simulated keys. Unassign a key before deleting it.",
+				mustBeGloballyUniqueAndUnguessableBlank:
+					locale === "ja"
+						? "実際のキーは入力しないでください。"
+						: "Do not enter a real key.",
+			},
 			qc: { ...app.qc, comparisonUnknown: text.sampleConditions },
 		};
 	}, [locale, text]);
 	const [notice, setNotice] = useState("");
-	installDemoTransport();
+	const runtime = installDemoTransport();
+	const flags = useSyncExternalStore(
+		runtime.subscribe,
+		runtime.flags,
+		runtime.flags,
+	);
 	useLayoutEffect(() => {
 		// The URL selects the static document and its GUI language, including on refresh.
 		try {
@@ -319,6 +360,11 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 				event.target instanceof Element ? event.target.closest("a") : null;
 			if (!anchor) return;
 			const url = new URL(anchor.href, window.location.href);
+			if (url.protocol !== "blob:" && url.origin !== window.location.origin) {
+				event.preventDefault();
+				setNotice(text.externalLink);
+				return;
+			}
 			if (
 				url.origin === window.location.origin &&
 				url.pathname === window.location.pathname &&
@@ -356,19 +402,42 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 			}
 		};
 		document.addEventListener("click", download);
-		return () => document.removeEventListener("click", download);
-	}, [locale]);
+		document.addEventListener("auxclick", download);
+		return () => {
+			document.removeEventListener("click", download);
+			document.removeEventListener("auxclick", download);
+		};
+	}, [locale, text]);
 	return (
 		<LocaleProvider locale={locale} messages={messages}>
-			<FeatureFlagsProvider flags={{ ...DEFAULT_FEATURE_FLAGS, qcVmaf: true }}>
+			<FeatureFlagsProvider
+				flags={{ ...DEFAULT_FEATURE_FLAGS, qcVmaf: flags.qcVmaf }}
+				localGpuEnabled={flags.gpu}
+			>
 				<ThemeProvider initialTheme={theme}>
-					<Providers>
+					<Providers organizationId={DEMO_ORGANIZATION_ID}>
 						<div className="demo-workspace min-h-screen bg-zinc-950 text-zinc-200 antialiased">
 							<div className="demo-banner">
 								<p>
 									<strong>{text.bannerTitle}</strong> {text.bannerBody}
 								</p>
 								<div className="demo-banner-actions">
+									<fieldset className="demo-mode">
+										<legend className="sr-only">{text.mode}</legend>
+										{[true, false].map((gpu) => (
+											<label key={String(gpu)}>
+												<input
+													className="sr-only"
+													type="radio"
+													name="demo-mode"
+													value={gpu ? "gpu" : "cpu"}
+													checked={flags.gpu === gpu}
+													onChange={() => runtime.setFlags({ gpu })}
+												/>
+												<span>{gpu ? text.gpu : text.cpu}</span>
+											</label>
+										))}
+									</fieldset>
 									<details>
 										<summary>{text.limitsLabel}</summary>
 										<p className="demo-limits">{text.limitsBody}</p>

@@ -8,10 +8,48 @@ const local = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
 	base: SITE_BASE,
-	plugins: [react()],
+	plugins: [
+		{
+			name: "pages-tab-storage",
+			enforce: "pre",
+			transform(code, id) {
+				if (id.endsWith("/live/feeder-target.ts"))
+					return code.replaceAll(
+						"rtmps://live-input.bitmovin.com/live",
+						"rtmps://ingest.example.invalid/live",
+					);
+				if (!id.startsWith(local("../web/src/")) || !/\.[jt]sx?$/.test(id))
+					return;
+				const scoped = code.replace(
+					/\b(?:(?:window|globalThis)\.)?(?:local|session)Storage\b/g,
+					"demoTab()",
+				);
+				if (code !== scoped)
+					return `import { demoTab } from "pages-tab";\n${scoped}`;
+			},
+		},
+		react(),
+	],
 	envPrefix: "BITOVP_SITE_PUBLIC_",
 	resolve: {
 		alias: [
+			{
+				find: "./synchronized-playback",
+				replacement: local("./src/shims/synchronized-playback.tsx"),
+			},
+			{
+				find: "./output-selection",
+				replacement: local("./src/shims/output-selection.ts"),
+			},
+			{
+				find: /^(?:\.\/|@\/app\/qc\/\[id\]\/)(?:banding-interval-player|review-video-comparison)$/,
+				replacement: local("./src/shims/file-qc-media.tsx"),
+			},
+			{ find: "pages-tab", replacement: local("./src/demo/tab.ts") },
+			{
+				find: "./preview-monitor",
+				replacement: local("./src/shims/preview-monitor.tsx"),
+			},
 			{
 				find: "next/navigation",
 				replacement: local("./src/shims/navigation.ts"),
@@ -54,11 +92,7 @@ export default defineConfig({
 		sourcemap: false,
 		rolldownOptions: {
 			output: {
-				// Name the shared public link control separately from credential files.
-				chunkFileNames: (chunk) =>
-					chunk.name === "new-credential-link"
-						? "assets/storage-setup-link-[hash].js"
-						: "assets/[name]-[hash].js",
+				chunkFileNames: "assets/chunk-[hash].js",
 			},
 		},
 	},

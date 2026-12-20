@@ -44,7 +44,7 @@ it.for([
 	"edited form",
 	"sibling tab",
 	"sibling same form",
-] as const)("reconciles a Live autosave that wins the recovery lock (%s)", async (writer) => {
+] as const)("defers a Live autosave while checking a recovery receipt (%s)", async (writer) => {
 	vi.stubGlobal("crypto", webcrypto);
 	const liveKey = draftKey(["org", "user"], "live", "new");
 	const live = newLiveState(
@@ -78,9 +78,10 @@ it.for([
 		let last: string | null = null;
 		request.mockImplementationOnce(((scope: string, apply: () => void) => {
 			expect(scope).toBe(liveKey);
-			// Let the pending write run after the receipt check read the old
-			// record but before it acquires the lock to remove that record.
+			// A debounce which fires during recovery must leave the record
+			// intact until receipt verification decides what to keep.
 			vi.advanceTimersByTime(301);
+			expect(localStorage.getItem(liveKey)).toBe(before);
 			if (writer.startsWith("sibling"))
 				writeWizardDraft(
 					liveKey,
@@ -93,14 +94,18 @@ it.for([
 			return Promise.resolve();
 		}) as LockManager["request"]);
 		await act(async () => finish(digest));
-		expect(last).toBeTruthy();
-		expect(last).not.toBe(before);
-		const removed = writer === "same form" || writer === "first save";
-		expect(localStorage.getItem(liveKey)).toBe(removed ? null : last);
+		if (writer.startsWith("sibling")) expect(last).not.toBe(before);
+		const check = () => {
+			if (writer === "edited form")
+				expect(readWizardDraft(liveKey, "live")?.value.name).toBe("Edited");
+			else
+				expect(localStorage.getItem(liveKey)).toBe(
+					writer.startsWith("sibling") ? last : null,
+				);
+		};
+		check();
 		act(() => vi.advanceTimersByTime(500));
-		if (writer === "edited form")
-			expect(readWizardDraft(liveKey, "live")?.value.name).toBe("Edited");
-		else expect(localStorage.getItem(liveKey)).toBe(removed ? null : last);
+		check();
 	} finally {
 		request.mockRestore();
 		vi.unstubAllGlobals();
@@ -207,11 +212,26 @@ it.for([
 				writeWizardDraft(liveKey, "live", { ...live, name: "Sibling" }, 4);
 			await pending;
 		});
+		if (scenario === "sibling completed") {
+			// A slow navigation or a deleted channel keeps the editor mounted.
+			expect(localStorage.getItem(liveKey)).toBeNull();
+			act(() => vi.advanceTimersByTime(500));
+			expect(localStorage.getItem(liveKey)).toBeNull();
+			hook.rerender({ ...edit, step: 2 });
+			act(() => vi.advanceTimersByTime(500));
+			expect(localStorage.getItem(liveKey)).toBeNull();
+			hook.rerender({ ...edit, name: "After recovery" });
+			act(() => vi.advanceTimersByTime(500));
+			expect(readWizardDraft(liveKey, "live")?.value.name).toBe(
+				"After recovery",
+			);
+			hook.unmount();
+			return;
+		}
 		hook.unmount();
 		act(() => vi.advanceTimersByTime(500));
 		const saved = readWizardDraft(liveKey, "live");
-		if (scenario === "step" || scenario === "sibling completed")
-			expect(saved).toBeNull();
+		if (scenario === "step") expect(saved).toBeNull();
 		else if (scenario === "legacy") {
 			expect(localStorage.getItem(liveKey)).toBe(original);
 			expect(readWizardDraft(`${liveKey}:working`, "live")?.value.name).toBe(
@@ -241,8 +261,9 @@ it("rechecks a Live form reverted to the submitted value while waiting for the l
 				step: 8,
 				onRestore: vi.fn(),
 			}),
-		{ initialProps: "Submitted" },
+		{ initialProps: "Initial" },
 	);
+	hook.rerender("Submitted");
 	const request = vi.spyOn(navigator.locks, "request");
 	try {
 		const digest = await hook.result.current.liveSubmissionDigest();
@@ -264,8 +285,17 @@ it("rechecks a Live form reverted to the submitted value while waiting for the l
 		const pending = hook.result.current.finishRecoveredLive(digest);
 		const resume = await waiting.promise;
 		hook.rerender("Submitted");
+		// Its debounce is queued behind recovery, ahead of a second lock.
+		const writes: (() => void)[] = [];
+		request.mockImplementationOnce(((_scope: string, apply: () => void) => {
+			writes.push(apply);
+			return Promise.resolve();
+		}) as LockManager["request"]);
+		act(() => vi.advanceTimersByTime(301));
+		expect(writes).toHaveLength(1);
 		await act(async () => {
 			resume();
+			writes[0]?.();
 			await pending;
 		});
 		act(() => vi.advanceTimersByTime(500));

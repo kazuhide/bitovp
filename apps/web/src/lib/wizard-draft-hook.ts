@@ -139,6 +139,9 @@ export function useWizardDraft({
 		};
 	}, []);
 	const completed = useRef<string | null>(null);
+	// This editor's debounce must not overwrite a saved edit while a Live
+	// receipt is being checked. Other tabs keep their own timers and locks.
+	const recoveries = useRef(new Map<symbol, string>());
 	const observed = useRef(new Map<string, string | null>());
 	const accepted = useRef(new Map<string, string | null>());
 	const lastWritten = useRef(
@@ -190,6 +193,15 @@ export function useWizardDraft({
 				state.writeKey === key && readWizardDraftRecord(workingKey, kind)
 					? workingKey
 					: state.writeKey;
+			// Navigation alone must not recreate a Live value discarded by a
+			// sibling. A subsequent real edit is still eligible for autosave.
+			if (
+				kind === "live" &&
+				matchesDraft(slot, null) &&
+				liveDraftValue(lastWritten.current.get(slot)?.form) ===
+					liveDraftValue(contents)
+			)
+				return;
 			if (offerChangedDraft(state, slot)) return;
 			const written = writeWizardDraft(
 				slot,
@@ -266,6 +278,7 @@ export function useWizardDraft({
 					if (
 						!active ||
 						latest.current !== loaded ||
+						Array.from(recoveries.current.values()).includes(key) ||
 						currentKey.current !== key ||
 						completed.current === key
 					)
@@ -279,6 +292,105 @@ export function useWizardDraft({
 			clearTimeout(timer);
 		};
 	}, [key, serialized, loaded, saveForm]);
+	async function reconcileLiveReceipt(recoveryKey: string, digest: string) {
+		// Freeze both records before any asynchronous receipt check. Even a
+		// sibling save with identical fields can belong to a different step.
+		const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => ({
+			slot,
+			existing: readWizardDraftRecord(slot, kind),
+		}));
+		const offered =
+			latest.current?.key === recoveryKey ? latest.current.pending : null;
+		const matchesReceipt = async (value: unknown) =>
+			(await creationIntentDigest([recoveryKey, value])) === digest;
+		const matchesOffer = offered && (await matchesReceipt(offered.value));
+		let submittedValue = matchesOffer ? canonicalJson(offered.value) : null;
+		const copies = new Map<string, string>();
+		for (const { slot, existing } of slots) {
+			if (existing && (await matchesReceipt(existing.draft.value))) {
+				submittedValue ??= canonicalJson(existing.draft.value);
+				copies.set(slot, existing.serialized);
+			}
+		}
+		const reconcile = () => {
+			// Recheck the exact record under the lock. A sibling tab may
+			// have replaced it while the receipt was being verified.
+			for (const [slot, original] of copies) {
+				if (!matchesDraft(slot, original)) continue;
+				discardWizardDraft(slot);
+				observed.current.set(slot, null);
+				accepted.current.delete(slot);
+				lastWritten.current.delete(slot);
+			}
+			const active = latest.current;
+			if (!mounted.current || active?.key !== recoveryKey) return;
+			// Recovery can navigate away before the next debounce. Keep a real
+			// edit, never step-only navigation, an untouched form or a draft
+			// another tab replaced or already cleared. saveForm rechecks the slot.
+			const currentForm = form.current;
+			const currentValue = liveDraftValue(currentForm);
+			if (
+				completionKey.current === recoveryKey &&
+				!active.pending &&
+				completed.current !== recoveryKey &&
+				currentValue !== submittedValue &&
+				currentValue !== liveDraftValue(active.baseline) &&
+				!slots.some(
+					({ slot }) =>
+						liveDraftValue(lastWritten.current.get(slot)?.form) ===
+						currentValue,
+				)
+			) {
+				saveForm(active, currentForm);
+				if (latest.current !== active) return;
+			}
+			const matchesCurrent =
+				completionKey.current === recoveryKey &&
+				currentValue === submittedValue;
+			const removeOffer = matchesOffer && active.pending === offered;
+			if (!matchesCurrent && !removeOffer) return;
+			// Clearing a not-yet-restored offer leaves the original empty form
+			// on screen. Do not turn that default into a new saved draft.
+			const baseline = matchesCurrent ? currentForm : active.baseline;
+			const next = {
+				...active,
+				baseline,
+				recoveredValue: baseline
+					? JSON.stringify(JSON.parse(baseline).value)
+					: undefined,
+				pending: removeOffer ? null : active.pending,
+			};
+			if (
+				removeOffer &&
+				(offerChangedDraft(next, `${recoveryKey}:working`) ||
+					offerChangedDraft(next, recoveryKey))
+			)
+				return;
+			present(next);
+		};
+		// The editor can change while a lookup is in flight. If no saved copy
+		// yielded the submitted value, check the latest form before flushing.
+		// Never await a digest inside the IndexedDB transaction.
+		let checkedForm: string | null = null;
+		const needsCheck = () =>
+			submittedValue === null &&
+			completionKey.current === recoveryKey &&
+			checkedForm !== form.current;
+		let retry: boolean;
+		do {
+			retry = false;
+			if (needsCheck()) {
+				checkedForm = form.current;
+				if (await matchesReceipt(JSON.parse(checkedForm).value))
+					submittedValue = liveDraftValue(checkedForm);
+			}
+			await withWizardDraftLock(recoveryKey, () => {
+				if (currentRecoveryKey.current !== recoveryKey) return;
+				if (needsCheck()) retry = true;
+				else reconcile();
+			});
+		} while (retry);
+	}
 	const available = key !== null && loaded?.key === key && !!loaded.pending;
 	return {
 		available,
@@ -296,111 +408,23 @@ export function useWizardDraft({
 				recoveryKey !== currentRecoveryKey.current
 			)
 				return;
-			// Freeze both records before any asynchronous receipt check. Even a
-			// sibling save with identical fields can belong to a different step.
-			const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => ({
-				slot,
-				existing: readWizardDraftRecord(slot, kind),
-			}));
-			const offered =
-				latest.current?.key === recoveryKey ? latest.current.pending : null;
-			const matchesReceipt = async (value: unknown) =>
-				(await creationIntentDigest([recoveryKey, value])) === digest;
-			const matchesOffer = offered && (await matchesReceipt(offered.value));
-			let submittedValue = matchesOffer ? canonicalJson(offered.value) : null;
-			const copies = new Map<string, string>();
-			for (const { slot, existing } of slots) {
-				if (existing && (await matchesReceipt(existing.draft.value))) {
-					submittedValue ??= canonicalJson(existing.draft.value);
-					copies.set(slot, existing.serialized);
-				}
-			}
-			const reconcile = () => {
-				for (const { slot } of slots) {
-					// A pending autosave can win the lock during hashing. Accept that
-					// write only if this editor wrote the exact record still in storage
-					// and its value matches the verified receipt, independent of step.
-					const own = lastWritten.current.get(slot);
-					const verifiedAutosave =
-						submittedValue !== null &&
-						own &&
-						matchesDraft(slot, own.record) &&
-						liveDraftValue(own.record) === submittedValue;
-					if (!verifiedAutosave && !matchesDraft(slot, copies.get(slot)))
-						continue;
-					discardWizardDraft(slot);
-					observed.current.set(slot, null);
-					accepted.current.delete(slot);
-					lastWritten.current.delete(slot);
-				}
-				const active = latest.current;
-				if (!mounted.current || active?.key !== recoveryKey) return;
-				// Recovery can navigate away before the next debounce. Keep a real
-				// edit, never step-only navigation, an untouched form or a draft
-				// another tab replaced or already cleared. saveForm rechecks the slot.
-				const currentForm = form.current;
-				const currentValue = liveDraftValue(currentForm);
+			const attempt = Symbol();
+			const startingState = latest.current;
+			recoveries.current.set(attempt, recoveryKey);
+			try {
+				await reconcileLiveReceipt(recoveryKey, digest);
+			} finally {
+				recoveries.current.delete(attempt);
+				// Re-arm the debounce if the check did not replace the editor
+				// state, including a failed lock or a failed digest.
 				if (
-					completionKey.current === recoveryKey &&
-					!active.pending &&
-					completed.current !== recoveryKey &&
-					currentValue !== submittedValue &&
-					currentValue !== liveDraftValue(active.baseline) &&
-					!slots.some(
-						({ slot }) =>
-							liveDraftValue(lastWritten.current.get(slot)?.form) ===
-							currentValue,
-					)
-				) {
-					saveForm(active, currentForm);
-					if (latest.current !== active) return;
-				}
-				const matchesCurrent =
-					completionKey.current === recoveryKey &&
-					currentValue === submittedValue;
-				const removeOffer = matchesOffer && active.pending === offered;
-				if (!matchesCurrent && !removeOffer) return;
-				// Clearing a not-yet-restored offer leaves the original empty form
-				// on screen. Do not turn that default into a new saved draft.
-				const baseline = matchesCurrent ? currentForm : active.baseline;
-				const next = {
-					...active,
-					baseline,
-					recoveredValue: baseline
-						? JSON.stringify(JSON.parse(baseline).value)
-						: undefined,
-					pending: removeOffer ? null : active.pending,
-				};
-				if (
-					removeOffer &&
-					(offerChangedDraft(next, `${recoveryKey}:working`) ||
-						offerChangedDraft(next, recoveryKey))
+					mounted.current &&
+					startingState?.key === recoveryKey &&
+					latest.current === startingState &&
+					currentRecoveryKey.current === recoveryKey
 				)
-					return;
-				present(next);
-			};
-			// The editor can change while a lookup is in flight. If no saved copy
-			// yielded the submitted value, check the latest form before flushing.
-			// Never await a digest inside the IndexedDB transaction.
-			let checkedForm: string | null = null;
-			const needsCheck = () =>
-				submittedValue === null &&
-				completionKey.current === recoveryKey &&
-				checkedForm !== form.current;
-			let retry: boolean;
-			do {
-				retry = false;
-				if (needsCheck()) {
-					checkedForm = form.current;
-					if (await matchesReceipt(JSON.parse(checkedForm).value))
-						submittedValue = liveDraftValue(checkedForm);
-				}
-				await withWizardDraftLock(recoveryKey, () => {
-					if (currentRecoveryKey.current !== recoveryKey) return;
-					if (needsCheck()) retry = true;
-					else reconcile();
-				});
-			} while (retry);
+					present({ ...startingState });
+			}
 		},
 		pending: available ? loaded?.pending : null,
 		retained: key && key === loaded?.key ? loaded.retained : null,

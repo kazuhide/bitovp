@@ -4,7 +4,11 @@ import { toInspectionDto } from "@/app/storage/inspect-shared";
 import { DEMO_BUCKET, DEMO_VOD_SAMPLE_KEY } from "./fixtures";
 import type { DemoRouteOptions } from "./runtime";
 import { DEMO_OUTPUT_ID, demoLocations } from "./storage-locations";
-import { DEMO_VOD_SAMPLES, isDemoStorage } from "./vod-input-samples";
+import {
+	availableDemoStorage,
+	DEMO_VOD_SAMPLES,
+	isDemoStorage,
+} from "./vod-input-samples";
 
 const files = [
 	...DEMO_VOD_SAMPLES,
@@ -170,7 +174,10 @@ export function createDemoStorageRoutes({
 					!isDemoStorage({ credentialId: browse[1] ?? "", bucket: DEMO_BUCKET })
 				)
 					return;
-				if (!buckets && params.get("bucket") !== DEMO_BUCKET)
+				if (
+					!availableDemoStorage(runtime, browse[1] ?? "") ||
+					(!buckets && params.get("bucket") !== DEMO_BUCKET)
+				)
 					return fail("DEMO_STORAGE_NOT_FOUND", 404);
 				return json(buckets ? { buckets: [DEMO_BUCKET] } : list(params, now()));
 			}
@@ -185,6 +192,7 @@ export function createDemoStorageRoutes({
 					if (
 						!parsed.success ||
 						!isDemoStorage(parsed.data) ||
+						!availableDemoStorage(runtime, parsed.data.credentialId) ||
 						containsSecret(parsed.data) ||
 						!parsed.data.label.trim() ||
 						parsed.data.prefix.length > 1024
@@ -230,7 +238,9 @@ export function createDemoStorageRoutes({
 				const row = runtime
 					.read<Inspection[]>("inspections", [])
 					.find((row) => row.id === id);
-				return row ? json(dto(row)) : fail("INSPECTION_NOT_FOUND", 404);
+				return row && availableDemoStorage(runtime, row.target.credentialId)
+					? json(dto(row))
+					: fail("INSPECTION_NOT_FOUND", 404);
 			}
 			if (id || (method !== "GET" && method !== "POST")) return;
 			const parsed = target.safeParse(
@@ -245,6 +255,7 @@ export function createDemoStorageRoutes({
 			if (
 				!parsed.success ||
 				!isDemoStorage(parsed.data) ||
+				!availableDemoStorage(runtime, parsed.data.credentialId) ||
 				!sample(parsed.data.objectKey)
 			)
 				return fail("DEMO_SAMPLE_NOT_FOUND", 404);

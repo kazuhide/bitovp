@@ -10,7 +10,49 @@ import {
 import type { DemoRouteOptions } from "./runtime";
 import { additionalStorageIds } from "./vod-input-samples";
 
-function connections({ runtime, json, readBody, now }: DemoRouteOptions) {
+type AdminOptions = DemoRouteOptions & {
+	credentialInUse?: (id: string) => boolean;
+};
+
+function connections({
+	runtime,
+	json,
+	readBody,
+	now,
+	credentialInUse,
+}: AdminOptions) {
+	function inUse(id: string) {
+		if (credentialInUse?.(id)) return true;
+		for (const key of [
+			"locations",
+			"watch",
+			"vodFavorites",
+			"qcFiles",
+			"notifications/channels",
+		]) {
+			if (
+				runtime
+					.read<DemoRecord[]>(key, [])
+					.some((row) => row.credentialId === id)
+			)
+				return true;
+		}
+		if (
+			runtime
+				.read<DemoRecord[]>("templates", [])
+				.some((row) => JSON.stringify(row.body)?.includes(JSON.stringify(id)))
+		)
+			return true;
+		return runtime
+			.read<{ created: number; target: { credentialId: string } }[]>(
+				"inspections",
+				[],
+			)
+			.some(
+				(row) =>
+					row.target.credentialId === id && runtime.stage(row.created) !== 2,
+			);
+	}
 	return async (request: Request, url: URL) => {
 		const match = url.pathname.match(
 			/^\/api\/(bitmovin-accounts|credentials)(?:\/([^/]+)(?:\/(test))?)?$/,
@@ -33,6 +75,11 @@ function connections({ runtime, json, readBody, now }: DemoRouteOptions) {
 						updatedAt: at,
 					},
 				];
+		// Resolve the body first so concurrent writes never allocate from a stale list.
+		const input =
+			!test && ["POST", "PATCH"].includes(request.method)
+				? await readBody(request)
+				: {};
 		const rows = runtime.read<DemoRecord[]>(kind, samples);
 		const selected = rows.find((x) => x.id === id);
 		if (id && !selected) return json({ error: "Sample not found." }, 404);
@@ -49,16 +96,19 @@ function connections({ runtime, json, readBody, now }: DemoRouteOptions) {
 						? rows.filter((row) => row.id === DEMO_ACCOUNT_ID)
 						: rows),
 			);
-		if (request.method === "DELETE" && selected) {
-			if (samples.some((s) => s.id === id))
+		const retired = runtime.read<string[]>("retiredStorageIds", []);
+		if (request.method === "DELETE" && selected && id) {
+			if (samples.some((s) => s.id === id) || (!account && inUse(id)))
 				return json({ error: "The sample is in use." }, 409);
+			// Old bookmarks must never select a different connection in this tab.
+			if (additionalStorageIds.includes(id))
+				runtime.write("retiredStorageIds", [...retired, id]);
 			runtime.write(
 				kind,
 				rows.filter((x) => x.id !== id),
 			);
 			return json({});
 		}
-		const input = await readBody(request);
 		if (!["POST", "PATCH"].includes(request.method))
 			return json({ error: "Unsupported action." }, 405);
 		const label =
@@ -84,7 +134,9 @@ function connections({ runtime, json, readBody, now }: DemoRouteOptions) {
 			const newId =
 				!account && provider === "GENERIC_S3"
 					? additionalStorageIds.find(
-							(value) => !rows.some((row) => row.id === value),
+							(value) =>
+								!retired.includes(value) &&
+								!rows.some((row) => row.id === value),
 						)
 					: crypto.randomUUID();
 			if (!newId) return json({ error: "Sample limit reached." }, 409);
@@ -103,7 +155,7 @@ function connections({ runtime, json, readBody, now }: DemoRouteOptions) {
 	};
 }
 
-export function createDemoAdminRoutes(options: DemoRouteOptions) {
+export function createDemoAdminRoutes(options: AdminOptions) {
 	const resources = adminResources(options);
 	const people = connections(options);
 	const admin = adminSettings(options);

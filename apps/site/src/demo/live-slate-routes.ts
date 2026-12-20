@@ -71,7 +71,7 @@ function preflight(key: string): SlatePreflightDto {
 			? {
 					conversionDestination: {
 						bucket: DEMO_BUCKET,
-						keyPrefix: "samples/",
+						keyPrefix: "samples",
 						sameAsSource: true,
 					},
 				}
@@ -114,6 +114,18 @@ function registration(media: Media, stage: 0 | 1 | 2) {
 			}
 		: undefined;
 	return { item: ready ? item : undefined, normalization };
+}
+
+export function demoSlateMedia(key: string, createdAt: number, name?: string) {
+	return {
+		key,
+		name: name ?? key.split("/").pop() ?? "Slate",
+		id: crypto.randomUUID(),
+		createdAt,
+		...(preflight(key).preparation?.action === "NORMALIZE"
+			? { normalizationId: crypto.randomUUID() }
+			: {}),
+	};
 }
 
 export function liveSlates(
@@ -239,13 +251,7 @@ export function liveSlates(
 			);
 		if (slates.media.length >= 30)
 			return json({ error: "Reset the demo to add more sample media." }, 409);
-		const media = {
-			key: source.key,
-			name: content?.name ?? source.key.split("/").pop() ?? "Slate",
-			id: crypto.randomUUID(),
-			createdAt: now(),
-			...(convert ? { normalizationId: crypto.randomUUID() } : {}),
-		};
+		const media = demoSlateMedia(source.key, now(), content?.name);
 		slates.media.unshift(media);
 		save();
 		const { item, normalization } = registration(media, 0);

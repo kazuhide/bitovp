@@ -35,15 +35,37 @@ export async function smokeStorage({ page, visit, locale }) {
 	await dialog.getByText("0:08.000", { exact: true }).waitFor();
 	await page.keyboard.press("Escape");
 	await dialog.waitFor({ state: "hidden" });
-	await button(text("Use as input", "入力に使う"), row).click();
-	await main.locator('a[href="#/demo/vod/new?demoSource=studio-s3"]').click();
+	async function useAsInput(alias) {
+		await button(text("Use as input", "入力に使う"), row).click();
+		await main.locator(`a[href="#/demo/vod/new?demoSource=${alias}"]`).click();
+		await button(
+			/^2\. /,
+			page.getByRole("navigation", {
+				name: text("Wizard steps", "ウィザードのステップ"),
+			}),
+		).click();
+		await main.getByText(`demo-media / ${file}`, { exact: true }).waitFor();
+	}
+	await useAsInput("studio-s3");
+
+	await visit("/storage");
 	await button(
-		/^2\. /,
-		page.getByRole("navigation", {
-			name: text("Wizard steps", "ウィザードのステップ"),
-		}),
+		text("Add a sample credential", "サンプルの認証情報を追加"),
 	).click();
-	await main.getByText(`demo-media / ${file}`, { exact: true }).waitFor();
+	await dialog
+		.getByRole("combobox", { name: text("Destination", "接続先") })
+		.selectOption("GENERIC_S3");
+	await button(text("Add sample", "サンプルを追加"), dialog).click();
+	await dialog.waitFor({ state: "hidden" });
+	const label = "Demo · Studio · GENERIC_S3";
+	await main.locator("#storage-credential").selectOption({ label });
+	await button("demo-media").click();
+	await button("samples/").click();
+	await useAsInput("studio-generic-1");
+	await main
+		.getByRole("group", { name: `demo-media / ${file}` })
+		.getByText(label, { exact: true })
+		.waitFor();
 
 	await open();
 	await button("Demo review").waitFor();

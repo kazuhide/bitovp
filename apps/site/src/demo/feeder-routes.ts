@@ -1,4 +1,8 @@
-import { createFeederSessionSchema, liveChannelPlanSchema } from "@bitovp/core";
+import {
+	createFeederSessionSchema,
+	liveChannelPlanSchema,
+	type SlateSource,
+} from "@bitovp/core";
 import { localGpuAllows } from "@bitovp/core/local-gpu";
 import { z } from "zod";
 import type {
@@ -14,6 +18,7 @@ import {
 	type DemoRecord,
 } from "./fixtures";
 
+import { demoMedia } from "./live-slate-routes";
 import type { DemoRouteOptions } from "./runtime";
 
 const SAMPLE_ID = "00000000-0000-4000-8000-000000000801";
@@ -173,7 +178,7 @@ export function createDemoFeederRoutes({
 		});
 	}
 
-	function create(body: DemoRecord) {
+	function create(body: DemoRecord, scheduledAt?: number) {
 		const parsed = createFeederSessionSchema.safeParse(body);
 		if (!parsed.success)
 			return json({ error: "Invalid demo file input." }, 400);
@@ -206,11 +211,13 @@ export function createDemoFeederRoutes({
 		if (
 			input.source.credentialId !== DEMO_STORAGE_ID ||
 			input.source.bucket !== DEMO_BUCKET ||
-			![
-				DEMO_VOD_SAMPLE_KEY,
-				"samples/bbb-10s-1080p.mp4",
-				"samples/studio-broll-8s-1080p.mp4",
-			].includes(input.source.key) ||
+			(scheduledAt !== undefined
+				? !demoMedia(input.source)
+				: ![
+						DEMO_VOD_SAMPLE_KEY,
+						"samples/bbb-10s-1080p.mp4",
+						"samples/studio-broll-8s-1080p.mp4",
+					].includes(input.source.key)) ||
 			input.protocol !== "RTMP" ||
 			input.target.url !== (fixed ? DEMO_STATIC_URL : DEMO_RTMP_URL) ||
 			!matches
@@ -242,7 +249,7 @@ export function createDemoFeederRoutes({
 				409,
 			);
 		const id = crypto.randomUUID();
-		const time = now();
+		const time = scheduledAt ?? now();
 		if (active) active.stoppedAt = time;
 		sessions.set(id, {
 			id,
@@ -258,6 +265,31 @@ export function createDemoFeederRoutes({
 	}
 
 	return {
+		scheduledFeed(
+			id: string,
+			source: SlateSource,
+			action: "FEEDER_START" | "FEEDER_SWITCH",
+			at: number,
+		) {
+			const row = findChannel(id);
+			if (!row) return false;
+			const assigned = assignedKeys().find(
+				(k) => k.assignedEncodingId === row.bitmovinEncodingId,
+			);
+			return create(
+				{
+					liveChannelId: id,
+					source,
+					protocol: "RTMP",
+					target: assigned
+						? { url: DEMO_STATIC_URL, streamKey: `demo-only-${assigned.id}` }
+						: { url: DEMO_RTMP_URL, streamKey: "demo-stream-key" },
+					switchFromActive:
+						action === "FEEDER_SWITCH" && !!activeForChannel(id),
+				},
+				at,
+			).ok;
+		},
 		async route(request: Request, url: URL): Promise<Response | undefined> {
 			const match =
 				/^\/api\/feeder-sessions(?:\/([^/]+)(\/actions)?)?\/?$/.exec(
@@ -313,10 +345,10 @@ export function createDemoFeederRoutes({
 		hasSession: (id: string) =>
 			[...sessions.values()].some((row) => row.channelId === id),
 		activeCount: (id: string) => (activeForChannel(id) ? 1 : 0),
-		stopChannel(id: string) {
+		stopChannel(id: string, at = now()) {
 			const session = activeForChannel(id);
 			if (session) {
-				session.stoppedAt = now();
+				session.stoppedAt = at;
 				changed(id);
 			}
 		},

@@ -25,6 +25,108 @@ function fixture() {
 	return { open, ...open(), saved, external };
 }
 describe("sample administration in a single tab", () => {
+	it("gives action-specific receipts and rejects real secret inputs before storage", async () => {
+		const { call, get, saved, external } = fixture();
+		const path = "encoding-native/operations";
+		const { scopeVersion } = await get(path);
+		const scope = { bitmovinAccountId: DEMO_ACCOUNT_ID, scopeVersion };
+		const local = await (
+			await call(path, "POST", {
+				...scope,
+				action: "create-local-input",
+				name: "Studio",
+				path: "/demo",
+			})
+		).json();
+		expect(local).toMatchObject({
+			state: "ACCEPTED",
+			action: "create-local-input",
+			passed: null,
+			targetId: null,
+		});
+		const target = {
+			resourceId: local.providerId,
+			confirmId: local.providerId,
+		};
+		const removed = await (
+			await call(path, "POST", {
+				...scope,
+				action: "delete-local-input",
+				...target,
+			})
+		).json();
+		expect(removed).toMatchObject({
+			state: "ACCEPTED",
+			targetId: local.providerId,
+			passed: null,
+		});
+		const probe = await (
+			await call(path, "POST", {
+				...scope,
+				action: "check-s3-output",
+				...target,
+				path: "reports",
+				acceptWrite: true,
+			})
+		).json();
+		expect(probe).toMatchObject({ state: "ACCEPTED", passed: true });
+		const http = {
+			...scope,
+			action: "create-http-input",
+			host: "input.example.invalid",
+			name: "Studio",
+			username: "demo",
+		};
+		expect(
+			(await call(path, "POST", { ...http, password: "would-escape" })).status,
+		).toBe(400);
+		expect(
+			(await call(path, "POST", { ...http, password: "demo-only" })).ok,
+		).toBe(true);
+		expect(JSON.stringify([...saved.values()])).not.toMatch(
+			/would-escape|demo-only|input.example.invalid/,
+		);
+		expect(external).not.toHaveBeenCalled();
+	});
+	it("retains the simulated codec id across delete confirmation and refuses mismatches", async () => {
+		const { call, get } = fixture();
+		const path = "encoding-native/codecs";
+		const { scopeVersion } = await get(path);
+		const scope = { bitmovinAccountId: DEMO_ACCOUNT_ID, scopeVersion };
+		const row = await (
+			await call(path, "POST", {
+				...scope,
+				codec: "dts-passthrough",
+				name: "Demo",
+			})
+		).json();
+		expect(row).toMatchObject({ state: "ACTIVE", canAct: true });
+		const command = { ...scope, id: row.id };
+		expect(
+			(
+				await call(path, "DELETE", {
+					...command,
+					confirmProviderId: DEMO_ACCOUNT_ID,
+				})
+			).status,
+		).toBe(409);
+		expect(
+			(
+				await call(path, "DELETE", {
+					...command,
+					confirmProviderId: row.providerId,
+				})
+			).ok,
+		).toBe(true);
+		const { rows } = await get(path);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({
+			id: row.id,
+			state: "REMOVED",
+			canAct: false,
+		});
+	});
+
 	it("only switches new QC work and recording in this tab, including after a reload", async () => {
 		const { call, get, tab, open, saved, external } = fixture();
 		await call("settings/features", "PATCH", {
@@ -88,7 +190,7 @@ describe("sample administration in a single tab", () => {
 		expect(await made.json()).toMatchObject({ secret: "demo-only-no-access" });
 		const [token] = await get("api-tokens");
 		expect(token).toMatchObject({ role: "VIEWER", revokedAt: null });
-		await call("api-tokens/" + token.id, "DELETE");
+		await call(`api-tokens/${token.id}`, "DELETE");
 		expect((await open().get("api-tokens"))[0].revokedAt).toBeTruthy();
 		expect(await get("settings/branding")).toMatchObject({
 			displayName: "Demo News",
@@ -102,7 +204,7 @@ describe("sample administration in a single tab", () => {
 			/sampleInputThatMustNotBeStored|demo-only-no-access/,
 		);
 		expect(
-			(await call("users/" + DEMO_USER_ID, "PATCH", { active: false })).status,
+			(await call(`users/${DEMO_USER_ID}`, "PATCH", { active: false })).status,
 		).toBe(409);
 		expect(external).not.toHaveBeenCalled();
 	});
@@ -119,7 +221,7 @@ describe("sample administration in a single tab", () => {
 		expect(
 			await (await call(`bitmovin-accounts/${sample.id}/test`, "POST")).json(),
 		).toMatchObject({ ok: true });
-		await call("bitmovin-accounts/" + sample.id, "DELETE");
+		await call(`bitmovin-accounts/${sample.id}`, "DELETE");
 		const target = await (
 			await call("credentials", "POST", {
 				label: "Demo · Studio · GENERIC_S3",
@@ -140,7 +242,7 @@ describe("sample administration in a single tab", () => {
 			await call(path, "POST", { account: { sample: true } })
 		).json();
 		expect((await open().get(path)).items).toHaveLength(1);
-		await call(path + "/" + sample.id, "DELETE");
+		await call(`${path}/${sample.id}`, "DELETE");
 		expect((await get(path)).items).toHaveLength(0);
 		await call("settings/vmaf-profiles/demo-cloud", "DELETE");
 		expect((await get("vmaf-compute-profiles")).items).toHaveLength(0);

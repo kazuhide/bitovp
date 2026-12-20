@@ -1,4 +1,4 @@
-import { DEFAULT_VMAF_MODEL } from "@bitovp/core";
+import { DEFAULT_VMAF_MODEL, type EncodingPlan } from "@bitovp/core";
 import { localGpuAllowsMeasurement } from "@bitovp/core/local-gpu";
 import { z } from "zod";
 import { isActiveVmafStatus, type VmafJobListItem } from "@/app/qc/vmaf-shared";
@@ -19,6 +19,17 @@ import {
 
 const limit = 20;
 const path = "/api/vmaf-jobs";
+
+// Mirror submitEncodingJob for both preview and admission. A saved model
+// or execution preference alone does not request a measurement.
+export function vodRequestsQc({
+	qc,
+	intakeQc,
+}: Pick<EncodingPlan, "qc" | "intakeQc">) {
+	return Boolean(
+		qc?.vmaf || qc?.psnr || qc?.banding || qc?.gate || qc?.fileQc || intakeQc,
+	);
+}
 
 export function createDemoQualityRoutes(
 	options: DemoRouteOptions & { finishedVod: (id: string) => boolean },
@@ -80,8 +91,10 @@ export function createDemoQualityRoutes(
 	): Promise<Response | undefined> {
 		const { method } = request;
 		const endpoint = url.pathname.replace(/\/$/, "");
-		if (!endpoint.startsWith("/api/vmaf-")) return files.route(request, url);
+		const fileQc = endpoint.startsWith("/api/file-qc/");
+		if (!fileQc && !endpoint.startsWith("/api/vmaf-")) return;
 		if (!runtime.qcVmaf()) return error(404, "QC/VMAF is turned off.");
+		if (fileQc) return files.route(request, url);
 		if (endpoint === "/api/vmaf-compute-profiles" && method === "GET")
 			return json({
 				items: runtime.read("cloudDisabled", false) ? [] : [computeProfile],

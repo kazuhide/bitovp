@@ -11,6 +11,7 @@ import {
 	DEMO_STORAGE_ID,
 	DEMO_VOD_SAMPLE_KEY,
 } from "./fixtures";
+import type { DemoRuntime } from "./runtime";
 
 export const DEMO_VOD_SAMPLES = [
 	{
@@ -50,6 +51,17 @@ export const additionalStorageIds = Array.from(
 	(_, index) =>
 		`de000000-0000-4000-8001-${String(index + 1).padStart(12, "0")}`,
 );
+// The catalog is bounded, but only registered connections can be opened.
+export function availableDemoStorage(runtime: DemoRuntime, id: string) {
+	if (id === DEMO_STORAGE_ID || id === DEMO_GENERIC_S3_ID) return true;
+	return (
+		additionalStorageIds.includes(id) &&
+		runtime
+			.read<{ id: string; provider: string }[]>("credentials", [])
+			.some((row) => row.id === id && row.provider === "GENERIC_S3")
+	);
+}
+
 export function isDemoStorage(location: {
 	credentialId: string;
 	bucket: string;

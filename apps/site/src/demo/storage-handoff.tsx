@@ -9,17 +9,30 @@ import {
 	demoVodPlan,
 } from "./fixtures";
 import { csvDocument, sampleCsv } from "./intake-samples";
+import type { DemoRuntime } from "./runtime";
 import { DEMO_TEMPLATE_ID } from "./settings-routes";
-import { DEMO_VOD_SAMPLES } from "./vod-input-samples";
+import { installDemoTransport } from "./transport";
+import {
+	additionalStorageIds,
+	availableDemoStorage,
+	DEMO_VOD_SAMPLES,
+} from "./vod-input-samples";
 
 export { csvDocument };
 
 // A short closed set of IDs keeps arbitrary storage paths and credentials out
 // of URLs, including when a visitor edits the hash by hand.
-const sources = [DEMO_STORAGE_ID, DEMO_GENERIC_S3_ID].flatMap((credentialId) =>
+const sources = [
+	{ credentialId: DEMO_STORAGE_ID, alias: "s3" },
+	{ credentialId: DEMO_GENERIC_S3_ID, alias: "generic" },
+	...additionalStorageIds.map((credentialId, index) => ({
+		credentialId,
+		alias: `generic-${index + 1}`,
+	})),
+].flatMap(({ credentialId, alias }) =>
 	DEMO_VOD_SAMPLES.filter((sample) => sample.kind === "VIDEO").map(
 		(sample) => ({
-			id: `${sample.scene}-${credentialId === DEMO_STORAGE_ID ? "s3" : "generic"}`,
+			id: `${sample.scene}-${alias}`,
 			credentialId,
 			objectKey: sample.key,
 		}),
@@ -43,7 +56,11 @@ export function DemoVodLink({
 				s.credentialId === input.credentialId &&
 				s.objectKey === input.objectKey,
 		);
-	if (!source) return null;
+	if (
+		!source ||
+		!availableDemoStorage(installDemoTransport(), source.credentialId)
+	)
+		return null;
 	return (
 		<Link
 			href={`/vod/new?demoSource=${source.id}`}
@@ -56,9 +73,9 @@ export function DemoVodLink({
 	);
 }
 
-export function selectedSource(id: string | null) {
+export function selectedSource(id: string | null, runtime: DemoRuntime) {
 	const source = sources.find((s) => s.id === id);
-	if (!source) return;
+	if (!source || !availableDemoStorage(runtime, source.credentialId)) return;
 	const plan = encodingPlanSchema.parse(
 		mapDestinationPaths(demoVodPlan(), (path) =>
 			path.replace("encodings/big-buck-bunny/", `encodings/${source.id}/`),

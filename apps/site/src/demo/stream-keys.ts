@@ -1,4 +1,4 @@
-import { liveChannelPlanSchema } from "@bitovp/core";
+import { LiveStreamKeyError, liveChannelPlanSchema } from "@bitovp/core";
 import { z } from "zod";
 import { streamKeyCreateSchema } from "@/lib/live-runtime/schemas";
 import { DEMO_ACCOUNT_ID } from "./fixtures";
@@ -88,29 +88,32 @@ export function createDemoStreamKeys({
 	}
 	return {
 		list: () => keys,
-		assign(_channelId: string, encodingId: string, plan: unknown) {
-			const input = liveChannelPlanSchema.safeParse(plan).data?.liveInput;
-			if (
-				input?.kind !== "REDUNDANT_RTMP" ||
-				!input.staticIngestPoints ||
-				keys.some((k) => k.assignedEncodingId === encodingId)
-			)
-				return;
+		// Build every binding on a copy before saving the channel. The caller
+		// commits synchronously, only if both the key and channel checks pass.
+		prepareAssignment(encodingId: string, plan: unknown) {
+			const input = liveChannelPlanSchema.parse(plan).liveInput;
+			if (input.kind !== "REDUNDANT_RTMP" || !input.staticIngestPoints) return;
+			if (keys.some((k) => k.assignedEncodingId === encodingId))
+				throw new LiveStreamKeyError("LIVE_STREAM_KEY_IN_USE");
 			const next = [...keys];
 			for (const point of input.staticIngestPoints) {
-				const id = point.streamKeyConfiguration?.streamKeyId;
+				const id = point.streamKeyConfiguration?.streamKeyId?.toLowerCase();
 				const binding = {
 					assignedEncodingId: encodingId,
 					assignedIngestPointId: crypto.randomUUID(),
 					status: "ASSIGNED" as const,
 				};
 				if (id) {
-					const index = next.findIndex(
-						(k) =>
-							k.id === id && k.type === "RESERVED" && k.status === "UNASSIGNED",
-					);
+					const index = next.findIndex((k) => k.id === id);
 					const current = next[index];
-					if (!current) return;
+					if (current?.type !== "RESERVED")
+						throw new LiveStreamKeyError("LIVE_STREAM_KEY_RESELECT");
+					if (
+						current.status !== "UNASSIGNED" ||
+						current.assignedEncodingId ||
+						current.assignedIngestPointId
+					)
+						throw new LiveStreamKeyError("LIVE_STREAM_KEY_IN_USE");
 					next[index] = { ...current, ...binding };
 				} else
 					next.push({
@@ -119,7 +122,7 @@ export function createDemoStreamKeys({
 						...binding,
 					});
 			}
-			if (next.length <= 100) save(next);
+			return next.length > 100 ? null : () => save(next);
 		},
 		release,
 		reset() {

@@ -34,6 +34,7 @@ import {
 import { creationIntentDigest } from "@/lib/creation-submission-digest";
 import { DEMO_ACCOUNT_ID, type DemoRecord } from "./fixtures";
 import type { DemoRouteOptions } from "./runtime";
+import { vodRequestsQc } from "./vmaf-routes";
 import { demoSample, isDemoStorage } from "./vod-input-samples";
 
 type Options = DemoRouteOptions & {
@@ -148,8 +149,7 @@ async function prepare(
 	row.errors.push(...workOrderPolicyProblems(policy, new Set()));
 	if (planLocalGpuDisabledIssue(plan, runtime.gpu()))
 		row.errors.push("LOCAL_GPU_DISABLED");
-	if (!runtime.qcVmaf() && (plan.qc?.vmaf || plan.qc?.psnr || plan.qc?.banding))
-		row.errors.push("QC_DISABLED");
+	if (!runtime.qcVmaf() && vodRequestsQc(plan)) row.errors.push("QC_DISABLED");
 	for (const issue of validatePlan(plan)) {
 		(issue.level === "error" ? row.errors : row.warnings).push(issue.code);
 	}

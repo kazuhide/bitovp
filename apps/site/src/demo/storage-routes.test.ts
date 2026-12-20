@@ -14,8 +14,9 @@ import {
 	DEMO_RULE_ID,
 	DEMO_TEMPLATE_ID,
 } from "./settings-routes";
+import { selectedSource } from "./storage-handoff";
 import { createDemoTransport } from "./transport";
-import { DEMO_VOD_SAMPLES } from "./vod-input-samples";
+import { additionalStorageIds, DEMO_VOD_SAMPLES } from "./vod-input-samples";
 
 function browser() {
 	const state = new Map<string, string>();
@@ -50,6 +51,7 @@ function browser() {
 		call,
 		assetFetch,
 		state,
+		source: (alias: string) => selectedSource(alias, tab.runtime),
 		reload() {
 			tab = open();
 		},
@@ -66,6 +68,133 @@ const credentialId = DEMO_STORAGE_ID;
 const bucket = DEMO_BUCKET;
 const objectKey = DEMO_VOD_SAMPLES[0].key;
 const target = { credentialId, bucket, objectKey };
+
+const register = async (tab: ReturnType<typeof browser>, name = "Studio") => {
+	const created = await tab.call("/api/credentials", "POST", {
+		label: `Demo · ${name} · GENERIC_S3`,
+		provider: "GENERIC_S3",
+	});
+	expect(created.status).toBe(201);
+	return (await created.json()).id as string;
+};
+
+describe("additional sample storage connections", () => {
+	it("maps only active aliases to the selected input and keeps the connection on a submitted job", async () => {
+		const tab = browser();
+		expect(tab.source("studio-s3")?.plan.inputs[0]).toMatchObject({
+			credentialId: DEMO_STORAGE_ID,
+		});
+		expect(tab.source("studio-generic")?.plan.inputs[0]).toMatchObject({
+			credentialId: DEMO_GENERIC_S3_ID,
+		});
+		const alias = "studio-generic-1";
+		expect(tab.source(alias)).toBeUndefined();
+		const id = await register(tab);
+		tab.reload();
+		expect(tab.source(id)).toBeUndefined();
+		expect(tab.source("studio-generic-2")).toBeUndefined();
+		expect(tab.source("studio-generic-01")).toBeUndefined();
+		expect(tab.source(`${alias}/other.mp4`)).toBeUndefined();
+		const copied = tab.source(alias);
+		expect(copied).toMatchObject({
+			id: alias,
+			plan: {
+				inputs: [{ credentialId: id, kind: "GENERIC_S3", bucket }],
+				ingest: expect.arrayContaining([
+					expect.objectContaining({ inputPath: DEMO_VOD_SAMPLES[1].key }),
+				]),
+			},
+		});
+		const created = await tab.call("/api/encoding-jobs", "POST", {
+			plan: copied?.plan,
+		});
+		expect(created.ok).toBe(true);
+		const job = await tab.get(
+			`/api/encoding-jobs/${(await created.json()).id}`,
+		);
+		expect(job.plan.inputs[0].credentialId).toBe(id);
+		expect((await tab.call(`/api/credentials/${id}`, "DELETE")).status).toBe(
+			409,
+		);
+		expect(tab.assetFetch).not.toHaveBeenCalled();
+	});
+	it("protects saved locations and active inspections and retires deleted slots until reset", async () => {
+		const tab = browser();
+		const id = await register(tab);
+		const remove = () => tab.call(`/api/credentials/${id}`, "DELETE");
+		const preset = {
+			credentialId: id,
+			bucket,
+			label: "Studio",
+			role: "OUTPUT",
+			prefix: "live/studio/",
+		};
+		const output = await tab.call("/api/storage-presets", "POST", preset);
+		expect(output.status).toBe(201);
+		tab.reload();
+		expect((await remove()).status).toBe(409);
+		expect(
+			(
+				await tab.call(
+					`/api/storage-presets/${(await output.json()).id}`,
+					"DELETE",
+				)
+			).ok,
+		).toBe(true);
+		const input = { ...target, credentialId: id };
+		const path = "/api/storage-inspections";
+		const inspected = await tab.call(path, "POST", input);
+		expect(inspected.status).toBe(202);
+		expect((await remove()).status).toBe(409);
+		tab.tick(1800);
+		expect((await remove()).ok).toBe(true);
+		tab.reload();
+		const next = await register(tab, "News");
+		expect(next).not.toBe(id);
+		expect(tab.source("harbor-generic-1")).toBeUndefined();
+		expect(tab.source("harbor-generic-2")?.plan.inputs[0]).toMatchObject({
+			credentialId: next,
+		});
+		expect(
+			(await tab.call(`/api/credentials/${id}/storage/buckets`)).status,
+		).toBe(404);
+		expect(
+			(await tab.call(`${path}/${(await inspected.json()).id}`)).status,
+		).toBe(404);
+		expect((await tab.call(path, "POST", input)).status).toBe(404);
+		expect(
+			(await tab.call("/api/storage-presets", "POST", preset)).status,
+		).toBe(422);
+		expect(
+			await tab.get(
+				`${path}?${new URLSearchParams({ ...target, credentialId: next, history: "1" })}`,
+			),
+		).toEqual({ latest: null, history: [] });
+		tab.reset();
+		expect(tab.source("harbor-generic-2")).toBeUndefined();
+		expect(await register(tab)).toBe(id);
+	});
+	it("allocates distinct slots for concurrent additions and refuses to wrap after exhaustion", async () => {
+		const tab = browser();
+		const ids = await Promise.all([register(tab), register(tab, "News")]);
+		expect(new Set(ids).size).toBe(2);
+		for (const id of additionalStorageIds) {
+			if (!ids.includes(id)) expect(await register(tab)).toBe(id);
+			expect((await tab.call(`/api/credentials/${id}`, "DELETE")).ok).toBe(
+				true,
+			);
+		}
+		tab.reload();
+		expect(
+			(
+				await tab.call("/api/credentials", "POST", {
+					label: "Demo · Studio · GENERIC_S3",
+					provider: "GENERIC_S3",
+				})
+			).status,
+		).toBe(409);
+	});
+});
 
 describe("Pages sample storage", () => {
 	it("walks real folder boundaries, recursively filters and preserves the old exact path", async () => {

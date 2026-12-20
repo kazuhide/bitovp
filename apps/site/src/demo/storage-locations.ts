@@ -1,6 +1,7 @@
 import type { StoragePresetWire } from "@bitovp/core";
 import { DEMO_BUCKET, DEMO_STORAGE_ID } from "./fixtures";
 import type { DemoRuntime } from "./runtime";
+import { availableDemoStorage } from "./vod-input-samples";
 
 export const DEMO_OUTPUT_ID = "de000000-0000-4000-8000-000000000410";
 const base = {
@@ -18,16 +19,18 @@ export const defaultOutput: StoragePresetWire = {
 };
 
 export function demoLocations(runtime: DemoRuntime) {
-	return runtime.read<StoragePresetWire[]>("locations", [
-		{
-			...base,
-			id: "de000000-0000-4000-8000-000000000409",
-			label: "Sample input",
-			prefix: "samples/",
-			role: "INPUT",
-		},
-		defaultOutput,
-	]);
+	return runtime
+		.read<StoragePresetWire[]>("locations", [
+			{
+				...base,
+				id: "de000000-0000-4000-8000-000000000409",
+				label: "Sample input",
+				prefix: "samples/",
+				role: "INPUT",
+			},
+			defaultOutput,
+		])
+		.filter((row) => availableDemoStorage(runtime, row.credentialId));
 }
 
 export function demoOutput(runtime: DemoRuntime, id?: string | null) {

@@ -44,7 +44,7 @@ export function liveSettingsRoutes({
 		const { pathname: path, searchParams: params } = url;
 		const method = request.method;
 		if (
-			!/^\/api\/(?:live\/(?:dns-mappings|standby-pools)|alert-rules|settings\/(?:startup-probes|startup-profiles|live-heartbeat))(?:$|\/)/.test(
+			!/^\/api\/(?:live\/(?:dns-mappings|standby-pools)|alert-rules|settings\/live-heartbeat)(?:$|\/)/.test(
 				path,
 			)
 		)
@@ -205,30 +205,6 @@ export function liveSettingsRoutes({
 				);
 				return json({ id: ruleId });
 			}
-		}
-		if (path === "/api/settings/startup-profiles") return json({ rows: [] });
-		if (path === "/api/settings/startup-probes/run")
-			return runtime.read("probe", null)
-				? json({ requestId: crypto.randomUUID() })
-				: json({ error: "Select a demo probe destination first." }, 409);
-		if (path === "/api/settings/startup-probes") {
-			if (method === "PUT") {
-				const {
-					credentialId,
-					bitmovinAccountId,
-					bucket,
-					prefix,
-					abandonDeadlineMinutes,
-				} = await readBody(request);
-				runtime.write("probe", {
-					credentialId,
-					bitmovinAccountId,
-					bucket,
-					prefix,
-					abandonDeadlineMinutes,
-				});
-			}
-			return json({ designation: runtime.read("probe", null) });
 		}
 	};
 }

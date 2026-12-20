@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ChannelDetail } from "@/app/live/[id]/channel-detail";
+import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
 import Link from "../shims/link";
@@ -19,6 +20,11 @@ export default function LiveOpsScreen({ id }: { id: string }) {
 				demoOperations?: DemoLiveChanges;
 				currentRun?: { id: string };
 			}>(`/api/live-channels/${id}`),
+		// Both observers share query metadata, including on a hardware switch.
+		...activityQuery("live", {
+			channelId: id,
+			kinds: ["channel", "heartbeat"],
+		}),
 		enabled: false,
 	});
 	const changes = data?.demoOperations;

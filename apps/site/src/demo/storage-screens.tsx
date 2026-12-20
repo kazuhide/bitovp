@@ -6,6 +6,7 @@ import { useT } from "@/lib/i18n/context";
 import { demoIntakeCopy } from "./intake-copy";
 import { selectedSource } from "./storage-handoff";
 import { DEMO_TEXT } from "./text";
+import { installDemoTransport } from "./transport";
 
 export default function StorageScreens({ url }: { url: URL }) {
 	const { locale } = useT();
@@ -13,7 +14,10 @@ export default function StorageScreens({ url }: { url: URL }) {
 	if (url.pathname === "/vod/intake")
 		return <IntakeClient copy={demoIntakeCopy(locale)} />;
 	if (url.pathname === "/vod/new") {
-		const copiedJob = selectedSource(params.get("demoSource"));
+		const copiedJob = selectedSource(
+			params.get("demoSource"),
+			installDemoTransport(),
+		);
 		if (copiedJob)
 			return (
 				<VodWizard

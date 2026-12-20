@@ -14,6 +14,7 @@ import {
 	correctedSample,
 	demoFileQcSamples,
 	fileQcListItem,
+	peakFindings,
 	type Sample,
 } from "./file-qc-fixtures";
 import { DEMO_STORAGE_ID } from "./fixtures";
@@ -142,15 +143,8 @@ export function createFileOperations({ json, now, runtime }: DemoRouteOptions) {
 		const warning = demoFileQcSamples(now())[1];
 		if (!warning) throw new Error("Missing demo signal.");
 		const check = standardFileQcStageChecks(rules.standardProfile, direction);
-		const peakRule = rules.rules.find((rule) => rule.id === "AUDIO_TRUE_PEAK");
-		const findings =
-			check.loudness === "OFF" || peakRule?.enabled === false
-				? []
-				: warning.findings.map((f) => ({
-						...f,
-						id: crypto.randomUUID(),
-						severity: peakRule?.severity ?? f.severity,
-					}));
+		const peak = audioLevels(warning).truePeakCentiDbTp;
+		const findings = check.loudness === "OFF" ? [] : peakFindings(peak, rules);
 		const sample: Sample = {
 			...warning,
 			id: crypto.randomUUID(),
@@ -162,7 +156,7 @@ export function createFileOperations({ json, now, runtime }: DemoRouteOptions) {
 			createdAt: now(),
 			rules,
 			findings,
-			peak: -70,
+			peak,
 			centiLufs: -1900,
 			direction,
 			referenceQcJobId,

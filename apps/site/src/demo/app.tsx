@@ -19,6 +19,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import {
 	FeatureFlagsProvider,
 	useLocalGpuEnabled,
+	useQcVmafEnabled,
 } from "@/lib/feature-flags/context";
 import { LocaleProvider, persistLocale, useT } from "@/lib/i18n/context";
 import { messagesFor } from "@/lib/i18n/messages";
@@ -180,6 +181,7 @@ function Screen({ route }: { route: string }) {
 	const url = new URL(route, "https://demo.invalid");
 	const path = url.pathname;
 	const gpu = useLocalGpuEnabled();
+	const qcEnabled = useQcVmafEnabled();
 	const [preferredFlow] = useState(() =>
 		path === "/vod/new" ? preference(VOD_FLOW_COOKIE) : undefined,
 	);
@@ -257,6 +259,21 @@ function Screen({ route }: { route: string }) {
 	}
 	const channel = /^\/live\/([^/]+)$/.exec(path);
 	if (channel?.[1]) return <Channel id={channel[1]} />;
+	if (!qcEnabled && (path === "/qc" || path.startsWith("/qc/"))) {
+		return (
+			<section className="mx-auto max-w-3xl space-y-3 py-8">
+				<h1 className="font-semibold text-2xl text-zinc-100">
+					{locale === "ja" ? "QC / VMAF は無効です" : "QC / VMAF is disabled"}
+				</h1>
+				<a
+					className="text-emerald-400 underline"
+					href="#/demo/settings/features"
+				>
+					{locale === "ja" ? "機能設定を開く" : "Open feature settings"}
+				</a>
+			</section>
+		);
+	}
 	if (path === "/qc") return <QualityLab key={String(gpu)} />;
 	if (path === "/qc/files") return <FileQc />;
 	if (path === "/qc/profiles") return <FileQcProfiles />;
@@ -314,6 +331,34 @@ export default function DemoApp({ locale }: { locale: SiteLocale }) {
 		const app = messagesFor(locale);
 		return {
 			...app,
+			startup: {
+				...app.startup,
+				explainer:
+					locale === "ja"
+						? "このタブで作った配信と起動プローブのサンプルから、リージョン別に起動時間を表示します。"
+						: "See example startup times by region for broadcasts and probes in this tab.",
+				probeDestinationExplainer:
+					locale === "ja"
+						? "サンプルの保存先を指定します。実際のストレージには接続しません。"
+						: "Select a sample destination. The demo never connects to storage.",
+				verifyingDelete: locale === "ja" ? "確認中…" : "Checking…",
+				deleteVerified:
+					locale === "ja"
+						? "サンプルの出力先を保存しました。"
+						: "Sample destination saved.",
+				runProbesExplainer:
+					locale === "ja"
+						? "各プローブの起動時間は一律14秒の例です。エンコーダーは起動せず、料金は発生しません。"
+						: "Each simulated probe uses a 14-second startup time. No charges apply and no encoder starts.",
+				worstCaseLine:
+					locale === "ja"
+						? "実環境で全件が打ち切り期限に達した場合の試算は {count} 本 × {perProbe} 分で計 {minutes} 分です。"
+						: "Illustrative runtime if every probe reaches the cutoff in a real environment is {count} × {perProbe} min, or {minutes} min in total.",
+				acknowledgeWorstCase:
+					locale === "ja"
+						? "試算の内容を確認しました。"
+						: "I understand the example.",
+			},
 			watch: {
 				...app.watch,
 				awsCharge:

@@ -1,5 +1,7 @@
 import {
 	encodingPlanSchema,
+	type LiveChannelPlan,
+	LiveStreamKeyError,
 	liveChannelPlanSchema,
 	liveOriginPlaybackSchema,
 	liveProgramScheduleSchema,
@@ -45,10 +47,11 @@ import { createDemoLiveOps } from "./live-ops-routes";
 import { createDemoPresetRoutes } from "./preset-routes";
 import { createDemoRuntime, type DemoArea } from "./runtime";
 import { createSettingsRoutes, DEMO_TEMPLATE_ID } from "./settings-routes";
+import { createDemoStartupProbes } from "./startup-probes";
 import { createDemoStorageRoutes } from "./storage-routes";
 import { createDemoStreamKeys } from "./stream-keys";
 import { clearTabBeforeReload } from "./tab";
-import { createDemoQualityRoutes } from "./vmaf-routes";
+import { createDemoQualityRoutes, vodRequestsQc } from "./vmaf-routes";
 import { createDemoVodInputRoutes } from "./vod-input-routes";
 
 export const DEMO_STORAGE_KEY = "bitovp.pages-demo.v2";
@@ -76,6 +79,7 @@ const runSchema = z.strictObject({
 const entrySchema = z.strictObject({
 	id: z.uuid(),
 	kind: z.enum(["vod", "live"]),
+	purpose: z.literal("PROBE").optional(),
 	plan: z.unknown(),
 	originPlayback: liveOriginPlaybackSchema.optional(),
 	schedule: liveProgramScheduleSchema.optional(),
@@ -303,17 +307,16 @@ function demoRunRecord(entry: Entry, run: DemoRun, now: number) {
 	);
 }
 
-function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
+function simulatedVodStatus(entry: Entry, now: number) {
+	if (entry.status !== "AUTO") return entry.status;
 	const elapsed = now - entry.createdAt;
+	if (elapsed < SIMULATED_START_MS) return "QUEUED";
+	return elapsed < SIMULATED_VOD_FINISH_MS ? "RUNNING" : "FINISHED";
+}
+
+function record(entry: Entry, now: number, activeFeeders = 0): DemoRecord {
 	if (entry.kind === "vod") {
-		const status =
-			entry.status === "AUTO"
-				? elapsed < SIMULATED_START_MS
-					? "QUEUED"
-					: elapsed < SIMULATED_VOD_FINISH_MS
-						? "RUNNING"
-						: "FINISHED"
-				: entry.status;
+		const status = simulatedVodStatus(entry, now);
 		const row = vodRecord(
 			entry.id,
 			entry.plan,
@@ -386,11 +389,15 @@ export function createDemoTransport(
 	>();
 	const transitionTimers = new Set<ReturnType<typeof setTimeout>>();
 	let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+	let liveTimer: ReturnType<typeof setTimeout> | undefined;
+	let liveWakeAt: number | undefined;
 	const encoder = new TextEncoder();
 
 	function clearTransitions() {
 		for (const timer of transitionTimers) clearTimeout(timer);
 		transitionTimers.clear();
+		clearTimeout(liveTimer);
+		liveWakeAt = undefined;
 	}
 
 	function publishActivity(
@@ -500,12 +507,13 @@ export function createDemoTransport(
 	function createDemoVod(name: string, plan = demoVodPlan()) {
 		return create("vod", { ...plan, name }).id;
 	}
-	function finishedVod(id: string) {
+	function vodStatus(id: string) {
 		const entry = state.entries.find(
 			(item) => item.kind === "vod" && item.id === id,
 		);
-		return !!entry && record(entry, now()).status === "FINISHED";
+		return entry ? simulatedVodStatus(entry, now()) : undefined;
 	}
+	const finishedVod = (id: string) => vodStatus(id) === "FINISHED";
 	const demoRouteOptions = { json, readBody: body, now, runtime, finishedVod };
 	const streamKeys = createDemoStreamKeys(demoRouteOptions);
 	const quality = createDemoQualityRoutes(demoRouteOptions);
@@ -524,6 +532,9 @@ export function createDemoTransport(
 		createDemoVod,
 		capture: quality.capture,
 		hasSession: feeders.hasSession,
+		feed: feeders.scheduledFeed,
+		persistChannel: persist,
+		transition: (id, action, at) => liveAction(id, { action }, at).ok,
 	});
 	function projectedRecord(entry: Entry, timestamp: number) {
 		if (entry.kind !== "live") return record(entry, timestamp);
@@ -531,30 +542,48 @@ export function createDemoTransport(
 			record(entry, timestamp, feeders.activeCount(entry.id)),
 		);
 	}
-	function assignStreamKeys(entry: Entry) {
+	function prepareStreamKeys(entry: Entry) {
 		const encodingId = String(record(entry, now()).bitmovinEncodingId);
-		streamKeys.assign(entry.id, encodingId, entry.plan);
+		const commit = streamKeys.prepareAssignment(encodingId, entry.plan);
+		if (commit === null)
+			throw new DemoRequestError(409, "The demo holds up to 100 stream keys.");
+		return commit;
 	}
 	const settings = createSettingsRoutes({
 		...demoRouteOptions,
+		vodStatus,
 		createDemoVod,
 		templates,
 	});
+	const startup = createDemoStartupProbes({
+		...demoRouteOptions,
+		addProbes(batch) {
+			if (state.entries.length + batch.length > MAX_RECORDS) return false;
+			const next = { ...state, entries: [...batch, ...state.entries] };
+			if (JSON.stringify(next).length > MAX_STORED_CHARACTERS) return false;
+			state = next;
+			persist();
+			return true;
+		},
+	});
 	const demoRoutes = [
 		settings,
-		createDemoAdminRoutes(demoRouteOptions),
+		startup,
+		createDemoAdminRoutes({
+			...demoRouteOptions,
+			credentialInUse: (id: string) =>
+				startup.credentialInUse(id) ||
+				state.entries.some((entry) =>
+					JSON.stringify(entry.plan).includes(JSON.stringify(id)),
+				),
+		}),
 		createDemoStorageRoutes({ ...demoRouteOptions, containsSecret }),
 		createDemoIntakeRoutes({
 			...demoRouteOptions,
 			containsSecret,
 			templates,
 			createVod: (plan, key) => create("vod", plan, key).id,
-			vodStatus: (id) => {
-				const entry = state.entries.find(
-					(item) => item.id === id && item.kind === "vod",
-				);
-				return entry ? String(record(entry, now()).status) : undefined;
-			},
+			vodStatus,
 		}),
 		createDemoPresetRoutes({
 			...demoRouteOptions,
@@ -598,11 +627,10 @@ export function createDemoTransport(
 		return entry;
 	}
 
-	function liveAction(id: string, input: DemoRecord) {
+	function liveAction(id: string, input: DemoRecord, timestamp = now()) {
 		const { action } = input;
 		const entry = find(id, "live");
 		const latest = currentDemoRun(entry);
-		const timestamp = now();
 		const observedAt = simulatedObservationTime(latest, timestamp);
 		const updated = { ...entry, run: latest };
 		let evicted: string | undefined;
@@ -655,6 +683,8 @@ export function createDemoTransport(
 			updated.generation = Math.min(1000, (entry.generation ?? 0) + 1);
 		delete updated.runCreatedAt;
 		delete updated.runEndedAt;
+		const assignKeys =
+			action === "start" ? prepareStreamKeys(updated) : undefined;
 		const previous = state;
 		state = {
 			...state,
@@ -672,11 +702,61 @@ export function createDemoTransport(
 		}
 		if (action === "stop")
 			streamKeys.release(String(record(entry, timestamp).bitmovinEncodingId));
-		else if (action === "start") assignStreamKeys(updated);
-		feeders.stopChannel(id);
+		else assignKeys?.();
+		feeders.stopChannel(id, timestamp);
 		publishActivity("live", id);
 		reconcileHeartbeats();
 		return json({ ok: true, id, simulated: true });
+	}
+
+	// A suspended or reloaded tab catches up in chronological order. Re-read
+	// after each action: it may create a new run with its own deadline or free
+	// the key required by another channel. Ties release before assigning.
+	function reconcileLiveClock() {
+		const cutoff = now();
+		for (;;) {
+			const [due] = state.entries
+				.flatMap((entry) => {
+					if (entry.kind !== "live") return [];
+					const run = currentDemoRun(entry);
+					const plan = entry.plan as LiveChannelPlan;
+					// Restart refreshes the displayed uptime, never the airing's
+					// original runtime limits. Only the first run was provisioned.
+					const deadline = liveOps.deadline(
+						entry.id,
+						run,
+						Math.min(
+							run.runningSince,
+							run.createdAt + (run.seq === 1 ? SIMULATED_START_MS : 0),
+						),
+						plan.start.autoShutdown?.streamTimeoutMinutes,
+					);
+					return deadline ? [deadline] : [];
+				})
+				.sort(
+					(a, b) =>
+						a.at - b.at ||
+						Number(a.item?.action === "START") -
+							Number(b.item?.action === "START"),
+				);
+			if (!due || due.at > cutoff) {
+				const next = activityListeners.size ? due?.at : undefined;
+				if (next === liveWakeAt) return;
+				clearTimeout(liveTimer);
+				liveWakeAt = next;
+				if (next !== undefined)
+					liveTimer = setTimeout(
+						() => {
+							liveWakeAt = undefined;
+							reconcileLiveClock();
+						},
+						Math.min(2_147_483_647, next - now()),
+					);
+				return;
+			}
+			const entry = find(due.id, "live");
+			liveOps.fire(due, record(entry, due.at), entry.schedule);
+		}
 	}
 
 	async function heartbeatSampleId(runId: string, index: number) {
@@ -800,11 +880,12 @@ export function createDemoTransport(
 	}
 
 	function create(
-		kind: Entry["kind"],
+		operation: Entry["kind"] | "re-run-as-new",
 		raw: unknown,
 		requestKey?: string,
 		schedule?: Entry["schedule"],
 	) {
+		const kind = operation === "re-run-as-new" ? "vod" : operation;
 		const plan = parsePlan(kind, raw);
 		if (
 			kind === "vod" &&
@@ -828,6 +909,18 @@ export function createDemoTransport(
 				return { id: prior.id };
 			}
 		}
+		// An existing receipt is still readable. Refuse new QC work without
+		// changing the submitted plan, including Watch and work order plans.
+		if (
+			kind === "vod" &&
+			!runtime.qcVmaf() &&
+			("qc" in plan || "intakeQc" in plan) &&
+			vodRequestsQc(plan)
+		)
+			throw new DemoRequestError(
+				operation === "re-run-as-new" ? 400 : 422,
+				"QC/VMAF is turned off. Enable it in Settings or remove the plan's qc or intakeQc settings.",
+			);
 		if (state.entries.length >= MAX_RECORDS)
 			throw new DemoRequestError(
 				409,
@@ -848,12 +941,13 @@ export function createDemoTransport(
 				413,
 				"The demo's local data limit was reached. Reset it to continue.",
 			);
+		const assignKeys = kind === "live" ? prepareStreamKeys(entry) : undefined;
 		state = next;
 		persist();
 		if (kind === "live") {
+			assignKeys?.();
 			if (schedule)
 				liveOps.setProgram(entry.id, currentDemoRun(entry).id, schedule);
-			assignStreamKeys(entry);
 		}
 		publishActivity(entry.kind, entry.kind === "live" ? entry.id : undefined);
 		scheduleTransitions(entry);
@@ -992,8 +1086,19 @@ export function createDemoTransport(
 						? liveDeliveryFilter(url.searchParams.get("delivery"))
 						: undefined;
 				const criteria = delivery && deliveryTerms(delivery);
+				const probes =
+					kind === "live"
+						? (url.searchParams.get("probes") ?? "exclude")
+						: "exclude";
+				if (!["exclude", "include", "only"].includes(probes))
+					return error(400, "Invalid demo probe filter.");
 				let items = state.entries
 					.filter((entry) => entry.kind === kind)
+					.filter(
+						(entry) =>
+							probes === "include" ||
+							(entry.purpose === "PROBE") === (probes === "only"),
+					)
 					.filter(({ plan }) => {
 						if (!criteria) return true;
 						const parsed = liveChannelPlanSchema.safeParse(plan);
@@ -1099,7 +1204,7 @@ export function createDemoTransport(
 				if (suffix === "analysis" && get)
 					return json({ enabled: false, source: null });
 				if (suffix === "re-run-as-new" && method === "POST")
-					return json(create("vod", entry.plan), 201);
+					return json(create("re-run-as-new", entry.plan), 201);
 				if (suffix === "cancel" && method === "POST") {
 					entry.status = "CANCELED";
 					persist();
@@ -1200,8 +1305,13 @@ export function createDemoTransport(
 					: new Request(url, init);
 			if (request.signal.aborted)
 				throw new DOMException("The demo request was aborted.", "AbortError");
-			if (url.pathname === "/api" || url.pathname.startsWith("/api/"))
-				return await route(request, url);
+			if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
+				reconcileLiveClock();
+				const response = await route(request, url);
+				if (request.method !== "GET" || url.pathname === "/api/activity")
+					reconcileLiveClock();
+				return response;
+			}
 			const underBase = url.pathname.startsWith(
 				assetBase.endsWith("/") ? assetBase : `${assetBase}/`,
 			);
@@ -1226,6 +1336,11 @@ export function createDemoTransport(
 		} catch (failure) {
 			if (failure instanceof DOMException && failure.name === "AbortError")
 				throw failure;
+			if (failure instanceof LiveStreamKeyError)
+				return json(
+					{ error: failure.message, details: { code: failure.code } },
+					failure.status,
+				);
 			return error(
 				failure instanceof DemoRequestError ? failure.status : 400,
 				failure instanceof DemoRequestError

@@ -20,7 +20,7 @@ const sampleId = (n: number) =>
 	`00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 function finding(
-	number: number,
+	id: string,
 	ruleId: "VIDEO_BLACK" | "VIDEO_FREEZE" | "AUDIO_SILENCE" | "AUDIO_TRUE_PEAK",
 	message: string,
 	startSec: number | null,
@@ -31,7 +31,7 @@ function finding(
 	const durationSec =
 		startSec !== null && endSec !== null ? endSec - startSec : null;
 	return {
-		id: sampleId(number),
+		id,
 		ruleId,
 		category: video ? "VIDEO_DEFECT" : peak ? "AUDIO_LOUDNESS" : "AUDIO_DEFECT",
 		severity: ruleId === "VIDEO_BLACK" ? "ERROR" : "WARN",
@@ -68,21 +68,21 @@ export function demoFileQcSamples(now: number) {
 			size: 14_000_000,
 			findings: [
 				finding(
-					911,
+					sampleId(911),
 					"VIDEO_BLACK",
 					"Black frames persist for one second during the transition.",
 					3,
 					4,
 				),
 				finding(
-					912,
+					sampleId(912),
 					"AUDIO_SILENCE",
 					"The stereo track falls silent across the same transition.",
 					2.5,
 					5,
 				),
 				finding(
-					913,
+					sampleId(913),
 					"VIDEO_FREEZE",
 					"The picture remains unchanged for 60 frames.",
 					7,
@@ -96,7 +96,7 @@ export function demoFileQcSamples(now: number) {
 			size: 5_800_000,
 			findings: [
 				finding(
-					914,
+					sampleId(914),
 					"AUDIO_TRUE_PEAK",
 					"The measured true peak is -0.7 dBTP, above the -2 dBTP limit.",
 					null,
@@ -138,6 +138,28 @@ export function audioLevels(sample: Sample) {
 	};
 }
 
+// An output can introduce a violation even when the source was clean.
+// Use the same profile snapshot and threshold units on both sides.
+export function peakFindings(
+	peak: number,
+	profile?: QcProfileRules,
+): FileQcFindingItem[] {
+	const rule = profile?.rules.find((r) => r.id === "AUDIO_TRUE_PEAK");
+	if (rule?.enabled === false) return [];
+	const raw = rule?.thresholds.maximumCentiDbTp;
+	const limit = typeof raw === "number" ? raw : raw ? raw.num / raw.den : -200;
+	if (peak <= limit) return [];
+	const message = `The measured true peak is ${peak / 100} dBTP, above the ${limit / 100} dBTP limit.`;
+	return [
+		{
+			...finding(crypto.randomUUID(), "AUDIO_TRUE_PEAK", message, null, null),
+			measured: { truePeakCentiDbTp: peak },
+			expected: { maximumCentiDbTp: limit },
+			severity: rule?.severity ?? "WARN",
+		},
+	];
+}
+
 export function correctedSample(
 	source: Sample,
 	recipe: RemediationRecipe,
@@ -177,20 +199,15 @@ export function correctedSample(
 		output.peak = peak;
 	}
 	output.findings = output.findings
-		.filter((f) => f.ruleId !== "AUDIO_TRUE_PEAK" || peak > -200)
-		.map((f) => {
-			if (f.ruleId === "AUDIO_TRUE_PEAK" && loudness) {
-				f.measured = { truePeakCentiDbTp: peak };
-				f.message = `The true peak is ${peak / 100} dBTP, above the -2 dBTP limit.`;
-			}
-			return {
-				...f,
-				id: crypto.randomUUID(),
-				reviewStatus: "OPEN",
-				reviewNote: null,
-				reviewedAt: null,
-			};
-		});
+		.filter((f) => f.ruleId !== "AUDIO_TRUE_PEAK")
+		.map((f) => ({
+			...f,
+			id: crypto.randomUUID(),
+			reviewStatus: "OPEN",
+			reviewNote: null,
+			reviewedAt: null,
+		}));
+	output.findings.push(...peakFindings(peak, output.rules));
 	return output;
 }
 

@@ -83,7 +83,16 @@ export async function smokeExperiments({ page, visit, locale, setGpu }) {
 	await draft.fill(JSON.stringify(trial));
 	await queue.click();
 	await main.locator("tbody tr").nth(1).waitFor();
-	await button(ja ? "再開" : "Resume").click();
+	const resume = button(ja ? "再開" : "Resume");
+	await setGpu(false);
+	await page.waitForFunction(() =>
+		Array.from(document.querySelectorAll("main button")).some(
+			(button) =>
+				/^(Resume|再開)$/.test(button.textContent.trim()) && button.disabled,
+		),
+	);
+	await setGpu(true);
+	await resume.click();
 	await button(ja ? "投入を完了" : "Seal").click();
 	await queue.waitFor({ state: "detached" });
 	for (const rate of ["3.36", "1.44"])

@@ -49,19 +49,41 @@ export async function smokeLive({ page, visit, locale, setGpu }) {
 		!(await templates.allTextContents()).join("").includes("demo-stream-key"),
 	);
 	await setGpu(true);
+	async function pickClip(panel) {
+		await button(panel, ja ? "ストレージを参照…" : "Browse storage…").click();
+		const picker = page.getByRole("dialog");
+		await picker
+			.locator("#picker-credential")
+			.selectOption("de000000-0000-4000-8000-000000000401");
+		await picker.locator("#picker-bucket").selectOption("demo-media");
+		await button(picker, "samples/").click();
+		const item = picker
+			.getByRole("row")
+			.filter({ hasText: "bbb-10s-1080p.mp4" });
+		await button(item, ja ? "入力に使う" : "Use as input").click();
+		await picker.waitFor({ state: "hidden" });
+	}
+	const insertion = await section("insertion");
+	await pickClip(insertion);
+	await button(insertion, ja ? "互換性を確認" : "Check compatibility").click();
+	await insertion.getByText(/demo-media\/samples\//).waitFor();
+	assert.doesNotMatch(await insertion.innerText(), /samples\/\//);
+	const register = button(
+		insertion,
+		ja ? "コンテンツを登録" : "Register content",
+	);
+	await setGpu(false);
+	assert(await register.isDisabled());
+	await setGpu(true);
+	await register.click();
+	await insertion
+		.getByText(/normalized-1920x1080-30-48000-2ch\.ts/)
+		.first()
+		.waitFor({ timeout: 8_000 });
 	const feeder = await section("feeders");
 	const start = button(feeder, ja ? "ファイル入力を開始" : "Start file input");
 	await start.click();
-	await button(feeder, ja ? "ストレージを参照…" : "Browse storage…").click();
-	const picker = page.getByRole("dialog");
-	await picker
-		.locator("#picker-credential")
-		.selectOption("de000000-0000-4000-8000-000000000401");
-	await picker.locator("#picker-bucket").selectOption("demo-media");
-	await button(picker, "samples/").click();
-	const item = picker.getByRole("row").filter({ hasText: "bbb-10s-1080p.mp4" });
-	await button(item, ja ? "入力に使う" : "Use as input").click();
-	await picker.waitFor({ state: "hidden" });
+	await pickClip(feeder);
 	await start.click();
 	await feeder.getByText("PUSHING", { exact: true }).first().waitFor();
 	const capture = await section("vmaf");

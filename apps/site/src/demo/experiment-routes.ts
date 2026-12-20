@@ -134,6 +134,7 @@ export function createDemoExperimentRoutes({
 	) {
 		if (item.state === "CANCELED")
 			return action === "cancel" ? json(summary(item)) : closed();
+		if (action === "resume" && !runtime.gpu()) return disabled();
 		const time = now();
 		for (const row of item.trials) {
 			const state = status(row);

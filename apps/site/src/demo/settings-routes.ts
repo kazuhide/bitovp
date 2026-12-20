@@ -39,7 +39,7 @@ type WatchObject = {
 	acceptedConfigRevision: number;
 	state: "SUBMITTED" | "ERROR";
 	holdReason: string | null;
-	encodingJob: { id: string; name: string; status: string } | null;
+	encodingJob: { id: string; name: string } | null;
 };
 type Revision = Pick<
 	WatchRuleCreate,
@@ -61,7 +61,7 @@ type Rule = WatchRuleCreate & {
 };
 type SettingsOptions = DemoRouteOptions & {
 	createDemoVod: (name: string, plan: EncodingPlan) => string;
-	finishedVod: (id: string) => boolean;
+	vodStatus: (id: string) => string | undefined;
 	templates: DemoRecord[];
 };
 const editable = watchRuleCreateSchema
@@ -79,15 +79,8 @@ const toggle = z.strictObject({
 const iso = (time: number) => new Date(time).toISOString();
 
 export function createSettingsRoutes(options: SettingsOptions) {
-	const {
-		runtime,
-		now,
-		json,
-		readBody,
-		templates,
-		createDemoVod,
-		finishedVod,
-	} = options;
+	const { runtime, now, json, readBody, templates, createDemoVod, vodStatus } =
+		options;
 	const live = liveSettingsRoutes(options);
 	const hooks = webhookRoutes(options);
 	const error = (status: number, code: string) =>
@@ -159,7 +152,6 @@ export function createSettingsRoutes(options: SettingsOptions) {
 						encodingJob: {
 							id: DEMO_VOD_JOB_ID,
 							name: "Big Buck Bunny",
-							status: "FINISHED",
 						},
 					},
 				],
@@ -193,17 +185,15 @@ export function createSettingsRoutes(options: SettingsOptions) {
 			disarmedByResetAt: null,
 			objects: objects
 				.filter((o) => !held || o.holdReason)
-				.map((o) => ({
-					...o,
-					stableCount: r.stabilityChecks,
-					error: o.holdReason,
-					encodingJob: o.encodingJob && {
-						...o.encodingJob,
-						status: finishedVod(o.encodingJob.id)
-							? "FINISHED"
-							: o.encodingJob.status,
-					},
-				})),
+				.map((o) => {
+					const status = o.encodingJob && vodStatus(o.encodingJob.id);
+					return {
+						...o,
+						stableCount: r.stabilityChecks,
+						error: o.holdReason,
+						encodingJob: status ? { ...o.encodingJob, status } : null,
+					};
+				}),
 		};
 	}
 	function destination(current: Revision) {
@@ -356,8 +346,6 @@ export function createSettingsRoutes(options: SettingsOptions) {
 					)
 				)
 					return error(409, "WATCH_REVISION_APPROVAL_REQUIRED");
-				if (object.encodingJob && !finishedVod(object.encodingJob.id))
-					return error(409, "OBJECT_PENDING");
 				objectKey = object.objectKey;
 			} else if (action === "simulate") {
 				objectKey = `${rule.prefix}arrival-${crypto.randomUUID().slice(0, 8)}.${rule.extensions[0] ?? "mp4"}`;
@@ -367,6 +355,20 @@ export function createSettingsRoutes(options: SettingsOptions) {
 				!rule.extensions.some((e) => objectKey.toLowerCase().endsWith(`.${e}`))
 			)
 				return error(422, "WATCH_EXTENSION_NOT_ALLOWED");
+			// Older receipts remain actionable. Match pending work by rule and
+			// object key, including a more recent job created by a re-arm.
+			if (
+				rule.objects.some((o) => {
+					if (o.objectKey !== objectKey || !o.encodingJob) return false;
+					const status = vodStatus(o.encodingJob.id);
+					return (
+						status === "QUEUED" ||
+						status === "RUNNING" ||
+						status === "AWAITING_QC"
+					);
+				})
+			)
+				return error(409, "WATCH_OBJECT_BUSY");
 			const name = `${rule.name} · ${objectKey.split("/").at(-1)}`;
 			const result = instantiateWatchPlan({
 				presetBody: templates.find((t) => t.id === current.presetId)?.body,
@@ -389,7 +391,7 @@ export function createSettingsRoutes(options: SettingsOptions) {
 				state: "SUBMITTED",
 				holdReason: null,
 				acceptedConfigRevision: current.revision,
-				encodingJob: { id: jobId, name, status: "QUEUED" },
+				encodingJob: { id: jobId, name },
 			};
 			if (object && action === "objects") Object.assign(object, submitted);
 			else {

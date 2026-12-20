@@ -1,9 +1,14 @@
 import { filterCoverageOperations } from "@/lib/api-coverage/operation-ledger";
-import { nativeOperationActions } from "@/lib/native-account-operations";
-import { nativeCodecKinds } from "@/lib/native-codec-configurations";
+import { nativeOperationSchema } from "@/lib/native-account-operations";
+import {
+	createNativeCodecSchema,
+	deleteNativeCodecSchema,
+	patchNativeCodecSchema,
+} from "@/lib/native-codec-configurations";
 import { DEMO_VOD_JOB_ID, type DemoRecord } from "./fixtures";
 import type { DemoRouteOptions } from "./runtime";
 
+const scopeVersion = "de000000-0000-4000-8000-000000000450";
 async function coverage(
 	json: DemoRouteOptions["json"],
 	query: URLSearchParams,
@@ -97,42 +102,71 @@ export function adminCatalogue({
 		) {
 			const codec = path.endsWith("/codecs");
 			const rows = runtime.read<DemoRecord[]>(path, []);
-			if (get) return json({ rows, scopeVersion: "1", hasMore: false });
+			if (get) return json({ rows, scopeVersion, hasMore: false });
+			const body = await readBody(request);
+			const invalid = () => json({ error: "Use a sample command." }, 400);
+			if (body.scopeVersion !== scopeVersion) return invalid();
+			if (codec && request.method !== "POST") {
+				const command = (
+					request.method === "DELETE"
+						? deleteNativeCodecSchema
+						: patchNativeCodecSchema
+				).safeParse(body).data;
+				if (!command) return invalid();
+				const current = rows.find((r) => r.id === command.id);
+				if (
+					current?.state !== "ACTIVE" ||
+					("confirmProviderId" in command &&
+						current.providerId !== command.confirmProviderId)
+				)
+					return json({ error: "Confirm the current codec." }, 409);
+				if (request.method === "DELETE") {
+					Object.assign(current, { state: "REMOVED", canAct: false });
+					runtime.write(path, rows);
+				}
+				return json(current);
+			}
+			if (request.method !== "POST") return invalid();
 			if (rows.length >= 20)
 				return json({ error: "Sample limit reached." }, 409);
-			const body = await readBody(request);
-			const input =
-				Object.values(body).find(
-					(v): v is DemoRecord =>
-						!!v && typeof v === "object" && !Array.isArray(v),
-				) ?? body;
 			const id = crypto.randomUUID();
-			const row = codec
-				? {
-						id,
-						codec:
-							nativeCodecKinds.find(
-								(c) => c === body.codec || c === input.codec,
-							) ?? "mp3",
-						name: "Demo codec",
-						state: "ACTIVE",
-						providerId: id,
-						canAct: false,
-						canRetryDelete: false,
-						canResumeCreate: false,
-					}
-				: {
-						id,
-						action:
-							nativeOperationActions.find(
-								(a) => a === input.action || a === body.action,
-							) ?? nativeOperationActions[0],
-						state: "SUCCEEDED",
-						targetId: null,
-						providerId: id,
-						passed: true,
-						createdAt: at,
-					};
+			let row: DemoRecord;
+			if (codec) {
+				const data = createNativeCodecSchema.safeParse(body).data;
+				if (!data) return invalid();
+				row = {
+					id,
+					codec: data.codec,
+					name: "Demo codec",
+					state: "ACTIVE",
+					providerId: id,
+					canAct: true,
+					canRetryDelete: false,
+					canResumeCreate: false,
+				};
+			} else {
+				const command = nativeOperationSchema.safeParse(body).data;
+				if (
+					!command ||
+					"token" in command ||
+					("username" in command && command.username !== "demo") ||
+					("password" in command && command.password !== "demo-only") ||
+					("subscriptionKey" in command &&
+						command.subscriptionKey !== "demo-only")
+				)
+					return invalid();
+				const { action } = command;
+				const targetId = "resourceId" in command ? command.resourceId : null;
+				row = {
+					id,
+					action,
+					state: "ACCEPTED",
+					targetId,
+					providerId: action.startsWith("create-") ? id : null,
+					passed: action === "check-s3-output" ? true : null,
+					createdAt: at,
+				};
+			}
 			rows.unshift(row);
 			runtime.write(path, rows);
 			return json(row);

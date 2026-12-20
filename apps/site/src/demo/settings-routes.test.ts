@@ -8,7 +8,7 @@ import {
 } from "./settings-routes";
 import { createDemoTransport } from "./transport";
 
-function tab() {
+function tab(now = Date.now) {
 	const data = new Map<string, string>();
 	const storage = {
 		getItem: (key: string) => data.get(key) ?? null,
@@ -16,7 +16,7 @@ function tab() {
 		removeItem: (key: string) => data.delete(key),
 	};
 	const assetFetch = vi.fn<typeof fetch>();
-	const open = () => createDemoTransport({ storage, assetFetch });
+	const open = () => createDemoTransport({ storage, assetFetch, now });
 	const transport = open();
 	const call = (path: string, method = "GET", value?: unknown) =>
 		transport.fetch(path, { method, body: JSON.stringify(value) });
@@ -134,6 +134,42 @@ describe("demo controls", () => {
 			(await (await restored.fetch(`${path}?held=1`)).json()).objects,
 		).toHaveLength(1);
 		expect(assetFetch).not.toHaveBeenCalled();
+	});
+	it("blocks a second re-arm from any older receipt while its object is busy, then allows terminal or deleted jobs", async () => {
+		let now = Date.parse("2026-12-20T00:00:00Z");
+		const { call, transport } = tab(() => now);
+		const path = `/api/watch-rules/${DEMO_RULE_ID}`;
+		const objects = async () => (await (await call(path)).json()).objects;
+		const original = (await objects()).find(
+			(row: { state: string }) => row.state === "SUBMITTED",
+		);
+		const rearm = (objectId: string = original.id) =>
+			call(`${path}/re-arm`, "POST", { objectId });
+		const created = await (await rearm()).json();
+		const job = `/api/encoding-jobs/${created.encodingJobId}`;
+		for (const status of ["QUEUED", "RUNNING"]) {
+			expect((await objects())[0].encodingJob.status).toBe(status);
+			const duplicate = await rearm();
+			expect(duplicate.status).toBe(409);
+			expect(await duplicate.json()).toMatchObject({
+				code: "WATCH_OBJECT_BUSY",
+			});
+			expect(await objects()).toHaveLength(3);
+			now += 1500;
+		}
+		expect((await call(`${job}/cancel`, "POST", {})).ok).toBe(true);
+		expect((await objects())[0].encodingJob.status).toBe("CANCELED");
+		expect((await rearm(created.id)).ok).toBe(true);
+		now += 8000;
+		expect((await rearm()).ok).toBe(true);
+		expect((await call(job, "DELETE")).ok).toBe(true);
+		now += 8000;
+		expect(
+			(await objects()).find((row: { id: string }) => row.id === created.id)
+				.encodingJob,
+		).toBeNull();
+		expect((await rearm(created.id)).ok).toBe(true);
+		transport.reset();
 	});
 	it.each([
 		"POLL",

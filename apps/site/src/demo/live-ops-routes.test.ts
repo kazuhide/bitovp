@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkBindings } from "@/app/live/[id]/stream-key-metadata";
 import { buildLiveChannelPlan } from "@/app/live/new/build-live-plan";
 import { newLiveState } from "@/app/live/new/live-presets";
+import { hasCurrentScheduleOutcomeEvidence } from "@/lib/live-runtime/schemas";
 import {
 	DEMO_ACCOUNT_ID,
 	DEMO_BUCKET,
@@ -399,6 +400,102 @@ describe("browser-only Live operations", () => {
 		expect(assetFetch).not.toHaveBeenCalled();
 	});
 
+	it("rejects a conflicting second reservation before saving a new channel or assigning the first key", async () => {
+		const { get, post, memory, demo } = fixture();
+		const path = `/api/live/stream-keys?bitmovinAccountId=${DEMO_ACCOUNT_ID}`;
+		const keys = await get(path);
+		const initial = await get(channels);
+		const plan = demoLivePlan();
+		const input = (ids: string[]) => ({
+			...plan,
+			liveInput: {
+				key: plan.liveInput.key,
+				kind: "REDUNDANT_RTMP",
+				staticIngestPoints: ids.map((streamKeyId, index) => ({
+					name: index ? "Backup" : "Primary",
+					streamKeyConfiguration: { type: "ASSIGN", streamKeyId },
+				})),
+			},
+		});
+		const before = new Map(memory);
+		const failed = await post(
+			channels,
+			{ plan: input([keys.items[0].id, keys.items[2].id]) },
+			"failed",
+		);
+		expect(failed.status).toBe(409);
+		expect(await failed.json()).toMatchObject({
+			details: { code: "LIVE_STREAM_KEY_IN_USE" },
+		});
+		expect(await get(channels)).toEqual(initial);
+		expect(await get(path)).toEqual(keys);
+		expect(memory).toEqual(before);
+		const fixed = input([keys.items[0].id, keys.items[1].id]);
+		const response = await post(channels, { plan: fixed }, "failed");
+		expect(response.status).toBe(201);
+		expect(
+			await (await post(channels, { plan: fixed }, "failed")).json(),
+		).toEqual(await response.json());
+		demo.reset();
+	});
+
+	it.each([
+		"deleted",
+		"reassigned",
+	])("keeps the prior run stopped and all keys unchanged if its second reservation was %s", async (reason) => {
+		const { demo, post, get, open, advance, memory } = fixture();
+		const keys = "/api/live/stream-keys";
+		const params = `?bitmovinAccountId=${DEMO_ACCOUNT_ID}`;
+		const second = (await get(keys + params)).items[1].id;
+		const plan = demoLivePlan();
+		const fixed = {
+			...plan,
+			liveInput: {
+				key: plan.liveInput.key,
+				kind: "REDUNDANT_RTMP",
+				staticIngestPoints: [
+					{ name: "Primary", streamKeyConfiguration: { type: "GENERATE" } },
+					{
+						name: "Backup",
+						streamKeyConfiguration: { type: "ASSIGN", streamKeyId: second },
+					},
+				],
+			},
+		};
+		const { id } = await (await post(channels, { plan: fixed })).json();
+		const path = `${channels}/${id}`;
+		const actions = `${path}/actions`;
+		advance(2000);
+		expect((await post(actions, { action: "stop" })).ok).toBe(true);
+		if (reason === "deleted")
+			expect(
+				(await demo.fetch(`${keys}/${second}${params}`, { method: "DELETE" }))
+					.ok,
+			).toBe(true);
+		else expect((await post(channels, { plan: fixed })).status).toBe(201);
+		const inventory = await get(keys + params);
+		const prior = await get(path);
+		const before = new Map(memory);
+		const start = await post(actions, { action: "start" });
+		expect(start.status).toBe(409);
+		expect(await start.json()).toMatchObject({
+			details: {
+				code:
+					reason === "deleted"
+						? "LIVE_STREAM_KEY_RESELECT"
+						: "LIVE_STREAM_KEY_IN_USE",
+			},
+		});
+		expect(await get(keys + params)).toEqual(inventory);
+		expect(await get(path)).toEqual(prior);
+		expect(memory).toEqual(before);
+		expect(await (await open().fetch(path)).json()).toMatchObject({
+			status: "STOPPED",
+			currentRun: { id: prior.currentRun.id },
+		});
+		demo.reset();
+	});
+
 	it("gates VMAF by capability and file input, and publishes just one stopped Live-to-VOD job", async () => {
 		const { post, get, demo, advance, assetFetch } = fixture();
 		const capture = () =>
@@ -438,5 +535,359 @@ describe("browser-only Live operations", () => {
 			"Live-to-VOD",
 		);
 		expect(assetFetch).not.toHaveBeenCalled();
+	});
+});
+
+describe("Live demo clock", () => {
+	const list = `${channel}/schedules`;
+	const program = {
+		streamUpAt: time(60),
+		programStartAt: time(180),
+		programEndAt: time(3600),
+		slate: { source: { ...source, key: "samples/demo-slate.ts" } },
+	};
+	it("fires the next action on the open activity stream without polling, ignoring canceled actions", async () => {
+		vi.useFakeTimers();
+		const controller = new AbortController();
+		try {
+			const { demo, post, advance, open } = fixture();
+			await demo.fetch("/api/activity", { signal: controller.signal });
+			const cancel = await (
+				await post(list, { action: "STOP", fireAt: time(5) })
+			).json();
+			await demo.fetch(`${list}/${cancel.id}`, { method: "DELETE" });
+			await post(list, { action: "STOP", fireAt: time(10) });
+			advance(9999);
+			vi.advanceTimersByTime(9999);
+			expect((await (await open().fetch(channel)).json()).status).toBe(
+				"RUNNING",
+			);
+			advance(1);
+			vi.advanceTimersByTime(1);
+			// Inspect saved data before any request can perform lazy catch-up.
+			expect(
+				demo.runtime.read(`live-ops.${DEMO_LIVE_CHANNEL_ID}`, {}),
+			).toMatchObject({
+				schedules: [
+					{ status: "CANCELED" },
+					{ status: "FIRED", outcome: "DELIVERED" },
+				],
+			});
+		} finally {
+			controller.abort();
+			vi.useRealTimers();
+		}
+	});
+	it("replays START and STOP in deadline order once after reload with matching evidence", async () => {
+		const { post, advance, open } = fixture();
+		await post(`${channel}/actions`, { action: "stop" });
+		await post(list, { action: "STOP", fireAt: time(42) });
+		await post(list, { action: "START", fireAt: time(20) });
+		advance(50000);
+		const resumed = open();
+		const rows = await (await resumed.fetch(list)).json();
+		expect(rows).toMatchObject([
+			{
+				status: "FIRED",
+				firedAt: time(20),
+				outcomeEvidenceKind: "PROVIDER_RUNNING",
+			},
+			{
+				status: "FIRED",
+				firedAt: time(42),
+				outcomeEvidenceKind: "PROVIDER_TERMINAL",
+			},
+		]);
+		expect(rows.every(hasCurrentScheduleOutcomeEvidence)).toBe(true);
+		const result = await (await resumed.fetch(channel)).json();
+		expect(result).toMatchObject({
+			status: "STOPPED",
+			nextSchedule: null,
+			currentRun: { createdAt: time(20), endedAt: time(42) },
+		});
+		expect((await (await open().fetch(channel)).json()).currentRun.id).toBe(
+			result.currentRun.id,
+		);
+	});
+	it("does not apply an old STOP or timer to the replacement airing", async () => {
+		const { get, post, advance } = fixture();
+		await post(list, { action: "STOP", fireAt: time(5) });
+		await post(`${channel}/auto-shutdown`, {
+			runId: (await get(channel)).currentRun.id,
+			requestId: crypto.randomUUID(),
+			expectedRevision: null,
+			configuration: { streamTimeoutMinutes: 20 },
+		});
+		await post(`${channel}/actions`, { action: "stop" });
+		await post(`${channel}/actions`, { action: "start" });
+		advance(1200000);
+		expect(await get(list)).toMatchObject([
+			{
+				status: "SKIPPED_STALE_GENERATION",
+				outcomeEvidenceKind: "STALE_GENERATION_REFUSAL",
+			},
+		]);
+		expect((await get(channel)).status).toBe("RUNNING");
+	});
+	it("uses the persisted runtime anchor, honors clearing a cap and applies the configured shutdown", async () => {
+		const { demo, post, advance, get, open } = fixture();
+		const cap = (maxRunMinutes: number | null) =>
+			demo.fetch(channel, {
+				method: "PATCH",
+				body: JSON.stringify({ maxRunMinutes }),
+			});
+		const run = (await get(channel)).currentRun;
+		const deadline = Date.parse(run.runningSince) + 19 * 60000;
+		await cap(19);
+		advance(deadline - start - 1);
+		expect((await get(channel)).status).toBe("RUNNING");
+		await cap(null);
+		advance(1);
+		expect((await get(channel)).status).toBe("RUNNING");
+		await cap(20);
+		await post(`${channel}/auto-shutdown`, {
+			runId: run.id,
+			requestId: crypto.randomUUID(),
+			expectedRevision: null,
+			configuration: { streamTimeoutMinutes: 20 },
+		});
+		advance(1200000);
+		expect(await (await open().fetch(channel)).json()).toMatchObject({
+			status: "STOPPED",
+			currentRun: { endedAt: new Date(deadline + 60000).toISOString() },
+		});
+	});
+	it("counts the initial plan timeout once per airing, including across same-run restart and reload", async () => {
+		const { post, get, advance, open } = fixture();
+		const plan = demoLivePlan();
+		plan.start.autoShutdown = { streamTimeoutMinutes: 5 };
+		const path = `${channels}/${(await (await post(channels, { plan })).json()).id}`;
+		advance(180000);
+		const initial = await get(path);
+		expect((await post(`${path}/actions`, { action: "restart" })).ok).toBe(
+			true,
+		);
+		advance(119999);
+		expect((await get(path)).status).toBe("RUNNING");
+		advance(1);
+		expect(await get(path)).toMatchObject({
+			status: "STOPPED",
+			currentRun: { id: initial.currentRun.id, endedAt: time(300) },
+		});
+		advance(60000);
+		expect((await post(`${path}/actions`, { action: "start" })).ok).toBe(true);
+		advance(299999);
+		expect((await get(path)).status).toBe("RUNNING");
+		advance(1);
+		expect(await (await open().fetch(path)).json()).toMatchObject({
+			status: "STOPPED",
+			currentRun: { endedAt: time(660) },
+		});
+		expect((await get(channel)).status).toBe("RUNNING");
+	});
+	it("keeps the first RUNNING timestamp for the separate operator cap through restart", async () => {
+		const { demo, post, advance, get } = fixture();
+		const path = `${channels}/${(await (await post(channels, { plan: demoLivePlan() })).json()).id}`;
+		advance(2000);
+		const initial = await get(path);
+		expect(
+			(
+				await demo.fetch(path, {
+					method: "PATCH",
+					body: JSON.stringify({ maxRunMinutes: 1 }),
+				})
+			).ok,
+		).toBe(true);
+		advance(30000);
+		expect((await post(`${path}/actions`, { action: "restart" })).ok).toBe(
+			true,
+		);
+		const end = Date.parse(initial.currentRun.runningSince) + 60000;
+		advance(end - start - 32000);
+		expect(await get(path)).toMatchObject({
+			status: "STOPPED",
+			currentRun: { endedAt: new Date(end).toISOString() },
+		});
+	});
+	it("applies only the latest explicit shutdown time and binds it to this run", async () => {
+		const { get, post, open, advance } = fixture();
+		const runId = (await get(channel)).currentRun.id;
+		const update = (
+			streamTimeoutMinutes: number,
+			expectedRevision: string | null,
+		) =>
+			post(`${channel}/auto-shutdown`, {
+				runId,
+				requestId: crypto.randomUUID(),
+				expectedRevision,
+				configuration: { streamTimeoutMinutes },
+			});
+		expect((await update(5, null)).ok).toBe(true);
+		advance(60000);
+		const revision = (await get(`${channel}/auto-shutdown?runId=${runId}`))
+			.revision;
+		expect((await update(10, revision)).ok).toBe(true);
+		advance(240000);
+		expect((await get(channel)).status).toBe("RUNNING");
+		advance(360000);
+		expect(await (await open().fetch(channel)).json()).toMatchObject({
+			status: "STOPPED",
+			currentRun: { endedAt: time(660) },
+		});
+	});
+
+	function withReservedKey(key: string) {
+		const plan = demoLivePlan();
+		return {
+			plan: {
+				...plan,
+				liveInput: {
+					key: plan.liveInput.key,
+					kind: "REDUNDANT_RTMP",
+					staticIngestPoints: [
+						{
+							name: "Primary",
+							streamKeyConfiguration: { type: "ASSIGN", streamKeyId: key },
+						},
+						{ name: "Backup", streamKeyConfiguration: { type: "GENERATE" } },
+					],
+				},
+			},
+		};
+	}
+	it("hands the same key to another channel when its START coincides with the owner's runtime cap", async () => {
+		const { demo, post, advance, get, open } = fixture();
+		const keys = `/api/live/stream-keys?bitmovinAccountId=${DEMO_ACCOUNT_ID}`;
+		const key = (await get(keys)).items[0].id;
+		const create = async () =>
+			`${channels}/${(await (await post(channels, withReservedKey(key))).json()).id}`;
+		const owner = await create();
+		await post(`${owner}/actions`, { action: "stop" });
+		const next = await create();
+		await post(`${next}/actions`, { action: "stop" });
+		advance(2000);
+		await post(`${owner}/actions`, { action: "start" });
+		expect(
+			(
+				await demo.fetch(owner, {
+					method: "PATCH",
+					body: JSON.stringify({ maxRunMinutes: 1 }),
+				})
+			).ok,
+		).toBe(true);
+		await post(`${next}/schedules`, { action: "START", fireAt: time(62) });
+		advance(60000);
+		const resumed = open();
+		const inventory = await (await resumed.fetch(keys)).json();
+		const row = await (await resumed.fetch(next)).json();
+		expect(row.status).toBe("RUNNING");
+		expect((await (await resumed.fetch(owner)).json()).status).toBe("STOPPED");
+		expect(inventory.items[0]).toMatchObject({
+			id: key,
+			assignedEncodingId: row.bitmovinEncodingId,
+		});
+		expect(
+			inventory.items.filter((k: { type: string }) => k.type === "TEMPORARY"),
+		).toMatchObject([{ assignedEncodingId: row.bitmovinEncodingId }]);
+	});
+	it("releases static assignments at scheduled stop, and refuses a conflicting scheduled start", async () => {
+		const { post, advance, get, open } = fixture();
+		const keys = `/api/live/stream-keys?bitmovinAccountId=${DEMO_ACCOUNT_ID}`;
+		const key = (await get(keys)).items[0].id;
+		const input = withReservedKey(key);
+		const path = `${channels}/${(await (await post(channels, input)).json()).id}`;
+		await post(`${path}/schedules`, { action: "STOP", fireAt: time(10) });
+		await post(`${path}/schedules`, { action: "START", fireAt: time(20) });
+		advance(10000);
+		expect((await get(keys)).items[0]).toMatchObject({
+			id: key,
+			status: "UNASSIGNED",
+		});
+		expect((await post(channels, input)).status).toBe(201);
+		const before = await get(keys);
+		advance(10000);
+		const resumed = open();
+		expect(await (await resumed.fetch(keys)).json()).toEqual(before);
+		expect(
+			await (await resumed.fetch(`${path}/schedules`)).json(),
+		).toMatchObject([
+			{ status: "FIRED" },
+			{ status: "ERROR", outcome: "FAILED", error: "LIVE_STREAM_KEY_IN_USE" },
+		]);
+		expect((await (await resumed.fetch(path)).json()).status).toBe("STOPPED");
+	});
+	it("inserts both pre-air and operator slates without claiming playback", async () => {
+		const { get, post, advance } = fixture();
+		const { id } = await (
+			await post(channels, { plan: demoLivePlan(), schedule: program })
+		).json();
+		const path = `${channels}/${id}`;
+		const media = await (
+			await post(content, { ...account, content: program.slate })
+		).json();
+		await post(list, {
+			action: "SLATE_IN",
+			...account,
+			insertableContentId: media.id,
+			slateDurationSeconds: 10,
+			fireAt: time(15),
+		});
+		advance(60000);
+		for (const [target, seconds] of [
+			[channel, 10],
+			[path, 120],
+		] as const) {
+			const [item] = await get(`${target}/schedules`);
+			expect(item).toMatchObject({ status: "FIRED", outcome: "SLATE_ARMED" });
+			expect(
+				(await get(`${target}/insertable-content/scheduled`)).items,
+			).toMatchObject([
+				{ contentId: item.insertableContentId, durationInSeconds: seconds },
+			]);
+		}
+	});
+	it.each([
+		true,
+		false,
+	])("switches from the slate into program and stops at end (GPU %s)", async (gpu) => {
+		const { demo, post, advance, open } = fixture();
+		const { id } = await (
+			await post(channels, {
+				plan: demoLivePlan(),
+				schedule: { ...program, programFeed: { source } },
+			})
+		).json();
+		demo.runtime.setFlags({ gpu });
+		advance(3600000);
+		const resumed = open();
+		const sessions = await (
+			await resumed.fetch(`/api/feeder-sessions?liveChannelId=${id}`)
+		).json();
+		expect(sessions.items).toMatchObject(
+			gpu
+				? [
+						{
+							sourceKey: source.key,
+							startedAt: time(180),
+							stoppedAt: time(3600),
+						},
+						{
+							sourceKey: program.slate.source.key,
+							startedAt: time(60),
+							stoppedAt: time(180),
+						},
+					]
+				: [],
+		);
+		const expected = gpu
+			? { status: "FIRED", outcome: "PROCESS_PUSHING" }
+			: { status: "ERROR", error: "LOCAL_GPU_DISABLED" };
+		expect(
+			await (await resumed.fetch(`${channels}/${id}/schedules`)).json(),
+		).toMatchObject([
+			expected,
+			expected,
+			{ status: "FIRED", outcome: "DELIVERED" },
+		]);
 	});
 });

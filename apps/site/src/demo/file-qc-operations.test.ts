@@ -220,3 +220,135 @@ it("validates source, profile and audio selection and never publishes canceled w
 	expect((await get(path)).items).toHaveLength(items.length);
 	demo.reset();
 });
+
+it("blocks existing and new File QC work while QC is disabled, then restores the original history", async () => {
+	const { demo, get, scan, assetFetch } = lab();
+	const initial = await get(path);
+	const url = `${path}/${initial.items[0].id}`;
+	const history = `${url}/remediations`;
+	demo.runtime.setFlags({ qcVmaf: false });
+	for (const target of [
+		path,
+		url,
+		history,
+		"/api/file-qc/profiles",
+		"/api/file-qc/specs",
+	]) {
+		expect((await demo.fetch(target)).status, target).toBe(404);
+	}
+	expect((await scan()).status).toBe(404);
+	expect(
+		(
+			await demo.fetch(
+				history,
+				post({ recipe: { kind: "LOUDNESS_2PASS_NORMALIZE" } }),
+			)
+		).status,
+	).toBe(404);
+	expect((await demo.fetch("/api/encoding-jobs")).ok).toBe(true);
+	demo.runtime.setFlags({ qcVmaf: true });
+	expect(await get(path)).toEqual(initial);
+	expect((await get(history)).jobs).toEqual([]);
+	expect((await scan()).status).toBe(201);
+	expect(assetFetch).not.toHaveBeenCalled();
+});
+
+it("detects a new peak violation when a previously clean correction is normalized again", async () => {
+	const { demo, get, scan, advance } = lab();
+	const { id } = await (await scan()).json();
+	advance(1800);
+	async function normalize(source: string, truePeakDbtp: number) {
+		const history = `${path}/${source}/remediations`;
+		const response = await demo.fetch(
+			history,
+			post({ recipe: { kind: "LOUDNESS_2PASS_NORMALIZE", truePeakDbtp } }),
+		);
+		expect(response.status).toBe(202);
+		advance(1800);
+		return (await get(history)).jobs[0];
+	}
+	const clean = await normalize(id, -2);
+	expect(clean.verification.verdict).toBe("PASS");
+	const high = await normalize(clean.outputQcJobId, -1);
+	expect(high.verification).toMatchObject({
+		verdict: "PASS_WITH_WARNINGS",
+		findings: 1,
+	});
+	expect(await get(`${path}/${high.outputQcJobId}`)).toMatchObject({
+		findings: [
+			{
+				ruleId: "AUDIO_TRUE_PEAK",
+				measured: { truePeakCentiDbTp: -100 },
+				expected: { maximumCentiDbTp: -200 },
+				reviewStatus: "OPEN",
+			},
+		],
+	});
+	expect((await get(`${path}/${clean.outputQcJobId}`)).findings).toEqual([]);
+});
+
+it.each([
+	{ limit: -300, enabled: true, findings: 1, verdict: "FAIL" },
+	{
+		limit: -250,
+		enabled: true,
+		findings: 1,
+		verdict: "FAIL",
+		fraction: { num: -500, den: 2 },
+	},
+	{ limit: -70, enabled: true, findings: 0, verdict: "PASS" },
+	{ limit: -300, enabled: false, findings: 0, verdict: "PASS" },
+])("uses the profile peak limit $limit and enabled=$enabled for the scan and output", async ({
+	limit,
+	enabled,
+	fraction,
+	findings,
+	verdict,
+}) => {
+	const { demo, get, scan, advance } = lab();
+	const profile = await demo.fetch(
+		"/api/file-qc/profiles",
+		post({
+			slug: "peak",
+			name: "Peak check",
+			direction: "INTAKE",
+			rules: {
+				formatVersion: 1,
+				standardProfile: "FULL_SIGNAL_REVIEW",
+				rules: [
+					{
+						id: "AUDIO_TRUE_PEAK",
+						severity: "ERROR",
+						enabled,
+						thresholds: { maximumCentiDbTp: fraction ?? limit },
+					},
+				],
+			},
+		}),
+	);
+	expect(profile.status).toBe(201);
+	const source = await scan({ qcProfileId: (await profile.json()).id });
+	expect(source.status).toBe(201);
+	const url = `${path}/${(await source.json()).id}`;
+	advance(1800);
+	expect((await get(url)).findings).toHaveLength(findings);
+	const history = `${url}/remediations`;
+	const correction = await demo.fetch(
+		history,
+		post({ recipe: { kind: "LOUDNESS_2PASS_NORMALIZE", truePeakDbtp: -2 } }),
+	);
+	expect(correction.status).toBe(202);
+	advance(1800);
+	const [result] = (await get(history)).jobs;
+	expect(result.verification).toMatchObject({ verdict, findings });
+	if (findings)
+		expect(
+			(await get(`${path}/${result.outputQcJobId}`)).findings,
+		).toMatchObject([
+			{
+				severity: "ERROR",
+				measured: { truePeakCentiDbTp: -200 },
+				expected: { maximumCentiDbTp: limit },
+			},
+		]);
+});

@@ -39,6 +39,30 @@ export async function smokeSettings({ page, visit, locale, setGpu }) {
 		.getByRole("tab", { name: text("Standby pools", "スタンバイプール") })
 		.click();
 	await expect(main).toContainText("Demo standby");
+	await expect(main).toContainText(text("No charges", "料金は発生しません"));
+	await main
+		.locator("#sp-cred")
+		.selectOption("de000000-0000-4000-8000-000000000401");
+	await main.locator("#sp-account").selectOption({ index: 1 });
+	await main.locator("#sp-bucket").fill("demo-media");
+	await main.locator("#sp-prefix").fill("probes/startup/");
+	await button(text("Verify & save", "検証して保存")).click();
+	const launch = button(text("Launch probes", "プローブを開始"));
+	await expect(launch).toBeDisabled();
+	await main.locator("#sp-count").fill("3");
+	await main
+		.getByRole("checkbox", {
+			name: text("I understand the example", "試算の内容を確認しました"),
+		})
+		.check();
+	await launch.click();
+	const probes = main.getByText(/^probe-[a-f0-9]{8}-/);
+	await expect(probes).toHaveCount(3);
+	await page.reload();
+	await expect(probes).toHaveCount(3);
+	await visit("/live");
+	await expect(main.locator("h1")).toBeVisible();
+	await expect(probes).toHaveCount(0);
 	await visit("/settings/webhooks");
 	await expect(main).toContainText("LIVE_ENCODING_HEARTBEAT");
 	await expect(main).toContainText("ENCODING_FINISHED");

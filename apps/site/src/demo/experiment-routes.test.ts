@@ -113,7 +113,7 @@ it("keeps finished trials inspectable and selectable on CPU, without allowing ne
 });
 
 it("queues once per canonical trial, freezes pending work, seals and restores without leaking the retry key", async () => {
-	const { request, advance, reopen, reset, values } = setup();
+	const { request, advance, reopen, reset, values, setGpu } = setup();
 	const path = `${campaigns}/${(await request(campaigns, post(campaign), 201)).id}`;
 	const change = (action: string) =>
 		request(path, { ...post({ action }), method: "PATCH" });
@@ -150,6 +150,17 @@ it("queues once per canonical trial, freezes pending work, seals and restores wi
 	expect((await request(trials)).items).toMatchObject([
 		{ status: "PENDING", result: null },
 	]);
+	setGpu(false);
+	expect(
+		await request(
+			path,
+			{ ...post({ action: "resume" }), method: "PATCH" },
+			409,
+		),
+	).toMatchObject({ code: "LOCAL_GPU_DISABLED" });
+	advance(3000);
+	expect((await request(trials)).items[0].status).toBe("PENDING");
+	setGpu(true);
 	await change("resume");
 	advance(800);
 	expect((await request(trials)).items).toMatchObject([{ status: "RUNNING" }]);

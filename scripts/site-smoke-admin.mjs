@@ -15,6 +15,15 @@ export async function smokeAdmin({ page, visit, locale }) {
 	await page.reload();
 	await expect(qc).not.toBeChecked();
 	await expect(page.locator('a[href="#/demo/qc"]:visible')).toHaveCount(0);
+	await visit("/qc/files");
+	await expect(
+		main.getByRole("heading", {
+			level: 1,
+			name: ja ? "QC / VMAF は無効です" : "QC / VMAF is disabled",
+			exact: true,
+		}),
+	).toBeVisible();
+	await main.locator('a[href="#/demo/settings/features"]').first().click();
 	await qc.click();
 	await expect(qc).toBeChecked();
 	await go("users");
@@ -52,6 +61,21 @@ export async function smokeAdmin({ page, visit, locale }) {
 		await expect(main.locator(selector)).toHaveValue("demo-only");
 		await expect(main.locator(selector)).not.toBeEditable();
 	}
+	await go("encoding-native/operations");
+	await main.locator('select[id$="-account"]').selectOption({ index: 1 });
+	const action = main.locator('select[id$="-action"]');
+	await action.selectOption("create-aspera-input");
+	for (const name of ["username", "password", "token"]) {
+		await expect(main.locator(`input[name="${name}"]`)).not.toBeEditable();
+	}
+	await action.selectOption("create-local-input");
+	const form = main.locator('form:has(input[name="path"])');
+	await form.locator('input[name="name"]').fill("Studio");
+	await form.locator('input[name="path"]').fill("/demo");
+	await form.locator('[type="submit"]').first().click();
+	await expect(
+		main.locator('a[href*="action=delete-local-input"]').first(),
+	).toBeVisible();
 	await go("api-coverage");
 	await expect(main.getByTestId("current-endpoints")).toBeVisible();
 	const screen = page.viewportSize();

@@ -718,7 +718,14 @@ export function createDemoLiveOps(options: Options) {
 					)
 				: Infinity;
 			const at = Math.min(cap, shutdown);
-			if (at < scheduledAt) return { id, at };
+			// A fresh START can reuse the channel and its keys at the exact
+			// cutoff. End this run first, just as we do for ties across channels.
+			if (
+				at < scheduledAt ||
+				(item?.action === "START" && at === scheduledAt)
+			) {
+				return { id, at };
+			}
 		}
 		return item && Number.isFinite(scheduledAt)
 			? { id, at: scheduledAt, item }

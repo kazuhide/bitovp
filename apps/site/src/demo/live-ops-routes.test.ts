@@ -1062,6 +1062,35 @@ describe("Demo program deadlines", () => {
 		expect((await get(path)).maxRunMinutes).toBe(before.maxRunMinutes);
 		expect((await cap(15)).ok).toBe(true);
 	});
+	it("ends an airing before dispatching a fresh START at its exact deadline", async () => {
+		const { post, get, advance, open } = fixture();
+		const plan = demoLivePlan();
+		plan.start.autoShutdown = { streamTimeoutMinutes: 5 };
+		const path = `${channels}/${(await (await post(channels, { plan })).json()).id}`;
+		advance(300000);
+		expect((await get(path)).status).toBe("STOPPED");
+		const list = `${path}/schedules`;
+		const arm = (action: string, seconds: number) =>
+			post(list, { action, fireAt: time(seconds) });
+		expect((await arm("START", 600)).status).toBe(201);
+		expect((await arm("START", 900)).status).toBe(201);
+		// A duplicate START inside the second airing cannot extend its window.
+		expect((await arm("START", 1020)).status).toBe(201);
+		expect((await arm("STOP", 1260)).status).toBe(422);
+		expect((await arm("STOP", 1080)).status).toBe(201);
+		advance(780000);
+		const resumed = open();
+		expect(await (await resumed.fetch(path)).json()).toMatchObject({
+			status: "STOPPED",
+			currentRun: { createdAt: time(900), endedAt: time(1080) },
+		});
+		expect(await (await resumed.fetch(list)).json()).toMatchObject([
+			{ status: "FIRED" },
+			{ status: "FIRED" },
+			{ status: "COMPLETED" },
+			{ status: "FIRED" },
+		]);
+	});
 	it("evaluates a future STOP against its own scheduled START after a timeout", async () => {
 		const { post, get, demo, advance, open } = fixture();
 		const plan = demoLivePlan();

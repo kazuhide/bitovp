@@ -1,8 +1,10 @@
 import { encodingPlanSchema } from "@bitovp/core";
 import { expect, it } from "vitest";
+import { projectWizardDraft, restoreVodWizardDraft } from "@/lib/wizard-draft";
 import audio from "@/test/fixtures/p1-audio-copy.json";
 import video from "@/test/fixtures/p1-video-copy.json";
 import { buildPlan } from "./build-plan";
+import { FILE_OUTPUT_DEFAULT_STATE } from "./file-output";
 import { planToWizardState, tryImportPresetIntoWizard } from "./plan-to-wizard";
 
 it.each([
@@ -23,6 +25,43 @@ it.each([
 			),
 		).toBe(true);
 	}
+});
+
+it("keeps an omitted ACL when restoring a pre-change copy draft, but honors later choices", () => {
+	const plan = encodingPlanSchema.parse(video);
+	for (const row of [...plan.muxings, ...plan.manifests])
+		if (row.destination) delete row.destination.acl;
+	const base = planToWizardState(plan);
+	expect(base.output.explicitPrivateAcl).toBe(false);
+	const restore = (changes: Partial<typeof base.output>) =>
+		restoreVodWizardDraft(base, {
+			step: 3,
+			value: projectWizardDraft("vod", {
+				...base,
+				output: { ...base.output, explicitPrivateAcl: undefined, ...changes },
+			}),
+		});
+	const legacy = restore({});
+	expect(legacy.output.explicitPrivateAcl).toBe(false);
+	expect(encodingPlanSchema.parse(buildPlan(legacy))).toEqual(plan);
+	expect(
+		buildPlan(restore({ explicitPrivateAcl: true })).muxings[0]?.destination
+			?.acl,
+	).toBe("PRIVATE");
+	expect(
+		buildPlan(restore({ publicRead: true })).muxings[0]?.destination?.acl,
+	).toBe("PUBLIC_READ");
+	expect(
+		buildPlan(restore({ credentialId: "another" })).muxings[0]?.destination
+			?.acl,
+	).toBe("PRIVATE");
+});
+
+it("keeps new file drafts private without an imported omission", () => {
+	const base = FILE_OUTPUT_DEFAULT_STATE;
+	const saved = projectWizardDraft("vod", base);
+	const restored = restoreVodWizardDraft(base, { step: 3, value: saved });
+	expect(buildPlan(restored).muxings[0]?.destination?.acl).toBe("PRIVATE");
 });
 
 it("preserves mixed destination ACLs and lets explicit HLS versions override omission", () => {

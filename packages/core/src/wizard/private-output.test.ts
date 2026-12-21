@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { compilePlan } from "../plan/compiler";
+import { manifestCurlSnapshot } from "../plan/manifest-curl";
 import { type EncodingPlan, encodingPlanSchema } from "../plan/schema";
+import { initStepLog } from "../plan/steplog";
 import { loadPlan } from "../plan/test-support";
 import {
 	buildPlan,
@@ -158,4 +160,74 @@ it.each([
 	);
 	expect(report?.payload).toBeDefined();
 	expect(report?.payload).not.toHaveProperty("reportAcl");
+});
+
+it("only retains a legacy report grant on its original non-ACL destination", () => {
+	const state = makeState("SFTP");
+	const original = loadPlan("kantar-audio-watermark").kantar;
+	if (!original) throw new Error("Missing watermark");
+	const { reportDestination, ...kantar } = original;
+	state.kantar = {
+		...kantar,
+		credentialId: state.output.credentialId,
+		reportPath: reportDestination.path,
+	};
+	const plan = build(state);
+	if (!plan.kantar) throw new Error("Missing report");
+	plan.kantar.reportDestination.acl = "PRIVATE";
+	const imported = tryImportPresetIntoWizard(plan);
+	if (!imported.ok) throw new Error("Cannot restore old job");
+	expect(build(imported.state)).toEqual(plan);
+	imported.state.output.credentialId = "22222222-2222-4222-8222-222222222222";
+	expect(build(imported.state).kantar?.reportDestination).not.toHaveProperty(
+		"acl",
+	);
+});
+
+it.each([
+	"CREATE_MANIFEST_HLS",
+	"CREATE_MANIFEST_DASH",
+])("reproduces mirror grants from %s snapshots", (kind) => {
+	const state = makeState();
+	state.additionalOutputs = [
+		{
+			kind: "AZURE",
+			credentialId: state.output.credentialId,
+			name: "Azure",
+			bucket: "container",
+		},
+	];
+	const step = initStepLog(compilePlan(build(state))).find(
+		(op) => op.kind === kind,
+	);
+	if (!step) throw new Error("Missing manifest");
+	const request = {
+		...step.payload,
+		refs: { outputId: "primary", mirrorOutputIds: ["secondary"] },
+	};
+	const snapshot = manifestCurlSnapshot({ ...step, request });
+	if (!snapshot) throw new Error("No cURL snapshot");
+	expect(snapshot.request.outputs).toEqual([
+		{
+			outputId: "primary",
+			outputPath: "package/",
+			acl: [{ permission: "PRIVATE" }],
+		},
+		{ outputId: "secondary", outputPath: "package/" },
+	]);
+	expect(
+		manifestCurlSnapshot({
+			...step,
+			request: { ...request, mirrorOutputAcls: [] },
+		}),
+	).toBe(false);
+	const previous = manifestCurlSnapshot({
+		...step,
+		request: { ...request, mirrorOutputAcls: undefined },
+	});
+	if (!previous) throw new Error("Missing legacy cURL");
+	expect(previous.request.outputs).toMatchObject([
+		{},
+		{ acl: [{ permission: "PRIVATE" }] },
+	]);
 });

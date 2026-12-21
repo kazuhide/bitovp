@@ -2867,6 +2867,11 @@ export function planToWizardState(
 	// Kantar audio watermarking (plan-root singleton). Absent ⇒ section off.
 	const kantar = readKantar(raw, base);
 	if (kantar) {
+		if (kantar.reportPrivate && !outputKindHasAcl(outputKind))
+			kantar.legacyReportOutput = {
+				kind: outputKind,
+				credentialId: state.output.credentialId,
+			};
 		state.kantar = kantar;
 	}
 

@@ -72,12 +72,22 @@ export function manifestCurlSnapshot(
 		const mirrorPaths = Array.isArray(snapshot.mirrorOutputPaths)
 			? snapshot.mirrorOutputPaths
 			: [];
-		const acl =
-			typeof snapshot.acl === "string"
-				? { acl: [{ permission: snapshot.acl }] }
-				: {};
+		const grants = snapshot.mirrorOutputAcls;
+		if (
+			grants !== undefined &&
+			(!Array.isArray(grants) ||
+				!Array.isArray(mirrors) ||
+				grants.length !== mirrors.length ||
+				grants.some(
+					(grant) =>
+						grant !== null && grant !== "PRIVATE" && grant !== "PUBLIC_READ",
+				))
+		)
+			return false;
+		const acl = (permission: unknown) =>
+			typeof permission === "string" ? { acl: [{ permission }] } : {};
 		body.outputs = [
-			{ outputId, outputPath: snapshot.outputPath, ...acl },
+			{ outputId, outputPath: snapshot.outputPath, ...acl(snapshot.acl) },
 			...(Array.isArray(mirrors)
 				? mirrors.map((outputId, index) => ({
 						outputId,
@@ -85,7 +95,7 @@ export function manifestCurlSnapshot(
 							typeof mirrorPaths[index] === "string"
 								? mirrorPaths[index]
 								: snapshot.outputPath,
-						...acl,
+						...acl(grants ? grants[index] : snapshot.acl),
 					}))
 				: []),
 		];

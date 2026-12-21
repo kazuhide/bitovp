@@ -1225,6 +1225,8 @@ export type WizardKantar = {
 	 * Absent/false ⇒ inherits the output ACL like every other destination.
 	 */
 	reportPrivate?: boolean;
+	/** Keep a pre-existing grant only while editing its original legacy output. */
+	legacyReportOutput?: { kind: string; credentialId: string };
 };
 
 type WizardAudioFileConversion = (
@@ -4000,7 +4002,10 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 						serverUrl: state.kantar.serverUrl,
 						reportDestination: destination(
 							`${base}${state.kantar.reportPath}`,
-							outputKindHasAcl(state.output.kind)
+							outputKindHasAcl(state.output.kind) ||
+								(state.kantar.legacyReportOutput?.kind === state.output.kind &&
+									state.kantar.legacyReportOutput.credentialId ===
+										state.output.credentialId)
 								? state.kantar.reportPrivate
 									? "PRIVATE"
 									: undefined

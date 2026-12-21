@@ -1273,6 +1273,7 @@ const vod = fields(
 				"credentialId channelName contentReference reportPath",
 				"licenseId",
 				"reportPrivate",
+				{ legacyReportOutput: group(fields("kind credentialId")) },
 			),
 		),
 		manifests: group(
@@ -2029,9 +2030,19 @@ export function mergeWizardDraft<T>(
 				(next.metric ?? result.metric) === "CAMBI_MAX"
 					? ["metric", "scope"]
 					: required[path];
+			// Older copies could not record an omitted ACL. Retain that intent
+			// only for the original credential, never for fresh file drafts.
+			const keepOmittedAcl =
+				kind === "vod" &&
+				path === "output" &&
+				safe.explicitPrivateAcl === false &&
+				next.publicRead === false &&
+				next.kind === safe.kind &&
+				next.credentialId === safe.credentialId;
 			for (const key of Object.keys(safe))
 				if (
 					(!Object.hasOwn(next, key) || next[key] === undefined) &&
+					!(keepOmittedAcl && key === "explicitPrivateAcl") &&
 					!requiredFields?.includes(key) &&
 					!preservesLegacyField(path, key)
 				)

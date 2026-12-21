@@ -4577,15 +4577,15 @@ export const ja = {
 	liveDelivery: {
 		filter: "配信方式",
 		filterHelp:
-			"配信方式は全件から検索します。v1 候補は Generic S3、channel.m3u8、連番の映像 TS で抽出します。中継元は詳細で確認してください。v2 は Live Media Ingest が対象です。",
+			"配信方式は全件から検索します。v1 候補は Generic S3、channel.m3u8、連番の映像 TS で抽出します。転送元の S3 フォルダーは詳細で確認してください。v2 は Live Media Ingest が対象です。",
 		manifests: "HLS / DASH 出力",
 		v1: "MediaPackage v1 候補",
 		ingest: "Live Media Ingest（v2 等）",
 		msl5: "Akamai MSL5 配信",
 		moq: "MoQ 配信",
-		prefix: "v1 中継元",
+		prefix: "MediaPackage v1 向けの転送元",
 		prefixHelp:
-			"この配信の S3 プレフィックスを中継設定の source.prefix に指定します。再配信ごとに更新してください。",
+			"この配信の S3 プレフィックスを外部オリジン連携の設定で source.prefix に指定します。再配信ごとに更新してください。",
 	},
 	live: {
 		retiredVideo:
@@ -4610,7 +4610,7 @@ export const ja = {
 			standard: "通常のライブ配信",
 			"mediapackage-v1": "MediaPackage v1 向け（HLS / TS）",
 			"mediapackage-v1Help":
-				"中継用の Generic S3 認証情報を選びます。中継は非公開の同じフォルダーから channel.m3u8、video.m3u8、映像と音声を多重化した TS を読み込みます。中継と v1 チャンネルは別途設定してください。",
+				"Generic S3 の認証情報を選びます。転送ツールが同じ非公開フォルダーから channel.m3u8、video.m3u8、映像と音声を多重化した TS を読み込みます。転送ツールと MediaPackage v1 チャンネルは別途設定してください。",
 			"cmaf-abr": "MediaPackage v2 向け（CMAF・25 fps）",
 			"cmaf-abrHelp":
 				"取り込み先の Live Media Ingest 認証情報を選びます。映像 2 段と音声 1 本を取り込み先のルートに送り、MediaPackage で HLS と DASH を生成します。",
@@ -4629,10 +4629,11 @@ export const ja = {
 			encoder:
 				"STABLE と BETA は各リリースに追従します。特定のバージョンを使うには固定を選びます。",
 			selectProvider: "{provider} の認証情報を選択",
-			bucket: "v1 中継が読み込むバケットを指定します。",
+			bucket:
+				"MediaPackage v1 向けの転送ツールが読み込むバケットを指定します。",
 			prefix: "出力プレフィックス",
 			prefixHelp:
-				"配信ごとに新しく作成し、中継にも同じ値を設定します。再配信時は runs/ 以下のサブフォルダーに出力します。",
+				"配信ごとに新しく作成し、転送ツールにも同じ値を設定します。再配信時は runs/ 以下のサブフォルダーに出力します。",
 			generate: "生成",
 			invalidBucket:
 				"バケット名は 3〜63 文字の半角英小文字、数字、ピリオド、ハイフンで指定し、先頭と末尾は英数字にしてください。",
@@ -4641,9 +4642,9 @@ export const ja = {
 			relayWindow:
 				"HLS のタイムシフトは 0 秒より長く、TS 256 セグメント以内に設定します。パッケージングで指定した映像のセグメント長が基準です。",
 			relayTags:
-				"v1 中継は映像と音声を多重化した TS 専用です。クローズドキャプションは NONE を選び、DVB 字幕、追加メディア、カスタムタグ、SCTE-35 マーカーを外してください。",
+				"MediaPackage v1 向けの出力には映像と音声を多重化した TS を使います。クローズドキャプションは NONE を選び、DVB 字幕、追加メディア、カスタムタグ、SCTE-35 マーカーを外してください。",
 			invalidRelay:
-				"v1 中継では H.264 と AAC を 1 本の TS に多重化し、video-%number%.ts、video.m3u8、channel.m3u8 を同じ非公開フォルダーに出力します。ラダー、パッケージング、HLS を確認してください。",
+				"MediaPackage v1 向けには H.264 と AAC を 1 本の TS に多重化し、video-%number%.ts、video.m3u8、channel.m3u8 を同じ非公開フォルダーに出力します。ラダー、パッケージング、HLS を確認してください。",
 		},
 		cancelStartFailed: "開始を取り消せませんでした。再試行してください。",
 		cancelStartAccepted: "開始の取り消しを受け付けました。",
@@ -8356,7 +8357,7 @@ export const ja = {
 		k1LowMoreInformation: "「1% low」の説明",
 		k256Aes256: "256 (AES-256)",
 		k30sUnsetApiDefaultNeverSendsAn:
-			"30 秒以上。未設定 = API の既定。「再アップロードしない (null)」は明示的な null を送って再アップロードを無効にします。",
+			"間隔は 30 秒以上で指定します。空欄では API の既定値を使います。「再アップロードしない」を選ぶと再アップロードを無効にします。",
 		keyLength: "キー長",
 		labels: "ラベル",
 		ladder: "ラダー",

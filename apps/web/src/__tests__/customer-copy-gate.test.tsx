@@ -108,6 +108,33 @@ it("checks Japanese copy outside the message catalogues, including TSX literals 
 // ---------------------------------------------------------------------------
 
 describe("customer copy gate — catalogue arm", () => {
+	it("keeps legacy delivery terms and parenthesized null out of Japanese evaluation copy", () => {
+		const legacy = /中継|[（(]\s*null\s*[）)]/iu;
+		const stale = [...catalogueLeaves(messagesFor("ja"))]
+			.filter(([, text]) => legacy.test(text))
+			.map(([key]) => key);
+		expect(stale).toEqual([]);
+		for (const guide of [
+			"EVALUATION-GUIDE.ja.md",
+			"user-guide/USER-GUIDE.ja.md",
+		]) {
+			const path = join(import.meta.dirname, "../../../../docs", guide);
+			expect(readFileSync(path, "utf8"), guide).not.toMatch(legacy);
+		}
+	});
+
+	it("tells private S3 evaluators to clear the VOD streaming public ACL before starting", () => {
+		const { wizard, vodFlow } = messagesFor("ja");
+		const guide = readFileSync(
+			join(import.meta.dirname, "../../../../docs/EVALUATION-GUIDE.ja.md"),
+			"utf8",
+		);
+		expect(guide).toContain(
+			`「${vodFlow.streaming}」では、開始前に「${wizard.output}」で「${wizard.aclPublicReadNeededForDirectPlayback}」のチェックを外します`,
+		);
+		expect(guide).toContain("Block Public Access の 4 項目を有効に保ち");
+	});
+
 	it("uses the agreed Japanese audio label throughout the catalogue", () => {
 		const mixedTerms = [...catalogueLeaves(messagesFor("ja"))]
 			.filter(([, value]) => /オーディオ/.test(value))

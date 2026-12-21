@@ -154,8 +154,8 @@ export const FEATURES = Object.freeze(
 			description:
 				"Customer-facing wording in locale catalogues and rendered screens",
 			files: {
-				"src/__tests__/customer-copy-gate.test.tsx": 37,
-				"src/lib/i18n/i18n.test.ts": 41,
+				"src/__tests__/customer-copy-gate.test.tsx": 39,
+				"src/lib/i18n/i18n.test.ts": 42,
 			},
 		},
 		{

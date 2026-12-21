@@ -100,9 +100,9 @@ export const liveEvaluationGallery = {
 	},
 
 	"mediapackage-v1": {
-		title: "MediaPackage v1 中継",
+		title: "MediaPackage v1 向け（HLS / TS）",
 		description:
-			"H.264 と AAC をまとめた TS セグメントと HLS を、v1 中継用の非公開の S3 互換フォルダーに保存します。",
+			"HLS プレイリストと H.264・AAC を多重化した TS を非公開の S3 互換フォルダーに保存します。外部オリジンへの転送は別途設定します。",
 	},
 	msl5: {
 		title: "Akamai MSL5（CMAF）",
@@ -112,6 +112,6 @@ export const liveEvaluationGallery = {
 	moq: {
 		title: "MoQ（200 ミリ秒のセグメント）",
 		description:
-			"対応する中継先とプレイヤーで Media over QUIC を試します。開始前に仕様のバージョンを確認してください。",
+			"対応するリレーとプレイヤーで Media over QUIC を試します。開始前に仕様のバージョンを確認してください。",
 	},
 } as const;

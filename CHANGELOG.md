@@ -42,6 +42,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Match the Japanese Live preset names and re-upload help to the wizard controls. The [evaluation guide](docs/EVALUATION-GUIDE.ja.md) now explains private S3 writes and browser playback through CloudFront.
+
 - New sessions start in the Paper theme. Existing theme preferences are preserved. Live and VOD creation now link directly to the next field, show optional controls on demand and keep the primary action on the final step.
 
 - Switch Live presets in place, undo the last switch, select a verified RTMP input and review program timing before starting a channel. A pending creation can be checked without submitting another channel.

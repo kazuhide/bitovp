@@ -108,6 +108,21 @@ it("checks Japanese copy outside the message catalogues, including TSX literals 
 // ---------------------------------------------------------------------------
 
 describe("customer copy gate — catalogue arm", () => {
+	it("keeps legacy delivery terms and parenthesized null out of Japanese evaluation copy", () => {
+		const legacy = /中継|[（(]\s*null\s*[）)]/iu;
+		const stale = [...catalogueLeaves(messagesFor("ja"))]
+			.filter(([, text]) => legacy.test(text))
+			.map(([key]) => key);
+		expect(stale).toEqual([]);
+		for (const guide of [
+			"EVALUATION-GUIDE.ja.md",
+			"user-guide/USER-GUIDE.ja.md",
+		]) {
+			const path = join(import.meta.dirname, "../../../../docs", guide);
+			expect(readFileSync(path, "utf8"), guide).not.toMatch(legacy);
+		}
+	});
+
 	it("uses the agreed Japanese audio label throughout the catalogue", () => {
 		const mixedTerms = [...catalogueLeaves(messagesFor("ja"))]
 			.filter(([, value]) => /オーディオ/.test(value))

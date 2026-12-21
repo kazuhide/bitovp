@@ -34,12 +34,17 @@
 新しい環境では、管理者が初期登録を済ませます。AWS で初期登録する場合は [AWS 用のコード取得手順](AWS-SETUP.ja.md#4-初期管理者を登録する)を使ってください。評価用のアカウントと短いテスト素材を用意してください。
 
 1. 管理者が「設定」→「[Bitmovin アカウント](user-guide/USER-GUIDE.ja.md#bitmovin-アカウントの登録)」で Encoding API キーを登録します。組織 ID が必要な場合は併せて入力します。接続をテストし、課金先を確認してください。
-2. 「設定」→「[認証情報](user-guide/USER-GUIDE.ja.md#入力出力の接続情報)」で S3 などの入力と出力を登録します。素材を読み取れること、出力先に書き込めることを確認します。評価専用の出力フォルダーを使ってください。
+2. 「設定」→「[認証情報](user-guide/USER-GUIDE.ja.md#入力出力の接続情報)」で S3 などの入力と出力を登録します。素材を読み取れること、出力先に書き込めることを確認します。評価専用の出力フォルダーを使ってください。非公開の S3 に出力する場合は、開始前に[書き込みと再生の設定](#非公開の-s3-に出力して再生する)を確認します。
 3. [VOD ジョブ](user-guide/USER-GUIDE.ja.md#vod-ジョブの作成)を 1 件作成し、入力、アカウント、出力先を確認して開始します。完了後に出力を再生します。
 4. Live を試す場合は [Live チャンネル](user-guide/USER-GUIDE.ja.md#live-チャンネルの作成)を作成します。[固定 RTMPS で最初の映像を送る](user-guide/USER-GUIDE.ja.md#固定-rtmps-で最初の映像を送る)の手順で OBS Studio か FFmpeg を使い、再生と Heartbeat を確認します。署名付き通知も試す場合は、配信前に受信先を用意し、[今回の配信の受信履歴](LOCAL-CPU-DOCKER.ja.md#今回の実行で通知が届いたか確認する)を照合します。 S3 に録画する場合は、配信先と録画先の両方に書き込めることを確認し、公開ブロックを有効のままにします。
 5. [Live を停止](user-guide/USER-GUIDE.ja.md#停止起動取消再配信)し、クラウド側の処理が終了したことを確認します。その後で、[ローカル環境を停止](LOCAL-CPU-DOCKER.ja.md#停止と再開)するか、[AWS の起動画面で安全に停止](AWS-CPU-EVAL-DEPLOYMENT.ja.md#利用を終える)します。
 
 5 構成ともローカル GPU を使いません。動画と音声の「エンコード用素材を準備」は CPU で実行できます。確認用 MP4 の生成、静止画の映像クリップ化、Live スレートの自動変換には GPU が必要です。対応する素材や測定方法は [CPU・GPU・クラウドの機能一覧](LOCAL-GPU.ja.md)を参照してください。
+
+### 非公開の S3 に出力して再生する
+
+- **書き込み**　新規バケットでは [ACL が既定で無効](https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html)（`BucketOwnerEnforced`）です。`PRIVATE` ACL を付けた書き込みは `AccessControlListNotSupported` で失敗することがあります。この場合は同じ AWS アカウントの評価専用バケットで Block Public Access の 4 項目を有効に保ち、オブジェクト所有者を `BucketOwnerPreferred` に設定します。書き込み用の認証情報には対象の出力先に限り [`s3:PutObject` と `s3:PutObjectAcl`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html) を許可します。
+- **ブラウザー再生**　bitovp で HLS / DASH を再生するには、出力バケットの前段に [CloudFront OAC](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html) を設定し、CORS で bitovp を開くオリジンからの取得を許可します。出力用の認証情報の「公開ベース URL(任意)」（`publicBaseUrls`）に `バケット名 = https://d123abc.cloudfront.net` の形式で配信用の URL を登録します。OAC は CloudFront から S3 へのアクセスを制御します。視聴者を限定するには別途認証が必要です。
 
 ### Live の評価結果を確かめる
 

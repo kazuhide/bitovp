@@ -31,6 +31,12 @@ function value(catalogue: typeof en | typeof ja, key: string): string {
 	return text;
 }
 
+it("names the MediaPackage v1 output consistently in the Japanese gallery and Live wizard", () => {
+	const label = ja.live.setup["mediapackage-v1"];
+	expect(label).toBe("MediaPackage v1 向け（HLS / TS）");
+	expect(ja.presetGallery["mediapackage-v1"].title).toBe(label);
+});
+
 describe("wizard step labels", () => {
 	const WIZARDS = [
 		{

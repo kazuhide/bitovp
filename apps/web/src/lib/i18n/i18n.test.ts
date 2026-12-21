@@ -28,6 +28,12 @@ it("slate image copy says stills are admitted, with their caveats (row #329)", (
 	}
 });
 
+it("uses the actual Japanese checkbox label in the Live re-upload help", () => {
+	expect(ja.ui.k30sUnsetApiDefaultNeverSendsAn).toContain(
+		`「${ja.ui.neverReUploadNull}」`,
+	);
+});
+
 function leaves(node: unknown, prefix = ""): Map<string, string> {
 	const out = new Map<string, string>();
 	for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
@@ -193,7 +199,8 @@ describe("catalogue parity", () => {
 		// Includes Live launch receipt inspection and recovery guidance.
 		// Includes SCTE-35 cue guidance for missing targets and a change of airing.
 		// Wizard instructions, switching, input verification and timing.
-		pinWithDriftAid(long.length, 2107, "long");
+		// MediaPackage v1 gallery title and bucket help now have at least 26 characters.
+		pinWithDriftAid(long.length, 2109, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -279,7 +286,8 @@ describe("catalogue parity", () => {
 		// Includes the Live receipt check and relay retry actions.
 		// Includes clearing unavailable SCTE-35 targets and confirming all manifests.
 		// Short wizard labels and accessible control names.
-		pinWithDriftAid(short.size, 4831, "short");
+		// The MediaPackage v1 gallery title and bucket help left the short set.
+		pinWithDriftAid(short.size, 4829, "short");
 	});
 
 	/**

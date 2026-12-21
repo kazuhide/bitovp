@@ -43,7 +43,8 @@
 
 ### 非公開の S3 に出力して再生する
 
-- **書き込み**　新規バケットでは [ACL が既定で無効](https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html)（`BucketOwnerEnforced`）です。`PRIVATE` ACL を付けた書き込みは `AccessControlListNotSupported` で失敗することがあります。この場合は同じ AWS アカウントの評価専用バケットで Block Public Access の 4 項目を有効に保ち、オブジェクト所有者を `BucketOwnerPreferred` に設定します。書き込み用の認証情報には対象の出力先に限り [`s3:PutObject` と `s3:PutObjectAcl`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html) を許可します。
+- **VOD の出力**　「配信用にパッケージする」では、開始前に「出力」で「ACL PUBLIC_READ（公開読み取りを要求）」のチェックを外します。新規作成時は既定で選択されています。
+- **書き込み**　新規バケットでは [ACL が既定で無効](https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html)（`BucketOwnerEnforced`）です。`PRIVATE` ACL を付けた書き込みは `AccessControlListNotSupported` で失敗することがあります。この場合は評価専用バケットの Block Public Access の 4 項目を有効に保ち、オブジェクト所有者を `BucketOwnerPreferred` に設定します。バケット所有者と同じ AWS アカウントの認証情報で書き込み、対象の出力先に限り [`s3:PutObject` と `s3:PutObjectAcl`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html) を許可します。
 - **ブラウザー再生**　bitovp で HLS / DASH を再生するには、出力バケットの前段に [CloudFront OAC](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html) を設定し、CORS で bitovp を開くオリジンからの取得を許可します。出力用の認証情報の「公開ベース URL(任意)」（`publicBaseUrls`）に `バケット名 = https://d123abc.cloudfront.net` の形式で配信用の URL を登録します。OAC は CloudFront から S3 へのアクセスを制御します。視聴者を限定するには別途認証が必要です。
 
 ### Live の評価結果を確かめる

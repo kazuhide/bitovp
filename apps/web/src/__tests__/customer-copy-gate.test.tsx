@@ -123,6 +123,18 @@ describe("customer copy gate — catalogue arm", () => {
 		}
 	});
 
+	it("tells private S3 evaluators to clear the VOD streaming public ACL before starting", () => {
+		const { wizard, vodFlow } = messagesFor("ja");
+		const guide = readFileSync(
+			join(import.meta.dirname, "../../../../docs/EVALUATION-GUIDE.ja.md"),
+			"utf8",
+		);
+		expect(guide).toContain(
+			`「${vodFlow.streaming}」では、開始前に「${wizard.output}」で「${wizard.aclPublicReadNeededForDirectPlayback}」のチェックを外します`,
+		);
+		expect(guide).toContain("Block Public Access の 4 項目を有効に保ち");
+	});
+
 	it("uses the agreed Japanese audio label throughout the catalogue", () => {
 		const mixedTerms = [...catalogueLeaves(messagesFor("ja"))]
 			.filter(([, value]) => /オーディオ/.test(value))

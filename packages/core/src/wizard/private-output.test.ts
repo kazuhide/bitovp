@@ -165,6 +165,31 @@ it.each([
 	expect(report?.payload).not.toHaveProperty("reportAcl");
 });
 
+it("does not carry legacy Azure media or report grants into a different container", () => {
+	const state = makeState("AZURE");
+	const original = loadPlan("kantar-audio-watermark").kantar;
+	if (!original) throw new Error("Missing watermark");
+	const { reportDestination, ...kantar } = original;
+	state.kantar = {
+		...kantar,
+		credentialId: state.output.credentialId,
+		reportPath: reportDestination.path,
+	};
+	const plan = build(state);
+	if (!plan.kantar) throw new Error("Missing report");
+	plan.kantar.reportDestination.acl = "PUBLIC_READ";
+	for (const row of destinations(plan)) row.acl = "PUBLIC_READ";
+	const imported = tryImportPresetIntoWizard(plan);
+	if (!imported.ok) throw new Error("Cannot restore old Azure job");
+	expect(build(imported.state)).toEqual(plan);
+	imported.state.output.bucket = "other";
+	const next = build(imported.state);
+	expect(next.kantar?.reportDestination).not.toHaveProperty("acl");
+	for (const row of destinations(next)) expect(row).not.toHaveProperty("acl");
+	imported.state.output.bucket = "delivery";
+	expect(build(imported.state)).toEqual(plan);
+});
+
 it("only retains a legacy report grant on its original non-ACL destination", () => {
 	const state = makeState("SFTP");
 	const original = loadPlan("kantar-audio-watermark").kantar;

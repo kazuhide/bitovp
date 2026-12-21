@@ -2869,6 +2869,7 @@ export function planToWizardState(
 	if (kantar) state.kantar = kantar;
 	if (!outputKindHasAcl(outputKind)) {
 		state.output.legacyAclOrigin = {
+			...(outputKind === "AZURE" ? { container: state.output.bucket } : {}),
 			reportAcl: readDestinationAcl({
 				destination: isRecord(raw.kantar)
 					? raw.kantar.reportDestination

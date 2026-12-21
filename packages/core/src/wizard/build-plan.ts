@@ -1352,6 +1352,7 @@ export type WizardState = {
 		/** A legacy plan may contain ACLs on storage no longer offering that control. */
 		legacyAclOrigin?: {
 			kind: string;
+			container?: string;
 			credentialId: string;
 			reportAcl: "PUBLIC_READ" | "PRIVATE" | null;
 		};
@@ -2200,7 +2201,9 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 	const original = state.output.legacyAclOrigin;
 	const retainLegacyAcl =
 		original?.kind === state.output.kind &&
-		original.credentialId === state.output.credentialId;
+		original.credentialId === state.output.credentialId &&
+		(state.output.kind !== "AZURE" ||
+			original.container === state.output.bucket);
 	const acl = state.output.publicRead
 		? ("PUBLIC_READ" as const)
 		: (state.output.explicitPrivateAcl ?? supportsAcl)

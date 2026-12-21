@@ -1,6 +1,11 @@
 import { encodingPlanSchema } from "@bitovp/core";
 import { expect, it } from "vitest";
-import { projectWizardDraft, restoreVodWizardDraft } from "@/lib/wizard-draft";
+import {
+	projectWizardDraft,
+	readWizardDraft,
+	restoreVodWizardDraft,
+	writeWizardDraft,
+} from "@/lib/wizard-draft";
 import audio from "@/test/fixtures/p1-audio-copy.json";
 import video from "@/test/fixtures/p1-video-copy.json";
 import { buildPlan } from "./build-plan";
@@ -55,6 +60,50 @@ it("keeps an omitted ACL when restoring a pre-change copy draft, but honors late
 		buildPlan(restore({ credentialId: "another" })).muxings[0]?.destination
 			?.acl,
 	).toBe("PRIVATE");
+});
+
+it("preserves pre-private file drafts through restore and autosave without changing new jobs", () => {
+	const base = FILE_OUTPUT_DEFAULT_STATE;
+	const state = {
+		...base,
+		output: {
+			...base.output,
+			credentialId: "22222222-2222-4222-8222-222222222222",
+			bucket: "output",
+		},
+	};
+	let raw: string | null = null;
+	const storage = {
+		getItem: () => raw,
+		setItem: (_key: string, value: string) => {
+			raw = value;
+		},
+		removeItem: () => {
+			raw = null;
+		},
+	};
+	function restore() {
+		const draft = readWizardDraft("file", "vod", storage);
+		if (!draft) throw new Error("Missing file draft");
+		return restoreVodWizardDraft(base, draft);
+	}
+	const fresh = writeWizardDraft("file", "vod", state, 3, storage);
+	if (!fresh) throw new Error("Missing serialized draft");
+	expect(buildPlan(restore()).muxings[0]?.destination?.acl).toBe("PRIVATE");
+	// v1.3.6 omitted both the marker on the envelope and explicitPrivateAcl.
+	const old = JSON.parse(fresh);
+	delete old.vodOutputAcl;
+	delete old.value.output.explicitPrivateAcl;
+	raw = JSON.stringify(old);
+	const legacy = restore();
+	expect(buildPlan(legacy).muxings[0]?.destination).not.toHaveProperty("acl");
+	writeWizardDraft("file", "vod", legacy, 3, storage);
+	expect(buildPlan(restore()).muxings[0]?.destination).not.toHaveProperty(
+		"acl",
+	);
+	legacy.output.explicitPrivateAcl = true;
+	writeWizardDraft("file", "vod", legacy, 3, storage);
+	expect(buildPlan(restore()).muxings[0]?.destination?.acl).toBe("PRIVATE");
 });
 
 it("keeps new file drafts private without an imported omission", () => {

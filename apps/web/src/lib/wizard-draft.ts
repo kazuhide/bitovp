@@ -142,6 +142,7 @@ const location = fields(
 	"",
 	"publicRead explicitPrivateAcl scte35Passthrough id3Passthrough",
 );
+// legacyAclOrigin is derived from the fresh plan only, never a stored draft.
 const vodLocation = location.extend({
 	expectedAccountName: z
 		.string()
@@ -1273,7 +1274,6 @@ const vod = fields(
 				"credentialId channelName contentReference reportPath",
 				"licenseId",
 				"reportPrivate",
-				{ legacyReportOutput: group(fields("kind credentialId")) },
 			),
 		),
 		manifests: group(

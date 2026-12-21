@@ -76,8 +76,8 @@ it.each([
 
 it("leaves grants already present in older Azure samples untouched on reopen", () => {
 	const state = makeState("AZURE");
-	state.output.publicRead = true;
 	const plan = build(state);
+	for (const row of destinations(plan)) row.acl = "PUBLIC_READ";
 	expect(destinations(plan).map((d) => d.acl)).toEqual(
 		Array(4).fill("PUBLIC_READ"),
 	);
@@ -111,6 +111,9 @@ it("keeps local destination controls distinct from the shared default", () => {
 	const imported = tryImportPresetIntoWizard(plan);
 	if (!imported.ok) throw new Error("Could not import mixed grants");
 	expect(build(imported.state)).toEqual(plan);
+	imported.state.output.kind = "SFTP";
+	for (const output of destinations(build(imported.state)))
+		expect(output).not.toHaveProperty("acl");
 });
 
 it("does not send a private S3 grant to a mirror without object ACL support", () => {

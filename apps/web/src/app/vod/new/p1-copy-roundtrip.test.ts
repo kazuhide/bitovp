@@ -86,3 +86,44 @@ it("preserves mixed destination ACLs and lets explicit HLS versions override omi
 		mediaVersion: "HLS_V7",
 	});
 });
+
+it.each([
+	"PRIVATE",
+	"PUBLIC_READ",
+] as const)("retains an imported Azure report %s through a legacy draft only on its original output", (acl) => {
+	const state = planToWizardState(encodingPlanSchema.parse(video));
+	const base = {
+		...state,
+		output: {
+			...state.output,
+			kind: "AZURE" as const,
+			publicRead: acl === "PUBLIC_READ",
+		},
+	};
+	const original = encodingPlanSchema.parse(buildPlan(base));
+	if (acl === "PUBLIC_READ") {
+		for (const row of [...original.muxings, ...original.manifests])
+			if (row.destination) row.destination.acl = acl;
+	}
+	original.kantar = {
+		credentialId: base.output.credentialId,
+		licenseId: 4711,
+		channelName: "Report",
+		contentReference: "test",
+		serverUrl: "https://kantar.example.com/watermark",
+		reportDestination: {
+			outputKey: "origin",
+			path: `${base.output.basePath}reports`,
+			acl,
+		},
+	};
+	const imported = planToWizardState(original);
+	const value = projectWizardDraft("vod", imported);
+	expect(value.output).not.toHaveProperty("legacyAclOrigin");
+	const restored = restoreVodWizardDraft(imported, { step: 3, value });
+	expect(buildPlan(restored).kantar?.reportDestination.acl).toBe(acl);
+	restored.output.credentialId = "other";
+	expect(buildPlan(restored).kantar?.reportDestination).not.toHaveProperty(
+		"acl",
+	);
+});

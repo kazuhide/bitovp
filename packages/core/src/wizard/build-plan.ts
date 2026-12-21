@@ -1225,8 +1225,6 @@ export type WizardKantar = {
 	 * Absent/false ⇒ inherits the output ACL like every other destination.
 	 */
 	reportPrivate?: boolean;
-	/** Keep a pre-existing grant only while editing its original legacy output. */
-	legacyReportOutput?: { kind: string; credentialId: string };
 };
 
 type WizardAudioFileConversion = (
@@ -1351,6 +1349,8 @@ export type WizardState = {
 		publicRead: boolean;
 		/** False preserves an omitted ACL on import. New non-public writes default to PRIVATE on supported outputs. */
 		explicitPrivateAcl?: boolean;
+		/** A legacy plan may contain ACLs on storage no longer offering that control. */
+		legacyAclOrigin?: { kind: string; credentialId: string };
 		name: string;
 	};
 	/**
@@ -2192,21 +2192,26 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			outputDeclFor(`mirror-${index + 1}`, mirror),
 		),
 	];
+	const supportsAcl = outputKindHasAcl(state.output.kind);
+	const original = state.output.legacyAclOrigin;
+	const retainLegacyAcl =
+		original?.kind === state.output.kind &&
+		original.credentialId === state.output.credentialId;
 	const acl = state.output.publicRead
 		? ("PUBLIC_READ" as const)
-		: (state.output.explicitPrivateAcl ?? outputKindHasAcl(state.output.kind))
+		: (state.output.explicitPrivateAcl ?? supportsAcl)
 			? ("PRIVATE" as const)
 			: undefined;
 	const destination = (
 		path: string,
 		override?: "PUBLIC_READ" | "PRIVATE" | null,
-	) => ({
-		outputKey: "origin",
-		path,
-		...((override === null ? undefined : (override ?? acl))
-			? { acl: override ?? acl }
-			: {}),
-	});
+	) => {
+		const grant =
+			(supportsAcl || retainLegacyAcl) && override !== null
+				? (override ?? acl)
+				: undefined;
+		return { outputKey: "origin", path, ...(grant ? { acl: grant } : {}) };
+	};
 
 	const supplementalAclSupported =
 		state.output.kind !== "AZURE" &&
@@ -4002,14 +4007,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 						serverUrl: state.kantar.serverUrl,
 						reportDestination: destination(
 							`${base}${state.kantar.reportPath}`,
-							outputKindHasAcl(state.output.kind) ||
-								(state.kantar.legacyReportOutput?.kind === state.output.kind &&
-									state.kantar.legacyReportOutput.credentialId ===
-										state.output.credentialId)
-								? state.kantar.reportPrivate
-									? "PRIVATE"
-									: undefined
-								: null,
+							state.kantar.reportPrivate ? "PRIVATE" : undefined,
 						),
 					},
 				}

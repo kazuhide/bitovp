@@ -2866,13 +2866,12 @@ export function planToWizardState(
 
 	// Kantar audio watermarking (plan-root singleton). Absent ⇒ section off.
 	const kantar = readKantar(raw, base);
-	if (kantar) {
-		if (kantar.reportPrivate && !outputKindHasAcl(outputKind))
-			kantar.legacyReportOutput = {
-				kind: outputKind,
-				credentialId: state.output.credentialId,
-			};
-		state.kantar = kantar;
+	if (kantar) state.kantar = kantar;
+	if (!outputKindHasAcl(outputKind)) {
+		state.output.legacyAclOrigin = {
+			kind: outputKind,
+			credentialId: state.output.credentialId,
+		};
 	}
 
 	// Preserve explicit private access without pinning every imported row: the
@@ -3063,7 +3062,18 @@ export function clearSamplePlaceholders(state: WizardState): WizardState {
 			...f,
 			credentialId: clear(f.credentialId),
 		})),
-		output: { ...state.output, credentialId: clear(state.output.credentialId) },
+		output: {
+			...state.output,
+			credentialId: clear(state.output.credentialId),
+			...(state.output.legacyAclOrigin
+				? {
+						legacyAclOrigin: {
+							...state.output.legacyAclOrigin,
+							credentialId: clear(state.output.legacyAclOrigin.credentialId),
+						},
+					}
+				: {}),
+		},
 		videos: state.videos.map(clearRendition),
 		audios: state.audios.map(clearRendition),
 		...(state.subtitles

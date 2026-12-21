@@ -20,7 +20,7 @@ need the current stable encoder instead.
 2. **Sources:** choose stored media and identify the video, audio, and subtitle tracks.
 3. **Ladder:** configure each output rendition's codec, dimensions, bitrate, and
    filters. A ladder is the collection of these renditions.
-4. **Outputs:** choose credentials, bucket/container, and a dedicated output path. Open **Additional outputs** to create BIF thumbnails, convert SCC captions, or add existing WebVTT subtitle files.
+4. **Output:** choose credentials, bucket/container, and a dedicated output path. Open **Additional outputs** to create BIF thumbnails, convert SCC captions, or add existing WebVTT subtitle files.
 5. **Packaging:** select containers and the streams each container holds.
 6. **Encoding:** configure the job-wide encoding mode, Per-Title, quality
    measurement, and other optional encoding features.
@@ -42,8 +42,9 @@ codec need the same encoding mode on every file, other than "(default)". Files a
 the output folder and are named after the job until you type a name. Two files in one
 job cannot have the same name, and two made in the six steps cannot have the same
 height and codec with the same bitrate in kbps. A file already in the folder under
-the same name may be replaced. Public read access is not requested for the files
-unless you select it in Destination. Encoding is the step the eight steps have,
+the same name may be replaced. File exports start with public read unchecked
+in **Destination**. See [Output access](#output-access) for the ACL this requests.
+Encoding is the step the eight steps have,
 with AI Scene Analysis, quality control, and Kantar audio watermarking. It leaves
 three settings to the eight steps: the Per-Title configuration, what a QC gate does
 when it fails, and the renditions a gate rule is for. A gate set here holds nothing
@@ -59,8 +60,9 @@ made from the edited sequence, which also decides whether they have audio, and t
 sources selected for a file are not used. Applying a saved image as an output logo
 adds a filter, so the form opens the eight steps. The flow you choose is remembered in this browser, and
 Settings holds the same choice under "New VOD job flow". Switching "What to create"
-opens a new form: what you entered is not carried over. It is saved as the other
-flow's draft, unless that form was still offering to restore an earlier draft.
+carries over the job name, account, region, encoder version and input files.
+Each flow keeps its own output settings and draft. Check the access setting
+again after switching.
 
 Open **MPEG-TS service settings** in Packaging to set the program number and
 the packet IDs for a TS output. The file export form also offers mux rate,
@@ -260,10 +262,48 @@ The original two-output comparison exercised these controls with synthetic HLS
 in [Installed GUI](https://github.com/kazuhide/bitovp/actions/runs/43829369516/job/133170822700).
 Verify Dolby Vision display on the intended playback hardware.
 
+### Output access
+
+For a private destination, clear **ACL PUBLIC_READ (request public read access)**.
+In a new **Package for streaming** job, this box starts checked in **Output**.
+In **Export files**, it starts unchecked in **Destination**. When unchecked on
+a new job, bitovp requests `PRIVATE` for every output that inherits the primary
+ACL. No plan JSON edit is needed. Individual ACL overrides take precedence.
+The checkbox is hidden for destinations without object ACLs, such as Azure.
+[Role-based S3](#aws-s3-with-an-iam-role) defaults to private access.
+
+Importing a plan preserves each output's ACL, even when some outputs omit it.
+If the restored plan omits the shared ACL, the box can be unchecked without
+requesting `PRIVATE`. Choose **Use PRIVATE** when offered to apply `PRIVATE`
+to outputs that inherit the shared setting. Switching credentials with the
+box unchecked also sets this default on a destination that supports ACLs.
+Check individual overrides before starting the job.
+
+### Private S3 writes and CloudFront playback
+
+For an evaluation bucket in the same AWS account as the writer, keep all four
+[S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)
+settings on. New buckets default to [`BucketOwnerEnforced`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html),
+which disables ACLs. An explicit `PRIVATE` ACL can cause
+`AccessControlListNotSupported`. For this ACL-based setup, use
+`BucketOwnerPreferred` on a dedicated evaluation bucket and grant the writer
+[`s3:PutObject` and `s3:PutObjectAcl`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html)
+only for the output prefix.
+
+To play HLS or DASH in bitovp through CloudFront, configure
+[origin access control (OAC)](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html)
+and grant the distribution read access in the bucket policy. Allow the bitovp
+page's origin in the distribution's [CORS response headers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/modifying-response-headers.html).
+Under **Public base URLs (optional)** (`publicBaseUrls`) on the output
+credential, enter a mapping such as `bucket-name = https://d123abc.cloudfront.net`.
+OAC controls CloudFront access to S3. To restrict who can watch, configure
+[viewer access controls](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-overview.html)
+separately.
+
 ### AWS S3 with an IAM role
 
 In **Credentials**, save an **AWS S3 (role-based)** connection with the role
-ARN and bucket region. In the VOD wizard select it in **Sources**, **Outputs**,
+ARN and bucket region. In the VOD wizard select it in **Sources**, **Output**,
 or both, then enter the bucket and object path or output folder. Plans and
 presets reference the saved credential as `S3_ROLE_BASED`. Role-based
 destinations default to private access. A role-based delivery mirror uses a

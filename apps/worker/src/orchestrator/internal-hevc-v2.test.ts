@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { compilePlan, encodingPlanSchema, initStepLog } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeStep } from "./executor";
+import { internalHevcV2StepsMatch } from "./internal-hevc-v2";
 import { makeWorkerSdk } from "./make-sdk";
 
 const account = "00000000-0000-4000-8000-000000000001";
@@ -765,4 +769,38 @@ it("serializes native HEVCv2 Per-Title START and fixed template bounds with the 
 	expect(calls[2]?.body).not.toHaveProperty("encodingMode");
 	for (const call of calls)
 		expect(call.headers.get("X-BITMOVIN-BCF-VERSION")).toBe(profile.bcfVersion);
+});
+
+it("matches a private mirror journal from before per-destination grants without accepting altered ACLs", () => {
+	const plan = encodingPlanSchema.parse(
+		JSON.parse(
+			readFileSync(
+				join(
+					__dirname,
+					"../../../../packages/core/src/plan/__fixtures__/fixed-bitrate-hls-on-aws.plan.json",
+				),
+				"utf8",
+			),
+		),
+	);
+	plan.outputs.push({
+		key: "mirror",
+		kind: "AZURE",
+		name: "Archive",
+		credentialId: account,
+		container: "delivery",
+	});
+	plan.deliveryMirrors = [{ outputKey: "mirror" }];
+	for (const row of [...plan.muxings, ...plan.manifests])
+		if (row.destination) row.destination.acl = "PRIVATE";
+	const entries = initStepLog(compilePlan(plan));
+	const mirrored = entries.filter(
+		(row) => row.payload.mirrorOutputAcls !== undefined,
+	);
+	expect(mirrored.length).toBeGreaterThan(0);
+	expect(internalHevcV2StepsMatch(plan, entries)).toBe(true);
+	for (const row of mirrored) delete row.payload.mirrorOutputAcls;
+	expect(internalHevcV2StepsMatch(plan, entries)).toBe(true);
+	for (const row of mirrored) row.payload.mirrorOutputAcls = ["PUBLIC_READ"];
+	expect(internalHevcV2StepsMatch(plan, entries)).toBe(false);
 });

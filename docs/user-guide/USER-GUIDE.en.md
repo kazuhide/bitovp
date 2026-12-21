@@ -280,14 +280,20 @@ Figure 4-1. VOD ladder and detailed codec settings in the demo. The screen uses 
 
 ### Streaming packages and file export
 
-At the top of the new-job screen, "What to create" selects what the job is for. The choice is stored in your browser and applies the next time you create a job. You can also change it under "New VOD job flow" in "Settings". Switching the purpose opens a new form: what you entered for the other purpose is not carried over. It is saved as that purpose's draft, unless that form was still offering to restore an earlier draft: nothing is saved over a draft that is on offer.
+At the top of the new-job screen, "What to create" selects what the job is for. The choice is stored in your browser and applies the next time you create a job. You can also change it under "New VOD job flow" in "Settings". Switching between the two flows carries over the job name, account, region, encoder version and input files. Each flow keeps its own output settings and draft. If prompted to restore an earlier draft, respond before switching so your current edits can be saved.
 
 | Purpose | What it creates | Steps |
 |---|---|---|
 | Package for streaming | A rendition ladder with an HLS or DASH manifest, for playback in a player | The 8 steps in the table above |
 | Export files | MP4 or similar files with the audio inside, for editing or hand-off. No manifests are created | 6 steps: Basics, Sources, Format, Destination, Encoding, and Review |
 
-"Export files" starts with one MP4 that holds H.264 1080p video at 8 Mbps and AAC audio at 192 kbps. Public read access is not requested for the files unless you select "ACL PUBLIC_READ (request public read access)" in "Destination"; "Package for streaming" starts with it selected. In "Format", set the container, file name, codec, encoding mode, height, and bitrate of each file, and its audio. Leave the height blank to keep the source height. Use "Add file" when you also need files at other resolutions or in other formats; the new file starts as a smaller copy of the last one.
+"Export files" starts with one MP4 that holds H.264 1080p video at 8 Mbps and AAC audio at 192 kbps.
+
+For a private S3 bucket, clear "ACL PUBLIC_READ (request public read access)". New streaming packages start with this box checked in "Output". For "Export files", leave it unchecked in "Destination".
+
+With the box unchecked on a new job, bitovp automatically requests `PRIVATE` for outputs that inherit this setting. You can do this without editing the plan JSON. Individual ACL overrides take precedence. Role-based S3 outputs default to private access. The checkbox is hidden for destinations without object ACLs, such as Azure.
+
+In "Format", set the container, file name, codec, encoding mode, height, and bitrate of each file, and its audio. Leave the height blank to keep the source height. Use "Add file" when you also need files at other resolutions or in other formats; the new file starts as a smaller copy of the last one.
 
 The container is MP4, MPEG-TS (`.ts`), QuickTime (`.mov`), or WebM (`.webm`). Each offers every codec it can hold:
 
@@ -340,7 +346,9 @@ A ladder is a set of outputs with different resolutions or bitrates. Each output
 | Audio sample rate | The unit is Hz. Check it together with the channel layout. |
 | Output path | Use a dedicated path that does not overlap the input or previous jobs. |
 
-Specify the bucket, container, and output path appropriate to the credential type. Requesting public read access does not by itself make the output playable through a CDN or browser. Check the storage policy, delivery URL, and access controls too.
+Specify the bucket, container, and output path appropriate to the credential type. For playback through a CDN, check the storage policy, delivery URL, access controls and CORS. See [Private S3 writes and CloudFront playback](VOD.md#private-s3-writes-and-cloudfront-playback).
+
+Loading a plan preserves the ACL on each output, including any omissions. If the plan omits the shared ACL, choose "Use PRIVATE" when offered to set it for outputs that inherit it. Switching to another credential with public read unchecked also sets the default to `PRIVATE` if the destination supports ACLs.
 
 The output path may update to follow the job name. Once you edit a path manually, changing the name may no longer update it in the same way, so check the final path in "Review". If you use additional delivery destinations, avoid duplicate writes to the same destination and path.
 

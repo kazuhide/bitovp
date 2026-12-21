@@ -39,19 +39,18 @@ export function manifestCurlSnapshot(
 		);
 	const kind = entry.kind;
 	let body: Body;
-	const defaultSmooth =
-		kind === "CREATE_MANIFEST_SMOOTH" &&
-		entry.payload.generationMode === "DEFAULT";
+	const smooth = kind === "CREATE_MANIFEST_SMOOTH";
+	const defaultSmooth = smooth && entry.payload.generationMode === "DEFAULT";
 	if (
 		kind === "CREATE_MANIFEST_HLS" ||
 		kind === "CREATE_MANIFEST_DASH" ||
-		defaultSmooth
+		smooth
 	) {
 		if (!snapshot) return undefined;
 		const outputId = id("outputId");
 		if (!outputId) return false;
 		body = pick(
-			defaultSmooth
+			smooth
 				? "serverManifestName clientManifestName name"
 				: kind === "CREATE_MANIFEST_HLS"
 					? globalHls
@@ -72,12 +71,22 @@ export function manifestCurlSnapshot(
 		const mirrorPaths = Array.isArray(snapshot.mirrorOutputPaths)
 			? snapshot.mirrorOutputPaths
 			: [];
-		const acl =
-			typeof snapshot.acl === "string"
-				? { acl: [{ permission: snapshot.acl }] }
-				: {};
+		const grants = snapshot.mirrorOutputAcls;
+		if (
+			grants !== undefined &&
+			(!Array.isArray(grants) ||
+				!Array.isArray(mirrors) ||
+				grants.length !== mirrors.length ||
+				grants.some(
+					(grant) =>
+						grant !== null && grant !== "PRIVATE" && grant !== "PUBLIC_READ",
+				))
+		)
+			return false;
+		const acl = (permission: unknown) =>
+			typeof permission === "string" ? { acl: [{ permission }] } : {};
 		body.outputs = [
-			{ outputId, outputPath: snapshot.outputPath, ...acl },
+			{ outputId, outputPath: snapshot.outputPath, ...acl(snapshot.acl) },
 			...(Array.isArray(mirrors)
 				? mirrors.map((outputId, index) => ({
 						outputId,
@@ -85,7 +94,7 @@ export function manifestCurlSnapshot(
 							typeof mirrorPaths[index] === "string"
 								? mirrorPaths[index]
 								: snapshot.outputPath,
-						...acl,
+						...acl(grants ? grants[index] : snapshot.acl),
 					}))
 				: []),
 		];

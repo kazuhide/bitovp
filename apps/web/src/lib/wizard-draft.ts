@@ -23,6 +23,7 @@ import {
 	liveOriginPlaybackSchema,
 	mediaFilterSchema,
 	mpegAudioChannelLayoutSchema,
+	outputKindHasAcl,
 	publicHdrSourceProjection,
 	streamConditionSchema,
 	streamSelectionModeSchema,
@@ -142,6 +143,7 @@ const location = fields(
 	"",
 	"publicRead explicitPrivateAcl scte35Passthrough id3Passthrough",
 );
+// legacyAclOrigin is derived from the fresh plan only, never a stored draft.
 const vodLocation = location.extend({
 	expectedAccountName: z
 		.string()
@@ -2029,9 +2031,19 @@ export function mergeWizardDraft<T>(
 				(next.metric ?? result.metric) === "CAMBI_MAX"
 					? ["metric", "scope"]
 					: required[path];
+			// Older copies could not record an omitted ACL. Retain that intent
+			// only for the original credential, never for fresh file drafts.
+			const keepOmittedAcl =
+				kind === "vod" &&
+				path === "output" &&
+				safe.explicitPrivateAcl === false &&
+				next.publicRead === false &&
+				next.kind === safe.kind &&
+				next.credentialId === safe.credentialId;
 			for (const key of Object.keys(safe))
 				if (
 					(!Object.hasOwn(next, key) || next[key] === undefined) &&
+					!(keepOmittedAcl && key === "explicitPrivateAcl") &&
 					!requiredFields?.includes(key) &&
 					!preservesLegacyField(path, key)
 				)
@@ -2234,6 +2246,7 @@ export type WizardDraft = {
 	legacyAdvancedOptions?: true;
 	legacyBandingSettings?: true;
 	legacyPerTitleQuality?: true;
+	legacyVodOutputAcl?: true;
 };
 
 /** Older writers omitted stream conditions and HE-AAC signaling. Only reattach those
@@ -2486,6 +2499,18 @@ export function restoreVodWizardDraft(
 		draft.legacyAdvancedOptions,
 		draft.legacyPerTitleQuality,
 	);
+	// Before the private default, an unchecked ACL in a new or public-based
+	// draft meant omission. An imported explicit grant or omission already
+	// has its own provenance in the base. Do not reinterpret a newer choice.
+	if (
+		draft.legacyVodOutputAcl &&
+		base.output.explicitPrivateAcl === undefined &&
+		restored.output.explicitPrivateAcl === undefined &&
+		restored.output.publicRead === false &&
+		outputKindHasAcl(restored.output.kind)
+	) {
+		restored.output = { ...restored.output, explicitPrivateAcl: false };
+	}
 	// Older drafts omitted storage account pins. Keep the loaded preset's
 	// constraint by credential, even after mirror removal or reordering.
 	const pins = new Map<string, string>();
@@ -2517,6 +2542,7 @@ const envelope = z
 		advancedOptions: z.literal("complete").optional(),
 		bandingSettings: z.literal("complete").optional(),
 		perTitleQuality: z.literal("complete").optional(),
+		vodOutputAcl: z.literal("complete").optional(),
 		kind: z.enum(["vod", "live"]),
 		savedAt: z.number().finite(),
 		step: z.number().int().min(0).max(8),
@@ -2605,7 +2631,11 @@ export function writeWizardDraft(
 			renditionSettings: "complete",
 			advancedOptions: "complete",
 			...(kind === "vod"
-				? { bandingSettings: "complete", perTitleQuality: "complete" }
+				? {
+						bandingSettings: "complete",
+						perTitleQuality: "complete",
+						vodOutputAcl: "complete",
+					}
 				: {}),
 			...(hasInputOrder ? { vodInputOrder: "authored" } : {}),
 			kind,
@@ -2705,6 +2735,9 @@ export function readWizardDraftRecord(
 					: {}),
 				...(kind === "vod" && !record.bandingSettings
 					? { legacyBandingSettings: true as const }
+					: {}),
+				...(kind === "vod" && !record.vodOutputAcl
+					? { legacyVodOutputAcl: true as const }
 					: {}),
 				...(kind === "vod" && !record.perTitleQuality
 					? { legacyPerTitleQuality: true as const }

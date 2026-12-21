@@ -46,7 +46,11 @@ export function internalHevcV2StepsMatch(
 				entry.step === op.step &&
 				entry.kind === op.kind &&
 				isDeepStrictEqual(
-					applyRoleOutputAcl(entry, kinds).payload,
+					// Older compilers did not materialize per-mirror ACLs. Normalize
+					// the missing field only. Explicit grants must still match exactly.
+					applyRoleOutputAcl(entry, kinds, {
+						compilingVod: !Object.hasOwn(entry.payload, "mirrorOutputAcls"),
+					}).payload,
 					JSON.parse(JSON.stringify(op.payload)),
 				) &&
 				isDeepStrictEqual(entry.refs, op.refs)

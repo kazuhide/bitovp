@@ -1347,8 +1347,15 @@ export type WizardState = {
 		region?: string;
 		basePath: string;
 		publicRead: boolean;
-		/** Retain an imported explicit PRIVATE ACL while public read is disabled. */
+		/** False preserves an omitted ACL on import. New non-public writes default to PRIVATE on supported outputs. */
 		explicitPrivateAcl?: boolean;
+		/** A legacy plan may contain ACLs on storage no longer offering that control. */
+		legacyAclOrigin?: {
+			kind: string;
+			container?: string;
+			credentialId: string;
+			reportAcl: "PUBLIC_READ" | "PRIVATE" | null;
+		};
 		name: string;
 	};
 	/**
@@ -2190,21 +2197,28 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			outputDeclFor(`mirror-${index + 1}`, mirror),
 		),
 	];
+	const supportsAcl = outputKindHasAcl(state.output.kind);
+	const original = state.output.legacyAclOrigin;
+	const retainLegacyAcl =
+		original?.kind === state.output.kind &&
+		original.credentialId === state.output.credentialId &&
+		(state.output.kind !== "AZURE" ||
+			original.container === state.output.bucket);
 	const acl = state.output.publicRead
 		? ("PUBLIC_READ" as const)
-		: state.output.explicitPrivateAcl
+		: (state.output.explicitPrivateAcl ?? supportsAcl)
 			? ("PRIVATE" as const)
 			: undefined;
 	const destination = (
 		path: string,
 		override?: "PUBLIC_READ" | "PRIVATE" | null,
-	) => ({
-		outputKey: "origin",
-		path,
-		...((override === null ? undefined : (override ?? acl))
-			? { acl: override ?? acl }
-			: {}),
-	});
+	) => {
+		const grant =
+			(supportsAcl || retainLegacyAcl) && override !== null
+				? (override ?? acl)
+				: undefined;
+		return { outputKey: "origin", path, ...(grant ? { acl: grant } : {}) };
+	};
 
 	const supplementalAclSupported =
 		state.output.kind !== "AZURE" &&
@@ -3998,17 +4012,14 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 						channelName: state.kantar.channelName,
 						contentReference: state.kantar.contentReference,
 						serverUrl: state.kantar.serverUrl,
-						reportDestination: {
-							outputKey: "origin",
-							path: `${base}${state.kantar.reportPath}`,
-							// PRIVATE is a per-leg override; otherwise the report inherits
-							// the output's ACL exactly like every other destination.
-							...(state.kantar.reportPrivate
-								? { acl: "PRIVATE" as const }
-								: acl
-									? { acl }
-									: {}),
-						},
+						reportDestination: destination(
+							`${base}${state.kantar.reportPath}`,
+							supportsAcl
+								? state.kantar.reportPrivate
+									? "PRIVATE"
+									: undefined
+								: (original?.reportAcl ?? null),
+						),
 					},
 				}
 			: {}),

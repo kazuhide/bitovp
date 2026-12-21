@@ -395,6 +395,60 @@ function carryFlowInputs(
 	);
 }
 
+function VodOutputAcl({
+	output,
+	onChange,
+}: {
+	output: WizardState["output"];
+	onChange: (output: WizardState["output"]) => void;
+}) {
+	const { t } = useT();
+	if (!outputKindHasAcl(output.kind)) return null;
+	// Role-based S3 always writes an ACL, including on restored plans.
+	const omitted =
+		!output.publicRead &&
+		output.kind !== "S3_ROLE_BASED" &&
+		output.explicitPrivateAcl === false;
+	function choose(publicRead: boolean) {
+		onChange({
+			...output,
+			publicRead,
+			explicitPrivateAcl: publicRead ? undefined : true,
+		});
+	}
+	return (
+		<div className="space-y-1">
+			<CheckboxField
+				id="wz-out-acl"
+				label={t("wizard.aclPublicReadNeededForDirectPlayback")}
+				hint={
+					output.publicRead
+						? t("wizardVod.publicRead")
+						: omitted
+							? t("wizardVod.aclOmitted")
+							: t("wizardVod.privateAcl")
+				}
+				checked={output.publicRead}
+				onChange={choose}
+			/>
+			{omitted ? (
+				<Button
+					type="button"
+					variant="secondary"
+					size="sm"
+					className="ml-6"
+					onClick={() => {
+						choose(false);
+						document.getElementById("wz-out-acl")?.focus();
+					}}
+				>
+					{t("wizardVod.usePrivateAcl")}
+				</Button>
+			) : null}
+		</div>
+	);
+}
+
 type FlowSnapshot = { state: WizardState; step: number; expanded: boolean };
 
 export function VodWizard({
@@ -2444,21 +2498,10 @@ export function VodWizard({
 									patch({ output: { ...state.output, region } })
 								}
 							/>
-							{outputKindHasAcl(state.output.kind) ? (
-								<CheckboxField
-									id="wz-out-acl"
-									label={t("wizard.aclPublicReadNeededForDirectPlayback")}
-									hint={
-										state.output.publicRead
-											? t("wizardVod.publicRead")
-											: undefined
-									}
-									checked={state.output.publicRead}
-									onChange={(publicRead) =>
-										patch({ output: { ...state.output, publicRead } })
-									}
-								/>
-							) : null}
+							<VodOutputAcl
+								output={state.output}
+								onChange={(output) => patch({ output })}
+							/>
 
 							<Collapsible
 								id="wz-mirrors"

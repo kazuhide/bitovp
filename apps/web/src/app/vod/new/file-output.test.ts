@@ -120,10 +120,10 @@ describe("the state the file-output flow starts from", () => {
 
 	it("keeps the folder private", () => {
 		expect(FILE_OUTPUT_DEFAULT_STATE.output.publicRead).toBe(false);
-		// No access is asked for at all. Ticking the box in Destination is what asks.
 		expect(planOf(started).muxings[0]?.destination).toEqual({
 			outputKey: "origin",
 			path: "exports/",
+			acl: "PRIVATE",
 		});
 		expect(
 			planOf({ ...started, output: { ...started.output, publicRead: true } })
@@ -3199,7 +3199,7 @@ it("builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and 
 			kind: "MXF",
 			filename: "clip.mxf",
 			additionalStreamKeys: ["a1152"],
-			destination: { outputKey: "origin", path: "exports/" },
+			destination: { outputKey: "origin", path: "exports/", acl: "PRIVATE" },
 		}),
 	]);
 	expect(errorsOf(selected)).toEqual([]);

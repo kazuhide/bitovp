@@ -6882,6 +6882,10 @@ export const en = {
 		waiting: "Waiting for a connection.",
 		publicRead:
 			"Allows public read access. Choose private to keep files restricted. Adding a playback URL does not change access.",
+		privateAcl: "Requests PRIVATE unless an output sets its own ACL.",
+		aclOmitted:
+			"The restored plan requests no ACL by default. Individual output settings still apply.",
+		usePrivateAcl: "Use PRIVATE",
 		hevcSettings: "HEVCv2 settings in Encoding",
 		changeVersion: "Change encoder version",
 	},

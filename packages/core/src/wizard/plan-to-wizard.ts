@@ -12,6 +12,7 @@ import { internalHevcV2Schema } from "../plan/internal-hevc-v2";
 import { jsonValuesEqual as plansDeepEqual } from "../plan/json-equality";
 import { mediaFilterSchema } from "../plan/media-filters";
 import { qcGateSchema } from "../plan/qc-gate";
+import { outputKindHasAcl } from "../plan/role-output-acl";
 import {
 	captionStreamSchema,
 	DEFAULT_VMAF_MODEL,
@@ -2865,8 +2866,18 @@ export function planToWizardState(
 
 	// Kantar audio watermarking (plan-root singleton). Absent ⇒ section off.
 	const kantar = readKantar(raw, base);
-	if (kantar) {
-		state.kantar = kantar;
+	if (kantar) state.kantar = kantar;
+	if (!outputKindHasAcl(outputKind)) {
+		state.output.legacyAclOrigin = {
+			...(outputKind === "AZURE" ? { container: state.output.bucket } : {}),
+			reportAcl: readDestinationAcl({
+				destination: isRecord(raw.kantar)
+					? raw.kantar.reportDestination
+					: undefined,
+			}),
+			kind: outputKind,
+			credentialId: state.output.credentialId,
+		};
 	}
 
 	// Preserve explicit private access without pinning every imported row: the
@@ -2877,7 +2888,10 @@ export function planToWizardState(
 	const explicitPrivateAcl =
 		!publicRead &&
 		destinationRows.some((row) => readDestinationAcl(row) === "PRIVATE");
-	if (explicitPrivateAcl) state.output.explicitPrivateAcl = true;
+	// Omission is part of an imported plan. Keep it until the user changes the
+	// shared ACL or destination, even though new private outputs now set PRIVATE.
+	if (explicitPrivateAcl || (!publicRead && outputKindHasAcl(outputKind)))
+		state.output.explicitPrivateAcl = explicitPrivateAcl;
 	const inheritedAcl = publicRead
 		? "PUBLIC_READ"
 		: explicitPrivateAcl
@@ -3054,7 +3068,18 @@ export function clearSamplePlaceholders(state: WizardState): WizardState {
 			...f,
 			credentialId: clear(f.credentialId),
 		})),
-		output: { ...state.output, credentialId: clear(state.output.credentialId) },
+		output: {
+			...state.output,
+			credentialId: clear(state.output.credentialId),
+			...(state.output.legacyAclOrigin
+				? {
+						legacyAclOrigin: {
+							...state.output.legacyAclOrigin,
+							credentialId: clear(state.output.legacyAclOrigin.credentialId),
+						},
+					}
+				: {}),
+		},
 		videos: state.videos.map(clearRendition),
 		audios: state.audios.map(clearRendition),
 		...(state.subtitles

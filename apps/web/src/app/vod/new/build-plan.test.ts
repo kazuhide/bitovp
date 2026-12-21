@@ -2320,7 +2320,7 @@ describe("buildPlan kantar (audio watermarking, P5)", () => {
 		});
 	});
 
-	it("a private output emits no report acl at all (inherit ⇒ no key)", () => {
+	it("inherits PRIVATE for a report unless the restored output omitted its ACL", () => {
 		const plan = buildPlan({
 			...baseState,
 			additionalOutputs: [],
@@ -2330,7 +2330,19 @@ describe("buildPlan kantar (audio watermarking, P5)", () => {
 		expect(plan.kantar?.reportDestination).toEqual({
 			outputKey: "origin",
 			path: "output/kantar-audio-watermark/reports",
+			acl: "PRIVATE",
 		});
+		const restored = buildPlan({
+			...baseState,
+			additionalOutputs: [],
+			output: {
+				...baseState.output,
+				publicRead: false,
+				explicitPrivateAcl: false,
+			},
+			kantar: { ...goldenKantar, reportPrivate: undefined },
+		});
+		expect(restored.kantar?.reportDestination).not.toHaveProperty("acl");
 	});
 
 	it("emits a half-filled kantar block VERBATIM so the schema rejects it", () => {

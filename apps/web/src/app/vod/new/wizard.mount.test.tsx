@@ -1,3 +1,4 @@
+import { encodingPlanSchema } from "@bitovp/core";
 import {
 	act,
 	fireEvent,
@@ -7,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import videoCopy from "@/test/fixtures/p1-video-copy.json";
 import { renderWithQuery } from "@/test/render";
 import { openVodPlanPreview, readVodPlanJson } from "@/test/vod-plan-preview";
 
@@ -650,18 +652,37 @@ describe("VodWizard — the first mount (ledger #91)", () => {
 		);
 	});
 
+	it("updates the inherited S3 ACL without rewriting an explicit omission on another muxing", async () => {
+		const plan = encodingPlanSchema.parse(videoCopy);
+		const first = plan.muxings[0]?.destination;
+		const second = plan.muxings[1]?.destination;
+		if (!first || !second) throw new Error("Missing muxing fixture");
+		first.acl = "PUBLIC_READ";
+		delete second.acl;
+		renderWithQuery(<VodWizard copiedJob={{ id: "mixed-acl", plan }} />);
+		await screen.findByDisplayValue(videoCopy.name);
+		await userEvent.click(screen.getByRole("button", { name: "4. Output" }));
+		const acl = screen.getByRole("checkbox", { name: /ACL PUBLIC_READ/ });
+		expect(acl).toBeChecked();
+		await userEvent.click(acl);
+		const updated = encodingPlanSchema.parse(JSON.parse(readVodPlanJson()));
+		expect(updated.muxings[0]?.destination?.acl).toBe("PRIVATE");
+		expect(updated.muxings[1]?.destination).not.toHaveProperty("acl");
+		expect(updated.manifests[0]?.destination?.acl).toBe("PRIVATE");
+	});
+
 	it("announces public read beside the selected ACL and keeps mirror rows accessible across disclosure changes", async () => {
 		const user = userEvent.setup();
 		renderWithQuery(<VodWizard flow="streaming" />);
 		await user.click(screen.getByRole("button", { name: "4. Output" }));
 		const acl = screen.getByRole("checkbox", { name: /ACL PUBLIC_READ/ });
-		if (!acl.hasAttribute("aria-describedby")) await user.click(acl);
 		expect(acl).toBeChecked();
 		expect(acl).toHaveAccessibleDescription(
 			/Adding a playback URL does not change access/,
 		);
 		await user.click(acl);
-		expect(acl).not.toHaveAccessibleDescription();
+		expect(acl).toHaveAccessibleDescription(/PRIVATE/);
+		expect(acl).not.toBeChecked();
 		const summary = screen.getByText("Additional delivery mirrors (optional)", {
 			selector: "summary",
 		});

@@ -6829,6 +6829,11 @@ export const ja = {
 		waiting: "通信の再開を待っています。",
 		publicRead:
 			"公開読み取りを許可します。公開不要なら非公開を選んでください。再生用 URL を登録してもアクセス権は変わりません。",
+		privateAcl:
+			"ACL は PRIVATE（非公開）です。個別に指定した出力ではその設定が優先されます。",
+		aclOmitted:
+			"読み込んだプランでは ACL を指定していません。出力ごとの設定はそのまま使います。",
+		usePrivateAcl: "PRIVATE に設定",
 		hevcSettings: "HEVCv2 の設定を開く",
 		changeVersion: "エンコーダーのバージョンを変更",
 	},

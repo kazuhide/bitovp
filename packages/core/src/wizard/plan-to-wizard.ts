@@ -2880,7 +2880,7 @@ export function planToWizardState(
 		destinationRows.some((row) => readDestinationAcl(row) === "PRIVATE");
 	// Omission is part of an imported plan. Keep it until the user changes the
 	// shared ACL or destination, even though new private outputs now set PRIVATE.
-	if (!publicRead && outputKindHasAcl(outputKind))
+	if (explicitPrivateAcl || (!publicRead && outputKindHasAcl(outputKind)))
 		state.output.explicitPrivateAcl = explicitPrivateAcl;
 	const inheritedAcl = publicRead
 		? "PUBLIC_READ"

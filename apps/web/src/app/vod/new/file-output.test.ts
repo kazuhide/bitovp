@@ -3199,7 +3199,7 @@ it("builds an XDCAM HD 422 file with PCM and restores the chosen frame rate and 
 			kind: "MXF",
 			filename: "clip.mxf",
 			additionalStreamKeys: ["a1152"],
-			destination: { outputKey: "origin", path: "exports/" },
+			destination: { outputKey: "origin", path: "exports/", acl: "PRIVATE" },
 		}),
 	]);
 	expect(errorsOf(selected)).toEqual([]);

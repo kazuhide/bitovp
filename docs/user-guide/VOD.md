@@ -20,7 +20,7 @@ need the current stable encoder instead.
 2. **Sources:** choose stored media and identify the video, audio, and subtitle tracks.
 3. **Ladder:** configure each output rendition's codec, dimensions, bitrate, and
    filters. A ladder is the collection of these renditions.
-4. **Outputs:** choose credentials, bucket/container, and a dedicated output path. Open **Additional outputs** to create BIF thumbnails, convert SCC captions, or add existing WebVTT subtitle files.
+4. **Output:** choose credentials, bucket/container, and a dedicated output path. Open **Additional outputs** to create BIF thumbnails, convert SCC captions, or add existing WebVTT subtitle files.
 5. **Packaging:** select containers and the streams each container holds.
 6. **Encoding:** configure the job-wide encoding mode, Per-Title, quality
    measurement, and other optional encoding features.
@@ -265,7 +265,7 @@ Verify Dolby Vision display on the intended playback hardware.
 ### Output access
 
 For a private destination, clear **ACL PUBLIC_READ (request public read access)**.
-In a new **Package for streaming** job, this box starts checked in **Outputs**.
+In a new **Package for streaming** job, this box starts checked in **Output**.
 In **Export files**, it starts unchecked in **Destination**. When unchecked on
 a new job, bitovp requests `PRIVATE` for every output that inherits the primary
 ACL. No plan JSON edit is needed. Individual ACL overrides take precedence.
@@ -303,7 +303,7 @@ separately.
 ### AWS S3 with an IAM role
 
 In **Credentials**, save an **AWS S3 (role-based)** connection with the role
-ARN and bucket region. In the VOD wizard select it in **Sources**, **Outputs**,
+ARN and bucket region. In the VOD wizard select it in **Sources**, **Output**,
 or both, then enter the bucket and object path or output folder. Plans and
 presets reference the saved credential as `S3_ROLE_BASED`. Role-based
 destinations default to private access. A role-based delivery mirror uses a

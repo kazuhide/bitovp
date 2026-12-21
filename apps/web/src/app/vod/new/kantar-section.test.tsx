@@ -252,6 +252,18 @@ describe("EncodingOptionsSection — Kantar audio watermarking", () => {
 		expect(onPatch).toHaveBeenLastCalledWith({
 			kantar: { ...filledKantar, reportPrivate: undefined },
 		});
+		rerender(
+			<EncodingOptionsSection
+				state={{
+					...baseState,
+					output: { ...baseState.output, kind: "SFTP" },
+					kantar: filledKantar,
+				}}
+				onPatch={onPatch}
+				credentials={credentials}
+			/>,
+		);
+		expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
 	});
 
 	it("warns when the plan has no audio rendition (the validator rejects it)", () => {

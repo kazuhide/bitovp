@@ -5,6 +5,7 @@ import {
 	filterFamily,
 	HE_AAC_MAX_BITRATE,
 	isHeAac,
+	outputKindHasAcl,
 	QC_GATE_METRICS,
 	qcRuleSeverity,
 	supportsDolbyLoudness,
@@ -4217,33 +4218,35 @@ export function EncodingOptionsSection({
 									onChange={(e) => patchKantar({ reportPath: e.target.value })}
 								/>
 							</Field>
-							<div className="flex items-center gap-1">
-								<label
-									htmlFor="wz-kantar-report-private"
-									className="flex items-center gap-2 text-xs text-zinc-300"
-								>
-									<input
-										id="wz-kantar-report-private"
-										type="checkbox"
-										className="h-3.5 w-3.5 accent-emerald-600"
-										checked={kantar.reportPrivate ?? false}
-										onChange={(e) =>
-											patchKantar({
-												reportPrivate: e.target.checked ? true : undefined,
-											})
-										}
+							{outputKindHasAcl(state.output.kind) ? (
+								<div className="flex items-center gap-1">
+									<label
+										htmlFor="wz-kantar-report-private"
+										className="flex items-center gap-2 text-xs text-zinc-300"
+									>
+										<input
+											id="wz-kantar-report-private"
+											type="checkbox"
+											className="h-3.5 w-3.5 accent-emerald-600"
+											checked={kantar.reportPrivate ?? false}
+											onChange={(e) =>
+												patchKantar({
+													reportPrivate: e.target.checked ? true : undefined,
+												})
+											}
+										/>
+										{t("wizard.writeTheReportPrivatelyAclPrivate")}
+									</label>
+									<InfoHint
+										label={t("wizard.writeTheReportPrivatelyAclPrivateMore")}
+										text={t(
+											fileView
+												? "vodFlow.kantarReportPrivateHelp"
+												: "wizard.theProcessingReportIsOperationalDataSo",
+										)}
 									/>
-									{t("wizard.writeTheReportPrivatelyAclPrivate")}
-								</label>
-								<InfoHint
-									label={t("wizard.writeTheReportPrivatelyAclPrivateMore")}
-									text={t(
-										fileView
-											? "vodFlow.kantarReportPrivateHelp"
-											: "wizard.theProcessingReportIsOperationalDataSo",
-									)}
-								/>
-							</div>
+								</div>
+							) : null}
 						</div>
 					) : null}
 				</fieldset>

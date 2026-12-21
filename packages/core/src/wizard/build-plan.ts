@@ -1347,7 +1347,7 @@ export type WizardState = {
 		region?: string;
 		basePath: string;
 		publicRead: boolean;
-		/** False preserves an omitted ACL on import. New non-public writes default to PRIVATE. */
+		/** False preserves an omitted ACL on import. New non-public writes default to PRIVATE on supported outputs. */
 		explicitPrivateAcl?: boolean;
 		name: string;
 	};
@@ -2190,30 +2190,34 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			outputDeclFor(`mirror-${index + 1}`, mirror),
 		),
 	];
-	const supportsAcl = outputKindHasAcl(state.output.kind);
-	const acl = !supportsAcl
-		? undefined
-		: state.output.publicRead
-			? ("PUBLIC_READ" as const)
-			: state.output.explicitPrivateAcl === false
-				? undefined
-				: ("PRIVATE" as const);
+	const acl = state.output.publicRead
+		? ("PUBLIC_READ" as const)
+		: (state.output.explicitPrivateAcl ?? outputKindHasAcl(state.output.kind))
+			? ("PRIVATE" as const)
+			: undefined;
 	const destination = (
 		path: string,
 		override?: "PUBLIC_READ" | "PRIVATE" | null,
 	) => ({
 		outputKey: "origin",
 		path,
-		...(supportsAcl && (override === null ? undefined : (override ?? acl))
+		...((override === null ? undefined : (override ?? acl))
 			? { acl: override ?? acl }
 			: {}),
 	});
 
+	const supplementalAclSupported =
+		state.output.kind !== "AZURE" &&
+		state.output.kind !== "SFTP" &&
+		state.output.kind !== "AKAMAI_NETSTORAGE";
 	const supplements = qcOnly
 		? undefined
 		: state.supplements?.map(({ path, acl, ...item }): EncodingSupplement => {
 				if (item.kind === "SCTE35_TRIGGER") return item;
-				const output = destination(path === null ? ".." : (path ?? base), acl);
+				const output = destination(
+					path === null ? ".." : (path ?? base),
+					supplementalAclSupported ? acl : null,
+				);
 				if (item.kind === "BIF") return { ...item, destination: output };
 				const { inputFile, ...caption } = item;
 				const source = fileByKey.get(inputFile);
@@ -3258,7 +3262,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			credentialId: row.credentialId,
 			destination: destination(
 				`${base}${row.path ?? relPathByKey.get(row.muxingKey) ?? ""}`,
-				row.acl,
+				outputKindHasAcl(state.output.kind) ? row.acl : null,
 			),
 			name: str(row.name),
 			description: str(row.description),
@@ -3994,17 +3998,14 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 						channelName: state.kantar.channelName,
 						contentReference: state.kantar.contentReference,
 						serverUrl: state.kantar.serverUrl,
-						reportDestination: {
-							outputKey: "origin",
-							path: `${base}${state.kantar.reportPath}`,
-							// PRIVATE is a per-leg override; otherwise the report inherits
-							// the output's ACL exactly like every other destination.
-							...(state.kantar.reportPrivate
-								? { acl: "PRIVATE" as const }
-								: acl
-									? { acl }
-									: {}),
-						},
+						reportDestination: destination(
+							`${base}${state.kantar.reportPath}`,
+							outputKindHasAcl(state.output.kind)
+								? state.kantar.reportPrivate
+									? "PRIVATE"
+									: undefined
+								: null,
+						),
 					},
 				}
 			: {}),

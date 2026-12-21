@@ -54293,7 +54293,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard.tsx",
-						"anchor": "checked={state.output.publicRead}"
+						"anchor": "checked={output.publicRead}"
 					}
 				]
 			},
@@ -54674,7 +54674,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard.tsx",
-						"anchor": "checked={state.output.publicRead}"
+						"anchor": "checked={output.publicRead}"
 					}
 				]
 			},
@@ -57471,7 +57471,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard.tsx",
-						"anchor": "checked={state.output.publicRead}"
+						"anchor": "checked={output.publicRead}"
 					}
 				],
 				"payload": [
@@ -57591,7 +57591,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard.tsx",
-						"anchor": "checked={state.output.publicRead}"
+						"anchor": "checked={output.publicRead}"
 					}
 				],
 				"payload": [
@@ -60331,7 +60331,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard.tsx",
-						"anchor": "checked={state.output.publicRead}"
+						"anchor": "checked={output.publicRead}"
 					}
 				],
 				"payload": [
@@ -77567,7 +77567,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard.tsx",
-						"anchor": "checked={state.output.publicRead}"
+						"anchor": "checked={output.publicRead}"
 					}
 				]
 			}
@@ -89494,7 +89494,7 @@
 				"gui": [
 					{
 						"file": "apps/web/src/app/vod/new/wizard.tsx",
-						"anchor": "checked={state.output.publicRead}"
+						"anchor": "checked={output.publicRead}"
 					}
 				],
 				"payload": [

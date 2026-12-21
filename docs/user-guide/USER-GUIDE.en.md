@@ -289,7 +289,7 @@ At the top of the new-job screen, "What to create" selects what the job is for. 
 
 "Export files" starts with one MP4 that holds H.264 1080p video at 8 Mbps and AAC audio at 192 kbps.
 
-For a private S3 bucket, clear "ACL PUBLIC_READ (request public read access)". New streaming packages start with this box checked in "Outputs". For "Export files", leave it unchecked in "Destination".
+For a private S3 bucket, clear "ACL PUBLIC_READ (request public read access)". New streaming packages start with this box checked in "Output". For "Export files", leave it unchecked in "Destination".
 
 With the box unchecked on a new job, bitovp automatically requests `PRIVATE` for outputs that inherit this setting. You can do this without editing the plan JSON. Individual ACL overrides take precedence. Role-based S3 outputs default to private access. The checkbox is hidden for destinations without object ACLs, such as Azure.
 

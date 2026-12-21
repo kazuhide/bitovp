@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { compilePlan } from "../plan/compiler";
 import { type EncodingPlan, encodingPlanSchema } from "../plan/schema";
+import { loadPlan } from "../plan/test-support";
 import {
 	buildPlan,
 	DEFAULT_WIZARD_STATE,
@@ -66,11 +67,21 @@ it.each([
 	"AKAMAI_NETSTORAGE",
 ] as const)("never invents a destination ACL on %s", (kind) => {
 	const state = makeState(kind);
-	state.output.explicitPrivateAcl = true;
-	state.manifests.hlsOptions = { acl: "PRIVATE" };
 	const outputs = destinations(build(state));
 	expect(outputs).toHaveLength(4);
 	for (const output of outputs) expect(output).not.toHaveProperty("acl");
+});
+
+it("leaves grants already present in older Azure samples untouched on reopen", () => {
+	const state = makeState("AZURE");
+	state.output.publicRead = true;
+	const plan = build(state);
+	expect(destinations(plan).map((d) => d.acl)).toEqual(
+		Array(4).fill("PUBLIC_READ"),
+	);
+	const imported = tryImportPresetIntoWizard(plan);
+	if (!imported.ok) throw new Error("Could not import old Azure grants");
+	expect(build(imported.state)).toEqual(plan);
 });
 
 it("keeps a legacy omission on import, and applies PRIVATE on explicit selection", () => {
@@ -118,4 +129,33 @@ it("does not send a private S3 grant to a mirror without object ACL support", ()
 		expect(op.payload.acl).toBe("PRIVATE");
 		expect(op.payload.mirrorOutputAcls).toEqual([null]);
 	}
+});
+
+it.each([
+	"AZURE",
+	"SFTP",
+	"AKAMAI_NETSTORAGE",
+] as const)("drops a copied report ACL when switching to %s", (kind) => {
+	const state = makeState();
+	const original = loadPlan("kantar-audio-watermark");
+	if (!original.kantar) throw new Error("Missing watermark");
+	const { reportDestination, ...kantar } = original.kantar;
+	state.kantar = {
+		...kantar,
+		credentialId: state.output.credentialId,
+		reportPath: reportDestination.path,
+	};
+	const saved = build(state);
+	expect(saved.kantar?.reportDestination.acl).toBe("PRIVATE");
+	const imported = tryImportPresetIntoWizard(saved);
+	if (!imported.ok) throw new Error("Could not copy the report");
+	expect(imported.state.kantar?.reportPrivate).toBe(true);
+	imported.state.output.kind = kind;
+	const changed = build(imported.state);
+	expect(changed.kantar?.reportDestination).not.toHaveProperty("acl");
+	const report = compilePlan(changed).find(
+		(op) => op.kind === "CREATE_KANTAR_WATERMARK",
+	);
+	expect(report?.payload).toBeDefined();
+	expect(report?.payload).not.toHaveProperty("reportAcl");
 });

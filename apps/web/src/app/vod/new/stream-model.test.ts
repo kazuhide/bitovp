@@ -1,6 +1,11 @@
 import type { CredentialSummaryWire } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
-import type { WizardSources, WizardState } from "./build-plan";
+import {
+	buildPlan,
+	DEFAULT_WIZARD_STATE,
+	type WizardSources,
+	type WizardState,
+} from "./build-plan";
 import {
 	blankStream,
 	clearStreamReferences,
@@ -11,8 +16,36 @@ import {
 	nextStreamKey,
 	removeStream,
 	streamReferenceLabel,
+	withOutputCredential,
 	writeStream,
 } from "./stream-model";
+
+it("keeps an imported omission for the same credential and chooses private on a storage change", () => {
+	const legacy = {
+		...DEFAULT_WIZARD_STATE.output,
+		credentialId: "a",
+		publicRead: false,
+		explicitPrivateAcl: false,
+	};
+	const acl = (output: WizardState["output"]) =>
+		buildPlan({ ...DEFAULT_WIZARD_STATE, output }).muxings?.[0]?.destination
+			?.acl;
+	expect(acl(withOutputCredential(legacy, "S3", "a"))).toBeUndefined();
+	for (const kind of [
+		"S3",
+		"S3_ROLE_BASED",
+		"GCS",
+		"GENERIC_S3",
+		"GCS_SERVICE_ACCOUNT",
+	] as const) {
+		expect(acl(withOutputCredential(legacy, kind, "b")), kind).toBe("PRIVATE");
+	}
+	for (const kind of ["AZURE", "AKAMAI_NETSTORAGE", "SFTP"] as const) {
+		const unsupported = withOutputCredential(legacy, kind, "b");
+		expect(acl(unsupported), kind).toBeUndefined();
+		expect(acl(withOutputCredential(unsupported, "S3", "c"))).toBe("PRIVATE");
+	}
+});
 
 const sources: WizardSources = {
 	tracks: [

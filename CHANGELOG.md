@@ -64,6 +64,8 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Fixed
 
+- Clearing `PUBLIC_READ` in the VOD wizard now requests `PRIVATE` for outputs that inherit the setting, including new file exports. Imported plans preserve omitted ACLs and individual overrides. Choose [Use PRIVATE](docs/user-guide/VOD.md#output-access) to set a missing default without editing JSON.
+
 - Clear the submitted Live draft when a delayed autosave overlaps recovery of a lost creation response. Preserve later edits and drafts written by another tab during recovery.
 
 - Replay queued S3 Watch Folder events with AWS CLI v2 by passing the Lambda function name explicitly. A failed invocation leaves the message available for retry.

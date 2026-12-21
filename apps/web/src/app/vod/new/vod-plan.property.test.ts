@@ -322,7 +322,7 @@ it.each(
 							path: `delivery/${serial}/${stream}/${kind.toLowerCase()}`,
 							duration:
 								(stream === "v720" ? videoDuration : audioDuration) + index,
-							acl: privateOutput ? undefined : "PUBLIC_READ",
+							acl: privateOutput ? "PRIVATE" : "PUBLIC_READ",
 						})),
 					),
 				);

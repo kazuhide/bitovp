@@ -63,6 +63,7 @@ export function hasRecordedRoleOutputAcl(
 export function applyRoleOutputAcl(
 	op: CompiledOperation,
 	kinds: ReadonlyMap<string, OutputKind>,
+	options?: { compilingVod?: boolean },
 ): CompiledOperation {
 	const kindOf = (ref: string | string[] | undefined) =>
 		typeof ref === "string" ? kinds.get(ref) : undefined;
@@ -85,8 +86,10 @@ export function applyRoleOutputAcl(
 		primary &&
 		!outputKindHasAcl(primary) &&
 		explicitAcl(op.payload.acl);
-	const unsupportedDrmMirror =
-		isDrm &&
+	// A private primary must not add ACLs to unsupported mirrors. Resolve this
+	// when compiling VOD, without changing previously recorded requests or Live.
+	const unsupportedMirror =
+		(isDrm || (options?.compilingVod && op.payload.acl === "PRIVATE")) &&
 		mirrorRefs.some((ref, index) => {
 			const kind = kindOf(ref);
 			const inherited = previousMirrorAcls
@@ -100,7 +103,7 @@ export function applyRoleOutputAcl(
 		!hasRoleReport &&
 		!hasRoleAisa &&
 		!unsupportedDrmPrimary &&
-		!unsupportedDrmMirror
+		!unsupportedMirror
 	)
 		return op;
 
@@ -110,7 +113,7 @@ export function applyRoleOutputAcl(
 		(hasRoleMirror ||
 			primary === "S3_ROLE_BASED" ||
 			unsupportedDrmPrimary ||
-			unsupportedDrmMirror)
+			unsupportedMirror)
 	) {
 		// Resolve inherited mirror grants before the primary ACL is normalized.
 		payload.mirrorOutputAcls = mirrorRefs.map((ref, index) => {

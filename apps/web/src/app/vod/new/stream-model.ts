@@ -285,6 +285,9 @@ export function withOutputCredential(
 ): WizardState["output"] {
 	const supportsAcl = outputKindHasAcl(kind);
 	const enteringRoleBased = kind === "S3_ROLE_BASED" && output.kind !== kind;
+	const sameCredential =
+		kind === output.kind && credentialId === output.credentialId;
+	const publicRead = supportsAcl && !enteringRoleBased && output.publicRead;
 	return {
 		...output,
 		credentialId,
@@ -294,10 +297,14 @@ export function withOutputCredential(
 				? output.expectedAccountName
 				: undefined,
 		name: outputNameForKind(kind),
-		publicRead: supportsAcl && !enteringRoleBased && output.publicRead,
-		explicitPrivateAcl: supportsAcl
-			? enteringRoleBased || output.explicitPrivateAcl
-			: undefined,
+		publicRead,
+		// Omission belongs only to the restored destination.
+		explicitPrivateAcl:
+			!supportsAcl || publicRead
+				? undefined
+				: sameCredential
+					? output.explicitPrivateAcl
+					: true,
 	};
 }
 

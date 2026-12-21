@@ -120,10 +120,10 @@ describe("the state the file-output flow starts from", () => {
 
 	it("keeps the folder private", () => {
 		expect(FILE_OUTPUT_DEFAULT_STATE.output.publicRead).toBe(false);
-		// No access is asked for at all. Ticking the box in Destination is what asks.
 		expect(planOf(started).muxings[0]?.destination).toEqual({
 			outputKey: "origin",
 			path: "exports/",
+			acl: "PRIVATE",
 		});
 		expect(
 			planOf({ ...started, output: { ...started.output, publicRead: true } })

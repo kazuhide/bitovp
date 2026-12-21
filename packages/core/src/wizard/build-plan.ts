@@ -1347,7 +1347,7 @@ export type WizardState = {
 		region?: string;
 		basePath: string;
 		publicRead: boolean;
-		/** Retain an imported explicit PRIVATE ACL while public read is disabled. */
+		/** False preserves an omitted ACL on import. New non-public writes default to PRIVATE. */
 		explicitPrivateAcl?: boolean;
 		name: string;
 	};
@@ -2190,34 +2190,30 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			outputDeclFor(`mirror-${index + 1}`, mirror),
 		),
 	];
-	const acl = state.output.publicRead
-		? ("PUBLIC_READ" as const)
-		: state.output.explicitPrivateAcl
-			? ("PRIVATE" as const)
-			: undefined;
+	const supportsAcl = outputKindHasAcl(state.output.kind);
+	const acl = !supportsAcl
+		? undefined
+		: state.output.publicRead
+			? ("PUBLIC_READ" as const)
+			: state.output.explicitPrivateAcl === false
+				? undefined
+				: ("PRIVATE" as const);
 	const destination = (
 		path: string,
 		override?: "PUBLIC_READ" | "PRIVATE" | null,
 	) => ({
 		outputKey: "origin",
 		path,
-		...((override === null ? undefined : (override ?? acl))
+		...(supportsAcl && (override === null ? undefined : (override ?? acl))
 			? { acl: override ?? acl }
 			: {}),
 	});
 
-	const supplementalAclSupported =
-		state.output.kind !== "AZURE" &&
-		state.output.kind !== "SFTP" &&
-		state.output.kind !== "AKAMAI_NETSTORAGE";
 	const supplements = qcOnly
 		? undefined
 		: state.supplements?.map(({ path, acl, ...item }): EncodingSupplement => {
 				if (item.kind === "SCTE35_TRIGGER") return item;
-				const output = destination(
-					path === null ? ".." : (path ?? base),
-					supplementalAclSupported ? acl : null,
-				);
+				const output = destination(path === null ? ".." : (path ?? base), acl);
 				if (item.kind === "BIF") return { ...item, destination: output };
 				const { inputFile, ...caption } = item;
 				const source = fileByKey.get(inputFile);
@@ -3262,7 +3258,7 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			credentialId: row.credentialId,
 			destination: destination(
 				`${base}${row.path ?? relPathByKey.get(row.muxingKey) ?? ""}`,
-				outputKindHasAcl(state.output.kind) ? row.acl : null,
+				row.acl,
 			),
 			name: str(row.name),
 			description: str(row.description),

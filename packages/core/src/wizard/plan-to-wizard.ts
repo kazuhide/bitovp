@@ -12,6 +12,7 @@ import { internalHevcV2Schema } from "../plan/internal-hevc-v2";
 import { jsonValuesEqual as plansDeepEqual } from "../plan/json-equality";
 import { mediaFilterSchema } from "../plan/media-filters";
 import { qcGateSchema } from "../plan/qc-gate";
+import { outputKindHasAcl } from "../plan/role-output-acl";
 import {
 	captionStreamSchema,
 	DEFAULT_VMAF_MODEL,
@@ -2877,7 +2878,10 @@ export function planToWizardState(
 	const explicitPrivateAcl =
 		!publicRead &&
 		destinationRows.some((row) => readDestinationAcl(row) === "PRIVATE");
-	if (explicitPrivateAcl) state.output.explicitPrivateAcl = true;
+	// Omission is part of an imported plan. Keep it until the user changes the
+	// shared ACL or destination, even though new private outputs now set PRIVATE.
+	if (!publicRead && outputKindHasAcl(outputKind))
+		state.output.explicitPrivateAcl = explicitPrivateAcl;
 	const inheritedAcl = publicRead
 		? "PUBLIC_READ"
 		: explicitPrivateAcl

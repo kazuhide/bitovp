@@ -1367,10 +1367,53 @@ describe("VodWizard — the file-output flow", () => {
 				filename: "clip.mp4",
 				streamKey: "v1080",
 				additionalStreamKeys: ["a192"],
-				destination: expect.objectContaining({ path: "exports/" }),
+				destination: expect.objectContaining({
+					path: "exports/",
+					acl: "PRIVATE",
+				}),
 			}),
 		]);
 		expect(localStorage.getItem(fileDraft)).toBeNull();
+	});
+
+	it("respects an omitted ACL on copy until the public read checkbox changes", async () => {
+		const user = userEvent.setup();
+		const plan = buildPlan({
+			...ready,
+			output: { ...ready.output, explicitPrivateAcl: false },
+		});
+		renderWithQuery(<VodWizard copiedJob={{ id: "legacy-omission", plan }} />);
+		await screen.findByDisplayValue(ready.name);
+		await user.click(screen.getByRole("button", { name: "4. Output" }));
+		const acl = screen.getByRole("checkbox", { name: /ACL PUBLIC_READ/ });
+		const destination = () => JSON.parse(planJson()).muxings[0].destination;
+		expect(acl).toHaveAccessibleDescription(/no ACL/i);
+		expect(destination()).not.toHaveProperty("acl");
+		await user.click(acl);
+		expect(destination().acl).toBe("PUBLIC_READ");
+		await user.click(acl);
+		expect(acl).toHaveAccessibleDescription(/PRIVATE/);
+		expect(destination().acl).toBe("PRIVATE");
+	});
+
+	it("distinguishes a restored omission from an explicit PRIVATE file destination", async () => {
+		const user = userEvent.setup();
+		await restore({
+			...ready,
+			output: { ...ready.output, explicitPrivateAcl: false },
+		});
+		await user.click(screen.getByRole("button", { name: "4. Destination" }));
+		const acl = screen.getByRole("checkbox", { name: /ACL PUBLIC_READ/ });
+		const destination = () => JSON.parse(planJson()).muxings[0].destination;
+		expect(acl).not.toBeChecked();
+		expect(acl).toHaveAccessibleDescription(/no ACL/i);
+		expect(destination()).not.toHaveProperty("acl");
+		await user.click(screen.getByRole("button", { name: "Use PRIVATE" }));
+		expect(acl).not.toBeChecked();
+		expect(acl).toHaveAccessibleDescription(/PRIVATE/);
+		expect(acl).toHaveFocus();
+		expect(destination().acl).toBe("PRIVATE");
+		expect(screen.queryByRole("button", { name: "Use PRIVATE" })).toBeNull();
 	});
 
 	it("writes into the folder typed in Destination, and adds none for the job", async () => {

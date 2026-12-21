@@ -2805,7 +2805,9 @@ export function compilePlan(plan: EncodingPlan): CompiledOperation[] {
 	}
 
 	const outputKinds = vodOutputKinds(plan.outputs);
-	return ops.map((op) => applyRoleOutputAcl(op, outputKinds));
+	return ops.map((op) =>
+		applyRoleOutputAcl(op, outputKinds, { compilingVod: true }),
+	);
 }
 
 type RenditionMap = Map<string, PlanRendition>;

@@ -1350,7 +1350,11 @@ export type WizardState = {
 		/** False preserves an omitted ACL on import. New non-public writes default to PRIVATE on supported outputs. */
 		explicitPrivateAcl?: boolean;
 		/** A legacy plan may contain ACLs on storage no longer offering that control. */
-		legacyAclOrigin?: { kind: string; credentialId: string };
+		legacyAclOrigin?: {
+			kind: string;
+			credentialId: string;
+			reportAcl: "PUBLIC_READ" | "PRIVATE" | null;
+		};
 		name: string;
 	};
 	/**
@@ -4007,7 +4011,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 						serverUrl: state.kantar.serverUrl,
 						reportDestination: destination(
 							`${base}${state.kantar.reportPath}`,
-							state.kantar.reportPrivate ? "PRIVATE" : undefined,
+							supportsAcl
+								? state.kantar.reportPrivate
+									? "PRIVATE"
+									: undefined
+								: (original?.reportAcl ?? null),
 						),
 					},
 				}

@@ -2869,6 +2869,11 @@ export function planToWizardState(
 	if (kantar) state.kantar = kantar;
 	if (!outputKindHasAcl(outputKind)) {
 		state.output.legacyAclOrigin = {
+			reportAcl: readDestinationAcl({
+				destination: isRecord(raw.kantar)
+					? raw.kantar.reportDestination
+					: undefined,
+			}),
 			kind: outputKind,
 			credentialId: state.output.credentialId,
 		};

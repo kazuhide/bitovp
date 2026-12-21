@@ -2422,7 +2422,15 @@ export function createOrchestratorProcessor(deps: OrchestratorDeps) {
 					// A resume can reconcile the exact payload if the reply is lost.
 					const dispatchEntry: StepLogEntry = {
 						...entry,
-						payload: applyRoleOutputAcl(entry, outputKinds).payload,
+						payload: applyRoleOutputAcl(entry, outputKinds, {
+							// Materialize inherited private grants on first dispatch only.
+							// Previously attempted writes keep their recorded semantics.
+							compilingVod:
+								entry.status === "PENDING" &&
+								!hasStartAttempt &&
+								entry.request === undefined &&
+								!entry.resourceId,
+						}).payload,
 						status: "RUNNING",
 						startedAt: deps.now(),
 						error: undefined,

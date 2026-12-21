@@ -177,6 +177,13 @@ it("only retains a legacy report grant on its original non-ACL destination", () 
 	};
 	const plan = build(state);
 	if (!plan.kantar) throw new Error("Missing report");
+	const unmarked = tryImportPresetIntoWizard(plan);
+	if (!unmarked.ok || !unmarked.state.kantar)
+		throw new Error("Missing imported report");
+	unmarked.state.kantar.reportPrivate = true;
+	expect(build(unmarked.state).kantar?.reportDestination).not.toHaveProperty(
+		"acl",
+	);
 	plan.kantar.reportDestination.acl = "PRIVATE";
 	const imported = tryImportPresetIntoWizard(plan);
 	if (!imported.ok) throw new Error("Cannot restore old job");
@@ -233,4 +240,41 @@ it.each([
 		{},
 		{ acl: [{ permission: "PRIVATE" }] },
 	]);
+});
+
+it("reconstructs manual Smooth outputs without leaking internal mirror fields", () => {
+	const plan = build(makeState());
+	const op = initStepLog(compilePlan(plan)).find(
+		(row) => row.kind === "CREATE_MANIFEST_HLS",
+	);
+	if (!op) throw new Error("Missing manifest");
+	const rebuilt = manifestCurlSnapshot({
+		...op,
+		kind: "CREATE_MANIFEST_SMOOTH",
+		payload: { generationMode: "MANUAL" },
+		refs: { outputId: "output:origin", mirrorOutputIds: ["output:mirror"] },
+		request: {
+			refs: { outputId: "primary", mirrorOutputIds: ["mirror"] },
+			name: "Smooth",
+			serverManifestName: "media.ism",
+			clientManifestName: "video.ismc",
+			acl: "PRIVATE",
+			outputPath: "smooth/",
+			mirrorOutputAcls: [null],
+		},
+	});
+	if (!rebuilt) throw new Error("Missing Smooth output");
+	expect(rebuilt.request).toEqual({
+		serverManifestName: "media.ism",
+		clientManifestName: "video.ismc",
+		name: "Smooth",
+		outputs: [
+			{
+				outputId: "primary",
+				outputPath: "smooth/",
+				acl: [{ permission: "PRIVATE" }],
+			},
+			{ outputId: "mirror", outputPath: "smooth/" },
+		],
+	});
 });

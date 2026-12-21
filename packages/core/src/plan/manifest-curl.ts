@@ -39,19 +39,18 @@ export function manifestCurlSnapshot(
 		);
 	const kind = entry.kind;
 	let body: Body;
-	const defaultSmooth =
-		kind === "CREATE_MANIFEST_SMOOTH" &&
-		entry.payload.generationMode === "DEFAULT";
+	const smooth = kind === "CREATE_MANIFEST_SMOOTH";
+	const defaultSmooth = smooth && entry.payload.generationMode === "DEFAULT";
 	if (
 		kind === "CREATE_MANIFEST_HLS" ||
 		kind === "CREATE_MANIFEST_DASH" ||
-		defaultSmooth
+		smooth
 	) {
 		if (!snapshot) return undefined;
 		const outputId = id("outputId");
 		if (!outputId) return false;
 		body = pick(
-			defaultSmooth
+			smooth
 				? "serverManifestName clientManifestName name"
 				: kind === "CREATE_MANIFEST_HLS"
 					? globalHls

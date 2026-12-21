@@ -2105,6 +2105,46 @@ describe("orchestrator processor", () => {
 		);
 	});
 
+	it("normalizes unattempted private VOD writes from a legacy mirror journal before sending", async () => {
+		const plan = structuredClone(basePlan);
+		plan.bitmovin.accountId = ACCOUNT_ID;
+		const output = plan.outputs[0];
+		if (!output) throw new Error("Missing origin");
+		plan.outputs.push({
+			kind: "AZURE",
+			key: "copy",
+			name: "Copy",
+			credentialId: output.credentialId,
+			container: "delivery",
+		});
+		plan.deliveryMirrors = [{ outputKey: "copy" }];
+		for (const row of [...plan.muxings, ...plan.manifests])
+			if (row.destination) row.destination.acl = "PRIVATE";
+		const history = initStepLog(compilePlan(plan));
+		for (const row of history) {
+			delete row.payload.mirrorOutputAcls;
+			if (row.kind === "CREATE_OUTPUT_AZURE") {
+				row.status = "DONE";
+				row.resourceId = "azure-output";
+			}
+		}
+		const h = setup({ plan, stepLog: history });
+		await expect(h.processor({ encodingJobId: JOB_ID })).resolves.toMatchObject(
+			{ status: "FINISHED" },
+		);
+		const destination = expect.objectContaining({
+			acl: "PRIVATE",
+			mirrorOutputAcls: [null],
+		});
+		expect(h.sdk.createFmp4Muxing).toHaveBeenCalledWith(
+			expect.any(String),
+			expect.objectContaining({ destination }),
+		);
+		expect(h.sdk.createHlsManifest).toHaveBeenCalledWith(
+			expect.objectContaining({ destination }),
+		);
+	});
+
 	it("persists the exact caption key from its executed S3 input", async () => {
 		const inputPath = "archive/scene.ts?key=wide";
 		const plan = structuredClone(basePlan);

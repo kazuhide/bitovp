@@ -626,6 +626,12 @@ function outputState(
 				? (o.credentialId ?? "")
 				: "",
 		kind: o.kind,
+		...(o.kind === "S3" &&
+		plan.deliveryMirrors?.some(
+			(m) => m.outputKey === o.key && m.acl === "PRIVATE",
+		)
+			? { privateS3Mirror: true }
+			: {}),
 		publicRead,
 		...privateAcl,
 		bucket: bucket ?? "",

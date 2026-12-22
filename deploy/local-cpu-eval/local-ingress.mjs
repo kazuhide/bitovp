@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const tunnel =
 	/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/;
 const metrics = "http://ingress:20241/quicktunnel";
+export const initialDnsWaitMs = 600_000;
 
 export function startTime(value, now = Date.now()) {
 	if (value === undefined) return now;
@@ -133,7 +134,7 @@ export async function probeIngress(
 	// Only an unbroken sequence of initial DNS errors gets the longer
 	// window. The first HTTP response or any other error starts the usual
 	// 20-second budget, and subsequent DNS failures cannot extend it.
-	const dnsEnd = now() + 300_000;
+	const dnsEnd = now() + initialDnsWaitMs;
 	let httpEnd;
 	for (;;) {
 		const before = now();

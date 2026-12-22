@@ -14,45 +14,11 @@ import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import {
 	evidenceValuesEqual,
 	type ResumeReport,
+	redactIntentDossier,
 	validateReportEnvelope,
 } from "./resume-evidence";
 
-type RecoveryIntentEvidence = {
-	recoveryOwner: string | null;
-	events?: Array<{ eventType: string; details: unknown }>;
-};
-
-/** Use one projection for both the portable report and the seal-time DB read. */
-export function redactIntentDossier<T extends RecoveryIntentEvidence>(
-	rows: readonly T[],
-): T[] {
-	return rows.map((row) => ({
-		...row,
-		recoveryOwner: row.recoveryOwner === null ? null : REDACTED,
-		...(row.events
-			? {
-					events: row.events.map((event) => {
-						if (
-							event.eventType !== "RECOVERY_CLAIMED" ||
-							event.details === null ||
-							typeof event.details !== "object" ||
-							Array.isArray(event.details) ||
-							typeof (event.details as { owner?: unknown }).owner !== "string"
-						) {
-							return event;
-						}
-						return {
-							...event,
-							details: {
-								...(event.details as Record<string, unknown>),
-								owner: REDACTED,
-							},
-						};
-					}),
-				}
-			: {}),
-	})) as T[];
-}
+export { redactIntentDossier } from "./resume-evidence";
 
 /**
  * The durable half of a verification run (re-audit 2026-08-29 HIGH-7, GO 11).

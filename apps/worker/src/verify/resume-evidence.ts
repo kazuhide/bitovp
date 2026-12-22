@@ -4,6 +4,7 @@ import {
 	isVerificationIntentKind,
 	isVerificationIntentState,
 	LIVE_EVIDENCE_VERSION,
+	REDACTED,
 	type VerificationIntentCleanupState,
 	type VerificationIntentKind,
 	type VerificationIntentState,
@@ -410,6 +411,86 @@ export async function buildEvidenceManifest(input: {
 
 const sha256 = (value: string): string =>
 	createHash("sha256").update(value).digest("hex");
+
+// The producer creates one owner per ledger. Restart recovery, dispatch
+// leases and portable placeholders must never authorize a release.
+const producerOwner =
+	/^verify:[1-9][0-9]*:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+type RecoveryIntentEvidence = {
+	recoveryOwner: string | null;
+	events?: Array<{ eventType: string; details: unknown }>;
+};
+
+/** Use one projection for both the portable report and the seal-time DB read. */
+export function redactIntentDossier<T extends RecoveryIntentEvidence>(
+	rows: readonly T[],
+): T[] {
+	return rows.map((row) => ({
+		...row,
+		recoveryOwner: row.recoveryOwner === null ? null : REDACTED,
+		...(row.events
+			? {
+					events: row.events.map((event) => {
+						if (
+							event.eventType !== "RECOVERY_CLAIMED" ||
+							event.details === null ||
+							typeof event.details !== "object" ||
+							Array.isArray(event.details) ||
+							typeof (event.details as { owner?: unknown }).owner !== "string"
+						) {
+							return event;
+						}
+						const { owner } = event.details as { owner: string };
+						return {
+							...event,
+							details: {
+								...(event.details as Record<string, unknown>),
+								owner: REDACTED,
+								// Bind the per-process UUID without disclosing the owner.
+								...(producerOwner.test(owner)
+									? { ownerSha256: sha256(owner) }
+									: {}),
+							},
+						};
+					}),
+				}
+			: {}),
+	})) as T[];
+}
+
+// Check the raw DB values before applying the exact seal-time projection.
+// A normal in-process teardown may recheck an unresolved TERMINAL row.
+// Its generation includes the earlier dispatch reservation.
+function producerClaimsOnly(rows: ResumeEvidenceIntentRow[]) {
+	let producer: string | undefined;
+	for (const row of rows) {
+		if (row.recoveryOwner !== null || row.recoveryLeaseUntil !== null)
+			return false;
+		let claimed = false;
+		for (const event of row.events) {
+			if (event.eventType !== "RECOVERY_CLAIMED") continue;
+			const d = event.details;
+			if (
+				claimed ||
+				!isRecord(d) ||
+				typeof d.owner !== "string" ||
+				!producerOwner.test(d.owner) ||
+				(producer !== undefined && d.owner !== producer) ||
+				"ownerSha256" in d ||
+				d.generation !== row.recoveryGeneration ||
+				row.recoveryGeneration < 1 ||
+				!isIsoDate(d.leaseUntil) ||
+				!isVerificationIntentState(event.fromState) ||
+				event.fromState !== event.toState
+			)
+				return false;
+			producer = d.owner;
+			claimed = true;
+		}
+	}
+	return true;
+}
 
 function canonical(value: unknown): string {
 	if (value instanceof Date) {
@@ -1019,6 +1100,14 @@ export function validateSealedReportAuthority(input: {
 			{ ...baseAudit, reportSha256: digest, seal },
 		);
 	}
+	if (!producerClaimsOnly(row.intents)) {
+		return authorityFail(
+			"RESOURCE_INTENTS_RECOVERED",
+			"paid-resource intents contain an active lease or an unverified recovery claim",
+			baseAudit,
+		);
+	}
+	const projectedIntents = redactIntentDossier(row.intents);
 	const envelope = validateReportEnvelope({
 		reportJson: row.reportJson,
 		reportMarkdown: row.reportMarkdown,
@@ -1031,7 +1120,7 @@ export function validateSealedReportAuthority(input: {
 		retentionUntil: row.retentionUntil.toISOString(),
 		outcomes: row.outcomes,
 		counts: row.counts,
-		resourceIntents: row.intents,
+		resourceIntents: projectedIntents,
 		expectedRunId: input.runId,
 	});
 	if (!envelope.ok) {
@@ -1068,7 +1157,7 @@ export function validateSealedReportAuthority(input: {
 			baseAudit,
 		);
 	}
-	if (canonical(report.resourceIntents) !== canonical(row.intents)) {
+	if (canonical(report.resourceIntents) !== canonical(projectedIntents)) {
 		return authorityFail(
 			"DB_RESOURCE_INTENTS_MISMATCH",
 			"database paid-resource intents differ from the sealed report dossier",

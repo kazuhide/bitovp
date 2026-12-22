@@ -15,7 +15,11 @@ import {
 	muxingStreamKeys,
 } from "../plan/muxing-streams";
 import { hasDecodedAudio, nielsenOperation } from "../plan/nielsen";
-import { applyRoleOutputAcl, vodOutputKinds } from "../plan/role-output-acl";
+import {
+	applyRoleOutputAcl,
+	outputKindHasAcl,
+	vodOutputKinds,
+} from "../plan/role-output-acl";
 import { AUDIO_CODECS, type PlanRendition } from "../plan/schema";
 import { implicitDashAudioTracks } from "../plan/track-metadata";
 import { isAisaManagedLivePlan } from "./aisa";
@@ -1292,6 +1296,33 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 		refs: { encodingId: ENCODING_STEP },
 	});
 
+	// Mirror refs omit the leg that is already primary. Resolve by ref after
+	// compiling all writers (including subtitles and DRM), never by plan index.
+	if (plan.deliveryMirrors?.length) {
+		const privateRefs = new Set(
+			plan.deliveryMirrors
+				.filter((m) => m.acl === "PRIVATE")
+				.map((m) => `output:${m.outputKey}`),
+		);
+		for (const { refs, payload } of ops) {
+			const mirrors = refs.mirrorOutputIds;
+			if (!Array.isArray(mirrors)) continue;
+			const prior = Array.isArray(payload.mirrorOutputAcls)
+				? payload.mirrorOutputAcls
+				: undefined;
+			const grants = mirrors.map((ref, i) => {
+				const kind = outputKinds.get(ref);
+				const grant = prior ? prior[i] : payload.acl;
+				// Do not propagate a private default to MSL et al. Preserve the
+				// existing wire contract for an explicitly public Live destination.
+				if (grant === "PRIVATE" && kind && !outputKindHasAcl(kind)) return null;
+				if (kind === "S3" && (privateRefs.has(ref) || !grant)) return "PRIVATE";
+				return grant ?? null;
+			});
+			if (prior || grants.some((grant) => grant !== (payload.acl ?? null)))
+				payload.mirrorOutputAcls = grants;
+		}
+	}
 	return ops;
 }
 

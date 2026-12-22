@@ -4,6 +4,7 @@ import {
 	hasAisaLiveBinding,
 	historicalLiveChannelPlanSchema,
 	joinManifestPath,
+	type LiveToVodCreateIntent,
 	type LiveToVodErrorCode,
 	type LiveToVodFamily,
 	type LiveToVodFamilyRecord,
@@ -18,6 +19,7 @@ import {
 	priorRollManifestFiles,
 	redactSecrets,
 	resolveLiveToVodTarget,
+	type StepLogEntry,
 	stepLogSchema,
 } from "@bitovp/core";
 import { LiveToVodFenceError, persistLiveToVodAttempt } from "@bitovp/db";
@@ -65,6 +67,31 @@ class LiveToVodStaleAttemptError extends Error {
 		super("live-to-VOD attempt lost its exact channel/run fence");
 		this.name = "LiveToVodStaleAttemptError";
 	}
+}
+
+// Use the recorded writers, just as we use their paths. A new manifest
+// may be public only for the same output and family, with unanimous opt-in.
+function recordingManifestAcl(
+	entries: readonly StepLogEntry[],
+	outputKey: string,
+	family: LiveToVodFamily,
+) {
+	const ref = `output:${outputKey}`;
+	let matched = false;
+	for (const { kind, status, refs, payload } of entries) {
+		if (kind !== `CREATE_MANIFEST_${family}`) continue;
+		const index = Array.isArray(refs.mirrorOutputIds)
+			? refs.mirrorOutputIds.indexOf(ref)
+			: -1;
+		if (refs.outputId !== ref && index < 0) continue;
+		const acl =
+			index >= 0 && Array.isArray(payload.mirrorOutputAcls)
+				? payload.mirrorOutputAcls[index]
+				: payload.acl;
+		if (status !== "DONE" || acl !== "PUBLIC_READ") return "PRIVATE";
+		matched = true;
+	}
+	return matched ? "PUBLIC_READ" : "PRIVATE";
 }
 
 function familyManifestId(family: LiveToVodFamilyRecord): string | undefined {
@@ -710,10 +737,23 @@ export function createLiveToVodAction(
 		const ownerToken = randomUUID();
 		const manifestNameFor = (family: LiveToVodFamily): string =>
 			nameFor(family);
+		const newIntent = (family: LiveToVodFamily): LiveToVodCreateIntent => ({
+			ownerToken,
+			status: "CREATE_PENDING",
+			requestedAt: deps.now(),
+			...(target.kind === "S3"
+				? { acl: recordingManifestAcl(entries, outputKey, family) }
+				: {}),
+		});
 		const createFor = async (
 			identity: LiveToVodProviderIdentity,
+			intent: LiveToVodCreateIntent,
 			allowCreate: boolean,
 		): Promise<string> => {
+			// Reconstruct the exact stamped request. An older S3 intent without
+			// an ACL can be looked up but can never authorize a new write.
+			if (allowCreate && target.kind === "S3" && !intent.acl)
+				throw new Error("Missing S3 manifest ACL on a new create intent");
 			const isHls = identity.manifestName.endsWith(".m3u8");
 			const create = isHls
 				? sdk.createDefaultHlsManifest
@@ -731,6 +771,7 @@ export function createLiveToVodAction(
 					destination: {
 						outputId: identity.outputId,
 						outputPath: identity.outputPath,
+						...(intent.acl ? { acl: intent.acl } : {}),
 					},
 					strictIdentity: true,
 					allowCreate,
@@ -859,7 +900,7 @@ export function createLiveToVodAction(
 						const identity = familyProviderIdentity(entry);
 						if (!identity || !("createIntent" in entry && entry.createIntent))
 							throw new RetiredLiveToVodOutputError(outputError);
-						existingId = await createFor(identity, false);
+						existingId = await createFor(identity, entry.createIntent, false);
 						entry = {
 							type: family,
 							status: "CREATED",
@@ -985,11 +1026,7 @@ export function createLiveToVodAction(
 								outputPath: path,
 								manifestName: manifestNameFor(family),
 							};
-							intent = {
-								ownerToken,
-								status: "CREATE_PENDING",
-								requestedAt: deps.now(),
-							};
+							intent = newIntent(family);
 							entry = {
 								type: family,
 								status: "PENDING",
@@ -1004,7 +1041,7 @@ export function createLiveToVodAction(
 						stage = ownsCreate ? "create" : "lookup";
 						let manifestId: string;
 						try {
-							manifestId = await createFor(identity, ownsCreate);
+							manifestId = await createFor(identity, intent, ownsCreate);
 						} catch (err) {
 							if (
 								err instanceof ManifestCreateNotAuthorizedError &&
@@ -1017,11 +1054,7 @@ export function createLiveToVodAction(
 									outputPath: path,
 									manifestName: manifestNameFor(family),
 								};
-								intent = {
-									ownerToken,
-									status: "CREATE_PENDING",
-									requestedAt: deps.now(),
-								};
+								intent = newIntent(family);
 								entry = {
 									type: family,
 									status: "PENDING",
@@ -1030,7 +1063,7 @@ export function createLiveToVodAction(
 								};
 								await save(replaceFamily(index, entry));
 								stage = "create";
-								manifestId = await createFor(identity, true);
+								manifestId = await createFor(identity, intent, true);
 							} else {
 								throw err;
 							}

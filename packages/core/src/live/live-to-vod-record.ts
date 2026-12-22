@@ -99,6 +99,8 @@ export type LiveToVodProviderIdentity = z.infer<
 export const liveToVodCreateIntentSchema = z
 	.object({
 		ownerToken: z.string().min(1),
+		/** Part of the provider request stamp. Absent on legacy and non-S3 intents. */
+		acl: z.enum(["PRIVATE", "PUBLIC_READ"]).optional(),
 		status: z.enum(["CREATE_PENDING", "LOOKUP_UNKNOWN"]),
 		requestedAt: z.string().min(1),
 		errorCode: liveToVodErrorCodeSchema.optional(),

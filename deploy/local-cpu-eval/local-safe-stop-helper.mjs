@@ -15,7 +15,12 @@ import {
 	databaseBlockers,
 	fence,
 } from "../aws-cpu-demo/host-scripts/workload.mjs";
-import { ingressStatus, probeIngress, startTime } from "./local-ingress.mjs";
+import {
+	ingressStatus,
+	initialDnsWaitMs,
+	probeIngress,
+	startTime,
+} from "./local-ingress.mjs";
 
 const worker = new URL("../../apps/worker/", import.meta.url);
 const workerPackage = new URL("package.json", worker);
@@ -291,14 +296,14 @@ if (
 	const write = (line) => process.stdout.write(`${line}\n`);
 	// Last resort if a driver cannot settle. Closing the process also tears
 	// down the dedicated database connection and rolls the transaction back.
-	// Probe allows 30s tunnel + 45s snapshot + 300s initial DNS + 20s HTTP,
-	// plus the final identity and isolation checks.
+	// In addition to initial DNS, allow 30s for the tunnel, 45s for the
+	// snapshot, 20s for HTTP and 15s for final identity and isolation checks.
+	const probe = initialDnsWaitMs + 110_000;
 	const timeout = setTimeout(() => {
 		write("ERROR TIMEOUT");
 		process.exit(1);
-	}, { status: 30000, off: 50000, probe: 410000, check: 60000 }[
-		process.argv[2]
-	] ?? 540000);
+	}, { status: 30000, off: 50000, probe, check: 60000 }[process.argv[2]] ??
+		540000);
 	try {
 		process.exitCode = await main(
 			process.argv.slice(2),

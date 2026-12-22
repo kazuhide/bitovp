@@ -653,7 +653,13 @@ export const liveChannelPlanSchema = z
 		 * (not `.default([])`) for the same golden-stability reason as VOD.
 		 */
 		deliveryMirrors: z
-			.array(z.strictObject({ outputKey: refKey }))
+			.array(
+				z.strictObject({
+					outputKey: refKey,
+					// An S3 mirror can opt out of a public primary. Never broaden access.
+					acl: z.literal("PRIVATE").optional(),
+				}),
+			)
 			.min(1)
 			.optional(),
 		ingest: z.array(liveIngestSchema),
@@ -706,6 +712,17 @@ export const liveChannelPlanSchema = z
 		start: liveStartSchema,
 	})
 	.superRefine((plan, ctx) => {
+		for (const [index, mirror] of (plan.deliveryMirrors ?? []).entries()) {
+			if (
+				mirror.acl &&
+				!plan.outputs.some((o) => o.key === mirror.outputKey && o.kind === "S3")
+			)
+				ctx.addIssue({
+					code: "custom",
+					path: ["deliveryMirrors", index, "acl"],
+					message: "A private mirror override requires an AWS S3 output",
+				});
+		}
 		if (
 			plan.originPlayback &&
 			(isAisaManagedLivePlan(plan) ||

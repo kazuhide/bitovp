@@ -71,6 +71,20 @@ stereo AAC renditions in one HLS audio group on S3. The Custom fixture inherits
 the input frame rate and publishes HLS and DASH. Both scenarios use the run's
 configured feeder and shutdown budget.
 
+The Live verifier requests `PRIVATE` for AWS S3 media and manifests. Use
+`--live-public-read` only for intentional public playback with non-sensitive
+test media. On S3, Live-to-VOD requests public access only if all recorded
+Live manifests for the same output and format explicitly requested it.
+Otherwise it requests `PRIVATE`. Check stored object ACLs separately.
+
+A Live delivery mirror can restrict its AWS S3 copy by setting
+`deliveryMirrors[].acl` to `PRIVATE`. No mirror override can grant public
+access. The verifier sets this restriction by default even when the primary
+uses a different storage provider. The private default does not propagate
+to mirrors without ACL support. Explicit public delivery settings for
+other providers remain unchanged. For recordings started before the
+upgrade, lookup uses the original request, even if it omitted the ACL.
+
 For a single pass, add `--live-feed-seconds 45 --live-feed-once` to the selected
 Live run. Stage a longer `VERIFY_SOURCE_OBJECT` (for example, 90 seconds of
 H.264 video and stereo AAC with known start times, complete packets and no
@@ -108,6 +122,13 @@ a fresh PASS, a retained plan and result, and terminal, cleaned resource records
 A missing outcome or a SKIP or WARN for a required scenario blocks acceptance.
 For protected VOD outputs, the declared DRM checks must also be observed.
 Unselected scenarios and unrelated optional checks can still appear as SKIP.
+
+The producer can recheck an unresolved encoding during its own teardown.
+The report masks the claim owner and binds the original producer identifier
+with `ownerSha256`. Readback checks the raw owner, generation and released
+lease before comparing the same masked record. A restart recovery cannot
+qualify. If a previous report has a masked claim without a digest, keep the
+original evidence and obtain a new verification run for release.
 
 The final database write saves the report with its validated fingerprint and
 account identity. Recovery can read those values from the sealed record after

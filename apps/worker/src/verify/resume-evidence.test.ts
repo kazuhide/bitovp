@@ -19,6 +19,7 @@ import {
 	type ResumeEvidenceRow,
 	sealKeyringFromEnv,
 } from "./resume-evidence";
+import { redactIntentDossier } from "./run-record";
 import type { RunReport } from "./runner";
 
 const sha256 = (value: string): string =>
@@ -186,6 +187,109 @@ function resealFixture(f: EvidenceFixture): void {
 		`${seal}\n`,
 	);
 }
+
+const PRODUCER = "verify:43210:534db235-bf27-44bb-81a2-611033cc216a";
+
+function withTeardownClaim() {
+	const f = fixture();
+	const closure = {
+		verificationKey: "verify:release-run-a:fixed:VOD_JOB",
+		requestSha256: "d".repeat(64),
+		state: "TERMINAL" as const,
+		cleanupState: "NEVER_CREATED" as const,
+		providerIds: [],
+		possiblyCreatedKeys: [],
+		cleanedResourceKeys: [],
+		candidates: null,
+		readback: { neverSent: true },
+	};
+	const details = {
+		owner: PRODUCER,
+		generation: 2,
+		leaseUntil: "2026-08-31T00:15:59.000Z",
+	};
+	const intent = {
+		id: "10000000-0000-4000-8000-000000000002",
+		scenario: "fixed",
+		kind: "VOD_JOB" as const,
+		...closure,
+		resourceName: "fixed",
+		localId: null,
+		providerId: null,
+		closureDigest: verificationIntentClosureDigest(closure),
+		error: null,
+		recoveryOwner: null,
+		recoveryLeaseUntil: null,
+		recoveryGeneration: 2,
+		events: [
+			{
+				sequence: 1,
+				eventType: "RECOVERY_CLAIMED",
+				fromState: "TERMINAL",
+				toState: "TERMINAL",
+				cleanupState: null,
+				details,
+				createdAt: new Date("2026-08-31T00:00:59.000Z"),
+			},
+		],
+	};
+	f.row.intents = [intent];
+	f.report.resourceIntents = redactIntentDossier([intent]);
+	resealFixture(f);
+	return { f, details, intent };
+}
+
+describe("sealed teardown claim readback", () => {
+	it("compares the raw DB claim with the same masked producer projection used at seal time", async () => {
+		const { f, details } = withTeardownClaim();
+		expect(f.reportJson).not.toContain(PRODUCER);
+		expect(details.owner).toBe(PRODUCER);
+		await expect(f.run()).resolves.toMatchObject({ ok: true });
+		expect(f.report.resourceIntents?.[0]?.events?.[0]?.details).toMatchObject({
+			owner: "[REDACTED]",
+			ownerSha256: sha256(PRODUCER),
+		});
+	});
+
+	it.each([
+		{ owner: "verify-recover:release-run-a:operator" },
+		{ owner: PRODUCER.replace("43210", "54321") },
+		{ owner: "verify-dispatch:other" },
+		{ owner: "[REDACTED]" },
+		{ owner: null },
+		{ owner: "" },
+		{ ownerSha256: sha256(PRODUCER) },
+		{ generation: 3 },
+		{ leaseUntil: "2026-08-31T00:16:01.000Z" },
+		{ extra: true },
+	])("does not hide any change to a persisted claim, case %#", async (change) => {
+		const { f, details } = withTeardownClaim();
+		Object.assign(details, change);
+		await expect(f.run()).resolves.toMatchObject({ ok: false });
+	});
+
+	it.each([
+		{ recoveryOwner: PRODUCER },
+		{ recoveryLeaseUntil: "2026-09-01T00:01:00.000Z" },
+		{ recoveryGeneration: 3 },
+	])("rejects inconsistent recovery state, case %#", async (state) => {
+		const { f, intent } = withTeardownClaim();
+		Object.assign(intent, state);
+		await expect(f.run()).resolves.toMatchObject({ ok: false });
+	});
+
+	it.each([
+		"verify-recover:release-run-a:operator",
+		"other",
+		"verify:bad-id",
+	])("rejects a masked claim that wasn't made by the producer, case %#", async (owner) => {
+		const { f, intent, details } = withTeardownClaim();
+		details.owner = owner;
+		f.report.resourceIntents = redactIntentDossier([intent]);
+		resealFixture(f);
+		await expect(f.run()).resolves.toMatchObject({ ok: false });
+	});
+});
 
 describe("loadResumeEvidence", () => {
 	it("retains a sealed release refusal as auditable evidence", async () => {

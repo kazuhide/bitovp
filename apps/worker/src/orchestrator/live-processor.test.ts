@@ -8533,6 +8533,66 @@ describe("live-to-VOD", () => {
 	}
 
 	it.each([
+		["primary", "PUBLIC_READ"],
+		["unrelated", "PRIVATE"],
+		["mirror", "PUBLIC_READ"],
+		["private mirror", "PRIVATE"],
+		["mixed", "PRIVATE"],
+	] as const)("uses the recorded S3 ACL for the same output and family (%s)", async (source, expected) => {
+		const t = stoppedChannel(finishedManifests());
+		const entries = t.row.stepLog as StepLogEntry[];
+		const hls = entries.find((e) => e.kind === "CREATE_MANIFEST_HLS");
+		if (!hls) throw new Error("Missing fixture HLS manifest");
+		hls.payload.acl = "PUBLIC_READ";
+		if (source === "mirror" || source === "private mirror")
+			hls.refs.mirrorOutputIds = ["output:origin"];
+		if (source === "unrelated" || hls.refs.mirrorOutputIds)
+			hls.refs.outputId = "output:other";
+		if (source === "private mirror") hls.payload.mirrorOutputAcls = ["PRIVATE"];
+		if (source === "mixed")
+			entries.push({
+				...hls,
+				step: "manifest:private",
+				payload: { ...hls.payload, acl: "PRIVATE" },
+			});
+		await t.actions.liveToVod(CHANNEL_ID, {});
+		expect(
+			vi.mocked(t.sdk.createDefaultHlsManifest).mock.calls[0]?.[0].destination
+				.acl,
+		).toBe(expected);
+		expect(
+			vi.mocked(t.sdk.createDefaultDashManifest).mock.calls[0]?.[0].destination
+				.acl,
+		).toBe("PRIVATE");
+	});
+
+	it("does not introduce ACLs when rolling a generic S3-compatible output", async () => {
+		const t = stoppedChannel(finishedManifests());
+		const plan = liveChannelPlanSchema.parse(t.row.plan);
+		plan.outputs = [
+			{
+				key: "origin",
+				kind: "GENERIC_S3",
+				credentialId: OTHER_ACCOUNT_ID,
+				name: "Generic S3",
+				bucket: "test",
+			},
+		];
+		t.row.plan = plan;
+		for (const e of t.row.stepLog as StepLogEntry[])
+			if (e.kind === "CREATE_OUTPUT_S3") e.kind = "CREATE_OUTPUT_GENERIC_S3";
+		await t.actions.liveToVod(CHANNEL_ID, {});
+		for (const create of [
+			t.sdk.createDefaultHlsManifest,
+			t.sdk.createDefaultDashManifest,
+		]) {
+			expect(
+				vi.mocked(create).mock.calls[0]?.[0].destination,
+			).not.toHaveProperty("acl");
+		}
+	});
+
+	it.each([
 		"HLS",
 		"DASH",
 	] as const)("passes durable manifest-only ownership through the installed SDK for %s recording finalization", async (family) => {
@@ -8575,6 +8635,9 @@ describe("live-to-VOD", () => {
 			await t.actions.liveToVod(CHANNEL_ID, { manifests: [family] });
 			expect((t.row.liveToVod as LiveToVodRecord).status).toBe("FINISHED");
 			const created = posts.find((post) => post.path.endsWith("/default"));
+			expect(created?.body.outputs).toMatchObject([
+				{ outputId: "bm-output-origin", acl: [{ permission: "PRIVATE" }] },
+			]);
 			expect(created?.body.customData).toMatchObject({
 				bitovp: {
 					job: CHANNEL_ID,
@@ -8848,6 +8911,7 @@ describe("live-to-VOD", () => {
 			name: expect.stringContaining("VOD HLS"),
 			destination: {
 				outputId: "bm-output-origin",
+				acl: "PRIVATE",
 				outputPath: expect.any(String),
 			},
 			strictIdentity: true,
@@ -8915,7 +8979,11 @@ describe("live-to-VOD", () => {
 		expect(t.sdk.createDefaultHlsManifest).not.toHaveBeenCalled();
 		expect(t.sdk.createDefaultDashManifest).toHaveBeenCalledWith(
 			expect.objectContaining({
-				destination: { outputId: "bm-output-origin", outputPath: "output" },
+				destination: {
+					outputId: "bm-output-origin",
+					acl: "PRIVATE",
+					outputPath: "output",
+				},
 			}),
 		);
 		const record = t.row.liveToVod as { manifests: { url: string }[] };
@@ -8976,6 +9044,7 @@ describe("live-to-VOD", () => {
 			expect.objectContaining({
 				destination: {
 					outputId: "bm-output-origin",
+					acl: "PRIVATE",
 					outputPath: "output/live-rtmp-simple",
 				},
 			}),
@@ -9012,6 +9081,7 @@ describe("live-to-VOD", () => {
 				manifestName: "vod.m3u8",
 				destination: {
 					outputId: "bm-output-origin",
+					acl: "PRIVATE",
 					outputPath: outputPrefix,
 				},
 			}),
@@ -9069,6 +9139,7 @@ describe("live-to-VOD", () => {
 				// Same PATH — the muxings did not move. Only the FILE differs.
 				destination: {
 					outputId: "bm-output-origin",
+					acl: "PRIVATE",
 					outputPath: "output/live-rtmp-simple",
 				},
 			}),
@@ -9760,6 +9831,7 @@ describe("live-to-VOD", () => {
 					manifestName: "vod.m3u8",
 					destination: {
 						outputId: "bm-output-origin",
+						acl: "PRIVATE",
 						outputPath: vodPath,
 					},
 				}),

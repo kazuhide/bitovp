@@ -460,16 +460,7 @@ export function rewriteLiveForRun(
 		/** The run's own budget, which the forced auto-shutdown is computed from. */
 		startTimeoutSec: number;
 		feedSeconds: number;
-		/**
-		 * Force `acl: PUBLIC_READ` on every destination, so the run's output is
-		 * playable in a browser .
-		 *
-		 * Opt-in and off by default: the live FIXTURES carry no ACL, deliberately —
-		 * they mirror encoding examples, where publishing is the operator's decision.
-		 * A verification run of a *player* needs the opposite, so it asks. The
-		 * bucket it writes to is the harness's own output bucket under
-		 * `verify/<runId>/`, never a production origin.
-		 */
+		/** Opt in to PUBLIC_READ for playback tests. AWS S3 otherwise uses PRIVATE. */
 		publicRead?: boolean;
 	},
 ): LiveChannelPlan {
@@ -623,6 +614,9 @@ export function rewriteLiveForRun(
 			.map((o) => o.key)
 			.filter((k): k is string => typeof k === "string"),
 	);
+	const s3OutputKeys = new Set(
+		plan.outputs.filter((o) => o.kind === "S3").map((o) => o.key),
+	);
 
 	// A PREFIX, not a replacement: the internal structure — per-rendition folders, the
 	// `video/`/`audio/` split, the manifest's own directory — has to survive, or the
@@ -642,7 +636,11 @@ export function rewriteLiveForRun(
 			: `${options.prefix}${dest.path.replace(/^\/+/, "")}`,
 		// Manifests AND segments: a public manifest over private segments fails
 		// after the manifest loads, which is the confusing half of the problem.
-		...(options.publicRead ? { acl: "PUBLIC_READ" } : {}),
+		...(options.publicRead
+			? { acl: "PUBLIC_READ" }
+			: s3OutputKeys.has(dest.outputKey)
+				? { acl: "PRIVATE" }
+				: {}),
 	}));
 
 	// Re-parsed, so a rewrite that produced an invalid plan fails here rather than as an

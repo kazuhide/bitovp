@@ -519,17 +519,17 @@ function freshSnapshot(io) {
 	return { ...snapshot, checkedAt: new Date(io.now()).toISOString() };
 }
 
-test("initial DNS propagation and a cached negative answer can outlast the ordinary health window", async () => {
+test("initial DNS propagation can recover from a cached negative answer just before ten minutes", async () => {
 	for (const code of ["ENOTFOUND", "EAI_AGAIN"]) {
 		const { io, calls } = probeIO((url, now) => {
-			if (url === healthUrl && now < start + 259_000)
+			if (url === healthUrl && now < start + 595_000)
 				throw networkFailure(code);
 		});
 		assert.equal(
 			await probeIngress("probe", start, () => freshSnapshot(io), io),
 			`PROBE_OK ${baseUrl}`,
 		);
-		assert.equal(io.now(), start + 261_000);
+		assert.equal(io.now(), start + 597_000);
 		assert.equal(calls.at(-1).url, uiUrl);
 		assert.ok(
 			calls.every(
@@ -541,20 +541,20 @@ test("initial DNS propagation and a cached negative answer can outlast the ordin
 	}
 });
 
-test("only an uninterrupted initial DNS failure has a five-minute allowance", async () => {
+test("only an uninterrupted initial DNS failure has a ten-minute allowance", async () => {
 	for (const [failure, elapsed] of [
-		["dns", 300_000],
+		["dns", 600_000],
 		["refused", 20_000],
 		["dns after HTTP", 20_000],
-		["DNS then HTTP", 170_000],
-		["DNS then reset", 170_000],
+		["DNS then HTTP", 617_000],
+		["DNS then reset", 617_000],
 	]) {
 		const { io, calls } = probeIO((url, now) => {
 			if (url !== healthUrl) return;
 			if (failure === "refused") throw networkFailure("ECONNREFUSED");
 			if (failure === "dns after HTTP" && now === start)
 				return Response.json({}, { status: 503 });
-			if (now >= start + 150_000) {
+			if (now >= start + 597_000) {
 				if (failure === "DNS then HTTP")
 					return Response.json({}, { status: 503 });
 				if (failure === "DNS then reset") throw networkFailure("ECONNRESET");
@@ -573,13 +573,13 @@ test("only an uninterrupted initial DNS failure has a five-minute allowance", as
 test("a DNS retry revalidates the same live tunnel and fresh DB snapshot before public access", async () => {
 	for (const change of ["metrics", "snapshot", "stale"]) {
 		const { io, calls } = probeIO((url, now) => {
-			if (url === metrics && change === "metrics" && now >= start + 90_000)
+			if (url === metrics && change === "metrics" && now >= start + 510_000)
 				return Response.json({ hostname: "replaced.trycloudflare.com" });
-			if (url === healthUrl && now < start + 90_000)
+			if (url === healthUrl && now < start + 510_000)
 				throw networkFailure("ENOTFOUND");
 		});
 		const read = () => {
-			if (io.now() < start + 90_000 || change === "metrics")
+			if (io.now() < start + 510_000 || change === "metrics")
 				return freshSnapshot(io);
 			if (change === "stale") return snapshot;
 			return {
@@ -594,7 +594,7 @@ test("a DNS retry revalidates the same live tunnel and fresh DB snapshot before 
 			message:
 				change === "metrics" ? "TUNNEL_UNAVAILABLE" : "INGRESS_NOT_READY",
 		});
-		assert.equal(io.now(), start + 90_000);
+		assert.equal(io.now(), start + 510_000);
 		assert.equal(calls.at(-1).url, metrics);
 		assert.ok(
 			!calls.some(({ url }) => url === uiUrl || url.includes("replaced")),

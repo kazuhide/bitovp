@@ -18,6 +18,7 @@ import {
 	priorRollManifestFiles,
 	redactSecrets,
 	resolveLiveToVodTarget,
+	type StepLogEntry,
 	stepLogSchema,
 } from "@bitovp/core";
 import { LiveToVodFenceError, persistLiveToVodAttempt } from "@bitovp/db";
@@ -65,6 +66,31 @@ class LiveToVodStaleAttemptError extends Error {
 		super("live-to-VOD attempt lost its exact channel/run fence");
 		this.name = "LiveToVodStaleAttemptError";
 	}
+}
+
+// Use the recorded writers, just as we use their paths. A new manifest
+// may be public only for the same output and family, with unanimous opt-in.
+function recordingManifestAcl(
+	entries: readonly StepLogEntry[],
+	outputKey: string,
+	family: LiveToVodFamily,
+) {
+	const ref = `output:${outputKey}`;
+	let matched = false;
+	for (const { kind, status, refs, payload } of entries) {
+		if (kind !== `CREATE_MANIFEST_${family}`) continue;
+		const index = Array.isArray(refs.mirrorOutputIds)
+			? refs.mirrorOutputIds.indexOf(ref)
+			: -1;
+		if (refs.outputId !== ref && index < 0) continue;
+		const acl =
+			index >= 0 && Array.isArray(payload.mirrorOutputAcls)
+				? payload.mirrorOutputAcls[index]
+				: payload.acl;
+		if (status !== "DONE" || acl !== "PUBLIC_READ") return "PRIVATE";
+		matched = true;
+	}
+	return matched ? "PUBLIC_READ" : "PRIVATE";
 }
 
 function familyManifestId(family: LiveToVodFamilyRecord): string | undefined {
@@ -731,6 +757,15 @@ export function createLiveToVodAction(
 					destination: {
 						outputId: identity.outputId,
 						outputPath: identity.outputPath,
+						...(target.kind === "S3"
+							? {
+									acl: recordingManifestAcl(
+										entries,
+										outputKey,
+										isHls ? "HLS" : "DASH",
+									),
+								}
+							: {}),
 					},
 					strictIdentity: true,
 					allowCreate,

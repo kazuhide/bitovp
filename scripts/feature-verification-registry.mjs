@@ -174,7 +174,7 @@ export const FEATURES = Object.freeze(
 				"src/verify/runner-release-acceptance.test.ts": 38,
 				"src/verify/release-publication.test.ts": 27,
 				"src/verify/run-record.test.ts": 74,
-				"src/verify/resume-evidence.test.ts": 27,
+				"src/verify/resume-evidence.test.ts": 44,
 				"src/verify/runner-recovery.test.ts": 9,
 				"src/verify/runner-vod-verdict.test.ts": 29,
 			},

@@ -1314,16 +1314,48 @@ function runningAiring(row: LiveReadback | undefined, channelId: string) {
 	return run;
 }
 
+// Check the response identity before attributing a product failure.
+// Provisioning can predate either the airing or its provider id.
+function onceReadback(
+	response: { status: number; json: unknown },
+	channelId: string,
+	previous?: LiveReadback,
+) {
+	const row = response.json as LiveReadback | null;
+	if (response.status !== 200 || row?.id !== channelId)
+		throw new Error("ONCE could not confirm the requested channel");
+	const run = row.currentRun;
+	if (
+		(run && (typeof run.id !== "string" || !run.id.trim())) ||
+		(previous?.currentRun && previous.currentRun.id !== run?.id) ||
+		(run?.bitmovinEncodingId &&
+			row.bitmovinEncodingId &&
+			run.bitmovinEncodingId !== row.bitmovinEncodingId) ||
+		(previous?.bitmovinEncodingId &&
+			row.bitmovinEncodingId &&
+			previous.bitmovinEncodingId !== row.bitmovinEncodingId)
+	)
+		throw new Error("ONCE channel readback changed airing or encoder");
+	return row;
+}
+
 /** Wait until the channel reports RUNNING, or the timeout expires. */
 async function awaitRunning(
 	deps: LiveRunnerDeps,
 	channelId: string,
 	timeoutSec: number,
+	feedOnce = false,
 ): Promise<{ status: string; readback?: LiveReadback }> {
+	let previous: LiveReadback | undefined;
 	const deadline = deps.now() + timeoutSec * 1000;
 	let last = "unknown";
 	while (deps.now() < deadline) {
 		const res = await deps.api(`/api/live-channels/${channelId}`);
+		if (feedOnce) {
+			previous = onceReadback(res, channelId, previous);
+			if (previous.currentRun?.status === "ERROR")
+				return { status: "ERROR", readback: previous };
+		}
 		const status = (res.json as { status?: string } | null)?.status;
 		last = status ?? "unknown";
 		if (last === "RUNNING" || last === "ERROR") {
@@ -2020,10 +2052,16 @@ export async function runLiveScenario(
 			deps,
 			channelId,
 			options.startTimeoutSec,
+			options.feedOnce,
 		);
 		log(`${options.scenario}: channel is ${status}`);
 
-		const detail = await deps.api(`/api/live-channels/${channelId}`);
+		// A confirmed poll failure is terminal. Do not let a later response
+		// (or a failed second request) supersede the observed product error.
+		const detail =
+			options.feedOnce && status === "ERROR"
+				? { status: 200, json: readback }
+				: await deps.api(`/api/live-channels/${channelId}`);
 		const channel = (detail.json ?? {}) as LiveReadback;
 		// Keep the observed provider binding even when the follow-up read is
 		// stale. Never use another channel's response for cleanup.
@@ -2041,6 +2079,7 @@ export async function runLiveScenario(
 			// then recover by exact id rather than by a name heuristic.
 			await intent?.confirmed(channelId, providerId);
 		}
+		if (options.feedOnce) onceReadback(detail, channelId, readback);
 		const coordinates = {
 			...(channel.streamKey ? { streamKey: channel.streamKey } : {}),
 			...(channel.encoderIp ? { encoderIp: channel.encoderIp } : {}),
@@ -2049,10 +2088,8 @@ export async function runLiveScenario(
 		if (
 			options.feedOnce &&
 			(status === "ERROR" ||
-				readback?.currentRun?.status === "ERROR" ||
-				(detail.status === 200 &&
-					(channel.status === "ERROR" ||
-						channel.currentRun?.status === "ERROR")))
+				channel.status === "ERROR" ||
+				channel.currentRun?.status === "ERROR")
 		) {
 			// Provisioning failed before a Feeder request existed. Preserve
 			// the product finding without starting a recording conversion.
@@ -2335,11 +2372,14 @@ export async function runLiveScenario(
 				options.rewrite.prefix,
 			),
 		);
+		const secondCompletedAt = deps.now();
 		if (once) await once.finish();
 		const elapsed = (deps.now() - fedAt) / 1000;
 
 		await stopEverything();
-		const fedSeconds = once ? await once.fedSeconds(firstCompletedAt) : elapsed;
+		const fedSeconds = once
+			? await once.fedSeconds(firstCompletedAt, secondCompletedAt)
+			: elapsed;
 		if (once) {
 			if (
 				stopFailures.length ||

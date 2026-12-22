@@ -17,7 +17,7 @@ import {
 } from "./harness-rails";
 import { browsable } from "./job";
 import { capabilitiesFor, loadScenarios, sourcesOf } from "./preflight";
-import type { RunReport } from "./runner";
+import type { RunnerConfig, RunReport } from "./runner";
 import {
 	admitLiveSpend,
 	breakerTripReason,
@@ -34,6 +34,7 @@ import {
 	planSourceIdentity,
 	providerWord,
 	readVerificationProviderEncodingStatus,
+	resolveLiveFeed,
 	resolveLiveVerificationIntentCleanup,
 	rewriteForRun,
 	selectFreshnessFamilies,
@@ -112,6 +113,56 @@ describe("verification output namespaces", () => {
 			/VERIFY_OUTPUT_PREFIX_ROOT/,
 		);
 	});
+});
+
+it("refuses missing or rotated ONCE sources in rehearsal and before spending the last slot", async () => {
+	const id = "22222222-2222-4222-8222-222222222222";
+	const label = "verify-s3";
+	const findMany = vi
+		.fn()
+		.mockResolvedValueOnce([])
+		.mockResolvedValueOnce([
+			{ id: "44444444-4444-4444-8444-444444444444", label },
+		])
+		.mockResolvedValueOnce([{ id, label }]);
+	const config = {
+		prisma: { credential: { findMany } },
+		s3CredentialLabel: label,
+		inputBucket: "verify-in",
+		sourceObject: "sample.mov",
+	} as unknown as RunnerConfig;
+	const scenario = loadScenarios().find((s) => s.name === "live-rtmp-hd");
+	const budget = createSubmitBudget(1);
+	const prepare = async () => ({
+		plan: scenario?.livePlan,
+		feedOnce: true,
+		feedSeconds: 45,
+		startTimeoutSec: 60,
+		rewrite: {
+			bitmovinAccountId: "11111111-1111-4111-8111-111111111111",
+			credentialId: id,
+			outputBucket: "verify-out",
+			prefix: "verify/RUN/scenario/",
+		},
+		feed: await resolveLiveFeed(config, id),
+	});
+	for (let i = 0; i < 2; i++) {
+		const rejected = await prepare();
+		expect(() => prepareLiveScenarioForRun(rejected)).toThrow(/ONCE/);
+		expect(admitLiveSpend(rejected, budget.spend)).toMatchObject({
+			verdict: "INVALID",
+		});
+		expect(budget.spent()).toBe(0);
+	}
+	const admitted = await prepare();
+	expect(admitted.feed).toEqual({
+		credentialId: id,
+		bucket: config.inputBucket,
+		key: config.sourceObject,
+	});
+	expect(admitLiveSpend(admitted, budget.spend)).toBeUndefined();
+	expect(findMany).toHaveBeenCalledTimes(3);
+	expect(budget.spent()).toBe(1);
 });
 
 it("keeps the only paid slot for a runnable ONCE scenario", () => {

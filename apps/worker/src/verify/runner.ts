@@ -172,6 +172,7 @@ import type {
 } from "./runner-contracts";
 import {
 	type LiveRunnerDeps,
+	type LiveRunOptions,
 	prepareLiveScenarioForRun,
 	runLiveScenario,
 	teardownAdoptedChannel,
@@ -323,6 +324,20 @@ export function paidLiveRewrite(
 	};
 }
 
+/** A label can disappear or resolve to a different row during a long run. */
+export async function resolveLiveFeed(
+	config: RunnerConfig,
+	selectedId?: string,
+): Promise<LiveRunOptions["feed"]> {
+	const credentialId = await s3CredentialId(config);
+	if (
+		!credentialId ||
+		(selectedId !== undefined && credentialId !== selectedId)
+	)
+		return undefined;
+	return { credentialId, bucket: config.inputBucket, key: config.sourceObject };
+}
+
 /** Validate ONCE before spending a slot. There is no await between
  * validation, reservation and dispatch, including for concurrent callers. */
 export function admitLiveSpend(
@@ -370,6 +385,7 @@ async function runLive(
 			edgeBaseUrl?: string;
 		};
 	},
+	admittedFeed: LiveRunOptions["feed"],
 	/**
 	 * What the evidence tuple binds the run TO
 	 * the exact commit/image this harness runs, and the fed source's
@@ -434,7 +450,10 @@ async function runLive(
 	};
 	const api = liveApiFor(config, session);
 
-	const credentialId = await s3CredentialId(config);
+	// ONCE must submit the exact source admitted before the spend.
+	const feed = config.liveFeedOnce
+		? admittedFeed
+		: await resolveLiveFeed(config);
 	/**
 	 * EV-01: the durable-intent hooks for the channel create. The ledger is
 	 * looked up rather than passed, because this function's call site is
@@ -485,15 +504,7 @@ async function runLive(
 						) as PostCreateResponseLossCanaryState,
 					}
 				: {}),
-			...(credentialId
-				? {
-						feed: {
-							credentialId,
-							bucket: config.inputBucket,
-							key: config.sourceObject,
-						},
-					}
-				: {}),
+			...(feed ? { feed } : {}),
 			feedSeconds: config.liveFeedSeconds ?? 0,
 			...(config.liveFeedOnce ? { feedOnce: true } : {}),
 			startTimeoutSec: config.liveStartTimeoutSec ?? 600,
@@ -3387,21 +3398,22 @@ async function runVerificationRecorded(
 				...(config.livePublicRead ? { publicRead: true } : {}),
 				prefix: `${runPrefix}${s.name}/`,
 			};
+			const admittedFeed = config.liveFeedOnce
+				? await resolveLiveFeed(config, credential.id).catch(() => undefined)
+				: undefined;
+			if (config.liveFeedOnce && !admittedFeed)
+				return {
+					...base,
+					verdict: "INVALID" as const,
+					reason:
+						"ONCE S3 source credential is unavailable or changed since selection",
+				};
 			const livePreparation = {
 				plan: s.livePlan,
 				rewrite: liveRewrite,
 				startTimeoutSec: config.liveStartTimeoutSec ?? 600,
 				feedSeconds: config.liveFeedSeconds,
-				...(config.liveFeedOnce
-					? {
-							feedOnce: true,
-							feed: {
-								credentialId: credential.id,
-								bucket: config.inputBucket,
-								key: config.sourceObject,
-							},
-						}
-					: {}),
+				...(config.liveFeedOnce ? { feedOnce: true, feed: admittedFeed } : {}),
 			};
 			// A rehearsal stops only at the paid create boundary. It still executes
 			// the same schema parse, per-run rewrite, expectation compile, and MSL
@@ -3451,6 +3463,7 @@ async function runVerificationRecorded(
 				s,
 				base,
 				liveRewrite,
+				admittedFeed,
 				// What the evidence tuple binds to:
 				// EV-02): the run's fingerprinted commit and explicitly supplied image
 				// identity. The fed source seal comes from the feeder row AFTER it hashes

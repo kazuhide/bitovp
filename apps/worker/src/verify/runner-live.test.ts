@@ -665,6 +665,7 @@ describe("ONCE feeder observations", () => {
 		{ fail: 7 },
 		{ prepare: 38 },
 		{ eof: 6 },
+		{ eof: 24.5 },
 		{ eof: 24, terminal: { sourceKey: "other.mov" } },
 		{ eof: 24, terminal: { stoppable: true } },
 		{ eof: 24, terminal: { playbackReceipt: null } },
@@ -737,6 +738,47 @@ describe("ONCE feeder observations", () => {
 			vi.useRealTimers();
 		}
 	});
+	it.each([
+		{ foreign: false, http: 200 },
+		{ foreign: true, http: 200 },
+		{ foreign: false, http: 503 },
+	])("recognizes only the requested airing failure during provisioning, case %#", async ({
+		foreign,
+		http,
+	}) => {
+		const { deps, calls, liveToVodRequests } = onceProduct({
+			statuses: ["PROVISIONING", "RUNNING"],
+		});
+		const api = deps.api;
+		let first = true;
+		deps.api = async (path, init) => {
+			const result = await api(path, init);
+			if (
+				!first ||
+				path !== "/api/live-channels/11111111-1111-4111-8111-111111111111"
+			)
+				return result;
+			first = false;
+			const row = result.json as { currentRun: object };
+			return {
+				status: http,
+				json: {
+					...row,
+					...(foreign ? { id: "other-channel" } : {}),
+					currentRun: { ...row.currentRun, status: "ERROR" },
+				},
+			};
+		};
+		const result = await run(deps);
+		if (!foreign && http === 200) {
+			expect(
+				result.report?.checks.find((c) => c.id === "live:running")?.verdict,
+			).toBe("FAIL");
+		} else expect(result.invalid).toMatch(/ONCE/);
+		expect(result.liveFeed?.status).toBe("NOT_REQUESTED");
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		expect(liveToVodRequests).toHaveLength(0);
+	});
 	it("retains a product FAIL on channel ERROR before Feeder creation and skips the roll", async () => {
 		const { deps, calls, liveToVodRequests } = onceProduct({
 			statuses: ["ERROR"],
@@ -773,6 +815,32 @@ describe("ONCE feeder observations", () => {
 		expect(liveToVodRequests).toHaveLength(0);
 	});
 	it.each([
+		"session",
+		"second-read",
+	])("refuses a sample completed after proven EOF during a delayed %s", async (delay) => {
+		const { deps, liveToVodRequests } = onceProduct({ eof: 24 });
+		const api = deps.api;
+		let reads = 0;
+		let held = false;
+		deps.api = async (path, init) => {
+			const response = await api(path, init);
+			const atEof =
+				path.startsWith("/api/feeder-sessions/") &&
+				!init?.method &&
+				(response.json as { status?: string })?.status === "STOPPED";
+			const duringSecond = path.endsWith("/heartbeats") && ++reads === 2;
+			if (!held && (delay === "session" ? atEof : duringSecond)) {
+				held = true;
+				await deps.sleep(11_000);
+			}
+			return response;
+		};
+		const result = await run(deps);
+		expect(held).toBe(true);
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it.each([
 		{ scenario: "live-srt-caller", feed: FEED },
 		{ scenario: "live-rtmp-hd", feed: undefined },
 		{ scenario: "live-rtmp-hd", feed: { ...FEED, key: "" } },
@@ -797,6 +865,10 @@ describe("ONCE feeder observations", () => {
 	});
 	it.each([
 		{ channel: { status: "ERROR" }, failed: true },
+		{ channel: { id: "other-channel", status: "ERROR" } },
+		{ channel: { currentRun: null, status: "ERROR" } },
+		{ airing: { id: "other-airing", status: "ERROR" } },
+		{ http: 503, channel: { status: "ERROR" } },
 		{ airing: { status: "ERROR" }, failed: true },
 		{ channel: { status: "STOPPED" } },
 		{ airing: { status: "PROVISIONING" } },

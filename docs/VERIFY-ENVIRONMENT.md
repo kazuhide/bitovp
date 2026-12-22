@@ -93,11 +93,13 @@ has no session ID, teardown uses the channel. `liveFeed.fedSeconds` measures
 playback from the first push to the observed stop or verified EOF. A stop
 delay of up to five seconds counts toward playback.
 
-Playback must cover two media observations. The second starts at least ten
-seconds after the first completes. An incomplete observation, a late or
+The second media observation starts at least ten seconds after the first
+completes. Both reads must finish by the proven playback end, even if the
+EOF notification arrives later. An incomplete observation, a late or
 unconfirmed stop, or missing source or media evidence makes the run INVALID
-and skips Live-to-VOD. If polling or the subsequent channel read reports
-ERROR before Feeder creation, the verifier records a `live:running` failure.
+and skips Live-to-VOD. The verifier checks the channel and airing identities
+before attributing an error. A confirmed ERROR during provisioning or the
+final read before Feeder creation is a `live:running` failure.
 
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release

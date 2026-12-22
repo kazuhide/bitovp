@@ -195,12 +195,15 @@ export function observeOnce(
 				typeof (await poll()) === "number"
 			);
 		},
-		async fedSeconds(firstCompletedAt: number) {
+		async fedSeconds(firstCompletedAt: number, secondCompletedAt: number) {
 			const end = await poll(true);
 			if (
 				typeof end !== "number" ||
 				started === undefined ||
 				firstCompletedAt < started ||
+				// The EOF receipt may predate the poll returning it. Neither a
+				// slow poll nor a slow second read may count as playback.
+				end < secondCompletedAt ||
 				end - firstCompletedAt < gap
 			)
 				throw new Error("ONCE playback did not cover both samples");

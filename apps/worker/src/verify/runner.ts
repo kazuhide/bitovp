@@ -55,7 +55,7 @@ import {
 import { verificationCreateIdentity } from "../orchestrator/stamping-fetch";
 import { edgeReaderFor } from "./edge-reader";
 import type { VerificationReport } from "./engine";
-import { UNOBSERVABLE_READ_PREFIX } from "./engine-live";
+import { MIN_SAMPLE_GAP_SEC, UNOBSERVABLE_READ_PREFIX } from "./engine-live";
 import {
 	assertFreshRun,
 	createSubmitBudget,
@@ -171,6 +171,8 @@ import type {
 	ScenarioVerdict,
 } from "./runner-contracts";
 import {
+	type LiveRunnerDeps,
+	type LiveRunOptions,
 	prepareLiveScenarioForRun,
 	runLiveScenario,
 	teardownAdoptedChannel,
@@ -322,6 +324,42 @@ export function paidLiveRewrite(
 	};
 }
 
+/** A label can disappear or resolve to a different row during a long run. */
+export async function resolveLiveFeed(
+	config: RunnerConfig,
+	selectedId?: string,
+): Promise<LiveRunOptions["feed"]> {
+	const credentialId = await s3CredentialId(config);
+	if (
+		!credentialId ||
+		(selectedId !== undefined && credentialId !== selectedId)
+	)
+		return undefined;
+	return { credentialId, bucket: config.inputBucket, key: config.sourceObject };
+}
+
+/** Validate ONCE before spending a slot. There is no await between
+ * validation, reservation and dispatch, including for concurrent callers. */
+export function admitLiveSpend(
+	input: Parameters<typeof prepareLiveScenarioForRun>[0],
+	spend: ReturnType<typeof createSubmitBudget>["spend"],
+) {
+	if (input.feedOnce) {
+		try {
+			prepareLiveScenarioForRun(input);
+		} catch (error) {
+			return {
+				verdict: "INVALID" as const,
+				reason: `live preparation failed: ${error instanceof Error ? error.message : String(error)}`,
+			};
+		}
+	}
+	const slot = spend();
+	return slot.ok
+		? undefined
+		: { verdict: "SKIP" as const, reason: slot.reason };
+}
+
 /**
  * Run one live scenario, phase C.
  *
@@ -347,6 +385,7 @@ async function runLive(
 			edgeBaseUrl?: string;
 		};
 	},
+	admittedFeed: LiveRunOptions["feed"],
 	/**
 	 * What the evidence tuple binds the run TO
 	 * the exact commit/image this harness runs, and the fed source's
@@ -411,7 +450,10 @@ async function runLive(
 	};
 	const api = liveApiFor(config, session);
 
-	const credentialId = await s3CredentialId(config);
+	// ONCE must submit the exact source admitted before the spend.
+	const feed = config.liveFeedOnce
+		? admittedFeed
+		: await resolveLiveFeed(config);
 	/**
 	 * EV-01: the durable-intent hooks for the channel create. The ledger is
 	 * looked up rather than passed, because this function's call site is
@@ -462,16 +504,9 @@ async function runLive(
 						) as PostCreateResponseLossCanaryState,
 					}
 				: {}),
-			...(credentialId
-				? {
-						feed: {
-							credentialId,
-							bucket: config.inputBucket,
-							key: config.sourceObject,
-						},
-					}
-				: {}),
+			...(feed ? { feed } : {}),
 			feedSeconds: config.liveFeedSeconds ?? 0,
+			...(config.liveFeedOnce ? { feedOnce: true } : {}),
 			startTimeoutSec: config.liveStartTimeoutSec ?? 600,
 			// The rewrite is REQUIRED, not optional: no live fixture carries
 			// `bitmovin.accountId` and `/api/live-channels` demands one, so a fixture
@@ -1594,6 +1629,7 @@ export function failedJobOutcome(
 
 export function outcomeFromLiveResult(
 	result: {
+		liveFeed?: ScenarioOutcome["liveFeed"];
 		invalid?: string;
 		report?: VerificationReport;
 		firstPublish?: { ms?: number; polls: number; note: string };
@@ -1634,6 +1670,7 @@ export function outcomeFromLiveResult(
 	const withCleanup = (outcome: ScenarioOutcome): ScenarioOutcome => ({
 		...outcome,
 		...(result.cleanup ? { liveCleanup: result.cleanup } : {}),
+		...(result.liveFeed ? { liveFeed: result.liveFeed } : {}),
 		...(evidence ? { liveEvidence: evidence } : {}),
 	});
 	if (result.invalid) {
@@ -1850,14 +1887,18 @@ function liveReportOutcome(
 export function liveApiFor(
 	config: Pick<RunnerConfig, "baseUrl" | "apiToken">,
 	session: string | undefined,
-) {
-	return async (path: string, init?: { method?: string; body?: unknown }) => {
+): LiveRunnerDeps["api"] {
+	return async (path, init) => {
 		const res = await fetch(`${config.baseUrl}${path}`, {
 			method: init?.method ?? "GET",
 			redirect: "error",
+			...(init?.signal ? { signal: init.signal } : {}),
 			headers: {
 				"Content-Type": "application/json",
 				...authHeaders(config, session),
+				...(init?.idempotencyKey
+					? { "Idempotency-Key": init.idempotencyKey }
+					: {}),
 			},
 			...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
 		});
@@ -3357,18 +3398,30 @@ async function runVerificationRecorded(
 				...(config.livePublicRead ? { publicRead: true } : {}),
 				prefix: `${runPrefix}${s.name}/`,
 			};
+			const admittedFeed = config.liveFeedOnce
+				? await resolveLiveFeed(config, credential.id).catch(() => undefined)
+				: undefined;
+			if (config.liveFeedOnce && !admittedFeed)
+				return {
+					...base,
+					verdict: "INVALID" as const,
+					reason:
+						"ONCE S3 source credential is unavailable or changed since selection",
+				};
+			const livePreparation = {
+				plan: s.livePlan,
+				rewrite: liveRewrite,
+				startTimeoutSec: config.liveStartTimeoutSec ?? 600,
+				feedSeconds: config.liveFeedSeconds,
+				...(config.liveFeedOnce ? { feedOnce: true, feed: admittedFeed } : {}),
+			};
 			// A rehearsal stops only at the paid create boundary. It still executes
 			// the same schema parse, per-run rewrite, expectation compile, and MSL
 			// credential binding as the paid path. SKIP is deliberate: this proves
 			// harness preparation, not delivery, and therefore is never release green.
 			if (config.dryRun) {
 				try {
-					const prepared = prepareLiveScenarioForRun({
-						plan: s.livePlan,
-						rewrite: liveRewrite,
-						startTimeoutSec: config.liveStartTimeoutSec ?? 600,
-						feedSeconds: config.liveFeedSeconds ?? 0,
-					});
+					const prepared = prepareLiveScenarioForRun({ ...livePreparation });
 					await writeFile(
 						join(config.runDir, `${s.name}.plan.json`),
 						`${JSON.stringify(prepared.submitted, null, "\t")}\n`,
@@ -3376,6 +3429,14 @@ async function runVerificationRecorded(
 					return {
 						...base,
 						verdict: "SKIP" as const,
+						...(config.liveFeedOnce
+							? {
+									liveFeed: {
+										playbackMode: "ONCE",
+										status: "NOT_REQUESTED",
+									} as const,
+								}
+							: {}),
 						reason: `dry run: validated, rewritten, and compiled ${prepared.expected.muxings.length} muxing(s) and ${prepared.expected.manifests.length} manifest(s); no paid resource was created`,
 						elapsedMs: Date.now() - startedScenario,
 					};
@@ -3391,16 +3452,18 @@ async function runVerificationRecorded(
 			// The live spend site: the live runner creates the channel right after
 			// its own rewrite, so the unit is charged here, in the same synchronous
 			// step as the cap check (review-327 I4).
-			const liveSpend = budget.spend();
-			if (!liveSpend.ok) {
-				return { ...base, verdict: "SKIP" as const, reason: liveSpend.reason };
-			}
+			const refused = admitLiveSpend(livePreparation, () => {
+				const liveSpend = budget.spend();
+				return liveSpend;
+			});
+			if (refused) return { ...base, ...refused };
 			return await runLive(
 				config,
 				session,
 				s,
 				base,
 				liveRewrite,
+				admittedFeed,
 				// What the evidence tuple binds to:
 				// EV-02): the run's fingerprinted commit and explicitly supplied image
 				// identity. The fed source seal comes from the feeder row AFTER it hashes
@@ -4606,6 +4669,7 @@ export async function main(
 	let releaseRuntime: ReleaseRuntime | undefined;
 	let releaseScope: ReleaseScope | undefined;
 	const dryRun = argv.includes("--dry-run");
+	const liveFeedOnce = argv.includes("--live-feed-once");
 	const injectPostCreateResponseLoss = argv.includes(
 		"--inject-post-create-response-loss",
 	);
@@ -4684,6 +4748,39 @@ export async function main(
 		liveFeedSeconds = flag("live-feed-seconds")
 			? positiveInt("live-feed-seconds", flag("live-feed-seconds"), 0)
 			: undefined;
+		const optionCount = (name: string) =>
+			argv.filter((arg) => arg === name || arg.startsWith(`${name}=`)).length;
+		const onceCount = optionCount("--live-feed-once");
+		if (onceCount) {
+			const next = argv[argv.indexOf("--live-feed-once") + 1];
+			if (
+				!liveFeedOnce ||
+				onceCount !== 1 ||
+				(next !== undefined && !next.startsWith("--"))
+			) {
+				throw new Error("Use --live-feed-once once, without a value.");
+			}
+			if (
+				liveFeedSeconds === undefined ||
+				liveFeedSeconds < MIN_SAMPLE_GAP_SEC + 5 ||
+				optionCount("--live-feed-seconds") !== 1
+			) {
+				throw new Error(
+					`--live-feed-once requires one --live-feed-seconds value of at least ${MIN_SAMPLE_GAP_SEC + 5} seconds.`,
+				);
+			}
+			const selections = optionCount("--only");
+			if (
+				selections &&
+				(selections !== 1 ||
+					!only ||
+					!loadScenarios().some(
+						(s) => s.kind === "LIVE" && only?.includes(s.name),
+					))
+			) {
+				throw new Error("--live-feed-once requires a Live scenario in --only.");
+			}
+		}
 		liveStartTimeoutSec = flag("live-start-timeout")
 			? positiveInt("live-start-timeout", flag("live-start-timeout"), 0)
 			: undefined;
@@ -4770,6 +4867,7 @@ export async function main(
 			// Live is opt-in: each scenario costs encoder minutes, so an ad-hoc run does not
 			// get it by accident and the nightly job asks for it explicitly.
 			...(liveFeedSeconds !== undefined ? { liveFeedSeconds } : {}),
+			...(liveFeedOnce ? { liveFeedOnce } : {}),
 			...(liveStartTimeoutSec !== undefined ? { liveStartTimeoutSec } : {}),
 			...(liveEncoderVersion !== undefined ? { liveEncoderVersion } : {}),
 			...(liveMslEdgeBaseUrl !== undefined ? { liveMslEdgeBaseUrl } : {}),

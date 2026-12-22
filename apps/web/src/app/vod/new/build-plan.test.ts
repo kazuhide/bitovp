@@ -135,14 +135,14 @@ describe("buildPlan", () => {
 				{ bitrate: 64_000, rate: 44_100 },
 			],
 			audioGuard: false,
-			// V4 spelled out : the vendor sample chose it, and the wizard now defaults fMP4 to V6.
+			// Retain the master version. The fMP4 media playlists use EXT-X-MAP.
 			manifests: {
 				hls: true,
 				dash: false,
 				hlsOptions: {
 					audioLanguage: "en",
 					masterVersion: "HLS_V4",
-					mediaVersion: "HLS_V4",
+					mediaVersion: "HLS_V6",
 				},
 			},
 			timing: "JUST_IN_TIME",
@@ -344,7 +344,7 @@ describe("buildPlan", () => {
 				{ bitrate: 64_000, rate: 44_100 },
 			],
 			audioGuard: true,
-			// V4 spelled out : the vendor sample chose it, and the wizard now defaults fMP4 to V6.
+			// Retain the master version. The fMP4 media playlists use EXT-X-MAP.
 			manifests: {
 				hls: true,
 				dash: true,
@@ -352,7 +352,7 @@ describe("buildPlan", () => {
 				hlsOptions: {
 					audioLanguage: "en",
 					masterVersion: "HLS_V4",
-					mediaVersion: "HLS_V4",
+					mediaVersion: "HLS_V6",
 				},
 			},
 			timing: "JUST_IN_TIME",
@@ -925,14 +925,14 @@ describe("buildPlan (P2 structured forms)", () => {
 			// muxing path are user input.
 			subtitles: [{ source: "vtt-en", muxing: { path: "en" } }],
 			audioGuard: false,
-			// V4 spelled out : the vendor sample chose it, and the wizard now defaults fMP4 to V6.
+			// Retain the master version. The fMP4 media playlists use EXT-X-MAP.
 			manifests: {
 				hls: true,
 				dash: false,
 				hlsOptions: {
 					audioLanguage: "en",
 					masterVersion: "HLS_V4",
-					mediaVersion: "HLS_V4",
+					mediaVersion: "HLS_V6",
 				},
 			},
 			timing: "JUST_IN_TIME",

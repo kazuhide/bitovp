@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
 	compileExpectedLiveArtefacts,
 	compileLiveChannel,
+	createFeederSessionSchema,
 	liveChannelPlanSchema,
 	validateLiveChannel,
 } from "@bitovp/core";
@@ -12,6 +13,7 @@ import {
 	canaryCompletionError,
 	createPostCreateResponseLossCanary,
 } from "./response-loss-canary";
+import { liveApiFor, outcomeFromLiveResult } from "./runner";
 import {
 	collectEdgeClosures,
 	collectVodClosures,
@@ -259,6 +261,7 @@ function fakeProduct(
 			return {
 				status: 200,
 				json: {
+					id: "11111111-1111-4111-8111-111111111111",
 					status,
 					// Row 268: the worker's stop-confirmation word. Null before a
 					// stop and on a confirmed-clean stop; a message when a stop did
@@ -270,6 +273,7 @@ function fakeProduct(
 					// channel columns dual-written, `currentRun` canonical.
 					currentRun: {
 						id: "run-1",
+						encoderIp: "10.1.2.3",
 						status,
 						error: stopped ? (opts.channelStopError ?? null) : null,
 						bitmovinEncodingId: opts.noProviderId ? null : "enc-live-1",
@@ -514,6 +518,540 @@ const FEED = {
 	bucket: "verify-in",
 	key: "bbb-short.mov",
 };
+
+// Model the public Feeder detail projection, including the two distinct
+// terminal shapes. An operator stop has no EOF receipt.
+function onceProduct(
+	opts: {
+		prepare?: number;
+		fail?: number;
+		eof?: number;
+		terminal?: Record<string, unknown>;
+		stopConflict?: string;
+		conflictStatus?: string;
+		statuses?: string[];
+		channelStopError?: string;
+		stopLag?: number;
+	} = {},
+) {
+	const product = fakeProduct(opts);
+	const { deps } = product;
+	const api = deps.api;
+	let acceptedAt = 0;
+	let stopAt: number | undefined;
+	const iso = (ms: number) => new Date(ms).toISOString();
+	const sourceSha256 = "a".repeat(64);
+	deps.api = async (path, init) => {
+		const result = await api(path, init);
+		if (path === "/api/feeder-sessions") {
+			acceptedAt = deps.now();
+			return {
+				...result,
+				json: {
+					...(result.json as object),
+					status: "CREATED",
+					playbackMode: "ONCE",
+				},
+			};
+		}
+		const start = acceptedAt + (opts.prepare ?? 0) * 1000;
+		const eof = opts.eof === undefined ? undefined : start + opts.eof * 1000;
+		const complete = eof !== undefined && deps.now() >= eof;
+		if (path.startsWith("/api/feeder-sessions/") && path.endsWith("/actions")) {
+			stopAt = deps.now();
+			if (opts.stopLag) await deps.sleep(opts.stopLag * 1000);
+			if (complete || opts.stopConflict)
+				return {
+					status: 409,
+					json: {
+						details: {
+							code: opts.stopConflict ?? "FEEDER_STOP_NOT_NEEDED",
+							status: opts.conflictStatus ?? "STOPPED",
+						},
+					},
+				};
+		}
+		if (path !== "/api/feeder-sessions/22222222-2222-4222-8222-222222222222")
+			return result;
+		const error =
+			opts.fail !== undefined && deps.now() >= acceptedAt + opts.fail * 1000;
+		const running = deps.now() >= start;
+		const end = complete
+			? eof
+			: stopAt === undefined
+				? undefined
+				: stopAt + (opts.stopLag ?? 0) * 1000;
+		const packets = { video: 720, audio: 1125 };
+		return {
+			status: 200,
+			json: {
+				...(result.json as object),
+				liveChannelId: "11111111-1111-4111-8111-111111111111",
+				sourceBucket: FEED.bucket,
+				sourceKey: FEED.key,
+				playbackMode: "ONCE",
+				protocol: "RTMP",
+				status: error
+					? "ERROR"
+					: end !== undefined
+						? "STOPPED"
+						: running
+							? "PUSHING"
+							: "DOWNLOADING",
+				stoppable: !error && end === undefined,
+				playbackDispatchedAt: running ? iso(start) : null,
+				startedAt: running ? iso(start) : null,
+				stoppedAt:
+					end !== undefined ? iso(end) : error ? iso(deps.now()) : null,
+				playbackReceipt: complete
+					? {
+							reason: "EOF",
+							progressEnd: true,
+							exitCode: 0,
+							outTimeSec: opts.eof,
+							observedAt: iso(eof),
+							sourceSha256,
+							sourceDurationSec: opts.eof,
+							sourcePackets: packets,
+							muxedPackets: packets,
+						}
+					: null,
+				...(stopAt === undefined ? {} : opts.terminal),
+			},
+		};
+	};
+	return {
+		...product,
+		stoppedAfter: () =>
+			stopAt === undefined ? undefined : (stopAt - acceptedAt) / 1000,
+	};
+}
+
+describe("ONCE feeder observations", () => {
+	const run = (deps: LiveRunnerDeps) =>
+		runLiveScenario(deps, {
+			plan: plan("live-rtmp-simple"),
+			scenario: "live-rtmp-simple",
+			feed: FEED,
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: 60,
+			rewrite: REWRITE,
+		});
+	it.each([
+		{ prepare: 21 },
+		{ eof: 24 },
+	])("uses playback duration for a 24-second push, case %#", async (opts) => {
+		const { deps, stoppedAfter, liveToVodRequests } = onceProduct(opts);
+		const result = await run(deps);
+		expect(result.invalid).toBeUndefined();
+		expect(stoppedAfter()).toBe("eof" in opts ? 24 : 45);
+		expect(result.liveFeed).toMatchObject({
+			status: "ACCEPTED",
+			fedSeconds: 24,
+		});
+		expect(
+			result.report?.checks.find((c) => c.id === "live:recorded"),
+		).toMatchObject({
+			verdict: "PASS",
+			detail: expect.stringContaining("24.0s fed"),
+		});
+		expect(liveToVodRequests).toHaveLength(1);
+	});
+	it.each([
+		{ prepare: 21, fail: 2 },
+		{ channelStopError: "provider stop not confirmed" },
+		{ stopLag: 15 },
+		{ fail: 7 },
+		{ prepare: 38 },
+		{ eof: 6 },
+		{ eof: 24.5 },
+		{ eof: 24, terminal: { sourceKey: "other.mov" } },
+		{ eof: 24, terminal: { stoppable: true } },
+		{ eof: 24, terminal: { playbackReceipt: null } },
+		{ eof: 24, stopConflict: "OTHER_CONFLICT" },
+		{ eof: 24, conflictStatus: "ERROR" },
+		{ eof: 24, terminal: { id: "99999999-9999-4999-8999-999999999999" } },
+		{ eof: 24, terminal: { sourceSha256: "b".repeat(64) } },
+		{ terminal: { stoppedAt: new Date(1_760_000_031_000).toISOString() } },
+	])("rejects inconclusive playback and still tears down, case %#", async (opts) => {
+		const { deps, calls, liveToVodRequests, stoppedAfter } = onceProduct(opts);
+		const result = await run(deps);
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(result.report).toBeUndefined();
+		expect(liveToVodRequests).toHaveLength(0);
+		expect(
+			calls.filter((c) => c === "POST /api/live-channels/<id>/actions"),
+		).toHaveLength(2);
+		expect(stoppedAfter()).toBeLessThanOrEqual(
+			opts.fail === undefined ? 45 : opts.fail + 1,
+		);
+	});
+	it("uses the actual stop time when confirmation lags the stop request", async () => {
+		const { deps, stoppedAfter } = onceProduct({ prepare: 21, stopLag: 2 });
+		const result = await run(deps);
+		expect(stoppedAfter()).toBe(45);
+		expect(result.liveFeed?.fedSeconds).toBe(26);
+	});
+	it.each([
+		0, 15_000,
+	])("stops at the budget with a %i ms second listing", async (listingMs) => {
+		vi.useFakeTimers();
+		try {
+			const { deps, calls, stoppedAfter, liveToVodRequests } = onceProduct({
+				prepare: 21,
+				statuses: ["RUNNING"],
+			});
+			const begin = Date.now();
+			deps.now = Date.now;
+			deps.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+			const list = deps.listAll;
+			let delayed = false;
+			deps.listAll = async (...args) => {
+				if (!delayed && deps.now() - begin >= 31_000) {
+					delayed = true;
+					await deps.sleep(listingMs);
+				}
+				return list(...args);
+			};
+			const result = run(deps);
+			await vi.advanceTimersByTimeAsync(46_000);
+			expect(delayed).toBe(true);
+			expect(stoppedAfter()).toBe(45);
+			await vi.advanceTimersByTimeAsync(20_000);
+			const outcome = await result;
+			if (listingMs) {
+				expect(outcome.invalid).toMatch(/ONCE/);
+				expect(liveToVodRequests).toHaveLength(0);
+			} else {
+				expect(outcome.invalid).toBeUndefined();
+				expect(outcome.liveFeed?.fedSeconds).toBe(24);
+				expect(liveToVodRequests).toHaveLength(1);
+			}
+			expect(
+				calls.filter((c) => c === "POST /api/live-channels/<id>/actions"),
+			).toHaveLength(2);
+			expect(
+				calls.filter((c) => c === "POST /api/feeder-sessions/<id>/actions"),
+			).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it.each([
+		{ foreign: false, http: 200 },
+		{ foreign: true, http: 200 },
+		{ foreign: false, http: 503 },
+	])("recognizes only the requested airing failure during provisioning, case %#", async ({
+		foreign,
+		http,
+	}) => {
+		const { deps, calls, liveToVodRequests } = onceProduct({
+			statuses: ["PROVISIONING", "RUNNING"],
+		});
+		const api = deps.api;
+		let first = true;
+		deps.api = async (path, init) => {
+			const result = await api(path, init);
+			if (
+				!first ||
+				path !== "/api/live-channels/11111111-1111-4111-8111-111111111111"
+			)
+				return result;
+			first = false;
+			const row = result.json as { currentRun: object };
+			return {
+				status: http,
+				json: {
+					...row,
+					...(foreign ? { id: "other-channel" } : {}),
+					currentRun: { ...row.currentRun, status: "ERROR" },
+				},
+			};
+		};
+		const result = await run(deps);
+		if (!foreign && http === 200) {
+			expect(
+				result.report?.checks.find((c) => c.id === "live:running")?.verdict,
+			).toBe("FAIL");
+		} else expect(result.invalid).toMatch(/ONCE/);
+		expect(result.liveFeed?.status).toBe("NOT_REQUESTED");
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it("retains a product FAIL on channel ERROR before Feeder creation and skips the roll", async () => {
+		const { deps, calls, liveToVodRequests } = onceProduct({
+			statuses: ["ERROR"],
+		});
+		const result = await run(deps);
+		expect(result.invalid).toBeUndefined();
+		expect(result.liveFeed?.status).toBe("NOT_REQUESTED");
+		expect(
+			result.report?.checks.find((c) => c.id === "live:running")?.verdict,
+		).toBe("FAIL");
+		expect(result.cleanup?.localClean).toBe(true);
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it.each([
+		22, 30,
+	])("requires a full observed interval after a slow first heartbeat, EOF at %i", async (eof) => {
+		const { deps, liveToVodRequests } = onceProduct({
+			statuses: ["RUNNING"],
+			eof,
+			prepare: 0,
+		});
+		const api = deps.api;
+		let first = true;
+		deps.api = async (path, init) => {
+			if (first && path.endsWith("/heartbeats")) {
+				first = false;
+				await deps.sleep(23_000);
+			}
+			return api(path, init);
+		};
+		const result = await run(deps);
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it.each([
+		-1,
+		1,
+		null,
+	])("requires an EOF timestamp covering the observation and no later than stop, delta %s", async (delta) => {
+		const { deps, liveToVodRequests } = onceProduct({ eof: 24 });
+		const api = deps.api;
+		deps.api = async (path, init) => {
+			const response = await api(path, init);
+			if (path.startsWith("/api/feeder-sessions/") && !init?.method) {
+				const item = response.json as {
+					playbackReceipt?: { observedAt?: string };
+				};
+				const receipt = item.playbackReceipt;
+				if (receipt?.observedAt) {
+					if (delta === null) delete receipt.observedAt;
+					else
+						receipt.observedAt = new Date(
+							Date.parse(receipt.observedAt) + delta,
+						).toISOString();
+				}
+			}
+			return response;
+		};
+		const result = await run(deps);
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it.each([
+		"session",
+		"second-read",
+	])("refuses a sample completed after proven EOF during a delayed %s", async (delay) => {
+		const { deps, liveToVodRequests } = onceProduct({ eof: 24 });
+		const api = deps.api;
+		let reads = 0;
+		let held = false;
+		deps.api = async (path, init) => {
+			const response = await api(path, init);
+			const atEof =
+				path.startsWith("/api/feeder-sessions/") &&
+				!init?.method &&
+				(response.json as { status?: string })?.status === "STOPPED";
+			const duringSecond = path.endsWith("/heartbeats") && ++reads === 2;
+			if (!held && (delay === "session" ? atEof : duringSecond)) {
+				held = true;
+				await deps.sleep(11_000);
+			}
+			return response;
+		};
+		const result = await run(deps);
+		expect(held).toBe(true);
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it.each([
+		{ scenario: "live-srt-caller", feed: FEED },
+		{ scenario: "live-rtmp-hd", feed: undefined },
+		{ scenario: "live-rtmp-hd", feed: { ...FEED, key: "" } },
+	])("rejects unusable ONCE input during rehearsal and before paid creation, case %#", async ({
+		scenario,
+		feed,
+	}) => {
+		const { deps, calls } = fakeProduct();
+		const input = {
+			plan: plan(scenario),
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: 60,
+			rewrite: REWRITE,
+			...(feed ? { feed } : {}),
+		};
+		expect(() => prepareLiveScenarioForRun(input)).toThrow(/ONCE/);
+		expect(
+			(await runLiveScenario(deps, { ...input, scenario })).invalid,
+		).toMatch(/ONCE/);
+		expect(calls).toEqual([]);
+	});
+	it.each([
+		{ channel: { status: "ERROR" }, failed: true },
+		{ channel: { id: "other-channel", status: "ERROR" } },
+		{ channel: { currentRun: null, status: "ERROR" } },
+		{ airing: { id: "other-airing", status: "ERROR" } },
+		{ http: 503, channel: { status: "ERROR" } },
+		{ airing: { status: "ERROR" }, failed: true },
+		{ channel: { status: "STOPPED" } },
+		{ airing: { status: "PROVISIONING" } },
+		{ channel: { currentRun: null } },
+		{ channel: { id: "other-channel" } },
+		{ airing: { id: "previous-run" } },
+		{ airing: { bitmovinEncodingId: null } },
+		{ airing: { bitmovinEncodingId: "other-encoding" } },
+		{ channel: { bitmovinEncodingId: null } },
+		{ http: 503 },
+	])("rechecks both projections of the same running airing immediately before feeding, case %#", async ({
+		channel,
+		airing,
+		failed,
+		http,
+	}) => {
+		const { deps, calls, liveToVodRequests } = onceProduct({
+			statuses: ["RUNNING"],
+		});
+		const api = deps.api;
+		let reads = 0;
+		deps.api = async (path, init) => {
+			const result = await api(path, init);
+			if (
+				path === "/api/live-channels/11111111-1111-4111-8111-111111111111" &&
+				++reads === 2
+			) {
+				const row = result.json as { currentRun: object };
+				return {
+					status: http ?? 200,
+					json: {
+						...row,
+						currentRun: { ...row.currentRun, ...airing },
+						...channel,
+					},
+				};
+			}
+			return result;
+		};
+		const result = await run(deps);
+		if (failed) {
+			expect(result.invalid).toBeUndefined();
+			expect(
+				result.report?.checks.find((c) => c.id === "live:running")?.verdict,
+			).toBe("FAIL");
+		} else expect(result.invalid).toMatch(/ONCE/);
+		expect(result.liveFeed?.status).toBe("NOT_REQUESTED");
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it.each([
+		false,
+		true,
+	])("starts the channel stop on time despite late Feeder acknowledgement, late error %s", async (lateError) => {
+		vi.useFakeTimers();
+		try {
+			const { deps, calls, liveToVodRequests } = onceProduct({
+				statuses: ["RUNNING"],
+			});
+			deps.now = Date.now;
+			deps.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+			const api = deps.api;
+			const begin = Date.now();
+			const stops: number[] = [];
+			let signal: AbortSignal | undefined;
+			deps.api = async (path, init) => {
+				if (
+					path.endsWith("/actions") &&
+					(init?.body as { action: string }).action === "stop"
+				)
+					stops.push(Date.now() - begin);
+				const result = await api(path, init);
+				if (path === "/api/feeder-sessions") {
+					signal = init?.signal;
+					// The product already created the session. A late result must
+					// remain inert even when the transport ignores cancellation.
+					await deps.sleep(60_000);
+					if (lateError) throw new Error("late connection reset");
+				}
+				return result;
+			};
+			const pending = run(deps);
+			await vi.advanceTimersByTimeAsync(46_000);
+			expect(stops).toEqual([45_000]);
+			const result = await pending;
+			expect(signal?.aborted).toBe(true);
+			expect(result.invalid).toMatch(/ONCE/);
+			expect(result.liveFeed).toEqual({
+				playbackMode: "ONCE",
+				status: "UNCONFIRMED",
+			});
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(stops).toEqual([45_000]);
+			expect(
+				calls.filter((c) => c === "POST /api/feeder-sessions"),
+			).toHaveLength(1);
+			expect(calls).not.toContain("POST /api/feeder-sessions/<id>/actions");
+			expect(liveToVodRequests).toHaveLength(0);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("refuses an MSL-only rehearsal and paid run before any dispatch, preserving origin + MSL", async () => {
+		const { deps, calls } = fakeProduct();
+		const input = {
+			plan: plan("live-akamai-msl-ts"),
+			feed: FEED,
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: 60,
+			rewrite: {
+				...REWRITE,
+				akamaiMsl: {
+					credentialId: "77777777-7777-4777-8777-777777777777",
+					streamId: 1,
+					eventName: "ev",
+				},
+				akamaiStorage: {
+					credentialId: "66666666-6666-4666-8666-666666666666",
+					bucket: "akamai-live-bucket",
+				},
+			},
+		};
+		expect(() => prepareLiveScenarioForRun(input)).toThrow(/ONCE.*storage/);
+		const result = await runLiveScenario(deps, {
+			...input,
+			scenario: "live-akamai-msl-ts",
+			feed: FEED,
+		});
+		expect(result.invalid).toMatch(/ONCE.*storage/);
+		expect(calls).toEqual([]);
+		expect(() =>
+			prepareLiveScenarioForRun({
+				...input,
+				plan: plan("live-akamai-msl-storage"),
+			}),
+		).not.toThrow();
+	});
+	it("checks session state even while waiting on the first segment", async () => {
+		const { deps, stoppedAfter, liveToVodRequests } = onceProduct({ fail: 4 });
+		deps.readText = async () => {
+			throw new Error("NoSuchKey");
+		};
+		expect((await run(deps)).invalid).toMatch(/ONCE/);
+		expect(stoppedAfter()).toBeLessThanOrEqual(5);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it("does not turn a PUSHING row with no observable media into a delivery failure", async () => {
+		const { deps, liveToVodRequests } = onceProduct();
+		deps.listAll = async () => [];
+		expect((await run(deps)).invalid).toMatch(/ONCE/);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+});
 
 describe("readLivePlaylist", () => {
 	it("reads the media sequence and counts segments", () => {
@@ -905,6 +1443,73 @@ describe("runLiveScenario — the happy path", () => {
 		expect(roll).toBeGreaterThan(feeder);
 	});
 
+	it.each([
+		"LOOP",
+		"ONCE",
+	] as const)("sends the %s feeder request without inferring publication from creation", async (mode) => {
+		const { deps } =
+			mode === "ONCE" ? onceProduct({ prepare: 21, eof: 110 }) : fakeProduct();
+		const api = vi.fn(deps.api);
+		const log = vi.fn();
+		const result = await runLiveScenario(
+			{ ...deps, api, log },
+			{
+				plan: plan("live-rtmp-hd"),
+				scenario: "live-rtmp-hd",
+				feed: FEED,
+				...(mode === "ONCE" ? { feedOnce: true } : {}),
+				feedSeconds: mode === "ONCE" ? 85 : 45,
+				startTimeoutSec: 60,
+				rewrite: REWRITE,
+			},
+		);
+		const creates = api.mock.calls.filter(
+			([path]) => path === "/api/feeder-sessions",
+		);
+		expect(creates).toHaveLength(1);
+		const [create] = creates;
+		if (!create) throw new Error("missing Feeder POST");
+		const [path, init] = create;
+		const body = createFeederSessionSchema.parse(init?.body);
+		expect(body.playbackMode).toBe(mode);
+		if (mode === "LOOP") expect(init?.body).not.toHaveProperty("playbackMode");
+		const wire = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValue(new Response("{}", { status: 201 }));
+		try {
+			await liveApiFor({ baseUrl: "http://localhost:3100" }, undefined)(
+				path,
+				init,
+			);
+			const request = wire.mock.calls[0]?.[1];
+			if (mode === "ONCE") expect(request?.signal).toBeInstanceOf(AbortSignal);
+			else expect(request?.signal).toBeUndefined();
+			expect(new Headers(request?.headers).get("Idempotency-Key")).toBe(
+				mode === "ONCE" ? `verify-feeder-once:${body.liveChannelId}` : null,
+			);
+			expect(JSON.parse(String(request?.body))).toEqual(init?.body);
+		} finally {
+			wire.mockRestore();
+		}
+		expect(result.liveFeed).toEqual({
+			playbackMode: mode,
+			status: "ACCEPTED",
+			httpStatus: 201,
+			...(mode === "ONCE" ? { fedSeconds: 64 } : {}),
+		});
+		expect(
+			outcomeFromLiveResult(
+				result,
+				{ scenario: result.scenario },
+				result.scenario,
+			).liveFeed,
+		).toEqual(result.liveFeed);
+		expect(log).toHaveBeenCalledWith(
+			expect.stringContaining(`feeder ${mode} accepted`),
+		);
+		expect(log).not.toHaveBeenCalledWith(expect.stringContaining("pushing"));
+	});
+
 	it("goes through the product's own API, not the orchestrator", async () => {
 		// The whole point of layer 2: driving `sdk-ops` directly would verify Bitmovin
 		// rather than this product's compiler, queue and step log.
@@ -1050,16 +1655,34 @@ describe("runLiveScenario — the failures that are the product's, not the harne
 		).toBe("FAIL");
 	});
 
-	it("SKIPs movement when the feeder refused, rather than blaming the encoder", async () => {
-		const { deps } = fakeProduct({ feederStatus: 422 });
+	it.each([
+		{ feedOnce: false, httpStatus: 422, status: "REFUSED" },
+		{ feedOnce: true, httpStatus: 503, status: "UNCONFIRMED" },
+	])("SKIPs movement without treating a $httpStatus Feeder response as evidence", async ({
+		feedOnce,
+		httpStatus,
+		status,
+	}) => {
+		const { deps } = fakeProduct({ feederStatus: httpStatus });
 		const result = await runLiveScenario(deps, {
 			plan: plan("live-rtmp-simple"),
 			scenario: "s",
 			feed: FEED,
+			feedOnce,
 			feedSeconds: 30,
 			startTimeoutSec: 60,
 			rewrite: REWRITE,
 		});
+		expect(result.liveFeed).toEqual({
+			playbackMode: feedOnce ? "ONCE" : "LOOP",
+			status,
+			httpStatus,
+		});
+		if (feedOnce) {
+			expect(result.invalid).toMatch(/ONCE/);
+			expect(result.report).toBeUndefined();
+			return;
+		}
 		const movement = result.report?.checks.filter((c) =>
 			/live:(media-sequence|heartbeat|segments)$/.test(c.id),
 		);
@@ -2576,6 +3199,99 @@ describe("the durable intent around the channel create (EV-01)", () => {
 		};
 		return { hooks, handle, events, terminalInputs };
 	}
+
+	it.each([
+		{ confirmed: true, timeout: true },
+		{ confirmed: false, timeout: true },
+		{ confirmed: true, timeout: false },
+		{ confirmed: false, timeout: false },
+	])("keeps provisioning identity during timeout and recovery, case %#", async ({
+		confirmed,
+		timeout,
+	}) => {
+		const { hooks, handle, terminalInputs } = fakeIntent();
+		const ids: string[] = [];
+		const confirm = handle.confirmed;
+		handle.confirmed = async (localId, providerId) => {
+			if (providerId) ids.push(providerId);
+			return confirm(localId, providerId);
+		};
+		const { deps, calls } = onceProduct({ statuses: ["PROVISIONING"] });
+		const api = deps.api;
+		let reads = 0;
+		deps.api = async (path, init) => {
+			const reply = await api(path, init);
+			if (path !== `/api/live-channels/${ADOPTED}`) return reply;
+			const row = reply.json as { status: string; currentRun: object };
+			if (row.status === "STOPPED") return reply;
+			if (++reads === 1) {
+				if (confirmed) return reply;
+				return {
+					status: 200,
+					json: {
+						...row,
+						bitmovinEncodingId: null,
+						currentRun: { ...row.currentRun, bitmovinEncodingId: null },
+					},
+				};
+			}
+			const other = { status: "ERROR", bitmovinEncodingId: "other-encoder" };
+			return {
+				status: 200,
+				json: {
+					...row,
+					...other,
+					currentRun: { ...row.currentRun, ...other, id: "other-run" },
+				},
+			};
+		};
+		const result = await runLiveScenario(deps, {
+			intent: hooks,
+			plan: plan("live-rtmp-simple"),
+			scenario: "live-rtmp-simple",
+			feed: FEED,
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: timeout ? 5 : 60,
+			rewrite: REWRITE,
+		});
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		const validIds = confirmed ? ["enc-live-1"] : [];
+		expect(ids).toEqual(validIds);
+		expect(terminalInputs[0]?.providerIds).toEqual(validIds);
+	});
+	it("keeps a foreign detail response out of the ONCE provider intent", async () => {
+		const { hooks, terminalInputs } = fakeIntent();
+		const { deps, calls } = onceProduct({ statuses: ["RUNNING"] });
+		const api = deps.api;
+		let reads = 0;
+		deps.api = async (path, init) => {
+			if (path === `/api/live-channels/${ADOPTED}` && ++reads === 2)
+				return {
+					status: 200,
+					json: {
+						id: "other",
+						status: "RUNNING",
+						bitmovinEncodingId: "other-encoder",
+					},
+				};
+			return api(path, init);
+		};
+		const result = await runLiveScenario(deps, {
+			intent: hooks,
+			plan: plan("live-rtmp-simple"),
+			scenario: "live-rtmp-simple",
+			feed: FEED,
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: 60,
+			rewrite: REWRITE,
+		});
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		expect(terminalInputs[0]?.providerIds).toEqual(["enc-live-1"]);
+	});
 
 	/**
 	 * The product, with the create POST observable: its body, its position in

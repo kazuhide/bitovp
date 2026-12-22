@@ -143,7 +143,7 @@
 				"acl": "PUBLIC_READ"
 			},
 			"masterVersion": "HLS_V4",
-			"mediaVersion": "HLS_V4",
+			"mediaVersion": "HLS_V6",
 			"audioGroupId": "audio",
 			"audioLanguage": "en",
 			"closedCaptions": "NONE"

@@ -87,6 +87,8 @@ before resuming delivery.
 
 ### Fixed
 
+- Ten fixed-bitrate VOD samples now request HLS media playlist version 6 for fMP4 segments with `EXT-X-MAP`. The master playlist version and previously saved plans stay unchanged.
+- The Live verifier accepts `--live-feed-once` with `--live-feed-seconds` to send compatible input once without loop normalization. Existing feeder permissions and the default loop mode are unchanged.
 - VOD verification can now save a dry-run report. Prepared scenarios show `SKIP` until an encoding has actually been submitted and verified.
 
 - Resolve missing or replaced polling candidates after a complete scan and a storage check. Uncertain work still blocks shutdown.

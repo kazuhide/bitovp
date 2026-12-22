@@ -107,6 +107,64 @@ describe("verify run release acceptance", () => {
 	});
 
 	it.each([
+		["--live-feed-once"],
+		["--live-feed-once", "--live-feed-seconds"],
+		["--live-feed-once", "--live-feed-seconds", "14"],
+		["--live-feed-once", "--live-feed-seconds", "45", "--live-feed-once"],
+		["--live-feed-once=false", "--live-feed-seconds", "45"],
+		["--live-feed-once", "false", "--live-feed-seconds", "45"],
+		[
+			"--live-feed-once",
+			"--live-feed-seconds",
+			"45",
+			"--live-feed-seconds",
+			"60",
+		],
+		["--live-feed-once", "--live-feed-seconds", "45", "--only", scenario],
+		["--live-feed-once", "--live-feed-seconds", "45", "--only=live-rtmp-hd"],
+	])("rejects invalid single-pass options before opening the DB (case %#)", async (...args) => {
+		const deps = fixture(report());
+		expect(await main(args, deps)).toBe(2);
+		expect(deps.createPrismaClient).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		false,
+		true,
+	])("keeps the release selection and budget with liveFeedOnce=%s", async (once) => {
+		const deps = fixture(report());
+		const names = [scenario, "live-rtmp-hd"];
+		const code = await main(
+			[
+				"--release",
+				"--only",
+				names.join(","),
+				"--max-submits",
+				"2",
+				"--live-feed-seconds",
+				"45",
+				...(once ? ["--live-feed-once"] : []),
+			],
+			deps,
+		);
+		// The mock returns only a VOD PASS. The selected Live leg must still block release.
+		expect(code).toBe(1);
+		expect(deps.runVerification).toHaveBeenCalledWith(
+			expect.objectContaining({
+				only: names,
+				liveFeedSeconds: 45,
+				maxSubmits: 2,
+				releaseMode: true,
+				...(once ? { liveFeedOnce: true } : {}),
+			}),
+		);
+		if (!once)
+			expect(deps.runVerification).not.toHaveBeenCalledWith(
+				expect.objectContaining({ liveFeedOnce: true }),
+			);
+	});
+
+	it.each([
 		["missing scope", []],
 		["empty scope", ["--only", ""]],
 		["blank entry", ["--only", `${scenario},`]],

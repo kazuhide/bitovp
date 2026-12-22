@@ -130,7 +130,7 @@ console.error(
 		"                          release runs cannot dry run or resume prior evidence\n" +
 		"             [--release-runtime FILE --release-scope FILE]  bind the installed candidate and scope to the sealed report\n" +
 		"             [--evidence-retention-days N]  retain resumable evidence (default 90)\n" +
-		"             [--live-feed-seconds N] [--live-start-timeout N]\n" +
+		"             [--live-feed-seconds N] [--live-feed-once] [--live-start-timeout N]\n" +
 		"             [--live-encoder-version STABLE|BETA|x.y.z]  explicit capability canary\n" +
 		"             [--live-public-read]  make live output PUBLIC_READ so a\n" +
 		"               browser can play it\n" +

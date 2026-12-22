@@ -1501,12 +1501,10 @@ export function validatePlan(
 	}
 
 	/*
-	 * fMP4 media playlists carry EXT-X-MAP, which RFC 8216 §7 places at
-	 * protocol version 6. A WARNING, not an error: the vendor's own fixed-bitrate
-	 * samples do exactly this and players tolerate it, so 17 transcribed
-	 * goldens carry it deliberately. The wizard's DEFAULT is V6 for fMP4;
-	 * an explicit lower version is the author's call, and this
-	 * is where they are told what it costs.
+	 * RFC 8216 §4.3.2.5 requires version 6 or later for EXT-X-MAP on a
+	 * regular media playlist. The wizard and fixed-bitrate fMP4 samples
+	 * request V6. Warn on explicit lower versions so existing plans and
+	 * historical examples can still be loaded and edited.
 	 */
 	for (const [index, manifest] of plan.manifests.entries()) {
 		if (manifest.kind !== "HLS" || manifest.mediaVersion === undefined) {

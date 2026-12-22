@@ -8,6 +8,7 @@ import {
 	samplePresetPlan,
 } from "./sample-presets";
 import { encodingPlanSchema } from "./schema";
+import { validatePlan } from "./validate";
 
 const fixturesDir = join(__dirname, "__fixtures__");
 
@@ -95,6 +96,15 @@ describe("sample presets", () => {
 			expect(preset.fixture).toBe(`${preset.name}.plan.json`);
 			expect(familyIds.has(preset.family), preset.name).toBe(true);
 		}
+	});
+
+	it("declares a compatible media playlist version for all fMP4 samples", () => {
+		const incompatible = SAMPLE_PRESETS.filter(({ name }) =>
+			validatePlan(encodingPlanSchema.parse(samplePresetPlan(name))).some(
+				(issue) => issue.code === "PLAN_HLS_FMP4_MEDIA_VERSION_BELOW_6",
+			),
+		).map(({ name }) => name);
+		expect(incompatible).toEqual([]);
 	});
 
 	it("pins opCount to the live compiler output", () => {

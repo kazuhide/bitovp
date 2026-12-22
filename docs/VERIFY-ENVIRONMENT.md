@@ -71,6 +71,36 @@ stereo AAC renditions in one HLS audio group on S3. The Custom fixture inherits
 the input frame rate and publishes HLS and DASH. Both scenarios use the run's
 configured feeder and shutdown budget.
 
+For a single pass, add `--live-feed-seconds 45 --live-feed-once` to the selected
+Live run. Stage a longer `VERIFY_SOURCE_OBJECT` (for example, 90 seconds of
+H.264 video and stereo AAC with known start times, complete packets and no
+partial edits). The Feeder copies compatible streams once and stops when
+the verifier stops it or the file ends. It does not restart on EOF or fall
+back to transcoding. The default remains `LOOP`. Both modes require the
+product's Feeder feature to be enabled. The report's `liveFeed.status` of
+`ACCEPTED` confirms only the API request. Check the delivery verdict separately.
+
+For `ONCE`, choose an input supported by the built-in Feeder and a live
+muxing with a readable S3 or generic S3 origin. An Akamai MSL mirror is
+supported. Rehearsal and paid runs check the source, input and origin before
+spending a submission or creating a channel. SRT caller inputs and direct
+MSL-only destinations do not qualify.
+
+The feed window starts before submitting the Feeder request and includes
+download and packet inspection. The verifier initiates teardown at the
+deadline even when the request or a storage read is pending. If the response
+has no session ID, teardown uses the channel. `liveFeed.fedSeconds` measures
+playback from the first push to the observed stop or verified EOF. A stop
+delay of up to five seconds counts toward playback.
+
+The second media observation starts at least ten seconds after the first
+completes. Both reads must finish by the proven playback end, even if the
+EOF notification arrives later. An incomplete observation, a late or
+unconfirmed stop, or missing source or media evidence makes the run INVALID
+and skips Live-to-VOD. The verifier checks the channel and airing identities
+before attributing an error. A confirmed ERROR during provisioning or the
+final read before Feeder creation is a `live:running` failure.
+
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release
 acceptance verdict inside the sealed report. Each required scenario must have

@@ -190,7 +190,7 @@
 				]
 			},
 			"hlsMasterVersion": "HLS_V4",
-			"hlsMediaVersion": "HLS_V4",
+			"hlsMediaVersion": "HLS_V6",
 			"hlsChildFiles": [
 				"video_300000.m3u8",
 				"video_600000.m3u8",

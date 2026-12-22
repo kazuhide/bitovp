@@ -76,6 +76,8 @@ import {
 	assembleLiveEvidence,
 	providerTerminalFromIntentDossier,
 } from "./live-evidence-assembly";
+import { observeOnce } from "./live-once";
+import { liveStorageObjects } from "./live-storage-objects";
 import { sampleLiveStorageObjects } from "./live-storage-sample";
 import {
 	bindDashDvbSubtitles,
@@ -998,6 +1000,7 @@ async function measureFirstPublish(
 	deps: LiveRunnerDeps,
 	expected: ExpectedLiveArtefacts,
 	capSec: number,
+	once?: ReturnType<typeof observeOnce>,
 ): Promise<{ ms?: number; polls: number; note: string }> {
 	const hls = expected.manifests.find((m) => m.kind === "HLS");
 	const mediaKey = hls?.mediaPlaylists[0];
@@ -1053,7 +1056,12 @@ async function measureFirstPublish(
 				note: `${key} was readable but listed no segment within ${capSec}s (${polls} poll(s), ${failedReads} read failure(s)) — the latency is unknown, not high`,
 			};
 		}
-		await deps.sleep(2_000);
+		if (once)
+			await once.waitUntil(
+				Math.min(deps.now() + 2000, startedAt + capSec * 1000),
+				true,
+			);
+		else await deps.sleep(2_000);
 	}
 }
 
@@ -1624,6 +1632,7 @@ export async function runLiveScenario(
 	let providerId: string | undefined;
 	let stopped = false;
 	let feederId: string | undefined;
+	let once: ReturnType<typeof observeOnce> | undefined;
 	const liveFeed: LiveFeedReceipt = {
 		playbackMode: options.feedOnce ? "ONCE" : "LOOP",
 		status: "NOT_REQUESTED",
@@ -1651,6 +1660,7 @@ export async function runLiveScenario(
 				`/api/feeder-sessions/${feederId}/actions`,
 				`feeder ${feederId}`,
 				stopFailures,
+				once?.alreadyStopped,
 			);
 		}
 		// A channel left RUNNING costs money, so this runs even when the run failed. The
@@ -2024,6 +2034,7 @@ export async function runLiveScenario(
 				// The verifier creates one channel per scenario and one file input
 				// per channel. Repeating that request must name the same ONCE receipt.
 				liveFeed.status = "UNCONFIRMED";
+				const requestedAt = deps.now();
 				const feeder = await deps.api("/api/feeder-sessions", {
 					method: "POST",
 					...(options.feedOnce
@@ -2039,9 +2050,19 @@ export async function runLiveScenario(
 					},
 				});
 				feederId = (feeder.json as { id?: string } | null)?.id;
-				fed = feeder.status < 300 && feederId !== undefined;
+				const accepted = feeder.status < 300 && feederId !== undefined;
+				if (options.feedOnce && accepted && feederId) {
+					once = observeOnce(
+						deps,
+						feederId,
+						channelId,
+						options.feed,
+						requestedAt,
+						requestedAt + options.feedSeconds * 1000,
+					);
+				} else if (!options.feedOnce) fed = accepted;
 				liveFeed.httpStatus = feeder.status;
-				if (fed) liveFeed.status = "ACCEPTED";
+				if (accepted) liveFeed.status = "ACCEPTED";
 				else if (
 					feeder.status >= 400 &&
 					feeder.status < 500 &&
@@ -2071,6 +2092,9 @@ export async function runLiveScenario(
 		 * `fedAt` is taken when the feed is actually up, not when the run began, because the
 		 * provisioning wait is not feed time and counting it would understate the ratio.
 		 */
+		if (options.feedOnce && expectedForRun.ingest.feedable && !once)
+			throw new Error("ONCE Feeder request was not accepted");
+		await once?.waitForStart();
 		const fedAt = deps.now();
 		/**
 		 * Measure the origin BEFORE the first sample, and let it inform nothing.
@@ -2099,16 +2123,22 @@ export async function runLiveScenario(
 		 * "not observed", which would blame the origin for a window it was never given.
 		 */
 		const publishCapSec = Math.floor(
-			options.feedSeconds - 2 * MIN_SAMPLE_GAP_SEC,
+			once
+				? (once.deadline - fedAt) / 1000 - MIN_SAMPLE_GAP_SEC - 1
+				: options.feedSeconds - 2 * MIN_SAMPLE_GAP_SEC,
 		);
 		const firstPublish =
 			publishCapSec >= 5
-				? await measureFirstPublish(deps, expectedForRun, publishCapSec)
+				? await measureFirstPublish(deps, expectedForRun, publishCapSec, once)
 				: {
 						polls: 0,
-						note: `not measured: a ${options.feedSeconds}s feed leaves nothing to spare after the ${2 * MIN_SAMPLE_GAP_SEC}s the two movement samples need — measuring anyway would consume the feed it is measuring`,
+						note: once
+							? "not measured: remaining ONCE window reserved for the two movement samples"
+							: `not measured: a ${options.feedSeconds}s feed leaves nothing to spare after the ${2 * MIN_SAMPLE_GAP_SEC}s the two movement samples need — measuring anyway would consume the feed it is measuring`,
 					};
 		deps.log?.(`[verify] ${options.scenario}: ${firstPublish.note}`);
+		if (once && deps.now() + MIN_SAMPLE_GAP_SEC * 1000 > once.deadline)
+			throw new Error("ONCE window is too short for both samples");
 		const first = await sample(
 			deps,
 			expectedForRun,
@@ -2117,7 +2147,8 @@ export async function runLiveScenario(
 			options.rewrite.prefix,
 		);
 		const remaining = options.feedSeconds * 1000 - (deps.now() - fedAt);
-		await deps.sleep(Math.max(remaining, MIN_SAMPLE_GAP_SEC * 1000));
+		if (once) await once.waitUntil(once.deadline);
+		else await deps.sleep(Math.max(remaining, MIN_SAMPLE_GAP_SEC * 1000));
 		const second = await sample(
 			deps,
 			expectedForRun,
@@ -2125,9 +2156,24 @@ export async function runLiveScenario(
 			mslOutputs,
 			options.rewrite.prefix,
 		);
-		const fedSeconds = (deps.now() - fedAt) / 1000;
+		const elapsed = (deps.now() - fedAt) / 1000;
 
 		await stopEverything();
+		const fedSeconds = once ? await once.fedSeconds(first.at) : elapsed;
+		if (once) {
+			if (
+				stopFailures.length ||
+				second.at - first.at < MIN_SAMPLE_GAP_SEC * 1000 ||
+				!expectedForRun.muxings.some((m) =>
+					liveStorageObjects(second.objects ?? [], m).media.some(
+						(o) => (o.size ?? 0) > 0,
+					),
+				)
+			)
+				throw new Error("ONCE playback or media evidence was insufficient");
+			liveFeed.fedSeconds = fedSeconds;
+			fed = true;
+		}
 
 		const liveToVod = liveToVodApplicability(submitted);
 		const afterStop =
@@ -2813,6 +2859,7 @@ async function stopWithRetry(
 	path: string,
 	what: string,
 	stopFailures: string[],
+	alreadyStopped?: (body: unknown) => Promise<boolean>,
 ): Promise<boolean> {
 	for (let attempt = 1; attempt <= 2; attempt++) {
 		try {
@@ -2820,7 +2867,10 @@ async function stopWithRetry(
 				method: "POST",
 				body: { action: "stop" },
 			});
-			if (res.status < 300) {
+			if (
+				res.status < 300 ||
+				(res.status === 409 && (await alreadyStopped?.(res.json)))
+			) {
 				return true;
 			}
 			if (attempt === 2) {

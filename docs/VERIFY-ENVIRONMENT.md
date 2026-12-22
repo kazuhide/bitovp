@@ -80,6 +80,12 @@ back to transcoding. The default remains `LOOP`. Both modes require the
 product's Feeder feature to be enabled. The report's `liveFeed.status` of
 `ACCEPTED` confirms only the API request. Check the delivery verdict separately.
 
+For `ONCE`, the time limit includes download and packet inspection.
+`liveFeed.fedSeconds` counts only observed playback within that limit, ending
+early on verified EOF. The verifier needs at least 10 seconds between samples,
+matching session and source records, a clean stop and media in storage.
+Insufficient evidence makes the run INVALID and skips Live-to-VOD conversion.
+
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release
 acceptance verdict inside the sealed report. Each required scenario must have

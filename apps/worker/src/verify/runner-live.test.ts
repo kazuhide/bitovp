@@ -517,6 +517,180 @@ const FEED = {
 	key: "bbb-short.mov",
 };
 
+// Model the public Feeder detail projection, including the two distinct
+// terminal shapes. An operator stop has no EOF receipt.
+function onceProduct(
+	opts: {
+		prepare?: number;
+		fail?: number;
+		eof?: number;
+		terminal?: Record<string, unknown>;
+		stopConflict?: string;
+		conflictStatus?: string;
+	} = {},
+) {
+	const product = fakeProduct();
+	const { deps } = product;
+	const api = deps.api;
+	let acceptedAt = 0;
+	let stopAt: number | undefined;
+	const iso = (ms: number) => new Date(ms).toISOString();
+	const sourceSha256 = "a".repeat(64);
+	deps.api = async (path, init) => {
+		const result = await api(path, init);
+		if (path === "/api/feeder-sessions") {
+			acceptedAt = deps.now();
+			return {
+				...result,
+				json: {
+					...(result.json as object),
+					status: "CREATED",
+					playbackMode: "ONCE",
+				},
+			};
+		}
+		const start = acceptedAt + (opts.prepare ?? 0) * 1000;
+		const eof = opts.eof === undefined ? undefined : start + opts.eof * 1000;
+		const complete = eof !== undefined && deps.now() >= eof;
+		if (path.startsWith("/api/feeder-sessions/") && path.endsWith("/actions")) {
+			stopAt = deps.now();
+			if (complete || opts.stopConflict)
+				return {
+					status: 409,
+					json: {
+						details: {
+							code: opts.stopConflict ?? "FEEDER_STOP_NOT_NEEDED",
+							status: opts.conflictStatus ?? "STOPPED",
+						},
+					},
+				};
+		}
+		if (path !== "/api/feeder-sessions/22222222-2222-4222-8222-222222222222")
+			return result;
+		const error =
+			opts.fail !== undefined && deps.now() >= acceptedAt + opts.fail * 1000;
+		const running = deps.now() >= start;
+		const end = complete ? eof : stopAt;
+		const packets = { video: 720, audio: 1125 };
+		return {
+			status: 200,
+			json: {
+				...(result.json as object),
+				liveChannelId: "11111111-1111-4111-8111-111111111111",
+				sourceBucket: FEED.bucket,
+				sourceKey: FEED.key,
+				playbackMode: "ONCE",
+				protocol: "RTMP",
+				status: error
+					? "ERROR"
+					: end !== undefined
+						? "STOPPED"
+						: running
+							? "PUSHING"
+							: "DOWNLOADING",
+				stoppable: !error && end === undefined,
+				playbackDispatchedAt: running ? iso(start) : null,
+				startedAt: running ? iso(start) : null,
+				stoppedAt:
+					end !== undefined ? iso(end) : error ? iso(deps.now()) : null,
+				playbackReceipt: complete
+					? {
+							reason: "EOF",
+							progressEnd: true,
+							exitCode: 0,
+							outTimeSec: opts.eof,
+							observedAt: iso(eof),
+							sourceSha256,
+							sourceDurationSec: opts.eof,
+							sourcePackets: packets,
+							muxedPackets: packets,
+						}
+					: null,
+				...(stopAt === undefined ? {} : opts.terminal),
+			},
+		};
+	};
+	return {
+		...product,
+		stoppedAfter: () =>
+			stopAt === undefined ? undefined : (stopAt - acceptedAt) / 1000,
+	};
+}
+
+describe("ONCE feeder observations", () => {
+	const run = (deps: LiveRunnerDeps) =>
+		runLiveScenario(deps, {
+			plan: plan("live-rtmp-simple"),
+			scenario: "live-rtmp-simple",
+			feed: FEED,
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: 60,
+			rewrite: REWRITE,
+		});
+	it.each([
+		{ prepare: 21 },
+		{ eof: 24 },
+	])("uses playback duration for a 24-second push, case %#", async (opts) => {
+		const { deps, stoppedAfter, liveToVodRequests } = onceProduct(opts);
+		const result = await run(deps);
+		expect(result.invalid).toBeUndefined();
+		expect(stoppedAfter()).toBe("eof" in opts ? 24 : 45);
+		expect(result.liveFeed).toMatchObject({
+			status: "ACCEPTED",
+			fedSeconds: 24,
+		});
+		expect(
+			result.report?.checks.find((c) => c.id === "live:recorded"),
+		).toMatchObject({
+			verdict: "PASS",
+			detail: expect.stringContaining("24.0s fed"),
+		});
+		expect(liveToVodRequests).toHaveLength(1);
+	});
+	it.each([
+		{ prepare: 21, fail: 2 },
+		{ fail: 7 },
+		{ prepare: 38 },
+		{ eof: 6 },
+		{ eof: 24, terminal: { sourceKey: "other.mov" } },
+		{ eof: 24, terminal: { stoppable: true } },
+		{ eof: 24, terminal: { playbackReceipt: null } },
+		{ eof: 24, stopConflict: "OTHER_CONFLICT" },
+		{ eof: 24, conflictStatus: "ERROR" },
+		{ eof: 24, terminal: { id: "99999999-9999-4999-8999-999999999999" } },
+		{ eof: 24, terminal: { sourceSha256: "b".repeat(64) } },
+		{ terminal: { stoppedAt: new Date(1_760_000_031_000).toISOString() } },
+	])("rejects inconclusive playback and still tears down, case %#", async (opts) => {
+		const { deps, calls, liveToVodRequests, stoppedAfter } = onceProduct(opts);
+		const result = await run(deps);
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(result.report).toBeUndefined();
+		expect(liveToVodRequests).toHaveLength(0);
+		expect(
+			calls.filter((c) => c === "POST /api/live-channels/<id>/actions"),
+		).toHaveLength(2);
+		expect(stoppedAfter()).toBeLessThanOrEqual(
+			opts.fail === undefined ? 45 : opts.fail + 1,
+		);
+	});
+	it("checks session state even while waiting on the first segment", async () => {
+		const { deps, stoppedAfter, liveToVodRequests } = onceProduct({ fail: 4 });
+		deps.readText = async () => {
+			throw new Error("NoSuchKey");
+		};
+		expect((await run(deps)).invalid).toMatch(/ONCE/);
+		expect(stoppedAfter()).toBeLessThanOrEqual(5);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it("does not turn a PUSHING row with no observable media into a delivery failure", async () => {
+		const { deps, liveToVodRequests } = onceProduct();
+		deps.listAll = async () => [];
+		expect((await run(deps)).invalid).toMatch(/ONCE/);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+});
+
 describe("readLivePlaylist", () => {
 	it("reads the media sequence and counts segments", () => {
 		const out = readLivePlaylist(
@@ -911,7 +1085,8 @@ describe("runLiveScenario — the happy path", () => {
 		"LOOP",
 		"ONCE",
 	] as const)("sends the %s feeder request without inferring publication from creation", async (mode) => {
-		const { deps } = fakeProduct();
+		const { deps } =
+			mode === "ONCE" ? onceProduct({ prepare: 21, eof: 110 }) : fakeProduct();
 		const api = vi.fn(deps.api);
 		const log = vi.fn();
 		const result = await runLiveScenario(
@@ -921,7 +1096,7 @@ describe("runLiveScenario — the happy path", () => {
 				scenario: "live-rtmp-hd",
 				feed: FEED,
 				...(mode === "ONCE" ? { feedOnce: true } : {}),
-				feedSeconds: 45,
+				feedSeconds: mode === "ONCE" ? 85 : 45,
 				startTimeoutSec: 60,
 				rewrite: REWRITE,
 			},
@@ -956,6 +1131,7 @@ describe("runLiveScenario — the happy path", () => {
 			playbackMode: mode,
 			status: "ACCEPTED",
 			httpStatus: 201,
+			...(mode === "ONCE" ? { fedSeconds: 64 } : {}),
 		});
 		expect(
 			outcomeFromLiveResult(
@@ -1138,6 +1314,11 @@ describe("runLiveScenario — the failures that are the product's, not the harne
 			status,
 			httpStatus,
 		});
+		if (feedOnce) {
+			expect(result.invalid).toMatch(/ONCE/);
+			expect(result.report).toBeUndefined();
+			return;
+		}
 		const movement = result.report?.checks.filter((c) =>
 			/live:(media-sequence|heartbeat|segments)$/.test(c.id),
 		);

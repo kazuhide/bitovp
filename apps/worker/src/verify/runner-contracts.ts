@@ -16,6 +16,8 @@ export type LiveFeedReceipt = {
 	playbackMode: FeederPlaybackMode;
 	status: "NOT_REQUESTED" | "ACCEPTED" | "REFUSED" | "UNCONFIRMED";
 	httpStatus?: number;
+	/** Verified single-pass duration excluding source preparation. */
+	fedSeconds?: number;
 };
 
 export type ScenarioOutcome = {

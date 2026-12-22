@@ -1314,28 +1314,34 @@ function runningAiring(row: LiveReadback | undefined, channelId: string) {
 	return run;
 }
 
+// Binding survives a timeout, a rejected projection and recovery reads.
+// Remember identifiers independently: either may become available first.
+type OnceIdentity = { airingId?: string; encodingId?: string };
+
 // Check the response identity before attributing a product failure.
 // Provisioning can predate either the airing or its provider id.
 function onceReadback(
 	response: { status: number; json: unknown },
 	channelId: string,
-	previous?: LiveReadback,
+	identity: OnceIdentity,
 ) {
 	const row = response.json as LiveReadback | null;
 	if (response.status !== 200 || row?.id !== channelId)
 		throw new Error("ONCE could not confirm the requested channel");
 	const run = row.currentRun;
+	const provider = row.bitmovinEncodingId ?? run?.bitmovinEncodingId;
 	if (
 		(run && (typeof run.id !== "string" || !run.id.trim())) ||
-		(previous?.currentRun && previous.currentRun.id !== run?.id) ||
-		(run?.bitmovinEncodingId &&
-			row.bitmovinEncodingId &&
-			run.bitmovinEncodingId !== row.bitmovinEncodingId) ||
-		(previous?.bitmovinEncodingId &&
-			row.bitmovinEncodingId &&
-			previous.bitmovinEncodingId !== row.bitmovinEncodingId)
+		(identity.airingId && identity.airingId !== run?.id) ||
+		(provider != null && (typeof provider !== "string" || !provider.trim())) ||
+		(run?.bitmovinEncodingId != null && run.bitmovinEncodingId !== provider) ||
+		(identity.encodingId &&
+			provider != null &&
+			identity.encodingId !== provider)
 	)
 		throw new Error("ONCE channel readback changed airing or encoder");
+	if (run) identity.airingId = run.id;
+	if (provider) identity.encodingId = provider;
 	return row;
 }
 
@@ -1344,17 +1350,16 @@ async function awaitRunning(
 	deps: LiveRunnerDeps,
 	channelId: string,
 	timeoutSec: number,
-	feedOnce = false,
+	identity?: OnceIdentity,
 ): Promise<{ status: string; readback?: LiveReadback }> {
-	let previous: LiveReadback | undefined;
 	const deadline = deps.now() + timeoutSec * 1000;
 	let last = "unknown";
 	while (deps.now() < deadline) {
 		const res = await deps.api(`/api/live-channels/${channelId}`);
-		if (feedOnce) {
-			previous = onceReadback(res, channelId, previous);
-			if (previous.currentRun?.status === "ERROR")
-				return { status: "ERROR", readback: previous };
+		if (identity) {
+			const row = onceReadback(res, channelId, identity);
+			if (row.currentRun?.status === "ERROR")
+				return { status: "ERROR", readback: row };
 		}
 		const status = (res.json as { status?: string } | null)?.status;
 		last = status ?? "unknown";
@@ -1727,6 +1732,7 @@ export async function runLiveScenario(
 
 	let channelId: string | undefined;
 	let providerId: string | undefined;
+	const identity: OnceIdentity | undefined = options.feedOnce ? {} : undefined;
 	let stopped = false;
 	let feederId: string | undefined;
 	let once: ReturnType<typeof observeOnce> | undefined;
@@ -2052,7 +2058,7 @@ export async function runLiveScenario(
 			deps,
 			channelId,
 			options.startTimeoutSec,
-			options.feedOnce,
+			identity,
 		);
 		log(`${options.scenario}: channel is ${status}`);
 
@@ -2062,24 +2068,17 @@ export async function runLiveScenario(
 			options.feedOnce && status === "ERROR"
 				? { status: 200, json: readback }
 				: await deps.api(`/api/live-channels/${channelId}`);
-		const channel = (detail.json ?? {}) as LiveReadback;
-		// Keep the observed provider binding even when the follow-up read is
-		// stale. Never use another channel's response for cleanup.
-		const initial = options.feedOnce
-			? runningAiring(readback, channelId)
-			: undefined;
-		providerId =
-			initial?.bitmovinEncodingId ??
-			(!options.feedOnce || (detail.status === 200 && channel.id === channelId)
-				? channel.bitmovinEncodingId
-				: undefined);
+		const channel = identity
+			? onceReadback(detail, channelId, identity)
+			: ((detail.json ?? {}) as LiveReadback);
+		const initial = identity ? runningAiring(readback, channelId) : undefined;
+		providerId = identity ? identity.encodingId : channel.bitmovinEncodingId;
 		if (providerId) {
 			// The create response contains only the local id. Persist the provider
 			// identity as soon as the product exposes it; a later process death can
 			// then recover by exact id rather than by a name heuristic.
 			await intent?.confirmed(channelId, providerId);
 		}
-		if (options.feedOnce) onceReadback(detail, channelId, readback);
 		const coordinates = {
 			...(channel.streamKey ? { streamKey: channel.streamKey } : {}),
 			...(channel.encoderIp ? { encoderIp: channel.encoderIp } : {}),
@@ -2521,17 +2520,21 @@ export async function runLiveScenario(
 		if (intent && channelId && !providerId) {
 			// Ambiguous-create paths return before the normal detail read. Recover
 			// the exact provider id from the adopted local row before stopping it.
-			const detail = await deps
-				.api(`/api/live-channels/${channelId}`)
-				.catch(() => undefined);
-			const observed =
-				detail &&
-				detail.status < 300 &&
-				(!options.feedOnce ||
-					(detail.json as LiveReadback | null)?.id === channelId)
-					? (detail.json as { bitmovinEncodingId?: unknown } | null)
-							?.bitmovinEncodingId
-					: undefined;
+			let observed: unknown = identity?.encodingId;
+			if (!observed) {
+				try {
+					const detail = await deps.api(`/api/live-channels/${channelId}`);
+					if (identity) {
+						onceReadback(detail, channelId, identity);
+						observed = identity.encodingId;
+					} else if (detail.status < 300) {
+						observed = (detail.json as LiveReadback | null)?.bitmovinEncodingId;
+					}
+				} catch {
+					// Recovery is best effort. Never let an unavailable or unrelated
+					// projection prevent stopping the owned channel and sealing cleanup.
+				}
+			}
 			if (typeof observed === "string") {
 				providerId = observed;
 				await intent.confirmed(channelId, providerId).catch((err) => {

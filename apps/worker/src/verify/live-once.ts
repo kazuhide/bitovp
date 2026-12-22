@@ -6,7 +6,9 @@ const packets = z.object({
 	video: z.number().int().positive(),
 	audio: z.number().int().nonnegative(),
 });
+const timestamp = z.iso.datetime().transform((value) => Date.parse(value));
 const eof = z.object({
+	observedAt: timestamp,
 	reason: z.literal("EOF"),
 	progressEnd: z.literal(true),
 	exitCode: z.literal(0),
@@ -16,7 +18,6 @@ const eof = z.object({
 	sourcePackets: packets,
 	muxedPackets: packets,
 });
-const timestamp = z.iso.datetime().transform((value) => Date.parse(value));
 const detail = z.object({
 	id: z.string(),
 	liveChannelId: z.string(),
@@ -118,6 +119,7 @@ export function observeOnce(
 			row.status !== "STOPPED" ||
 			row.stoppable ||
 			row.stoppedAt === null ||
+			row.stoppedAt > deps.now() ||
 			row.stoppedAt < started
 		)
 			throw new Error("ONCE playback did not stop cleanly");
@@ -133,13 +135,17 @@ export function observeOnce(
 		const receipt = eof.safeParse(row.playbackReceipt).data;
 		if (
 			!receipt ||
+			receipt.observedAt < started ||
+			receipt.observedAt > row.stoppedAt ||
 			receipt.sourceSha256 !== digest ||
 			receipt.sourcePackets.video !== receipt.muxedPackets.video ||
 			receipt.sourcePackets.audio !== receipt.muxedPackets.audio
 		)
 			throw new Error("ONCE natural EOF was not proven");
+		// The supervisor sees EOF before the Worker commits STOPPED.
+		// Time spent writing that record cannot extend actual playback.
 		const end = Math.min(
-			row.stoppedAt,
+			receipt.observedAt,
 			started + 1000 * Math.min(receipt.outTimeSec, receipt.sourceDurationSec),
 		);
 		if (naturalEnd !== undefined && naturalEnd !== end)

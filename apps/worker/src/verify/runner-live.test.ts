@@ -815,6 +815,34 @@ describe("ONCE feeder observations", () => {
 		expect(liveToVodRequests).toHaveLength(0);
 	});
 	it.each([
+		-1,
+		1,
+		null,
+	])("requires an EOF timestamp covering the observation and no later than stop, delta %s", async (delta) => {
+		const { deps, liveToVodRequests } = onceProduct({ eof: 24 });
+		const api = deps.api;
+		deps.api = async (path, init) => {
+			const response = await api(path, init);
+			if (path.startsWith("/api/feeder-sessions/") && !init?.method) {
+				const item = response.json as {
+					playbackReceipt?: { observedAt?: string };
+				};
+				const receipt = item.playbackReceipt;
+				if (receipt?.observedAt) {
+					if (delta === null) delete receipt.observedAt;
+					else
+						receipt.observedAt = new Date(
+							Date.parse(receipt.observedAt) + delta,
+						).toISOString();
+				}
+			}
+			return response;
+		};
+		const result = await run(deps);
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it.each([
 		"session",
 		"second-read",
 	])("refuses a sample completed after proven EOF during a delayed %s", async (delay) => {
@@ -3172,6 +3200,67 @@ describe("the durable intent around the channel create (EV-01)", () => {
 		return { hooks, handle, events, terminalInputs };
 	}
 
+	it.each([
+		{ confirmed: true, timeout: true },
+		{ confirmed: false, timeout: true },
+		{ confirmed: true, timeout: false },
+		{ confirmed: false, timeout: false },
+	])("keeps provisioning identity during timeout and recovery, case %#", async ({
+		confirmed,
+		timeout,
+	}) => {
+		const { hooks, handle, terminalInputs } = fakeIntent();
+		const ids: string[] = [];
+		const confirm = handle.confirmed;
+		handle.confirmed = async (localId, providerId) => {
+			if (providerId) ids.push(providerId);
+			return confirm(localId, providerId);
+		};
+		const { deps, calls } = onceProduct({ statuses: ["PROVISIONING"] });
+		const api = deps.api;
+		let reads = 0;
+		deps.api = async (path, init) => {
+			const reply = await api(path, init);
+			if (path !== `/api/live-channels/${ADOPTED}`) return reply;
+			const row = reply.json as { status: string; currentRun: object };
+			if (row.status === "STOPPED") return reply;
+			if (++reads === 1) {
+				if (confirmed) return reply;
+				return {
+					status: 200,
+					json: {
+						...row,
+						bitmovinEncodingId: null,
+						currentRun: { ...row.currentRun, bitmovinEncodingId: null },
+					},
+				};
+			}
+			const other = { status: "ERROR", bitmovinEncodingId: "other-encoder" };
+			return {
+				status: 200,
+				json: {
+					...row,
+					...other,
+					currentRun: { ...row.currentRun, ...other, id: "other-run" },
+				},
+			};
+		};
+		const result = await runLiveScenario(deps, {
+			intent: hooks,
+			plan: plan("live-rtmp-simple"),
+			scenario: "live-rtmp-simple",
+			feed: FEED,
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: timeout ? 5 : 60,
+			rewrite: REWRITE,
+		});
+		expect(result.invalid).toMatch(/ONCE/);
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		const validIds = confirmed ? ["enc-live-1"] : [];
+		expect(ids).toEqual(validIds);
+		expect(terminalInputs[0]?.providerIds).toEqual(validIds);
+	});
 	it("keeps a foreign detail response out of the ONCE provider intent", async () => {
 		const { hooks, terminalInputs } = fakeIntent();
 		const { deps, calls } = onceProduct({ statuses: ["RUNNING"] });

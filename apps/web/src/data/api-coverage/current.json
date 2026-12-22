@@ -1,8 +1,8 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-22T15:19:46.517Z",
-		"sourceCommit": "9e049b112fe4b1ee105f395529161c853c5bc47f",
+		"generatedAt": "2026-12-22T15:26:16.825Z",
+		"sourceCommit": "5fef5c91d823639a02309ee85a5cb59ebb570a54",
 		"sourceFingerprint": "fb282fcb884738102fc61a10600b51a57285f724b930aac36d0c065b34522221",
 		"sdkVersion": "1.292.0",
 		"typescriptVersion": "5.9.3",

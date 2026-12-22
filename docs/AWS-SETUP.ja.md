@@ -36,12 +36,15 @@
 
 ## 2. リソースを作る前に確認する
 
-ターミナルで bitovp のリポジトリを取得します。すでに取得してある場合は、配備したいコミットを選び、リポジトリのルートディレクトリを開きます。
+AWS の `setup` は Git のコミットからアプリと Lambda を配備します。ローカル評価用に展開した ZIP には Git の履歴がないため、ターミナルで `v1.5.0` タグを指定して取得します。既にリポジトリがある場合は、別のフォルダーで次のコマンドを実行してください。
 
 ```bash
-git clone https://github.com/kazuhide/bitovp.git
+git clone --branch v1.5.0 --single-branch https://github.com/kazuhide/bitovp.git
 cd bitovp
+git rev-parse HEAD
 ```
+
+表示されたコミット ID を控えてください。この後、`setup` が表示する配備元と照合します。
 
 AWS CLI で配備先にサインインします。次の例の値はすべて自分の環境に合わせて変更してください。`setup` で接続元を制限するときは、後で `ALLOWED_UI_CIDRS` を指定します。以前の WAF 設定が残っている場合は、使っていた許可範囲を確認してから解除してください。
 

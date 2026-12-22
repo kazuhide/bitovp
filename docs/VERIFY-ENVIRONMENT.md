@@ -50,6 +50,12 @@ and probes a longer source only when `VERIFY_LONG_SOURCE_OBJECT` is set.
 
 ## Verify a release's provider workflows
 
+Use `verify run --dry-run` to rehearse plan preparation without submitting
+an encoding. A prepared VOD or Live scenario records `SKIP` with a dry-run
+reason. Inspect that reason to distinguish a prepared plan from a missing
+prerequisite. A plan that produces no expected VOD outputs is `INVALID`.
+Only a real run can produce delivery evidence.
+
 Choose the required scenarios from the release scope before running the verifier.
 Use their exact names in a single `--only` list. For example, to require the
 role-backed HLS workflow in a release candidate with that credential configured:

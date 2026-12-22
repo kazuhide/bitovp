@@ -6,14 +6,26 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
-### Evaluation safeguards
+## [1.5.0] - 2026-12-23
 
-- Review every delivery before replaying a pinned Watch Folder notification. Administrators can record a reason and discard a single notification. Update the CLI, application and forwarder together.
-- Retire missing or replaced polling candidates after a complete scan and a storage check. Keep uncertain work protected. Stack deletion now requires verified Webhook cleanup. Automatic refreshes no longer extend an AWS evaluation session.
-- Recover an interrupted local tunnel switch with `webhook recover`. Check stored S3 grants separately from playback using [the evaluation guide](docs/EVALUATION-GUIDE.ja.md).
-- New VOD jobs use the same undetermined language for unlabeled primary HLS and DASH audio. Live registration links and recording inspections now identify the selected run.
+**Upgrading from v1.4.2** requires a maintenance window. Pause uploads,
+event delivery and new submissions. Let the existing Worker finish pending
+jobs, including Watch Folder handoffs and QC. Stop all writers, back up
+PostgreSQL and private configuration (including `MASTER_KEY`), and verify a
+restore. Run the [template preflight and database checks](./docs/DATABASE-UPGRADES.md#inspect-saved-templates-before-replacing-writers).
+
+Apply all 22 migrations from `20261211141000_heartbeat_observation_source`
+through `20261218020000_vod_stop_evidence` in order. Upgrade Web and all
+Workers together. Native installations also require coordinated File QC,
+history index, event rule and Work Order upgrades. Follow the
+[reopening checklist](./docs/OPERATIONS.md#reopen-a-site-after-an-upgrade)
+before resuming delivery.
 
 ### Added
+
+- Switch between GPU and CPU-only views in the [public demo](https://kazuhide.github.io/bitovp/#/demo). Try timeline editing, Live controls, Watch Folders and quality checks with sample data in the browser. Reset the demo to clear the session.
+- Prepare and review [VOD Work Orders](./docs/VOD-WORK-ORDER.md) in batches. Map input files to jobs, check output grants and follow the resulting jobs through QC.
+- Inspect media files, review findings and verify corrected outputs with File QC. Stage eligible single-file deliveries until the output passes the configured checks.
 
 - Test manual ad breaks, scheduled ESAM signals and embedded SCTE-35 with a [synthetic SRT source](tools/scte35/README.md) and a [Japanese field guide](docs/verification/scte35.ja.md). Live now checks the broadcast you selected before sending a cue or media point. The worker avoids repeating a manual break after a lost provider response.
 
@@ -49,6 +61,10 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Changed
 
+- Review each queued Watch Folder notification and its destinations before replay. Authorized administrators can discard one notification after recording a reason. Update the CLI, application and forwarder together.
+- New VOD jobs use `und` for unlabeled audio in both primary manual HLS and DASH manifests. Restoring older drafts preserves their original language tags.
+- Verify S3 object grants separately from playback using [the evaluation guide](docs/EVALUATION-GUIDE.ja.md). A private S3 object ACL alone does not restrict access through a public CloudFront URL.
+
 - Match the Japanese Live preset names and re-upload help to the wizard controls. The [evaluation guide](docs/EVALUATION-GUIDE.ja.md) now explains private S3 writes and browser playback through CloudFront.
 
 - New sessions start in the Paper theme. Existing theme preferences are preserved. Live and VOD creation now link directly to the next field, show optional controls on demand and keep the primary action on the final step.
@@ -70,6 +86,12 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Deliver verified provider notifications from the durable inbox. Use terminal VOD notifications to check the encoding state promptly, with reconciliation when delivery is missed.
 
 ### Fixed
+
+- VOD verification can now save a dry-run report. Prepared scenarios show `SKIP` until an encoding has actually been submitted and verified.
+
+- Resolve missing or replaced polling candidates after a complete scan and a storage check. Uncertain work still blocks shutdown.
+- Verify Webhook cleanup before deleting an AWS evaluation stack. Automatic refreshes no longer extend an idle session. Recover an interrupted local tunnel switch with `webhook recover`.
+- Open the selected Live run when inspecting a heartbeat registration or recording.
 
 - Clearing `PUBLIC_READ` in the VOD wizard now requests `PRIVATE` for outputs that inherit the setting, including new file exports. Imported plans preserve omitted ACLs and individual overrides. Choose [Use PRIVATE](docs/user-guide/VOD.md#output-access) to set a missing default without editing JSON.
 
@@ -654,6 +676,7 @@ instructions.
 Record implemented changes under **Unreleased** until their tagged release is
 published.
 
+[1.5.0]: https://github.com/kazuhide/bitovp/releases/tag/v1.5.0
 [1.4.2]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.2
 [1.4.1]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.1
 [1.4.0]: https://github.com/kazuhide/bitovp/releases/tag/v1.4.0

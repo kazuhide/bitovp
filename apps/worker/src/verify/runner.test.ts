@@ -1010,7 +1010,7 @@ describe("dryRunArtefactCount (E2E 2026-08-14, I-05)", () => {
 		// The exact misjudgement: zero delivery muxings, zero manifests…
 		expect(expected.muxings.length).toBe(0);
 		expect(expected.manifests.length).toBe(0);
-		// …but real mirrors, so the dry-run verdict must be PASS-able.
+		// …but real mirrors, so this rehearsal must not be INVALID.
 		expect(expected.qc?.mirrorRenditionKeys.length ?? 0).toBeGreaterThan(0);
 		expect(dryRunArtefactCount(expected)).toBeGreaterThan(0);
 	});

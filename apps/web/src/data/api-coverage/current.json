@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-19T15:11:43.734Z",
-		"sourceCommit": "9c35d14bcf2876deaa48a93f7848a970331fda1a",
-		"sourceFingerprint": "bbc286fbbb711bc797a39d46c246c47b640aa79b182571e2bb840e5143f91513",
+		"generatedAt": "2026-12-22T15:19:46.517Z",
+		"sourceCommit": "9e049b112fe4b1ee105f395529161c853c5bc47f",
+		"sourceFingerprint": "fb282fcb884738102fc61a10600b51a57285f724b930aac36d0c065b34522221",
 		"sdkVersion": "1.292.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "dabcfc036695e2e4b5714376ab5fec08ccbbed67070852f6d381ded0a611c257",
@@ -3574,7 +3574,7 @@
 			"evidence": [
 				{
 					"file": "apps/web/src/app/api/live-channels/[id]/esam-media-point/route.ts",
-					"line": 86
+					"line": 88
 				}
 			]
 		},

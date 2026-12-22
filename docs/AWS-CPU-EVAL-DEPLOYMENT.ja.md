@@ -84,7 +84,7 @@ Live の入力には OBS Studio か FFmpeg を使います。手順は[固定 RT
 
 ### 初回配備
 
-リポジトリのルートで操作します。コマンド例の値を実環境に合わせて置き換えてください。以下の一括配備と個別配備は、どちらか一方を選びます。
+[Git で `v1.5.0` を取得](AWS-SETUP.ja.md#2-リソースを作る前に確認する)し、リポジトリのルートで操作します。コマンド例の値を実環境に合わせて置き換えてください。以下の一括配備と個別配備は、どちらか一方を選びます。
 
 **標準ドメインで東京のスタック 1 つだけを作る場合**は、次の手順で配備できます。接続元を制限しないため、ログイン画面はインターネットに公開されます。初回から接続元を制限する場合は、[一括配備の手順](AWS-SETUP.ja.md#2-リソースを作る前に確認する)で `ALLOWED_UI_CIDRS` と共有用ロールを設定してください。
 
@@ -184,8 +184,8 @@ scripts/aws-demo.sh stack-shared && scripts/aws-demo.sh stack-deploy dev01
 | 安全停止して NAT の停止を待つ | `scripts/aws-demo.sh down dev01` |
 | ログ確認 | `scripts/aws-demo.sh logs dev01 worker`（`web`、`gateway` も選択可） |
 | 対話シェル | `scripts/aws-demo.sh shell dev01` |
-| Git の参照を固定してビルド | `scripts/aws-demo.sh deploy dev01 --branch origin/main` |
-| 同一リリースの署名済み ARM64 イメージを反映 | `scripts/aws-demo.sh deploy dev01 --prebuilt sha256:WEB_DIGEST sha256:WORKER_DIGEST` |
+| リリースのタグを指定してビルド | `scripts/aws-demo.sh deploy dev01 --branch v1.5.0` |
+| 同一リリースの署名済み ARM64 イメージが公開されている場合に反映 | `scripts/aws-demo.sh deploy dev01 --prebuilt sha256:WEB_DIGEST sha256:WORKER_DIGEST` |
 
 - `up` は東京のスタックから想定した URL と出力 `AppUrl` が一致することを確認してから NAT とアプリを起動します。標準ドメインでは `DistributionDomainName`、独自ドメインでは環境名と `EvalBaseDomain` を使います。不一致の場合は配備先を確認し、EC2 を直接起動しないでください。
 - 標準ドメインの `deploy` は稼働中のサービスを止める前に SSM の `/bitovp/dev01/endpoint/public-base-url` と `AppUrl` を照合します。取得に失敗したときや、既存の `.env` に `PUBLIC_BASE_URL` と `PUBLIC_HOST` の片方しかないとき、値が一致しないときは配備を中断します。初回は検証した 2 項目だけを追記し、他の設定を保ったままファイルを置き換えます。独自ドメインではこの SSM パラメータを参照しません。

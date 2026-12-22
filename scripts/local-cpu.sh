@@ -15,7 +15,7 @@ scripts/local-cpu.sh init [--profile local|quick-tunnel|lan-tls] [--port 3100] [
 scripts/local-cpu.sh lan-cert import <fullchain.pem> <privkey.pem>
 scripts/local-cpu.sh up [--build | --prebuilt output/verified-images.yml]
 scripts/local-cpu.sh setup-code | status | doctor | down [--force]
-scripts/local-cpu.sh webhook enable [--force] | disable | status
+scripts/local-cpu.sh webhook enable [--force] | disable | status | recover [--disable]
 EOF
 }
 fail() { echo "bitovp: $*" >&2; exit 1; }
@@ -307,11 +307,12 @@ undo_switch() {
   # If admission reopened during the probe, do not interrupt newly started work.
   # A new fence is needed before replacing running containers.
   safe_stop
-  mv "$lock/original" .env || return 1
+  cp "$lock/original" "$lock/new" || return 1
+  mv "$lock/new" .env || return 1
   reload || return 1
   if [[ $mode == none ]]; then remove_ingress || return 1; fi
   start_apps || return 1
-  if [[ $mode == none ]]; then helper off "$before"; else helper probe "$before"; fi
+  if [[ $mode == none ]]; then helper off "$before" || return 1; else helper probe "$before" || return 1; fi
   rollback=0
 }
 activate_switch() {
@@ -326,9 +327,26 @@ activate_switch() {
     echo "The tunnel is for webhook delivery only. Verify signed receipts separately in Settings > Webhooks."
   fi
 }
+recover_webhook() {
+  local backup=.env.local-cpu.recovery started
+  [[ -f $backup && ! -L $backup ]] || fail "No regular recovery snapshot."
+  check_private "$backup"
+  check_nic .env
+  config recover "$@" >"$lock/new"
+  # A failed probe may have admitted fresh work. There is no forced recovery.
+  safe_stop
+  started=$(date +%s)
+  mv "$lock/new" .env
+  reload
+  if [[ $mode == none ]]; then remove_ingress; fi
+  start_apps
+  if [[ $mode == none ]]; then helper off "$started"; else helper probe "$started"; fi
+  rm "$backup"
+  echo "Recovery verified. Dashboard: $base_url"
+}
 change_webhook() {
   local action=$1 force=$2 started
-  [[ ! -e .env.local-cpu.recovery ]] || fail "Review .env.local-cpu.recovery from the interrupted switch before retrying."
+  [[ ! -e .env.local-cpu.recovery && ! -L .env.local-cpu.recovery ]] || fail "Use webhook recover for the interrupted switch before retrying."
   # A failed or missing tunnel must never be a prerequisite for disabling it.
   require_application
   if [[ $action == enable && $mode == quick-tunnel ]]; then helper probe "$(date +%s)"; return; fi
@@ -434,11 +452,15 @@ case $command_name in
     echo "Open $base_url/setup for first use, then run scripts/local-cpu.sh setup-code." ;;
   webhook)
     case ${1:-} in
+      recover)
+        shift
+        [[ $# == 0 || ( $# == 1 && $1 == --disable ) ]] || fail 'Usage: webhook recover [--disable]'
+        recover_webhook "$@" ;;
       status) [[ $# == 1 ]] || fail 'Usage: webhook status'; helper status ;;
       enable|disable)
         [[ $# == 1 || ( $# == 2 && $1 == enable && $2 == --force ) ]] || fail 'Usage: webhook enable [--force] | disable'
         change_webhook "$1" "${2:-}" ;;
-      *) fail "Use webhook enable, disable or status." ;;
+      *) fail "Use webhook enable, disable, recover or status." ;;
     esac ;;
   down)
     if [[ $# == 1 && $1 == --force ]]; then

@@ -5,6 +5,7 @@ export type HeartbeatWindow = { from: string; to: string };
 export type HeartbeatCorrelation =
 	| { kind: "none" }
 	| { kind: "invalid" }
+	| { kind: "registration"; runId: string }
 	| ({ kind: "requested"; runId: string } & HeartbeatWindow);
 type Search =
 	| URLSearchParams
@@ -16,12 +17,22 @@ const exactUtc = (value: string) =>
 export function parseHeartbeatCorrelation(
 	search: Search,
 ): HeartbeatCorrelation {
-	const values = KEYS.map((key) => {
+	const read = (key: string) => {
 		if (search instanceof URLSearchParams) return search.getAll(key);
 		const value = search[key];
 		return typeof value === "string" ? [value] : (value ?? []);
-	});
-	if (values.every((value) => value.length === 0)) return { kind: "none" };
+	};
+	const values = KEYS.map(read);
+	// A Webhook registration identifies a whole run. A partial UTC-window
+	// request must never widen to a whole run or fall back to the latest.
+	const [registration, ...duplicates] = read("webhookRunId");
+	const noWindow = values.every((value) => value.length === 0);
+	if (registration !== undefined) {
+		return noWindow && !duplicates.length && UUID.test(registration)
+			? { kind: "registration", runId: registration }
+			: { kind: "invalid" };
+	}
+	if (noWindow) return { kind: "none" };
 	if (values.some((value) => value.length !== 1)) return { kind: "invalid" };
 	const runId = values[0]?.[0] ?? "",
 		from = values[1]?.[0] ?? "",

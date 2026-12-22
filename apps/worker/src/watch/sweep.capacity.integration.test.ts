@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
 	encodingPlanSchema,
 	mapDestinationPaths,
@@ -13,6 +14,7 @@ import {
 	type AppTransactionClient,
 	createPrismaClient,
 	createTenantPrismaClient,
+	dbSql,
 	ENCODING_ATTEMPT_LEASE_MS,
 	watchMeasurementOutput,
 } from "@bitovp/db";
@@ -1196,6 +1198,151 @@ describe.runIf(Boolean(runtimeUrl && adminUrl))(
 					where: { watchRuleId: rule.id, state: "SUBMITTED" },
 				}),
 			).toBe(68);
+		});
+
+		it.each([
+			"deleted",
+			"overwritten",
+			"untouched",
+		] as const)("reconciles the %s POLL sighting without dropping current work across six scans", async (scenario) => {
+			const { rule } = await fixture(1, []);
+			const key = "candidate.mp4";
+			const upload = { key, size: 200, lastModified: now.toISOString() };
+			let current: typeof upload | undefined = upload;
+			let clock = now;
+			const headObject = vi.fn(async () => {
+				if (!current)
+					throw Object.assign(new Error("Not found"), {
+						name: "NotFound",
+						$metadata: { httpStatusCode: 404 },
+					});
+				return current;
+			});
+			const submitPlan = vi.fn<WatchSweepDeps["submitPlan"]>((_, __, id) =>
+				queuedJob(id),
+			);
+			const run = createWatchSweep({
+				prisma: first,
+				listPage: async () => ({ objects: current ? [current] : [] }),
+				headObject,
+				submitPlan,
+				now: () => clock,
+				uuid: randomUUID,
+			});
+			// Exercise the deployed stop condition, including the positive control
+			// for a current file that is still waiting for a second sighting.
+			const source = join(
+				__dirname,
+				"../../../../deploy/aws-cpu-demo/host-scripts/workload.mjs",
+			);
+			const { conditions } = await import(pathToFileURL(source).href);
+			const blocksStop = dbSql([conditions.WatchedObject]);
+			const where = { watchRuleId: rule.id };
+			const blockers: number[] = [];
+			for (let pass = 1; pass <= 6; pass++) {
+				if (pass === 2) {
+					if (scenario === "deleted") current = undefined;
+					if (scenario === "overwritten") current = { ...upload, size: 201 };
+				}
+				expect(await run()).toMatchObject({ rulesSwept: 1, errors: 0 });
+				// Finish the synthetic job before inspecting the outstanding receipts.
+				await second.encodingJob.updateMany({
+					where: { name: "Synthetic watch job", status: "QUEUED" },
+					data: { status: "FINISHED" },
+				});
+				const [pending] = await second.$queryRaw<
+					{ n: number }[]
+				>`SELECT count(*)::int AS n FROM "WatchedObject" j WHERE j."watchRuleId" = ${rule.id}::uuid AND (${blocksStop})`;
+				blockers.push(pending?.n ?? -1);
+				clock = new Date(clock.getTime() + rule.pollIntervalSec * 1000);
+			}
+			expect(blockers).toEqual([
+				1,
+				scenario === "overwritten" ? 1 : 0,
+				0,
+				0,
+				0,
+				0,
+			]);
+			expect(submitPlan).toHaveBeenCalledTimes(scenario === "deleted" ? 0 : 1);
+			expect(
+				await second.watchedObject.findFirst({
+					where: { ...where, contentId: pollObservation.contentId },
+				}),
+			).toMatchObject(
+				scenario === "untouched"
+					? { state: "SUBMITTED", encodingJobId: expect.any(String) }
+					: {
+							state: "SKIPPED",
+							encodingJobId: null,
+							error: expect.any(String),
+						},
+			);
+			expect(await otherTenant.watchedObject.count({ where })).toBe(0);
+		});
+
+		it("protects in-flight POLL sightings and rotates past unverifiable legacy rows", async () => {
+			const { rule } = await fixture(1, []);
+			const legacyKey = (i: number) => `legacy-${i}.mp4`;
+			const rows = Array.from({ length: 10 }, (_, i) => ({
+				watchRuleId: rule.id,
+				objectKey: legacyKey(i),
+				...pollObservation,
+				state: "SEEN" as const,
+				stableCount: 1,
+				updatedAt: new Date(now.getTime() - 60_000 + i),
+			}));
+			await first.watchedObject.createMany({ data: rows });
+			const where = { watchRuleId: rule.id };
+			let clock = now;
+			const headObject = vi.fn<NonNullable<WatchSweepDeps["headObject"]>>(
+				async ({ key }) => {
+					if (key === legacyKey(0)) {
+						await second.watchedObject.updateMany({
+							where: { ...where, objectKey: key },
+							data: { stableCount: { increment: 1 } },
+						});
+					}
+					if (key !== legacyKey(0) && key !== legacyKey(9))
+						throw new Error("HEAD unavailable");
+					throw Object.assign(new Error("Not found"), {
+						statusCode: 404,
+						name: "NotFound",
+					});
+				},
+			);
+			const run = createWatchSweep({
+				prisma: first,
+				listPage: async () => ({ objects: [] }),
+				headObject,
+				submitPlan: async () => {
+					throw new Error("No stable work");
+				},
+				now: () => clock,
+				uuid: randomUUID,
+			});
+			await run();
+			const reads = headObject.mock.calls.length;
+			expect(reads).toBeGreaterThan(0);
+			expect(reads).toBeLessThan(rows.length);
+			expect(
+				await second.watchedObject.count({
+					where: { ...where, state: "SEEN" },
+				}),
+			).toBe(10);
+			clock = new Date(clock.getTime() + rule.pollIntervalSec * 1000);
+			await run();
+			expect(
+				await second.watchedObject.findMany({
+					where: { ...where, state: "SKIPPED" },
+					select: { objectKey: true },
+				}),
+			).toEqual([{ objectKey: legacyKey(9) }]);
+			expect(
+				await second.watchedObject.count({
+					where: { ...where, state: "SEEN" },
+				}),
+			).toBe(9);
 		});
 
 		it("rejects changed uploads before initial and recovered POLL delivery, retaining transient HEAD failures", async () => {

@@ -139,7 +139,11 @@ describe("buildPlan", () => {
 			manifests: {
 				hls: true,
 				dash: false,
-				hlsOptions: { masterVersion: "HLS_V4", mediaVersion: "HLS_V4" },
+				hlsOptions: {
+					audioLanguage: "en",
+					masterVersion: "HLS_V4",
+					mediaVersion: "HLS_V4",
+				},
 			},
 			timing: "JUST_IN_TIME",
 		};
@@ -188,7 +192,11 @@ describe("buildPlan", () => {
 			manifests: {
 				hls: true,
 				dash: false,
-				hlsOptions: { masterVersion: "HLS_V6", mediaVersion: "HLS_V6" },
+				hlsOptions: {
+					audioLanguage: "en",
+					masterVersion: "HLS_V6",
+					mediaVersion: "HLS_V6",
+				},
 			},
 			timing: "JUST_IN_TIME",
 		};
@@ -232,7 +240,12 @@ describe("buildPlan", () => {
 			manifests: {
 				hls: true,
 				dash: true,
-				hlsOptions: { masterVersion: "HLS_V4", mediaVersion: "HLS_V4" },
+				dashOptions: { audioLanguage: "ja" },
+				hlsOptions: {
+					audioLanguage: "en",
+					masterVersion: "HLS_V4",
+					mediaVersion: "HLS_V4",
+				},
 			},
 			timing: "POST_ENCODING",
 		};
@@ -278,7 +291,12 @@ describe("buildPlan", () => {
 			manifests: {
 				hls: true,
 				dash: true,
-				hlsOptions: { masterVersion: "HLS_V4", mediaVersion: "HLS_V4" },
+				dashOptions: { audioLanguage: "ja" },
+				hlsOptions: {
+					audioLanguage: "en",
+					masterVersion: "HLS_V4",
+					mediaVersion: "HLS_V4",
+				},
 			},
 			timing: "JUST_IN_TIME",
 		};
@@ -330,7 +348,12 @@ describe("buildPlan", () => {
 			manifests: {
 				hls: true,
 				dash: true,
-				hlsOptions: { masterVersion: "HLS_V4", mediaVersion: "HLS_V4" },
+				dashOptions: { audioLanguage: "ja" },
+				hlsOptions: {
+					audioLanguage: "en",
+					masterVersion: "HLS_V4",
+					mediaVersion: "HLS_V4",
+				},
 			},
 			timing: "JUST_IN_TIME",
 		};
@@ -597,6 +620,7 @@ describe("buildPlan (P2 structured forms)", () => {
 				hls: true,
 				dash: true,
 				hlsOptions: {
+					audioLanguage: "en",
 					masterVersion: "HLS_V6",
 					mediaVersion: "HLS_V6",
 					drmKind: "CENC",
@@ -905,7 +929,11 @@ describe("buildPlan (P2 structured forms)", () => {
 			manifests: {
 				hls: true,
 				dash: false,
-				hlsOptions: { masterVersion: "HLS_V4", mediaVersion: "HLS_V4" },
+				hlsOptions: {
+					audioLanguage: "en",
+					masterVersion: "HLS_V4",
+					mediaVersion: "HLS_V4",
+				},
 			},
 			timing: "JUST_IN_TIME",
 		};
@@ -2267,7 +2295,11 @@ describe("buildPlan kantar (audio watermarking, P5)", () => {
 		manifests: {
 			hls: true,
 			dash: false,
-			hlsOptions: { masterVersion: "HLS_V4", mediaVersion: "HLS_V4" },
+			hlsOptions: {
+				audioLanguage: "en",
+				masterVersion: "HLS_V4",
+				mediaVersion: "HLS_V4",
+			},
 		},
 		timing: "JUST_IN_TIME",
 	};

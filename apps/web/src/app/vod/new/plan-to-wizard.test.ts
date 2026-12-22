@@ -161,12 +161,10 @@ describe("HLS default version lockstep — audio legs (2026-08-29 re-audit HIGH-
 		const raw = audioOnly();
 		expect(hlsOf(raw).masterVersion, "fixture drift").toBe("HLS_V6");
 		const state = planToWizardState(raw);
-		// Non-vacuous: `hls: true` says the PRIMARY path was taken (the extra
-		// path sets it false and consults no default), and the whole options
-		// bag is then absent because every value in it — versions included —
-		// is now the derived default. A stale importer leaves V6 in it.
+		// The explicit English language survives import. Only the derived
+		// version fields should disappear from the primary HLS options.
 		expect(state.manifests.hls).toBe(true);
-		expect(state.manifests.hlsOptions).toBeUndefined();
+		expect(state.manifests.hlsOptions).toEqual({ audioLanguage: "en" });
 		expect(encodingPlanSchema.parse(buildPlan(state))).toEqual(
 			encodingPlanSchema.parse(raw),
 		);

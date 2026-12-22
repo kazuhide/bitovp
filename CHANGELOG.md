@@ -6,6 +6,13 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Evaluation safeguards
+
+- Review every delivery before replaying a pinned Watch Folder notification. Administrators can record a reason and discard a single notification. Update the CLI, application and forwarder together.
+- Retire missing or replaced polling candidates after a complete scan and a storage check. Keep uncertain work protected. Stack deletion now requires verified Webhook cleanup. Automatic refreshes no longer extend an AWS evaluation session.
+- Recover an interrupted local tunnel switch with `webhook recover`. Check stored S3 grants separately from playback using [the evaluation guide](docs/EVALUATION-GUIDE.ja.md).
+- New VOD jobs use the same undetermined language for unlabeled primary HLS and DASH audio. Live registration links and recording inspections now identify the selected run.
+
 ### Added
 
 - Test manual ad breaks, scheduled ESAM signals and embedded SCTE-35 with a [synthetic SRT source](tools/scte35/README.md) and a [Japanese field guide](docs/verification/scte35.ja.md). Live now checks the broadcast you selected before sending a cue or media point. The worker avoids repeating a manual break after a lost provider response.

@@ -629,8 +629,13 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			expect(evaluateRole("VIEWER", path, method).allowed).toBe(false);
 			expect(evaluateRole("OPERATOR", path, method).allowed).toBe(true);
 		}
-		// Run metrics add operator-only GET and HEAD handlers.
-		expect(guarded.length).toBe(256);
-		expect(methods.length).toBe(358);
+		const discard = "/api/watch-rules/discard-access";
+		for (const method of ["GET", "HEAD"] as const) {
+			expect(evaluateRole("OPERATOR", discard, method).allowed).toBe(false);
+			expect(evaluateRole("ADMIN", discard, method).allowed).toBe(true);
+		}
+		// Queue discard review adds GET. Activity also accepts HEAD.
+		expect(guarded.length).toBe(257);
+		expect(methods.length).toBe(360);
 	});
 });

@@ -45,6 +45,91 @@ import {
 
 beforeEach(() => localStorage.clear());
 
+it("preserves implicit language tags in saved primary manifests across an upgrade and resave", () => {
+	const state: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		manifests: {
+			hls: true,
+			dash: true,
+			dashOptions: { representationType: "TIMELINE" },
+		},
+	};
+	const key = "streaming-before-language-default";
+	const legacy = {
+		version: 3,
+		savedAt: Date.now(),
+		step: 2,
+		kind: "vod",
+		value: projectWizardDraft("vod", state),
+	};
+	const oldBytes = JSON.stringify(legacy);
+	localStorage.setItem(key, oldBytes);
+	const read = (base: WizardState) => {
+		const draft = readWizardDraft(key, "vod");
+		if (!draft) throw new Error("Expected saved draft");
+		return restoreVodWizardDraft(base, draft);
+	};
+	const oldManifests = buildPlan({
+		...state,
+		manifests: {
+			...state.manifests,
+			hlsOptions: { audioLanguage: "en" },
+			dashOptions: { ...state.manifests.dashOptions, audioLanguage: "ja" },
+		},
+	}).manifests;
+	const restored = read(DEFAULT_WIZARD_STATE);
+	expect(localStorage.getItem(key)).toBe(oldBytes);
+	expect(buildPlan(restored).manifests).toEqual(oldManifests);
+	// An old copied draft may omit the original plan's default tags too.
+	expect(buildPlan(read(restored)).manifests).toEqual(oldManifests);
+	writeWizardDraft(key, "vod", restored, 2);
+	expect(buildPlan(read(DEFAULT_WIZARD_STATE)).manifests).toEqual(oldManifests);
+	writeWizardDraft(key, "vod", state, 2);
+	expect(buildPlan(read(DEFAULT_WIZARD_STATE)).manifests).toMatchObject([
+		{ kind: "HLS", audioLanguage: "und" },
+		{ kind: "DASH", audioLanguage: "und" },
+	]);
+});
+
+it("leaves authored, automatic, extra and disabled manifests alone in legacy drafts", () => {
+	const state: WizardState = {
+		...DEFAULT_WIZARD_STATE,
+		manifests: {
+			hls: true,
+			dash: true,
+			hlsOptions: { audioLanguage: "fr" },
+			dashOptions: { generationMode: "DEFAULT" },
+			extra: [{ kind: "HLS", key: "additional" }],
+		},
+	};
+	for (const manifests of [
+		state.manifests,
+		{
+			hls: true,
+			hlsOptions: { generationMode: "DEFAULT" as const },
+			dash: false,
+		},
+		{ hls: false, dash: true, dashOptions: { audioLanguage: "es" } },
+	]) {
+		const key = "legacy-manifests";
+		localStorage.setItem(
+			key,
+			JSON.stringify({
+				version: 3,
+				savedAt: Date.now(),
+				step: 2,
+				kind: "vod",
+				value: projectWizardDraft("vod", { ...state, manifests }),
+			}),
+		);
+		const draft = readWizardDraft(key, "vod");
+		if (!draft) throw new Error("Expected old manifest draft");
+		expect(
+			restoreVodWizardDraft(DEFAULT_WIZARD_STATE, draft).manifests,
+		).toEqual(manifests);
+	}
+});
+
 it.each([
 	{ encoderPsnr: undefined, flags: [true, false, undefined] },
 	{ encoderPsnr: true, flags: [true, true, true] },

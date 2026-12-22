@@ -9,6 +9,7 @@ import {
 	instantiateWatchPlan,
 	isWatchSubstitutableInputKind,
 	renderWatchOutputPrefix,
+	watchReplayDestinations,
 	watchRuleGraphCycleIssues,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
@@ -1484,5 +1485,78 @@ describe("registered watch output locations", () => {
 			),
 			{ numRuns: 24 },
 		);
+	});
+});
+
+it("reviews only resolved destination identifiers for both inherited and overridden outputs", () => {
+	const { outputs } = encodingPlanSchema.parse(TEMPLATE);
+	const primary = outputs[0];
+	if (!primary || !("bucket" in primary))
+		throw new Error("Expected S3 fixture");
+	const inherited = watchReplayDestinations(TEMPLATE, RULE);
+	expect(inherited?.[0]).toEqual({
+		key: primary.key,
+		kind: primary.kind,
+		credentialId: primary.credentialId,
+		bucket: primary.bucket,
+		prefixTemplate: RULE.outputPrefixTemplate,
+	});
+	expect(
+		watchReplayDestinations(TEMPLATE, {
+			...RULE,
+			outputCredentialId: RULE.credentialId,
+			outputBucket: "other",
+			outputBasePrefix: "remote/",
+			outputCredential: { provider: "AWS_S3" },
+		})?.[0],
+	).toMatchObject({
+		bucket: "other",
+		credentialId: RULE.credentialId,
+		prefixTemplate: "remote/" + RULE.outputPrefixTemplate,
+	});
+	expect(
+		watchReplayDestinations(TEMPLATE, { ...RULE, outputBucket: "other" }),
+	).toBeNull();
+});
+
+it("will not approve a mirror whose destination can be redirected by a credential edit", () => {
+	const { outputs } = encodingPlanSchema.parse(TEMPLATE);
+	const base = { key: "mirror", credentialId: RULE.credentialId };
+	const azure = { ...base, kind: "AZURE", container: "same-container" };
+	for (const mirror of [
+		azure,
+		{ ...base, kind: "GENERIC_S3", bucket: "same-name" },
+		{ ...base, kind: "AKAMAI_NETSTORAGE" },
+	]) {
+		const template = { ...TEMPLATE, outputs: [...outputs, mirror] };
+		expect(encodingPlanSchema.safeParse(template).success).toBe(true);
+		expect(watchReplayDestinations(template, RULE)).toBeNull();
+		expect(
+			watchReplayDestinations(template, {
+				...RULE,
+				outputBucket: "fixed-container",
+				outputCredentialId: RULE.credentialId,
+				outputCredential: { provider: "AZURE_BLOB" },
+				outputAzureAccountName: "pinnedaccount",
+			})?.at(-1),
+		).toMatchObject({
+			container: "fixed-container",
+			expectedAccountName: "pinnedaccount",
+		});
+	}
+	expect(
+		watchReplayDestinations(
+			{
+				...TEMPLATE,
+				outputs: [
+					...outputs,
+					{ ...azure, expectedAccountName: "pinnedaccount" },
+				],
+			},
+			RULE,
+		)?.at(-1),
+	).toMatchObject({
+		container: azure.container,
+		expectedAccountName: "pinnedaccount",
 	});
 });

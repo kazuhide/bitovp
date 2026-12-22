@@ -1454,6 +1454,10 @@ export function applyMirrorCredentialSelection(
 	return next;
 }
 
+// A track without a declared language must have one identity across
+// protocols. The compiler still gives explicit track metadata precedence.
+export const WIZARD_AUDIO_LANGUAGE = "und";
+
 export const DEFAULT_WIZARD_STATE: WizardState = {
 	name: "",
 	accountId: "",
@@ -3399,7 +3403,10 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 					? (o.mediaVersion ?? hlsDefaultVersion(state, o))
 					: o.mediaVersion,
 			audioGroupId: primary ? (o.audioGroupId ?? "audio") : str(o.audioGroupId),
-			audioLanguage: primary ? (o.audioLanguage ?? "en") : str(o.audioLanguage),
+			audioLanguage: primary
+				? (str(o.audioLanguage) ??
+					(o.generationMode === "DEFAULT" ? undefined : WIZARD_AUDIO_LANGUAGE))
+				: str(o.audioLanguage),
 			closedCaptions: primary
 				? (o.closedCaptions ?? "NONE")
 				: str(o.closedCaptions),
@@ -3439,12 +3446,11 @@ export function buildPlan(state: WizardState): EncodingPlanInput {
 			manifestName: primary ? "stream.mpd" : str(manifestName),
 			name: primary ? "DASH Manifest" : str(name),
 			destination: destination(base, o.acl),
-			// "ja" is the pinned P1 emission (the sftp fixtures carry it).
 			audioLanguage:
 				o.generationMode === "DEFAULT"
 					? undefined
 					: primary
-						? (o.audioLanguage ?? "ja")
+						? (str(o.audioLanguage) ?? WIZARD_AUDIO_LANGUAGE)
 						: str(o.audioLanguage),
 			representationType: primary
 				? (o.representationType ?? ("TEMPLATE" as const))

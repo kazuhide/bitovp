@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ChannelDetail } from "@/app/live/[id]/channel-detail";
+import { parseHeartbeatCorrelation } from "@/app/live/[id]/heartbeat-correlation";
 import { activityQuery } from "@/lib/activity-query";
 import { apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
@@ -9,7 +10,13 @@ import type { DemoLiveChanges } from "./live-ops-routes";
 
 // Observe the same query as the production console. Its data is kept intact
 // because the input-copy guard compares the current response by identity.
-export default function LiveOpsScreen({ id }: { id: string }) {
+export default function LiveOpsScreen({
+	id,
+	search,
+}: {
+	id: string;
+	search: URLSearchParams;
+}) {
 	const { locale } = useT();
 	const ja = locale === "ja";
 	const client = useQueryClient();
@@ -144,7 +151,10 @@ export default function LiveOpsScreen({ id }: { id: string }) {
 					) : null}
 				</aside>
 			) : null}
-			<ChannelDetail id={id} />
+			<ChannelDetail
+				id={id}
+				initialHeartbeatCorrelation={parseHeartbeatCorrelation(search)}
+			/>
 		</>
 	);
 }

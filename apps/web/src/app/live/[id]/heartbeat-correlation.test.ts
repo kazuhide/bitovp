@@ -24,7 +24,28 @@ describe("run and UTC heartbeat navigation", () => {
 		});
 		expect(parseHeartbeatCorrelation({ runId: ID })).toEqual({ kind: "none" });
 	});
+	it("accepts a whole run only through the dedicated Webhook registration parameter", () => {
+		for (const search of [
+			{ webhookRunId: ID },
+			new URLSearchParams({ webhookRunId: ID }),
+		]) {
+			expect(parseHeartbeatCorrelation(search)).toEqual({
+				kind: "registration",
+				runId: ID,
+			});
+		}
+	});
 	it.each([
+		{ webhookRunId: "invalid" },
+		{ webhookRunId: "" },
+		{ webhookRunId: [ID, ID] },
+		{
+			webhookRunId: ID,
+			heartbeatRunId: ID,
+			heartbeatFrom: FROM,
+			heartbeatTo: TO,
+		},
+		{ webhookRunId: ID, heartbeatFrom: FROM },
 		{ heartbeatRunId: "invalid" },
 		{ heartbeatRunId: ID },
 		{ heartbeatRunId: [ID, ID], heartbeatFrom: FROM, heartbeatTo: TO },

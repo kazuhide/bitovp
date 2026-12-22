@@ -96,7 +96,7 @@ export const FEATURES = Object.freeze(
 				"src/app/vod/new/plan-import.test.ts": 77,
 				"src/app/vod/new/vod-plan.property.test.ts": 10,
 				"src/lib/wizard-draft-vod.fuzz.test.ts": 4,
-				"src/lib/wizard-draft.test.ts": 146,
+				"src/lib/wizard-draft.test.ts": 148,
 				"src/lib/wizard-draft-hook.test.tsx": 49,
 			},
 		},

@@ -37,6 +37,15 @@ export const conditions = {
 	FeederSession: `status NOT IN ('STOPPED','ERROR') OR (pid IS NOT NULL AND "processGoneAt" IS NULL)
      OR ("publisherClaimedAt" IS NOT NULL AND "publisherReleasedAt" IS NULL)`,
 };
+// Only permanent disposal destroys the reconciler's retry state. Do not
+// require a live evaluation host to revoke subscriptions on every poweroff.
+// DELETED keeps historical provider IDs. A skipped intent with no POST,
+// target, outstanding claim or retry also leaves nothing external to remove.
+const retirementCondition = `"claimedUntil" IS NOT NULL OR "nextAttemptAt" IS NOT NULL OR NOT (
+ (status='DELETED' AND "deletedAt" IS NOT NULL) OR
+ (status='SKIPPED' AND "providerWebhookId" IS NULL AND url IS NULL
+   AND (configuration->'createAttempted' IS NULL OR configuration->'createAttempted'='false'::jsonb))
+)`;
 const checks = Object.entries(conditions)
 	.map(
 		([table, where]) =>
@@ -95,7 +104,12 @@ export async function checkLiveInventory(compose) {
 	return remaining;
 }
 
-export async function databaseBlockers(pool, details, inspectLive) {
+export async function databaseBlockers(
+	pool,
+	details,
+	inspectLive,
+	retire = false,
+) {
 	let hasChannels = false;
 	const blockers = new Set();
 	const client = await pool.connect();
@@ -110,6 +124,17 @@ export async function databaseBlockers(pool, details, inspectLive) {
 				"SELECT set_config('bitovp.organization_id',$1,true)",
 				[id],
 			);
+			if (retire) {
+				const {
+					rows: [{ n }],
+				} = await client.query(
+					`SELECT count(*)::int AS n FROM public."WebhookRegistration" WHERE ` +
+						retirementCondition,
+				);
+				if (details)
+					details.WebhookRegistration = (details.WebhookRegistration ?? 0) + n;
+				if (n !== 0) blockers.add("WebhookRegistration");
+			}
 			const { rows } = await client.query(details ? counts : checks);
 			for (const { blocker, n } of rows) {
 				if (details) details[blocker] = (details[blocker] ?? 0) + n;
@@ -153,9 +178,17 @@ const previewSweeps = [
 	'UPDATE "public"."VodInputPreviewTask" SET "status" = $1, "stage" = $2, "leaseToken" = $3, "leaseUntil" = $4, "finishedAt" = $5, "error" = $6, "updatedAt" = $7 WHERE ("public"."VodInputPreviewTask"."status" = $8 AND "public"."VodInputPreviewTask"."leaseUntil" < $9 AND "public"."VodInputPreviewTask"."attempts" >= $10)',
 ];
 
+// registrar.ts issues this exact Prisma DELETE to prune expired tombstones
+// even on an idle installation. Only retirement fences this table. Do not
+// interrupt registration, reconciliation or provider-deletion updates.
+const registrarPrune =
+	'DELETE FROM "public"."WebhookRegistration" WHERE ("public"."WebhookRegistration"."status" = CAST($1::text AS "public"."WebhookRegistrationStatus") AND "public"."WebhookRegistration"."claimedUntil" IS NULL AND "public"."WebhookRegistration"."deletedAt" < $2)';
+
 // Dedicated connection. A reconnect must never silently replace a lost lock.
-export async function fence(pool) {
-	const tables = Object.keys(conditions).sort();
+export async function fence(pool, retire = false) {
+	const tables = Object.keys(conditions);
+	if (retire) tables.push("WebhookRegistration");
+	tables.sort();
 	const client = await pool.connect();
 	let lost = false;
 	const onError = () => {
@@ -194,15 +227,20 @@ export async function fence(pool) {
                JOIN pg_locks f ON f.database = w.database AND f.relation = w.relation
               WHERE f.pid = $1 AND f.locktype = 'relation' AND f.granted AND f.mode = 'ExclusiveLock'
                 AND w.locktype = 'relation' AND NOT w.granted AND w.mode = 'RowExclusiveLock'
-                AND w.relation = 'public."VodInputPreviewTask"'::regclass
                 AND a.datname = current_database() AND a.usename = current_user
                 AND a.backend_type = 'client backend' AND a.client_addr = $2::inet
                 AND a.state = 'active' AND a.wait_event_type = 'Lock'
-                -- A truncated per-task UPDATE can appear equal to a shorter sweep.
+                -- A truncated per-record statement can look exactly like a sweep.
                 AND pg_size_bytes(current_setting('track_activity_query_size')) >= 1024
-                AND a.query = ANY($3::text[])
+                AND ((w.relation = 'public."VodInputPreviewTask"'::regclass AND a.query = ANY($3::text[]))
+                  OR (w.relation = 'public."WebhookRegistration"'::regclass AND a.query = $4::text))
                 AND f.pid = ANY(pg_blocking_pids(a.pid))`,
-			[client.processID, address, previewSweeps],
+			[
+				client.processID,
+				address,
+				previewSweeps,
+				retire ? registrarPrune : null,
+			],
 		);
 		await verify();
 		if (rows.some((row) => !row.sent))

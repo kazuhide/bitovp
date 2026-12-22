@@ -1,0 +1,50 @@
+diff --git a/dist/cjs/classes/job-scheduler.js b/dist/cjs/classes/job-scheduler.js
+--- a/dist/cjs/classes/job-scheduler.js
++++ b/dist/cjs/classes/job-scheduler.js
+@@ -256,3 +256,3 @@
+     const currentDate = startDate > dateFromMillis ? startDate : dateFromMillis;
+-    const interval = (0, cron_parser_1.parseExpression)(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = cron_parser_1.CronExpressionParser.parse(pattern, { ...opts, currentDate, tz: opts.utc ? "UTC" : opts.tz });
+     try {
+diff --git a/dist/cjs/classes/repeat.js b/dist/cjs/classes/repeat.js
+--- a/dist/cjs/classes/repeat.js
++++ b/dist/cjs/classes/repeat.js
+@@ -189,3 +189,3 @@
+         : new Date(millis);
+-    const interval = (0, cron_parser_1.parseExpression)(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = cron_parser_1.CronExpressionParser.parse(pattern, { ...opts, currentDate, tz: opts.utc ? "UTC" : opts.tz });
+     try {
+diff --git a/dist/esm/classes/job-scheduler.js b/dist/esm/classes/job-scheduler.js
+--- a/dist/esm/classes/job-scheduler.js
++++ b/dist/esm/classes/job-scheduler.js
+@@ -1,3 +1,3 @@
+ import { __rest } from "tslib";
+-import { parseExpression } from 'cron-parser';
++import { CronExpressionParser } from 'cron-parser';
+ import { Job } from './job';
+@@ -252,3 +252,3 @@
+     const currentDate = startDate > dateFromMillis ? startDate : dateFromMillis;
+-    const interval = parseExpression(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = CronExpressionParser.parse(pattern, { ...opts, currentDate, tz: opts.utc ? 'UTC' : opts.tz });
+     try {
+diff --git a/dist/esm/classes/repeat.js b/dist/esm/classes/repeat.js
+--- a/dist/esm/classes/repeat.js
++++ b/dist/esm/classes/repeat.js
+@@ -1,3 +1,3 @@
+ import { __rest } from "tslib";
+-import { parseExpression } from 'cron-parser';
++import { CronExpressionParser } from 'cron-parser';
+ import { createHash } from 'crypto';
+@@ -185,3 +185,3 @@
+         : new Date(millis);
+-    const interval = parseExpression(pattern, Object.assign(Object.assign({}, opts), { currentDate }));
++    const interval = CronExpressionParser.parse(pattern, { ...opts, currentDate, tz: opts.utc ? 'UTC' : opts.tz });
+     try {
+diff --git a/dist/esm/interfaces/repeat-options.d.ts b/dist/esm/interfaces/repeat-options.d.ts
+--- a/dist/esm/interfaces/repeat-options.d.ts
++++ b/dist/esm/interfaces/repeat-options.d.ts
+@@ -1,2 +1,3 @@
+-import { ParserOptions } from 'cron-parser';
++import type { CronExpressionOptions } from 'cron-parser';
++type ParserOptions = Pick<CronExpressionOptions, 'currentDate' | 'startDate' | 'endDate' | 'tz'> & { utc?: boolean };
+ /**

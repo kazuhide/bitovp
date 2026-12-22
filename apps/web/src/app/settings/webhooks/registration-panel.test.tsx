@@ -22,6 +22,8 @@ vi.mock("@/lib/api", async (orig) => ({
 import { RegistrationPanel } from "./registration-panel";
 
 const ACCOUNT = "00000000-0000-4000-8000-0000000000a1";
+const CHANNEL = "00000000-0000-4000-8000-0000000000c1";
+const RUN = "00000000-0000-4000-8000-0000000000a2";
 const T = "2026-09-02T09:00:00.000Z";
 
 function route(url: string, init?: RequestInit): unknown {
@@ -74,9 +76,9 @@ function route(url: string, init?: RequestInit): unknown {
 					lastDeliveryAt: null,
 					subject: {
 						kind: "run",
-						id: "run-1",
+						id: RUN,
 						name: "News",
-						channelId: "ch-1",
+						channelId: CHANNEL,
 						seq: 3,
 						status: "RUNNING",
 					},
@@ -286,7 +288,10 @@ describe("RegistrationPanel — per-encoding registrations (WP-G G-2)", () => {
 		const job = await screen.findByRole("link", { name: "Promo 30s" });
 		expect(job).toHaveAttribute("href", "/vod/jobs/job-1");
 		const run = screen.getByRole("link", { name: "News · run #3" });
-		expect(run).toHaveAttribute("href", "/live/ch-1");
+		expect(run).toHaveAttribute(
+			"href",
+			`/live/${CHANNEL}?webhookRunId=${RUN}#sec-heartbeat-log`,
+		);
 		const rows = screen.getAllByRole("row").slice(1);
 		expect(rows).toHaveLength(3);
 		expect(

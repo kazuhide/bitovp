@@ -97,7 +97,7 @@ export function PushHeartbeatLog({
 			const query = new URLSearchParams({ limit: "100" });
 			if (cursor) query.set("cursor", cursor);
 			const value = await apiFetch<HeartbeatReceiptPage>(`${path}?${query}`);
-			if (timeWindow && value.run?.id !== runId)
+			if (value.run?.id !== runId)
 				throw new Error("Heartbeat correlation unavailable");
 			return value;
 		},

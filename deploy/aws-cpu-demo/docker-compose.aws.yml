@@ -31,6 +31,7 @@ services:
       ALLOWED_ORIGIN_HOSTS: "${PUBLIC_HOST:?required},web,localhost,127.0.0.1"
       TRUSTED_PROXY_CIDRS: "172.30.0.0/24,10.72.1.0/24"
       TRUSTED_PROXY_HOPS: "1"
+      BITOVP_AWS_IDLE_ACTIVITY: "true"
       INGRESS_MODE: static
       PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:?required}"
       BITOVP_LOCAL_GPU_ENABLED: "false"

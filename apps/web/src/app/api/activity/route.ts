@@ -9,11 +9,32 @@ import {
 	subscribeToActivity,
 } from "@/lib/server/activity-stream";
 
+function browserContext(req: Request) {
+	if (bearerToken(req.headers.get("authorization")) !== null)
+		throw new AuthContextError(403, "A browser session is required");
+	return resolveAuthenticatedContext(req.headers);
+}
+
+// Next's default HEAD would open an SSE subscription. The AWS evaluation
+// gateway only credits successful receipts marked by the interactive page.
+export async function HEAD(req: Request) {
+	try {
+		await browserContext(req);
+		return new Response(null, {
+			status: 204,
+			headers: { "cache-control": "private, no-store" },
+		});
+	} catch (error) {
+		return new Response(null, {
+			status: authError(error).status,
+			headers: { "cache-control": "private, no-store" },
+		});
+	}
+}
+
 export async function GET(req: Request) {
 	try {
-		if (bearerToken(req.headers.get("authorization")) !== null)
-			throw new AuthContextError(403, "A browser session is required");
-		const tenant = await resolveAuthenticatedContext(req.headers);
+		const tenant = await browserContext(req);
 		const { payload } = tenant;
 		const expiresAt = payload
 			? Math.min(

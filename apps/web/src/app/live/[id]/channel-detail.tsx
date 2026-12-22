@@ -781,7 +781,9 @@ function ChannelConsole({
 	const heartbeatCorrelationKey =
 		initialHeartbeatCorrelation?.kind === "requested"
 			? `requested:${initialHeartbeatCorrelation.runId}:${initialHeartbeatCorrelation.from}:${initialHeartbeatCorrelation.to}`
-			: (initialHeartbeatCorrelation?.kind ?? "none");
+			: initialHeartbeatCorrelation?.kind === "registration"
+				? `registration:${initialHeartbeatCorrelation.runId}`
+				: (initialHeartbeatCorrelation?.kind ?? "none");
 	const sectionOpen = (section: LiveSectionId) =>
 		(aisaRow && section === "sec-runs") ||
 		(section === "sec-analysis" &&
@@ -1672,7 +1674,8 @@ function ChannelConsole({
 					onStarted={() => channel.refetch()}
 				/>
 				<LiveArchivePanel
-					key={run?.id ?? "no-run"}
+					key={id}
+					channelId={id}
 					plan={aisaRow && !aisaOperatorAllowed ? null : row.plan}
 					run={aisaRow && !aisaOperatorAllowed ? null : run}
 				/>

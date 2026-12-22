@@ -32,6 +32,7 @@ import {
 import type { WatchQueueState } from "./queue-state";
 import { finishChecked, holdUpdate, watchAdmissionDecision } from "./revision";
 import {
+	confirmRetiredSighting,
 	verifyEventCandidate,
 	verifyLinkedWatchSource,
 } from "./source-identity";
@@ -49,6 +50,7 @@ import {
  */
 
 const MAX_PAGES_PER_SWEEP = 5;
+const POLL_RECHECK_BATCH = 8;
 const BACKOFF_CAP_MS = 15 * 60_000;
 /**
  * A worker can die between claim and job creation. After this window,
@@ -143,7 +145,7 @@ function isP2002(err: unknown): boolean {
 const WATCH_RULE_INCLUDE = {
 	outputCredential: { select: { provider: true, config: true } },
 	preset: { select: { body: true, revision: true } },
-	credential: { select: { provider: true } },
+	credential: { select: { provider: true, updatedAt: true } },
 } satisfies Prisma.WatchRuleInclude;
 type WatchRuleWithTemplate = Prisma.WatchRuleGetPayload<{
 	include: typeof WATCH_RULE_INCLUDE;
@@ -492,6 +494,56 @@ export async function claimStableWatchObjects(
 }
 
 export function createWatchSweep(deps: WatchSweepDeps) {
+	// HEAD never holds a transaction open. At commit, compare both the
+	// receipt and the rule/credential read before listing. A newer sighting
+	// or a concurrent edit wins, even if HEAD reported a missing object.
+	async function retirePollSightings(
+		rule: WatchRuleWithTemplate,
+		rows: {
+			id: string;
+			objectKey: string;
+			updatedAt: Date;
+			stableCount: number;
+		}[],
+		head: HeadWatchObject,
+	) {
+		const checked = await Promise.all(
+			rows.map(async (row) => {
+				const reason = await confirmRetiredSighting(
+					deps.prisma,
+					rule,
+					row,
+					head,
+				);
+				return { row, reason };
+			}),
+		);
+		for (const { row, reason } of checked) {
+			await deps.prisma.watchedObject.updateMany({
+				where: {
+					id: row.id,
+					watchRuleId: rule.id,
+					state: "SEEN",
+					encodingJobId: null,
+					updatedAt: row.updatedAt,
+					stableCount: row.stableCount,
+					watchRule: {
+						is: {
+							triggerMode: "POLL",
+							enabled: true,
+							updatedAt: rule.updatedAt,
+							credential: { is: { updatedAt: rule.credential.updatedAt } },
+						},
+					},
+				},
+				data: {
+					updatedAt: nextPollStamp(row.updatedAt),
+					...(reason && { state: "SKIPPED" as const, error: reason }),
+				},
+			});
+		}
+	}
+
 	/** List + upsert + stability advance for ONE rule. */
 	async function scan(
 		rule: WatchRuleWithTemplate,
@@ -500,6 +552,30 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			throw new WatchStorageConfigurationError(
 				"Azure watch rule has no bound account",
 			);
+		// Snapshot only pre-existing, unlinked automatic sightings. Skip
+		// reconciliation entirely on partial/failed listings. Rotate a small
+		// oldest-first batch so one inaccessible key cannot starve the rest.
+		const pending = new Map(
+			(deps.headObject
+				? await deps.prisma.watchedObject.findMany({
+						where: {
+							watchRuleId: rule.id,
+							state: "SEEN",
+							encodingJobId: null,
+							NOT: { contentId: { contains: "#rearm-" } },
+						},
+						select: {
+							id: true,
+							objectKey: true,
+							updatedAt: true,
+							stableCount: true,
+						},
+						orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+						take: POLL_RECHECK_BATCH,
+					})
+				: []
+			).map((row) => [row.id, row]),
+		);
 		let cursor = rule.scanCursor ?? undefined;
 		let seen = 0;
 		for (let page = 0; page < MAX_PAGES_PER_SWEEP; page++) {
@@ -535,7 +611,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 							contentId,
 						},
 					},
-					select: { id: true, state: true, stableCount: true },
+					select: { id: true, state: true, stableCount: true, updatedAt: true },
 				});
 				if (!existing) {
 					try {
@@ -561,6 +637,7 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 					}
 					continue;
 				}
+				pending.delete(existing.id);
 				if (existing.state !== "SEEN") {
 					continue; // SKIPPED/STABLE/SUBMITTED/ERROR rows don't re-count
 				}
@@ -568,8 +645,14 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 				// guarded update makes double-counting a lost race, not a bug.
 				const nextCount = existing.stableCount + 1;
 				await deps.prisma.watchedObject.updateMany({
-					where: { id: existing.id, state: "SEEN" },
+					where: {
+						id: existing.id,
+						state: "SEEN",
+						updatedAt: existing.updatedAt,
+						stableCount: existing.stableCount,
+					},
 					data: {
+						updatedAt: nextPollStamp(existing.updatedAt),
 						stableCount: nextCount,
 						...(nextCount >= rule.stabilityChecks
 							? { state: "STABLE" as const }
@@ -579,6 +662,12 @@ export function createWatchSweep(deps: WatchSweepDeps) {
 			}
 			cursor = result.nextCursor;
 			if (!cursor) {
+				if (deps.headObject && pending.size)
+					await retirePollSightings(
+						rule,
+						[...pending.values()],
+						deps.headObject,
+					);
 				return { seen, nextCursor: null };
 			}
 		}

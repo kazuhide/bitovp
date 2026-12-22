@@ -145,7 +145,10 @@ export function HeartbeatLogPanel({
 	const latestRunId = currentRunId ?? runOptions[0]?.id ?? null;
 	const correlation =
 		selectedRunId === undefined ? initialCorrelation : undefined;
-	const requested = correlation?.kind === "requested" ? correlation : null;
+	const requested =
+		correlation?.kind === "requested" || correlation?.kind === "registration"
+			? correlation
+			: null;
 	const requestedKnown =
 		requested &&
 		runs.isSuccess &&
@@ -164,7 +167,8 @@ export function HeartbeatLogPanel({
 			? "pushLog.current"
 			: "pushLog.followLatest",
 	);
-	const timeWindow = requested && requestedKnown ? requested : undefined;
+	const timeWindow =
+		requested?.kind === "requested" && requestedKnown ? requested : undefined;
 	const isCurrentRun = runId === currentRunId;
 	const followsLiveRun = isCurrentRun && !currentRunEnded;
 	const log = useInfiniteQuery({
@@ -195,7 +199,7 @@ export function HeartbeatLogPanel({
 			const value = await apiFetch<HeartbeatLogResponse>(
 				`${base}?${query.toString()}`,
 			);
-			if (timeWindow && value.run?.id !== runId)
+			if (value.run?.id !== runId)
 				throw new Error("Heartbeat correlation unavailable");
 			return value;
 		},
@@ -261,7 +265,7 @@ export function HeartbeatLogPanel({
 	return (
 		<div
 			className="mt-2 space-y-3"
-			data-heartbeat-correlated-run={timeWindow ? runId : undefined}
+			data-heartbeat-correlated-run={requested ? runId : undefined}
 			data-heartbeat-window-start={timeWindow?.from}
 			data-heartbeat-window-end={timeWindow?.to}
 		>

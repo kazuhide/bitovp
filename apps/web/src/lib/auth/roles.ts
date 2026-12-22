@@ -75,6 +75,13 @@ const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
  */
 export const ROUTE_RULES: readonly RouteRule[] = [
 	{
+		prefix: "/api/watch-rules/discard-access",
+		methods: ["GET", "HEAD"],
+		minRole: "ADMIN",
+		reason:
+			"Verify the administrator before discarding a queued S3 notification.",
+	},
+	{
 		prefix: "/api/watch-rules/[id]/revisions",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

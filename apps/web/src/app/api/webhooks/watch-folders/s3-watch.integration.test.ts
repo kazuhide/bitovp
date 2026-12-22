@@ -1716,6 +1716,20 @@ describe.runIf(appUrl && adminUrl)(
 					await prisma.watchRuleEventWindow.findFirstOrThrow({ where });
 				assert(disabledAt);
 				const paused = record(disabledAt, "in/paused.mp4");
+				const outside = "http://test/revisions?eventTime=" + paused.eventTime;
+				expect((await revisions(new Request(outside), params())).status).toBe(
+					404,
+				);
+				const windowCheck = await revisions(
+					new Request(outside + "&checkWindow=1"),
+					params(),
+				);
+				expect(await windowCheck.json()).toMatchObject({
+					watchRuleId: id,
+					configRevision: 1,
+					enabled: false,
+					outsideWindow: true,
+				});
 				expect(await (await deliver(paused)).json()).toEqual({ accepted: 0 });
 				const delayed = record(first.enabledAt, "in/delayed.mp4");
 				expect((await deliver(delayed)).status).toBe(409);
@@ -1751,6 +1765,13 @@ describe.runIf(appUrl && adminUrl)(
 				expect(await diff.json()).toMatchObject({
 					from: { revision: 1, extensions: ["mp4"] },
 					to: { revision: 2, extensions: ["mov"] },
+					destinations: expect.arrayContaining([
+						expect.objectContaining({
+							bucket: "delivery",
+							credentialId,
+							prefixTemplate: "assets/out/{uuid}",
+						}),
+					]),
 					enabled: true,
 				});
 				const decision = {

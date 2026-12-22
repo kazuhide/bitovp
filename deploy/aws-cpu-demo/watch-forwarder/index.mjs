@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { createHandler } from "../../../tools/s3-watch-folder/index.mjs";
 import { awsClient, createPublicBaseUrlResolver } from "../lambda-client.mjs";
 
@@ -32,6 +33,17 @@ export async function readAll(getPage, sleep) {
 	return items;
 }
 
+export function s3ObjectKey(record) {
+	return decodeURIComponent(record.s3.object.key.replace(/\+/g, " "));
+}
+
+export function matchesExtension(key, extensions) {
+	const name = key.slice(key.lastIndexOf("/") + 1);
+	const dot = name.lastIndexOf(".");
+	const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+	return !extensions.length || extensions.includes(extension);
+}
+
 export function routeRecord(route, record) {
 	if (
 		record.eventSource !== "aws:s3" ||
@@ -39,7 +51,7 @@ export function routeRecord(route, record) {
 		record.s3.bucket.name !== route.bucket
 	)
 		return null;
-	const key = decodeURIComponent(record.s3.object.key.replace(/\+/g, " "));
+	const key = s3ObjectKey(record);
 	if (!key.startsWith(route.prefix)) return null;
 	const ms = Date.parse(record.eventTime);
 	if (!Number.isSafeInteger(ms)) throw new Error("Missing S3 event time");
@@ -53,13 +65,106 @@ export function routeRecord(route, record) {
 	);
 	if (!window) return null;
 	if (window[2] !== route.configRevision) return "changed";
-	const name = key.slice(key.lastIndexOf("/") + 1);
-	const dot = name.lastIndexOf(".");
-	const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
 	// An event from an open period can arrive while paused. Let the receiver return 409.
-	return !route.extensions.length || route.extensions.includes(extension)
-		? "forward"
-		: null;
+	return matchesExtension(key, route.extensions) ? "forward" : null;
+}
+
+export function revisionMatches({ configRevision, match }, revision) {
+	return (
+		Number.isSafeInteger(revision) &&
+		revision > 0 &&
+		revision <= configRevision &&
+		(match === "verify" ||
+			(match === "changed") === (revision !== configRevision))
+	);
+}
+
+// Shared by the read-only CLI review and the synchronous Lambda. Recompute the
+// complete match set (including additional rules) before the first delivery.
+export function replayTargets(records, routes) {
+	const targets = [];
+	const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+	const sorted = [...routes].sort((a, b) => a.id.localeCompare(b.id));
+	for (const [index, record] of records.entries()) {
+		// A malformed record must not turn into a successful no-op or allow an
+		// earlier record in the same message to start before review fails.
+		const object = record.s3.object;
+		// Match parseS3WatchEvents and isWatchedObject before treating any
+		// accepted:0 as an idempotent retry. S3 keys are decoded exactly once.
+		const key = s3ObjectKey(record);
+		if (
+			typeof object.key !== "string" ||
+			object.key.length > 3072 ||
+			typeof record.s3.bucket.name !== "string" ||
+			!record.s3.bucket.name ||
+			record.s3.bucket.name.length > 255 ||
+			Buffer.byteLength(key) > 1024 ||
+			Buffer.from(key).toString() !== key ||
+			key.includes("\0") ||
+			key.startsWith("/") ||
+			key.endsWith("/") ||
+			key.includes("\\") ||
+			key
+				.split("/")
+				.some(
+					(part) =>
+						part === "." ||
+						part === ".." ||
+						part.toLowerCase() === "bitovp-editing",
+				) ||
+			typeof object.eTag !== "string" ||
+			!/^[\x21\x23-\x7e]{1,128}$/.test(object.eTag) ||
+			(object.versionId != null &&
+				(typeof object.versionId !== "string" ||
+					!object.versionId.length ||
+					object.versionId.length > 1024)) ||
+			typeof object.sequencer !== "string" ||
+			!/^ObjectCreated:(Put|Post|Copy|CompleteMultipartUpload)$/.test(
+				record.eventName,
+			) ||
+			!/^2\.\d+$/.test(record.eventVersion) ||
+			!object.key ||
+			!Number.isSafeInteger(object.size) ||
+			object.size <= 0 ||
+			!/^[0-9a-f]{1,128}$/i.test(object.sequencer)
+		)
+			throw new Error("Invalid S3 object creation record. Message retained.");
+		const before = targets.length;
+		for (const { id, route } of sorted) {
+			const match = routeRecord(route, record);
+			if (!match) continue;
+			const { organizationId, configRevision, syncVersion } = route;
+			if (
+				!uuid.test(id) ||
+				!uuid.test(organizationId) ||
+				typeof route.enabled !== "boolean" ||
+				route.pendingTransition ||
+				!Number.isSafeInteger(syncVersion) ||
+				syncVersion < 1 ||
+				!Number.isSafeInteger(configRevision) ||
+				configRevision < 1
+			)
+				throw new Error(
+					"Watch route paused, invalid or changing. Message retained.",
+				);
+			targets.push({
+				index,
+				id,
+				organizationId,
+				configRevision,
+				syncVersion,
+				enabled: route.enabled,
+				match,
+			});
+		}
+		if (before === targets.length)
+			throw new Error(
+				"Missing active route for an S3 record. Message retained.",
+			);
+	}
+	if (new Set(targets.map((t) => t.organizationId)).size !== 1)
+		throw new Error("Expected routes for one organization. Message retained.");
+	return targets;
 }
 
 export function createForwarder({
@@ -71,15 +176,52 @@ export function createForwarder({
 }) {
 	return async (event, context) => {
 		const summary = { forwarded: 0, accepted: 0 };
-		const conflicts = [];
 		if (event?.Event === "s3:TestEvent") return summary;
-		if (!Array.isArray(event?.Records) || !event.Records.length)
+		const replay = event?.replay === "bitovp-cli-v2";
+		if (event?.replay !== undefined && !replay)
+			throw new Error("Update the watch-replay CLI before retrying");
+		const records = replay ? event.approvedRecords : event?.Records;
+		if (!Array.isArray(records) || !records.length)
 			throw new Error("Missing Records");
 		const routes = await load();
+		const excludeFromForward = new Set();
+		if (replay) {
+			const reviewed = replayTargets(records, routes);
+			if (
+				!isDeepStrictEqual(reviewed, event.targets) ||
+				!Array.isArray(event.uploadRevisions) ||
+				event.uploadRevisions.length !== reviewed.length
+			)
+				throw new Error("Watch routes changed after approval");
+			const eligible = new Set();
+			for (const [i, target] of reviewed.entries()) {
+				const decision = event.uploadRevisions[i];
+				if (decision?.skip === "OUTSIDE_WINDOW" && target.match === "verify") {
+					excludeFromForward.add(`${target.index}:${target.id}`);
+					continue;
+				}
+				const skip = decision?.skip === "EXTENSION_NOT_SELECTED";
+				const revision = skip ? decision.revision : decision;
+				if (
+					!revisionMatches(target, revision) ||
+					(skip && target.match === "forward")
+				)
+					throw new Error("Invalid upload revision");
+				if (!skip && !target.enabled)
+					throw new Error("Watch route paused. Message retained.");
+				if (!skip) eligible.add(target.index);
+				if (skip || revision !== target.configRevision)
+					excludeFromForward.add(`${target.index}:${target.id}`);
+			}
+			if (eligible.size !== records.length)
+				throw new Error("Missing eligible watch destination");
+		}
 		let failed = false;
-		for (const [index, record] of event.Records.entries()) {
+		for (const [index, record] of records.entries()) {
 			for (const { id, route } of routes) {
 				if (!routeRecord(route, record)) continue;
+				// Skip non-matches. Changed deliverable revisions use the approval API.
+				if (replay && excludeFromForward.has(`${index}:${id}`)) continue;
 				// S3 probes and OFF events must not depend on endpoint availability.
 				const url =
 					(await resolveOrigin()) +
@@ -112,16 +254,12 @@ export function createForwarder({
 				} catch {
 					// Keep processing independent matches. The original envelope is replayed
 					// as a whole; the receiver de-duplicates already successful deliveries.
-					if (event.replay === "bitovp-cli-v1" && status === 409)
-						conflicts.push({ id, index });
-					else failed = true;
+					failed = true;
 				}
 			}
 		}
 		if (failed) throw new Error("Watch delivery incomplete");
-		return conflicts.length
-			? { ...summary, complete: false, conflicts }
-			: { ...summary, complete: true };
+		return { ...summary, complete: true };
 	};
 }
 

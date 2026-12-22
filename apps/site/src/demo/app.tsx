@@ -262,7 +262,8 @@ function Screen({ route }: { route: string }) {
 		);
 	}
 	const channel = /^\/live\/([^/]+)$/.exec(path);
-	if (channel?.[1]) return <Channel id={channel[1]} />;
+	if (channel?.[1])
+		return <Channel id={channel[1]} search={url.searchParams} />;
 	if (!qcEnabled && (path === "/qc" || path.startsWith("/qc/"))) {
 		return (
 			<section className="mx-auto max-w-3xl space-y-3 py-8">

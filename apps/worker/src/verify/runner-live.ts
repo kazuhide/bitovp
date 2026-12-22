@@ -618,6 +618,13 @@ export function rewriteLiveForRun(
 		plan.outputs.filter((o) => o.kind === "S3").map((o) => o.key),
 	);
 
+	// A public primary on a different provider cannot authorize the S3 copy.
+	if (!options.publicRead && plan.deliveryMirrors) {
+		next.deliveryMirrors = plan.deliveryMirrors.map((m) =>
+			s3OutputKeys.has(m.outputKey) ? { ...m, acl: "PRIVATE" } : m,
+		);
+	}
+
 	// A PREFIX, not a replacement: the internal structure — per-rendition folders, the
 	// `video/`/`audio/` split, the manifest's own directory — has to survive, or the
 	// expectations and the artefacts stop describing the same tree. Expressed over the

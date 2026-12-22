@@ -66,6 +66,40 @@ describe("Live destinations exclude only their own global mirror", () => {
 		}
 	});
 
+	it.each([
+		undefined,
+		"PUBLIC_READ",
+	] as const)("aligns a private AWS copy after self-filtering when primary ACL is %s", (acl) => {
+		const plan = fixture();
+		const storage = plan.outputs[0];
+		if (storage?.kind !== "GENERIC_S3")
+			throw new Error("missing fixture storage");
+		plan.outputs.push({
+			...storage,
+			key: "secondary",
+			kind: "S3",
+			bucket: "other",
+		});
+		plan.deliveryMirrors = [
+			{ outputKey: "mirror-1" },
+			{ outputKey: "origin" },
+			{ outputKey: "secondary", ...(acl ? { acl: "PRIVATE" as const } : {}) },
+		];
+		for (const m of [...plan.muxings, ...plan.liveManifests])
+			if (m.destination && acl) m.destination.acl = acl;
+		const writers = compileLiveChannel(
+			liveChannelPlanSchema.parse(plan),
+		).filter((op) => op.refs.outputId);
+		expect(writers).toHaveLength(6);
+		for (const op of writers) {
+			expect(op.refs.mirrorOutputIds).toEqual([
+				"output:mirror-1",
+				"output:secondary",
+			]);
+			expect(op.payload.acl).toBe(acl);
+			expect(op.payload.mirrorOutputAcls).toEqual([null, "PRIVATE"]);
+		}
+	});
 	it("keeps the MSL event-root manifest and adds a storage-only manifest over the same mirrored 3V1A muxings", () => {
 		const plan = fixture();
 		for (const manifest of plan.liveManifests)

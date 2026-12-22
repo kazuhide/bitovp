@@ -439,6 +439,8 @@ export type LiveWizardState = {
 		publicRead: boolean;
 		/** Preserve imported PRIVATE ACLs separately from an unspecified ACL. */
 		explicitPrivateAcl?: boolean;
+		/** The delivery copy may be more restrictive than the primary. */
+		privateS3Mirror?: boolean;
 		/** Storage presets only. Resolve against the currently selected provider. */
 		privateOnS3?: boolean;
 		kind:
@@ -1910,7 +1912,12 @@ export function buildLiveChannelPlan(
 		outputs: inResourceOrder(outputs, state.outputOrder),
 		...(mirrors.length
 			? {
-					deliveryMirrors: mirrors.map((mirror) => ({ outputKey: mirror.key })),
+					deliveryMirrors: mirrors.map(({ key, output }) => ({
+						outputKey: key,
+						...(output.kind === "S3" && output.privateS3Mirror
+							? { acl: "PRIVATE" as const }
+							: {}),
+					})),
 				}
 			: {}),
 		// Live codec streams reference the input DIRECTLY on their StreamInput

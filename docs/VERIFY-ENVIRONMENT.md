@@ -77,6 +77,13 @@ test media. On S3, Live-to-VOD requests public access only if all recorded
 Live manifests for the same output and format explicitly requested it.
 Otherwise it requests `PRIVATE`. Check stored object ACLs separately.
 
+A Live delivery mirror can restrict its AWS S3 copy by setting
+`deliveryMirrors[].acl` to `PRIVATE`. No mirror override can grant public
+access. The verifier sets this restriction by default even when the primary
+uses a different storage provider. Outputs that do not accept ACLs receive
+no mirrored ACL. Reconciliation of a recording created before this change
+uses the original request, including an omitted ACL, for lookup only.
+
 For a single pass, add `--live-feed-seconds 45 --live-feed-once` to the selected
 Live run. Stage a longer `VERIFY_SOURCE_OBJECT` (for example, 90 seconds of
 H.264 video and stereo AAC with known start times, complete packets and no

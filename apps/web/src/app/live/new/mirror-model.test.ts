@@ -40,6 +40,37 @@ describe("Live storage mirror authoring", () => {
 		expect(evaluateLiveWizardState(s).ok).toBe(false);
 		expect(s.mirror.kind).toBe(kind);
 	});
+	it("preserves a private S3 mirror through duplication without widening it", () => {
+		const s = state();
+		s.output.publicRead = true;
+		s.mirror = { ...s.output, bucket: "mirror" };
+		const draft = buildLiveChannelPlan(s);
+		const mirrors = [{ outputKey: "mirror-1", acl: "PRIVATE" }];
+		const plan = liveChannelPlanSchema.parse({
+			...draft,
+			deliveryMirrors: mirrors,
+		});
+		expect(tryImportLiveChannelIntoWizard(plan).ok).toBe(true);
+		expect(
+			compileLiveChannel(plan).find((op) => op.kind === "CREATE_MUXING_FMP4")
+				?.payload,
+		).toMatchObject({ acl: "PUBLIC_READ", mirrorOutputAcls: ["PRIVATE"] });
+		expect(
+			liveChannelPlanSchema.safeParse({
+				...draft,
+				deliveryMirrors: [{ outputKey: "mirror-1", acl: "PUBLIC_READ" }],
+			}).success,
+		).toBe(false);
+		expect(
+			liveChannelPlanSchema.safeParse({
+				...draft,
+				outputs: plan.outputs.map((o) =>
+					o.key === "mirror-1" ? { ...o, kind: "GENERIC_S3" } : o,
+				),
+				deliveryMirrors: mirrors,
+			}).success,
+		).toBe(false);
+	});
 	it("keeps default off and preserves a different-bucket mirror roundtrip", () => {
 		const s = state();
 		expect(buildLiveChannelPlan(s).deliveryMirrors).toBeUndefined();

@@ -8,6 +8,7 @@ import {
 	validateLiveChannel,
 } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
+import { outputs as wireOutputs } from "../orchestrator/ops/shared";
 import type { IntentHandle, IntentResolution } from "./resource-intent";
 import {
 	canaryCompletionError,
@@ -2486,6 +2487,66 @@ describe("rewriteLiveForRun — publicRead", () => {
 			expect(m.destination).not.toHaveProperty("acl");
 	});
 
+	it.each([
+		false,
+		true,
+	])("resolves S3 and unsupported mirrors on their own outputs (publicRead %s)", (publicRead) => {
+		const fixture = liveChannelPlanSchema.parse(
+			plan("live-akamai-msl-storage"),
+		);
+		const s3 = before().outputs.find((o) => o.kind === "S3");
+		if (!s3) throw new Error("missing S3 fixture");
+		fixture.outputs.push({ ...s3, key: "storage" });
+		fixture.deliveryMirrors?.push({ outputKey: "storage" });
+		for (const m of [...fixture.muxings, ...fixture.liveManifests])
+			if (m.destination) m.destination.acl = "PUBLIC_READ";
+		const rewritten = rewriteLiveForRun(fixture, { ...REW, publicRead });
+		const writers = compileLiveChannel(rewritten).filter(
+			(op) => op.refs.outputId === "output:origin",
+		);
+		expect(writers.length).toBeGreaterThanOrEqual(6);
+		for (const op of writers) {
+			expect(op.refs.mirrorOutputIds).toEqual([
+				"output:mirror-1",
+				"output:storage",
+			]);
+			const legs = wireOutputs({
+				outputId: "origin",
+				outputPath: "live/",
+				acl: op.payload.acl as string,
+				mirrorOutputIds: ["mirror-1", "storage"],
+				mirrorOutputAcls: op.payload.mirrorOutputAcls as
+					| (string | null)[]
+					| undefined,
+			});
+			expect(
+				legs?.map((leg) => leg.acl?.[0]?.permission),
+				op.step,
+			).toEqual([
+				"PUBLIC_READ",
+				undefined,
+				publicRead ? "PUBLIC_READ" : "PRIVATE",
+			]);
+		}
+	});
+	it("keeps S3 private without adding an ACL to an MSL mirror", () => {
+		const fixture = liveChannelPlanSchema.parse(
+			plan("live-akamai-msl-storage"),
+		);
+		const s3 = before().outputs.find((o) => o.kind === "S3");
+		if (!s3) throw new Error("missing S3 fixture");
+		fixture.outputs[0] = { ...s3, key: "origin" };
+		const rewritten = rewriteLiveForRun(fixture, REW);
+		const writers = compileLiveChannel(rewritten).filter(
+			(op) => op.refs.outputId === "output:origin",
+		);
+		expect(writers.length).toBeGreaterThanOrEqual(6);
+		for (const op of writers)
+			expect(op.payload, op.step).toMatchObject({
+				acl: "PRIVATE",
+				mirrorOutputAcls: [null],
+			});
+	});
 	it("still applies the run prefix — the two rewrites are independent", () => {
 		const out = rewriteLiveForRun(before(), { ...REW, publicRead: true });
 		for (const m of out.liveManifests) {

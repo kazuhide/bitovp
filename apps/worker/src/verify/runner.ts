@@ -323,6 +323,28 @@ export function paidLiveRewrite(
 	};
 }
 
+/** Validate ONCE before spending a slot. There is no await between
+ * validation, reservation and dispatch, including for concurrent callers. */
+export function admitLiveSpend(
+	input: Parameters<typeof prepareLiveScenarioForRun>[0],
+	spend: ReturnType<typeof createSubmitBudget>["spend"],
+) {
+	if (input.feedOnce) {
+		try {
+			prepareLiveScenarioForRun(input);
+		} catch (error) {
+			return {
+				verdict: "INVALID" as const,
+				reason: `live preparation failed: ${error instanceof Error ? error.message : String(error)}`,
+			};
+		}
+	}
+	const slot = spend();
+	return slot.ok
+		? undefined
+		: { verdict: "SKIP" as const, reason: slot.reason };
+}
+
 /**
  * Run one live scenario, phase C.
  *
@@ -1859,6 +1881,7 @@ export function liveApiFor(
 		const res = await fetch(`${config.baseUrl}${path}`, {
 			method: init?.method ?? "GET",
 			redirect: "error",
+			...(init?.signal ? { signal: init.signal } : {}),
 			headers: {
 				"Content-Type": "application/json",
 				...authHeaders(config, session),
@@ -3364,19 +3387,29 @@ async function runVerificationRecorded(
 				...(config.livePublicRead ? { publicRead: true } : {}),
 				prefix: `${runPrefix}${s.name}/`,
 			};
+			const livePreparation = {
+				plan: s.livePlan,
+				rewrite: liveRewrite,
+				startTimeoutSec: config.liveStartTimeoutSec ?? 600,
+				feedSeconds: config.liveFeedSeconds,
+				...(config.liveFeedOnce
+					? {
+							feedOnce: true,
+							feed: {
+								credentialId: credential.id,
+								bucket: config.inputBucket,
+								key: config.sourceObject,
+							},
+						}
+					: {}),
+			};
 			// A rehearsal stops only at the paid create boundary. It still executes
 			// the same schema parse, per-run rewrite, expectation compile, and MSL
 			// credential binding as the paid path. SKIP is deliberate: this proves
 			// harness preparation, not delivery, and therefore is never release green.
 			if (config.dryRun) {
 				try {
-					const prepared = prepareLiveScenarioForRun({
-						plan: s.livePlan,
-						rewrite: liveRewrite,
-						startTimeoutSec: config.liveStartTimeoutSec ?? 600,
-						feedSeconds: config.liveFeedSeconds ?? 0,
-						...(config.liveFeedOnce ? { feedOnce: true } : {}),
-					});
+					const prepared = prepareLiveScenarioForRun({ ...livePreparation });
 					await writeFile(
 						join(config.runDir, `${s.name}.plan.json`),
 						`${JSON.stringify(prepared.submitted, null, "\t")}\n`,
@@ -3407,10 +3440,11 @@ async function runVerificationRecorded(
 			// The live spend site: the live runner creates the channel right after
 			// its own rewrite, so the unit is charged here, in the same synchronous
 			// step as the cap check (review-327 I4).
-			const liveSpend = budget.spend();
-			if (!liveSpend.ok) {
-				return { ...base, verdict: "SKIP" as const, reason: liveSpend.reason };
-			}
+			const refused = admitLiveSpend(livePreparation, () => {
+				const liveSpend = budget.spend();
+				return liveSpend;
+			});
+			if (refused) return { ...base, ...refused };
 			return await runLive(
 				config,
 				session,

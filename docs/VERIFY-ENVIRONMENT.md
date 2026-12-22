@@ -80,18 +80,24 @@ back to transcoding. The default remains `LOOP`. Both modes require the
 product's Feeder feature to be enabled. The report's `liveFeed.status` of
 `ACCEPTED` confirms only the API request. Check the delivery verdict separately.
 
-For `ONCE`, select a live muxing with a readable S3 or generic S3 origin.
-An Akamai MSL mirror is supported. Both rehearsal and paid runs reject a
-direct MSL-only origin before channel creation.
+For `ONCE`, choose an input supported by the built-in Feeder and a live
+muxing with a readable S3 or generic S3 origin. An Akamai MSL mirror is
+supported. Rehearsal and paid runs check the source, input and origin before
+spending a submission or creating a channel. SRT caller inputs and direct
+MSL-only destinations do not qualify.
 
-The feed window includes download and packet inspection. An independent
-timer triggers teardown even if a sample is still reading storage.
-`liveFeed.fedSeconds` measures playback from the first push to the observed
-stop or verified EOF. A stop delay of up to five seconds counts toward playback.
-A longer delay, an unfinished sample, less than 10 seconds between samples,
-a stop error or missing source or media evidence makes the run INVALID and
-skips Live-to-VOD. A channel that reports ERROR before Feeder creation
-retains the `live:running` failure.
+The feed window starts before submitting the Feeder request and includes
+download and packet inspection. The verifier initiates teardown at the
+deadline even when the request or a storage read is pending. If the response
+has no session ID, teardown uses the channel. `liveFeed.fedSeconds` measures
+playback from the first push to the observed stop or verified EOF. A stop
+delay of up to five seconds counts toward playback.
+
+Playback must cover two media observations. The second starts at least ten
+seconds after the first completes. An incomplete observation, a late or
+unconfirmed stop, or missing source or media evidence makes the run INVALID
+and skips Live-to-VOD. If polling or the subsequent channel read reports
+ERROR before Feeder creation, the verifier records a `live:running` failure.
 
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release

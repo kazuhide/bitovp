@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BitmovinCallError } from "../orchestrator/ops/shared";
 import {
 	assertFreshRun,
+	createSubmitBudget,
 	ensureTerminal,
 	resumeEligibility,
 } from "./harness-rails";
@@ -18,6 +19,7 @@ import { browsable } from "./job";
 import { capabilitiesFor, loadScenarios, sourcesOf } from "./preflight";
 import type { RunReport } from "./runner";
 import {
+	admitLiveSpend,
 	breakerTripReason,
 	cancelAndStopVerificationEncodings,
 	collectRunFingerprint,
@@ -109,6 +111,49 @@ describe("verification output namespaces", () => {
 		expect(() => storageEnv({ VERIFY_OUTPUT_PREFIX_ROOT: root })).toThrow(
 			/VERIFY_OUTPUT_PREFIX_ROOT/,
 		);
+	});
+});
+
+it("keeps the only paid slot for a runnable ONCE scenario", () => {
+	const budget = createSubmitBudget(1);
+	const scenarios = loadScenarios();
+	const submit = (name: string) =>
+		admitLiveSpend(
+			{
+				plan: scenarios.find((s) => s.name === name)?.livePlan,
+				rewrite: {
+					bitmovinAccountId: "11111111-1111-4111-8111-111111111111",
+					credentialId: "22222222-2222-4222-8222-222222222222",
+					outputBucket: "verify-out",
+					prefix: "verify/RUN/scenario/",
+					akamaiMsl: {
+						credentialId: "77777777-7777-4777-8777-777777777777",
+						streamId: 1,
+						eventName: "ev",
+					},
+				},
+				feed: {
+					credentialId: "22222222-2222-4222-8222-222222222222",
+					bucket: "verify-in",
+					key: "sample.mov",
+				},
+				feedSeconds: 45,
+				feedOnce: true,
+				startTimeoutSec: 60,
+			},
+			budget.spend,
+		);
+	expect(submit("live-akamai-msl-ts")).toMatchObject({
+		verdict: "INVALID",
+		reason: expect.stringMatching(/storage/),
+	});
+	expect(submit("live-srt-caller")).toMatchObject({ verdict: "INVALID" });
+	expect(budget.spent()).toBe(0);
+	expect(submit("live-rtmp-hd")).toBeUndefined();
+	expect(budget.spent()).toBe(1);
+	expect(submit("live-rtmp-simple")).toMatchObject({
+		verdict: "SKIP",
+		reason: expect.stringMatching(/max-submits/),
 	});
 });
 

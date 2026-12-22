@@ -40,7 +40,7 @@ const detail = z.object({
  * Keep observing the same session until the one deadline, including prep. */
 export function observeOnce(
 	deps: LiveRunnerDeps,
-	id: string,
+	sessionId: () => string | undefined,
 	channelId: string,
 	source: NonNullable<LiveRunOptions["feed"]>,
 	requestedAt: number,
@@ -53,6 +53,7 @@ export function observeOnce(
 	const gap = MIN_SAMPLE_GAP_SEC * 1000;
 	// All observations race one independent timer. Expiry unwinds the runner
 	// into its single teardown path even if a storage read never settles.
+	const create = new AbortController();
 	let closed = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const expired = new Promise<void>((resolve) => {
@@ -68,6 +69,8 @@ export function observeOnce(
 	}
 
 	async function poll(explicitStop = false) {
+		const id = sessionId();
+		if (!id) throw new Error("ONCE session was not acknowledged");
 		const response = await deps.api(`/api/feeder-sessions/${id}`);
 		const parsed = detail.safeParse(response.json);
 		if (response.status !== 200 || !parsed.success)
@@ -162,10 +165,12 @@ export function observeOnce(
 	return {
 		deadline,
 		observe,
+		createSignal: create.signal,
 		waitUntil,
 		disarm() {
 			closed = true;
 			clearTimeout(timer);
+			if (!sessionId()) create.abort();
 		},
 		// Reaching the deadline is normal only after both observations.
 		finish() {
@@ -190,13 +195,13 @@ export function observeOnce(
 				typeof (await poll()) === "number"
 			);
 		},
-		async fedSeconds(firstSampleAt: number) {
+		async fedSeconds(firstCompletedAt: number) {
 			const end = await poll(true);
 			if (
 				typeof end !== "number" ||
 				started === undefined ||
-				firstSampleAt < started ||
-				end - firstSampleAt < gap
+				firstCompletedAt < started ||
+				end - firstCompletedAt < gap
 			)
 				throw new Error("ONCE playback did not cover both samples");
 			if (end > deadline + 5_000)

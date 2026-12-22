@@ -107,7 +107,12 @@ export type LiveRunnerDeps = {
 	/** Authenticated fetch against the product, as an operator would. */
 	api: (
 		path: string,
-		init?: { method?: string; body?: unknown; idempotencyKey?: string },
+		init?: {
+			method?: string;
+			body?: unknown;
+			idempotencyKey?: string;
+			signal?: AbortSignal;
+		},
 	) => Promise<{ status: number; json: unknown }>;
 	/** Read an object's text from storage — the live playlist. */
 	readText: (outputKey: string, key: string) => Promise<string>;
@@ -1277,12 +1282,44 @@ async function sample(
 	};
 }
 
+type LiveProjection = {
+	id?: string;
+	status?: string;
+	bitmovinEncodingId?: string;
+	encoderIp?: string;
+	cancelRequested?: boolean;
+};
+type LiveReadback = LiveProjection & {
+	streamKey?: string;
+	currentRun?: LiveProjection | null;
+};
+
+// Both reads must identify the same running airing. A stale channel IP
+// and a terminal or unidentified current run cannot authorize a push.
+function runningAiring(row: LiveReadback | undefined, channelId: string) {
+	const run = row?.currentRun;
+	if (
+		row?.id !== channelId ||
+		row.status !== "RUNNING" ||
+		row.cancelRequested ||
+		run?.status !== "RUNNING" ||
+		run.cancelRequested ||
+		typeof run.id !== "string" ||
+		!run.id.trim() ||
+		typeof run.bitmovinEncodingId !== "string" ||
+		!run.bitmovinEncodingId.trim() ||
+		run.bitmovinEncodingId !== row.bitmovinEncodingId
+	)
+		return undefined;
+	return run;
+}
+
 /** Wait until the channel reports RUNNING, or the timeout expires. */
 async function awaitRunning(
 	deps: LiveRunnerDeps,
 	channelId: string,
 	timeoutSec: number,
-): Promise<string> {
+): Promise<{ status: string; readback?: LiveReadback }> {
 	const deadline = deps.now() + timeoutSec * 1000;
 	let last = "unknown";
 	while (deps.now() < deadline) {
@@ -1290,11 +1327,14 @@ async function awaitRunning(
 		const status = (res.json as { status?: string } | null)?.status;
 		last = status ?? "unknown";
 		if (last === "RUNNING" || last === "ERROR") {
-			return last;
+			return {
+				status: last,
+				...(res.status === 200 ? { readback: res.json as LiveReadback } : {}),
+			};
 		}
 		await deps.sleep(POLL_MS);
 	}
-	return last;
+	return { status: last };
 }
 
 /**
@@ -1518,6 +1558,7 @@ export function prepareLiveScenarioForRun(input: {
 	startTimeoutSec: number;
 	feedSeconds: number;
 	feedOnce?: boolean;
+	feed?: LiveRunOptions["feed"];
 	verificationKey?: string;
 }): PreparedLiveScenario {
 	const parsed = liveChannelPlanSchema.safeParse(input.plan);
@@ -1547,6 +1588,14 @@ export function prepareLiveScenarioForRun(input: {
 		};
 	}
 	const expected = compileExpectedLiveArtefacts(submitted);
+	if (
+		input.feedOnce &&
+		(!expected.ingest.feedable ||
+			!input.feed?.credentialId?.trim() ||
+			!input.feed.bucket?.trim() ||
+			!input.feed.key?.trim())
+	)
+		throw new Error("ONCE requires a feedable ingest and a complete source");
 	// MSL is an ingest endpoint. A storage origin with an MSL mirror
 	// still has a readable writer for the single-pass media check.
 	if (
@@ -1602,7 +1651,7 @@ export async function runLiveScenario(
 			rewrite: options.rewrite,
 			startTimeoutSec: options.startTimeoutSec,
 			feedSeconds: options.feedSeconds,
-			...(options.feedOnce ? { feedOnce: true } : {}),
+			...(options.feedOnce ? { feedOnce: true, feed: options.feed } : {}),
 			...(options.intent ? { verificationKey: options.intent.key } : {}),
 		});
 	} catch (err) {
@@ -1967,16 +2016,25 @@ export async function runLiveScenario(
 			method: "POST",
 			body: { action: "start" },
 		});
-		const status = await awaitRunning(deps, channelId, options.startTimeoutSec);
+		const { status, readback } = await awaitRunning(
+			deps,
+			channelId,
+			options.startTimeoutSec,
+		);
 		log(`${options.scenario}: channel is ${status}`);
 
 		const detail = await deps.api(`/api/live-channels/${channelId}`);
-		const channel = (detail.json ?? {}) as {
-			streamKey?: string;
-			encoderIp?: string;
-			bitmovinEncodingId?: string;
-		};
-		providerId = channel.bitmovinEncodingId;
+		const channel = (detail.json ?? {}) as LiveReadback;
+		// Keep the observed provider binding even when the follow-up read is
+		// stale. Never use another channel's response for cleanup.
+		const initial = options.feedOnce
+			? runningAiring(readback, channelId)
+			: undefined;
+		providerId =
+			initial?.bitmovinEncodingId ??
+			(!options.feedOnce || (detail.status === 200 && channel.id === channelId)
+				? channel.bitmovinEncodingId
+				: undefined);
 		if (providerId) {
 			// The create response contains only the local id. Persist the provider
 			// identity as soon as the product exposes it; a later process death can
@@ -1988,10 +2046,17 @@ export async function runLiveScenario(
 			...(channel.encoderIp ? { encoderIp: channel.encoderIp } : {}),
 		};
 
-		if (options.feedOnce && status === "ERROR") {
+		if (
+			options.feedOnce &&
+			(status === "ERROR" ||
+				readback?.currentRun?.status === "ERROR" ||
+				(detail.status === 200 &&
+					(channel.status === "ERROR" ||
+						channel.currentRun?.status === "ERROR")))
+		) {
 			// Provisioning failed before a Feeder request existed. Preserve
 			// the product finding without starting a recording conversion.
-			const observed = { at: deps.now(), status };
+			const observed = { at: deps.now(), status: "ERROR" };
 			await stopEverything();
 			const { cleanup } = await finishCleanup(channelId);
 			const report = await verifyLiveChannel(expectedForRun, {
@@ -2007,6 +2072,22 @@ export async function runLiveScenario(
 				report,
 				cleanup,
 			};
+		}
+
+		if (options.feedOnce) {
+			const current = runningAiring(channel, channelId);
+			if (
+				detail.status !== 200 ||
+				!initial ||
+				!current ||
+				initial.id !== current.id ||
+				initial.bitmovinEncodingId !== current.bitmovinEncodingId ||
+				!current.encoderIp ||
+				current.encoderIp !== channel.encoderIp
+			)
+				throw new Error(
+					"ONCE requires a confirmed running channel, airing and encoder",
+				);
 		}
 
 		// Feed only what the feeder can drive, and only if the channel is actually up:
@@ -2106,10 +2187,22 @@ export async function runLiveScenario(
 				// per channel. Repeating that request must name the same ONCE receipt.
 				liveFeed.status = "UNCONFIRMED";
 				const requestedAt = deps.now();
-				const feeder = await deps.api("/api/feeder-sessions", {
+				if (options.feedOnce)
+					once = observeOnce(
+						deps,
+						() => feederId,
+						channelId,
+						options.feed,
+						requestedAt,
+						requestedAt + options.feedSeconds * 1000,
+					);
+				const request = deps.api("/api/feeder-sessions", {
 					method: "POST",
-					...(options.feedOnce
-						? { idempotencyKey: `verify-feeder-once:${channelId}` }
+					...(once
+						? {
+								idempotencyKey: `verify-feeder-once:${channelId}`,
+								signal: once.createSignal,
+							}
 						: {}),
 					body: {
 						liveChannelId: channelId,
@@ -2120,18 +2213,12 @@ export async function runLiveScenario(
 						...(options.feedOnce ? { playbackMode: "ONCE" } : {}),
 					},
 				});
+				// The channel owns any Feeder created behind a lost acknowledgement.
+				// Never repeat a create or let a late reply re-enter this scenario.
+				const feeder = once ? await once.observe(request) : await request;
 				feederId = (feeder.json as { id?: string } | null)?.id;
 				const accepted = feeder.status < 300 && feederId !== undefined;
-				if (options.feedOnce && accepted && feederId) {
-					once = observeOnce(
-						deps,
-						feederId,
-						channelId,
-						options.feed,
-						requestedAt,
-						requestedAt + options.feedSeconds * 1000,
-					);
-				} else if (!options.feedOnce) fed = accepted;
+				if (!once) fed = accepted;
 				liveFeed.httpStatus = feeder.status;
 				if (accepted) liveFeed.status = "ACCEPTED";
 				else if (
@@ -2163,7 +2250,10 @@ export async function runLiveScenario(
 		 * `fedAt` is taken when the feed is actually up, not when the run began, because the
 		 * provisioning wait is not feed time and counting it would understate the ratio.
 		 */
-		if (options.feedOnce && expectedForRun.ingest.feedable && !once)
+		if (
+			options.feedOnce &&
+			(!once || !feederId || liveFeed.status !== "ACCEPTED")
+		)
 			throw new Error("ONCE Feeder request was not accepted");
 		const observe = once?.observe ?? (<T>(pending: Promise<T>) => pending);
 		if (once) await observe(once.waitForStart());
@@ -2222,19 +2312,20 @@ export async function runLiveScenario(
 				options.rewrite.prefix,
 			),
 		);
-		const remaining = options.feedSeconds * 1000 - (deps.now() - fedAt);
+		const firstCompletedAt = deps.now();
+		const remaining = options.feedSeconds * 1000 - (firstCompletedAt - fedAt);
 		// Start the second observation a poll before the deadline when
 		// possible. Never sacrifice the minimum movement interval.
-		if (once)
+		if (once) {
+			const earliest = firstCompletedAt + MIN_SAMPLE_GAP_SEC * 1000;
+			if (earliest >= once.deadline)
+				throw new Error("ONCE first observation left too little time");
 			await observe(
-				once.waitUntil(
-					Math.max(
-						first.at + MIN_SAMPLE_GAP_SEC * 1000,
-						once.deadline - POLL_MS,
-					),
-				),
+				once.waitUntil(Math.max(earliest, once.deadline - POLL_MS)),
 			);
-		else await deps.sleep(Math.max(remaining, MIN_SAMPLE_GAP_SEC * 1000));
+			if (deps.now() < earliest)
+				throw new Error("ONCE ended before the sample gap elapsed");
+		} else await deps.sleep(Math.max(remaining, MIN_SAMPLE_GAP_SEC * 1000));
 		const second = await observe(
 			sample(
 				deps,
@@ -2248,11 +2339,11 @@ export async function runLiveScenario(
 		const elapsed = (deps.now() - fedAt) / 1000;
 
 		await stopEverything();
-		const fedSeconds = once ? await once.fedSeconds(first.at) : elapsed;
+		const fedSeconds = once ? await once.fedSeconds(firstCompletedAt) : elapsed;
 		if (once) {
 			if (
 				stopFailures.length ||
-				second.at - first.at < MIN_SAMPLE_GAP_SEC * 1000 ||
+				second.at - firstCompletedAt < MIN_SAMPLE_GAP_SEC * 1000 ||
 				!expectedForRun.muxings.some((m) =>
 					liveStorageObjects(second.objects ?? [], m).media.some(
 						(o) => (o.size ?? 0) > 0,
@@ -2394,7 +2485,10 @@ export async function runLiveScenario(
 				.api(`/api/live-channels/${channelId}`)
 				.catch(() => undefined);
 			const observed =
-				detail && detail.status < 300
+				detail &&
+				detail.status < 300 &&
+				(!options.feedOnce ||
+					(detail.json as LiveReadback | null)?.id === channelId)
 					? (detail.json as { bitmovinEncodingId?: unknown } | null)
 							?.bitmovinEncodingId
 					: undefined;

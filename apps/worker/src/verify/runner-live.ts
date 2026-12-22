@@ -97,6 +97,7 @@ import {
 	type PostCreateResponseLossCanaryState,
 	shouldInjectPostCreateResponseLoss,
 } from "./response-loss-canary";
+import type { LiveFeedReceipt } from "./runner-contracts";
 
 /** Everything the runner needs from the outside world. */
 export type LiveRunnerDeps = {
@@ -104,7 +105,7 @@ export type LiveRunnerDeps = {
 	/** Authenticated fetch against the product, as an operator would. */
 	api: (
 		path: string,
-		init?: { method?: string; body?: unknown },
+		init?: { method?: string; body?: unknown; idempotencyKey?: string },
 	) => Promise<{ status: number; json: unknown }>;
 	/** Read an object's text from storage — the live playlist. */
 	readText: (outputKey: string, key: string) => Promise<string>;
@@ -151,6 +152,7 @@ export type LiveRunOptions = {
 	};
 	/** How long to keep feeding before stopping. Must clear the sample gap. */
 	feedSeconds: number;
+	feedOnce?: boolean;
 	/** How long to wait for RUNNING before giving up. */
 	startTimeoutSec: number;
 	/**
@@ -222,6 +224,7 @@ export type LiveIntentHooks = {
 };
 
 export type LiveRunResult = {
+	liveFeed?: LiveFeedReceipt;
 	scenario: string;
 	channelId?: string;
 	report?: VerificationReport;
@@ -1621,6 +1624,10 @@ export async function runLiveScenario(
 	let providerId: string | undefined;
 	let stopped = false;
 	let feederId: string | undefined;
+	const liveFeed: LiveFeedReceipt = {
+		playbackMode: options.feedOnce ? "ONCE" : "LOOP",
+		status: "NOT_REQUESTED",
+	};
 	let temporaryStreamKey: { id: string; bitmovinAccountId: string } | undefined;
 	/** Stop failures, surfaced as INVALID — an unstopped channel bills by the minute. */
 	const stopFailures: string[] = [];
@@ -2013,23 +2020,37 @@ export async function runLiveScenario(
 								coordinates.streamKey ??
 								"",
 						});
-			const feeder = !(isStaticIngest && !staticTarget)
-				? await deps.api("/api/feeder-sessions", {
-						method: "POST",
-						body: {
-							liveChannelId: channelId,
-							source: options.feed,
-							protocol:
-								expectedForRun.ingest.kind === "SRT" ? "SRT_CALLER" : "RTMP",
-							target,
-						},
-					})
-				: undefined;
-			if (feeder) {
+			if (!isStaticIngest || staticTarget) {
+				// The verifier creates one channel per scenario and one file input
+				// per channel. Repeating that request must name the same ONCE receipt.
+				liveFeed.status = "UNCONFIRMED";
+				const feeder = await deps.api("/api/feeder-sessions", {
+					method: "POST",
+					...(options.feedOnce
+						? { idempotencyKey: `verify-feeder-once:${channelId}` }
+						: {}),
+					body: {
+						liveChannelId: channelId,
+						source: options.feed,
+						protocol:
+							expectedForRun.ingest.kind === "SRT" ? "SRT_CALLER" : "RTMP",
+						target,
+						...(options.feedOnce ? { playbackMode: "ONCE" } : {}),
+					},
+				});
 				feederId = (feeder.json as { id?: string } | null)?.id;
 				fed = feeder.status < 300 && feederId !== undefined;
+				liveFeed.httpStatus = feeder.status;
+				if (fed) liveFeed.status = "ACCEPTED";
+				else if (
+					feeder.status >= 400 &&
+					feeder.status < 500 &&
+					feeder.status !== 408 &&
+					feeder.status !== 409
+				)
+					liveFeed.status = "REFUSED";
 				log(
-					`${options.scenario}: feeder ${fed ? `${feederId} pushing` : `refused (HTTP ${feeder.status})`}`,
+					`${options.scenario}: feeder ${liveFeed.playbackMode} ${liveFeed.status.toLowerCase()} (HTTP ${feeder.status})`,
 				);
 			}
 		} else if (!expectedForRun.ingest.feedable) {
@@ -2230,6 +2251,7 @@ export async function runLiveScenario(
 			// `outcomeFromLiveResult`, so the two teardown signals are independent.)
 			return {
 				scenario: options.scenario,
+				liveFeed,
 				channelId,
 				report,
 				submittedPlan: submitted,
@@ -2241,6 +2263,7 @@ export async function runLiveScenario(
 		}
 		return {
 			scenario: options.scenario,
+			liveFeed,
 			channelId,
 			report,
 			submittedPlan: submitted,
@@ -2251,6 +2274,7 @@ export async function runLiveScenario(
 	} catch (err) {
 		return {
 			scenario: options.scenario,
+			liveFeed,
 			...(channelId ? { channelId } : {}),
 			invalid: `harness error: ${err instanceof Error ? err.message : String(err)}`,
 		};

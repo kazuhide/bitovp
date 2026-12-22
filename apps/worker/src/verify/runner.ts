@@ -55,7 +55,7 @@ import {
 import { verificationCreateIdentity } from "../orchestrator/stamping-fetch";
 import { edgeReaderFor } from "./edge-reader";
 import type { VerificationReport } from "./engine";
-import { UNOBSERVABLE_READ_PREFIX } from "./engine-live";
+import { MIN_SAMPLE_GAP_SEC, UNOBSERVABLE_READ_PREFIX } from "./engine-live";
 import {
 	assertFreshRun,
 	createSubmitBudget,
@@ -171,6 +171,7 @@ import type {
 	ScenarioVerdict,
 } from "./runner-contracts";
 import {
+	type LiveRunnerDeps,
 	prepareLiveScenarioForRun,
 	runLiveScenario,
 	teardownAdoptedChannel,
@@ -472,6 +473,7 @@ async function runLive(
 					}
 				: {}),
 			feedSeconds: config.liveFeedSeconds ?? 0,
+			...(config.liveFeedOnce ? { feedOnce: true } : {}),
 			startTimeoutSec: config.liveStartTimeoutSec ?? 600,
 			// The rewrite is REQUIRED, not optional: no live fixture carries
 			// `bitmovin.accountId` and `/api/live-channels` demands one, so a fixture
@@ -1594,6 +1596,7 @@ export function failedJobOutcome(
 
 export function outcomeFromLiveResult(
 	result: {
+		liveFeed?: ScenarioOutcome["liveFeed"];
 		invalid?: string;
 		report?: VerificationReport;
 		firstPublish?: { ms?: number; polls: number; note: string };
@@ -1634,6 +1637,7 @@ export function outcomeFromLiveResult(
 	const withCleanup = (outcome: ScenarioOutcome): ScenarioOutcome => ({
 		...outcome,
 		...(result.cleanup ? { liveCleanup: result.cleanup } : {}),
+		...(result.liveFeed ? { liveFeed: result.liveFeed } : {}),
 		...(evidence ? { liveEvidence: evidence } : {}),
 	});
 	if (result.invalid) {
@@ -1850,14 +1854,17 @@ function liveReportOutcome(
 export function liveApiFor(
 	config: Pick<RunnerConfig, "baseUrl" | "apiToken">,
 	session: string | undefined,
-) {
-	return async (path: string, init?: { method?: string; body?: unknown }) => {
+): LiveRunnerDeps["api"] {
+	return async (path, init) => {
 		const res = await fetch(`${config.baseUrl}${path}`, {
 			method: init?.method ?? "GET",
 			redirect: "error",
 			headers: {
 				"Content-Type": "application/json",
 				...authHeaders(config, session),
+				...(init?.idempotencyKey
+					? { "Idempotency-Key": init.idempotencyKey }
+					: {}),
 			},
 			...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
 		});
@@ -3376,6 +3383,14 @@ async function runVerificationRecorded(
 					return {
 						...base,
 						verdict: "SKIP" as const,
+						...(config.liveFeedOnce
+							? {
+									liveFeed: {
+										playbackMode: "ONCE",
+										status: "NOT_REQUESTED",
+									} as const,
+								}
+							: {}),
 						reason: `dry run: validated, rewritten, and compiled ${prepared.expected.muxings.length} muxing(s) and ${prepared.expected.manifests.length} manifest(s); no paid resource was created`,
 						elapsedMs: Date.now() - startedScenario,
 					};
@@ -4606,6 +4621,7 @@ export async function main(
 	let releaseRuntime: ReleaseRuntime | undefined;
 	let releaseScope: ReleaseScope | undefined;
 	const dryRun = argv.includes("--dry-run");
+	const liveFeedOnce = argv.includes("--live-feed-once");
 	const injectPostCreateResponseLoss = argv.includes(
 		"--inject-post-create-response-loss",
 	);
@@ -4684,6 +4700,39 @@ export async function main(
 		liveFeedSeconds = flag("live-feed-seconds")
 			? positiveInt("live-feed-seconds", flag("live-feed-seconds"), 0)
 			: undefined;
+		const optionCount = (name: string) =>
+			argv.filter((arg) => arg === name || arg.startsWith(`${name}=`)).length;
+		const onceCount = optionCount("--live-feed-once");
+		if (onceCount) {
+			const next = argv[argv.indexOf("--live-feed-once") + 1];
+			if (
+				!liveFeedOnce ||
+				onceCount !== 1 ||
+				(next !== undefined && !next.startsWith("--"))
+			) {
+				throw new Error("Use --live-feed-once once, without a value.");
+			}
+			if (
+				liveFeedSeconds === undefined ||
+				liveFeedSeconds < MIN_SAMPLE_GAP_SEC + 5 ||
+				optionCount("--live-feed-seconds") !== 1
+			) {
+				throw new Error(
+					`--live-feed-once requires one --live-feed-seconds value of at least ${MIN_SAMPLE_GAP_SEC + 5} seconds.`,
+				);
+			}
+			const selections = optionCount("--only");
+			if (
+				selections &&
+				(selections !== 1 ||
+					!only ||
+					!loadScenarios().some(
+						(s) => s.kind === "LIVE" && only?.includes(s.name),
+					))
+			) {
+				throw new Error("--live-feed-once requires a Live scenario in --only.");
+			}
+		}
 		liveStartTimeoutSec = flag("live-start-timeout")
 			? positiveInt("live-start-timeout", flag("live-start-timeout"), 0)
 			: undefined;
@@ -4770,6 +4819,7 @@ export async function main(
 			// Live is opt-in: each scenario costs encoder minutes, so an ad-hoc run does not
 			// get it by accident and the nightly job asks for it explicitly.
 			...(liveFeedSeconds !== undefined ? { liveFeedSeconds } : {}),
+			...(liveFeedOnce ? { liveFeedOnce } : {}),
 			...(liveStartTimeoutSec !== undefined ? { liveStartTimeoutSec } : {}),
 			...(liveEncoderVersion !== undefined ? { liveEncoderVersion } : {}),
 			...(liveMslEdgeBaseUrl !== undefined ? { liveMslEdgeBaseUrl } : {}),

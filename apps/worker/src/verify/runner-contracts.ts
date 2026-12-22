@@ -1,4 +1,4 @@
-import type { LiveEvidenceSummary } from "@bitovp/core";
+import type { FeederPlaybackMode, LiveEvidenceSummary } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import type { VerifyJobResult } from "./job";
 import type { LiveCleanupSeal } from "./live-cleanup-seal";
@@ -11,7 +11,15 @@ import type { ResumeEvidenceManifest } from "./resume-evidence";
 
 export type ScenarioVerdict = "PASS" | "WARN" | "FAIL" | "SKIP" | "INVALID";
 
+/** What the Feeder API acknowledged. Delivery still needs independent media evidence. */
+export type LiveFeedReceipt = {
+	playbackMode: FeederPlaybackMode;
+	status: "NOT_REQUESTED" | "ACCEPTED" | "REFUSED" | "UNCONFIRMED";
+	httpStatus?: number;
+};
+
 export type ScenarioOutcome = {
+	liveFeed?: LiveFeedReceipt;
 	scenario: string;
 	verdict: ScenarioVerdict;
 	/** Why, in one line — required for every non-PASS. */
@@ -176,6 +184,8 @@ export type RunnerConfig = {
 	 * engine's sample-gap floor rather than spending those minutes to report SKIPs.
 	 */
 	liveFeedSeconds?: number;
+	/** Use a finite stream copy. Omission keeps the product's LOOP default. */
+	liveFeedOnce?: boolean;
 	/** How long to wait for a live channel to reach RUNNING. */
 	liveStartTimeoutSec?: number;
 	liveEncoderVersion?: string;

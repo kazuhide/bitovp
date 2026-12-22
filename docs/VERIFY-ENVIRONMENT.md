@@ -71,6 +71,15 @@ stereo AAC renditions in one HLS audio group on S3. The Custom fixture inherits
 the input frame rate and publishes HLS and DASH. Both scenarios use the run's
 configured feeder and shutdown budget.
 
+For a single pass, add `--live-feed-seconds 45 --live-feed-once` to the selected
+Live run. Stage a longer `VERIFY_SOURCE_OBJECT` (for example, 90 seconds of
+H.264 video and stereo AAC with known start times, complete packets and no
+partial edits). The Feeder copies compatible streams once and stops when
+the verifier stops it or the file ends. It does not restart on EOF or fall
+back to transcoding. The default remains `LOOP`. Both modes require the
+product's Feeder feature to be enabled. The report's `liveFeed.status` of
+`ACCEPTED` confirms only the API request. Check the delivery verdict separately.
+
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release
 acceptance verdict inside the sealed report. Each required scenario must have

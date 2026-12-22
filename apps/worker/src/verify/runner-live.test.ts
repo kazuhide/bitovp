@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
 	compileExpectedLiveArtefacts,
 	compileLiveChannel,
+	createFeederSessionSchema,
 	liveChannelPlanSchema,
 	validateLiveChannel,
 } from "@bitovp/core";
@@ -12,6 +13,7 @@ import {
 	canaryCompletionError,
 	createPostCreateResponseLossCanary,
 } from "./response-loss-canary";
+import { liveApiFor, outcomeFromLiveResult } from "./runner";
 import {
 	collectEdgeClosures,
 	collectVodClosures,
@@ -905,6 +907,69 @@ describe("runLiveScenario — the happy path", () => {
 		expect(roll).toBeGreaterThan(feeder);
 	});
 
+	it.each([
+		"LOOP",
+		"ONCE",
+	] as const)("sends the %s feeder request without inferring publication from creation", async (mode) => {
+		const { deps } = fakeProduct();
+		const api = vi.fn(deps.api);
+		const log = vi.fn();
+		const result = await runLiveScenario(
+			{ ...deps, api, log },
+			{
+				plan: plan("live-rtmp-hd"),
+				scenario: "live-rtmp-hd",
+				feed: FEED,
+				...(mode === "ONCE" ? { feedOnce: true } : {}),
+				feedSeconds: 45,
+				startTimeoutSec: 60,
+				rewrite: REWRITE,
+			},
+		);
+		const creates = api.mock.calls.filter(
+			([path]) => path === "/api/feeder-sessions",
+		);
+		expect(creates).toHaveLength(1);
+		const [create] = creates;
+		if (!create) throw new Error("missing Feeder POST");
+		const [path, init] = create;
+		const body = createFeederSessionSchema.parse(init?.body);
+		expect(body.playbackMode).toBe(mode);
+		if (mode === "LOOP") expect(init?.body).not.toHaveProperty("playbackMode");
+		const wire = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValue(new Response("{}", { status: 201 }));
+		try {
+			await liveApiFor({ baseUrl: "http://localhost:3100" }, undefined)(
+				path,
+				init,
+			);
+			const request = wire.mock.calls[0]?.[1];
+			expect(new Headers(request?.headers).get("Idempotency-Key")).toBe(
+				mode === "ONCE" ? `verify-feeder-once:${body.liveChannelId}` : null,
+			);
+			expect(JSON.parse(String(request?.body))).toEqual(init?.body);
+		} finally {
+			wire.mockRestore();
+		}
+		expect(result.liveFeed).toEqual({
+			playbackMode: mode,
+			status: "ACCEPTED",
+			httpStatus: 201,
+		});
+		expect(
+			outcomeFromLiveResult(
+				result,
+				{ scenario: result.scenario },
+				result.scenario,
+			).liveFeed,
+		).toEqual(result.liveFeed);
+		expect(log).toHaveBeenCalledWith(
+			expect.stringContaining(`feeder ${mode} accepted`),
+		);
+		expect(log).not.toHaveBeenCalledWith(expect.stringContaining("pushing"));
+	});
+
 	it("goes through the product's own API, not the orchestrator", async () => {
 		// The whole point of layer 2: driving `sdk-ops` directly would verify Bitmovin
 		// rather than this product's compiler, queue and step log.
@@ -1050,15 +1115,28 @@ describe("runLiveScenario — the failures that are the product's, not the harne
 		).toBe("FAIL");
 	});
 
-	it("SKIPs movement when the feeder refused, rather than blaming the encoder", async () => {
-		const { deps } = fakeProduct({ feederStatus: 422 });
+	it.each([
+		{ feedOnce: false, httpStatus: 422, status: "REFUSED" },
+		{ feedOnce: true, httpStatus: 503, status: "UNCONFIRMED" },
+	])("SKIPs movement without treating a $httpStatus Feeder response as evidence", async ({
+		feedOnce,
+		httpStatus,
+		status,
+	}) => {
+		const { deps } = fakeProduct({ feederStatus: httpStatus });
 		const result = await runLiveScenario(deps, {
 			plan: plan("live-rtmp-simple"),
 			scenario: "s",
 			feed: FEED,
+			feedOnce,
 			feedSeconds: 30,
 			startTimeoutSec: 60,
 			rewrite: REWRITE,
+		});
+		expect(result.liveFeed).toEqual({
+			playbackMode: feedOnce ? "ONCE" : "LOOP",
+			status,
+			httpStatus,
 		});
 		const movement = result.report?.checks.filter((c) =>
 			/live:(media-sequence|heartbeat|segments)$/.test(c.id),

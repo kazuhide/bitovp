@@ -1312,8 +1312,10 @@ export function compileLiveChannel(plan: LiveChannelPlan): CompiledOperation[] {
 				: undefined;
 			const grants = mirrors.map((ref, i) => {
 				const kind = outputKinds.get(ref);
-				if (kind && !outputKindHasAcl(kind)) return null;
 				const grant = prior ? prior[i] : payload.acl;
+				// Do not propagate a private default to MSL et al. Preserve the
+				// existing wire contract for an explicitly public Live destination.
+				if (grant === "PRIVATE" && kind && !outputKindHasAcl(kind)) return null;
 				if (kind === "S3" && (privateRefs.has(ref) || !grant)) return "PRIVATE";
 				return grant ?? null;
 			});

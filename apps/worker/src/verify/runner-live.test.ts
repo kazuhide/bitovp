@@ -2490,7 +2490,7 @@ describe("rewriteLiveForRun — publicRead", () => {
 	it.each([
 		false,
 		true,
-	])("resolves S3 and unsupported mirrors on their own outputs (publicRead %s)", (publicRead) => {
+	])("restricts S3 independently from explicitly public Live destinations (publicRead %s)", (publicRead) => {
 		const fixture = liveChannelPlanSchema.parse(
 			plan("live-akamai-msl-storage"),
 		);
@@ -2524,7 +2524,7 @@ describe("rewriteLiveForRun — publicRead", () => {
 				op.step,
 			).toEqual([
 				"PUBLIC_READ",
-				undefined,
+				"PUBLIC_READ",
 				publicRead ? "PUBLIC_READ" : "PRIVATE",
 			]);
 		}

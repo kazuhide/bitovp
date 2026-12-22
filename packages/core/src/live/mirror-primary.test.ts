@@ -97,7 +97,7 @@ describe("Live destinations exclude only their own global mirror", () => {
 				"output:secondary",
 			]);
 			expect(op.payload.acl).toBe(acl);
-			expect(op.payload.mirrorOutputAcls).toEqual([null, "PRIVATE"]);
+			expect(op.payload.mirrorOutputAcls).toEqual([acl ?? null, "PRIVATE"]);
 		}
 	});
 	it("keeps the MSL event-root manifest and adds a storage-only manifest over the same mirrored 3V1A muxings", () => {

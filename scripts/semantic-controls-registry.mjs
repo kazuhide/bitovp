@@ -278,13 +278,24 @@ const controls = [
 		workspace: "@bitovp/worker",
 		directory: "apps/worker",
 		files: {
-			"src/verify/runner-release-acceptance.test.ts": 27,
+			"src/verify/runner-release-acceptance.test.ts": 38,
 		},
 		source: "apps/worker/src/verify/runner.ts",
 		anchor:
 			"if (releaseMode && !releaseAcceptancePasses(report, only ?? [])) return 1;",
 		replacement: "void releaseAcceptancePasses;",
 		cases: [
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 0)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 1)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 2)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 3)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 4)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 5)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 6)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 7)",
+			"verify run release acceptance rejects invalid single-pass options before opening the DB (case 8)",
+			"verify run release acceptance keeps the release selection and budget with liveFeedOnce=false",
+			"verify run release acceptance keeps the release selection and budget with liveFeedOnce=true",
 			"verify run release acceptance refuses missing scope before opening the database",
 			"verify run release acceptance refuses empty scope before opening the database",
 			"verify run release acceptance refuses blank entry before opening the database",
@@ -314,6 +325,10 @@ const controls = [
 			"verify run release acceptance preserves normal completion for selective WARN and SKIP results",
 		],
 		failures: {
+			"verify run release acceptance keeps the release selection and budget with liveFeedOnce=false":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
+			"verify run release acceptance keeps the release selection and budget with liveFeedOnce=true":
+				"AssertionError: expected +0 to be 1 // Object.is equality",
 			"verify run release acceptance fails a release when all required outcomes are SKIP":
 				"AssertionError: expected +0 to be 1 // Object.is equality",
 			"verify run release acceptance fails a release when all required outcomes are WARN":

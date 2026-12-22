@@ -1,9 +1,9 @@
 {
 	"schemaVersion": 1,
 	"provenance": {
-		"generatedAt": "2026-12-22T17:27:01.069Z",
-		"sourceCommit": "35921fcfe95867dac00465b96f4184d043db155e",
-		"sourceFingerprint": "612b3a8d91f96caa9ed5a3442b16c078581da4072ac5d38701622e08d4531824",
+		"generatedAt": "2026-12-22T18:25:25.146Z",
+		"sourceCommit": "b4a4f02868aeb06ce3a60c65385fa311295e8ff1",
+		"sourceFingerprint": "090c565387ac1f1a1006545b27a134128136888d568f9e8e15b48f693e510918",
 		"sdkVersion": "1.292.0",
 		"typescriptVersion": "5.9.3",
 		"sdkFingerprint": "dabcfc036695e2e4b5714376ab5fec08ccbbed67070852f6d381ded0a611c257",

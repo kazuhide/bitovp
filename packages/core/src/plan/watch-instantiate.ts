@@ -245,6 +245,23 @@ export function watchReplayDestinations(
 	if (!parsed.success) return null;
 	const plan = bindDestinations(parsed.data, rule);
 	if (!plan?.outputs.length) return null;
+	// A credential ID alone can point at a different storage host tomorrow.
+	// Replay requires a bucket in a global namespace or the Azure account
+	// pin that the worker enforces. This also applies to every mirror.
+	for (const output of plan.outputs) {
+		switch (output.kind) {
+			case "S3":
+			case "S3_ROLE_BASED":
+			case "GCS":
+			case "GCS_SERVICE_ACCOUNT":
+				break;
+			case "AZURE":
+				if (!output.expectedAccountName) return null;
+				break;
+			default:
+				return null;
+		}
+	}
 	return plan.outputs.map((output) => ({
 		key: output.key,
 		kind: output.kind,

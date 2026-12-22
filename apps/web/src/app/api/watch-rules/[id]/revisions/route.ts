@@ -13,7 +13,10 @@ import { watchOperator } from "@/lib/watch/replay";
 import { watchEventTime } from "@/lib/watch/s3-events";
 
 const query = z.union([
-	z.strictObject({ eventTime: watchEventTime }),
+	z.strictObject({
+		eventTime: watchEventTime,
+		checkWindow: z.literal("1").optional(),
+	}),
 	z.strictObject({
 		from: z.coerce.number().int().positive(),
 		to: z.coerce.number().int().positive(),
@@ -59,7 +62,23 @@ export async function GET(
 					? input.data.from
 					: (await windowFor(tx, id, input.data.eventTime))?.configRevision;
 			const to = "to" in input.data ? input.data.to : rule.configRevision;
-			if (!from) return jsonError(404, "No active window for this upload");
+			if (!from) {
+				// A truncated SSM window list cannot distinguish OFF from an older
+				// matching revision. Only the database can confirm an exclusion.
+				if ("checkWindow" in input.data && input.data.checkWindow === "1")
+					return NextResponse.json(
+						{
+							watchRuleId: id,
+							configRevision: rule.configRevision,
+							enabled: rule.eventEnabled,
+							organizationId: rule.organizationId,
+							syncVersion: rule.syncVersion,
+							outsideWindow: true,
+						},
+						{ headers: { "Cache-Control": "private, no-store" } },
+					);
+				return jsonError(404, "No active window for this upload");
+			}
 			const load = (revision: number) =>
 				tx.watchRuleConfigRevision.findUnique({
 					where: { watchRuleId_revision: { watchRuleId: id, revision } },

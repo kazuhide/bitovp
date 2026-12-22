@@ -137,7 +137,7 @@ export function replayTargets(records, routes) {
 			if (
 				!uuid.test(id) ||
 				!uuid.test(organizationId) ||
-				route.enabled !== true ||
+				typeof route.enabled !== "boolean" ||
 				route.pendingTransition ||
 				!Number.isSafeInteger(syncVersion) ||
 				syncVersion < 1 ||
@@ -153,6 +153,7 @@ export function replayTargets(records, routes) {
 				organizationId,
 				configRevision,
 				syncVersion,
+				enabled: route.enabled,
 				match,
 			});
 		}
@@ -195,6 +196,10 @@ export function createForwarder({
 			const eligible = new Set();
 			for (const [i, target] of reviewed.entries()) {
 				const decision = event.uploadRevisions[i];
+				if (decision?.skip === "OUTSIDE_WINDOW" && target.match === "verify") {
+					excludeFromForward.add(`${target.index}:${target.id}`);
+					continue;
+				}
 				const skip = decision?.skip === "EXTENSION_NOT_SELECTED";
 				const revision = skip ? decision.revision : decision;
 				if (
@@ -202,6 +207,8 @@ export function createForwarder({
 					(skip && target.match === "forward")
 				)
 					throw new Error("Invalid upload revision");
+				if (!skip && !target.enabled)
+					throw new Error("Watch route paused. Message retained.");
 				if (!skip) eligible.add(target.index);
 				if (skip || revision !== target.configRevision)
 					excludeFromForward.add(`${target.index}:${target.id}`);

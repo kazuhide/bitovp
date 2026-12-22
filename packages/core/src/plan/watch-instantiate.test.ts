@@ -1518,3 +1518,45 @@ it("reviews only resolved destination identifiers for both inherited and overrid
 		watchReplayDestinations(TEMPLATE, { ...RULE, outputBucket: "other" }),
 	).toBeNull();
 });
+
+it("will not approve a mirror whose destination can be redirected by a credential edit", () => {
+	const { outputs } = encodingPlanSchema.parse(TEMPLATE);
+	const base = { key: "mirror", credentialId: RULE.credentialId };
+	const azure = { ...base, kind: "AZURE", container: "same-container" };
+	for (const mirror of [
+		azure,
+		{ ...base, kind: "GENERIC_S3", bucket: "same-name" },
+		{ ...base, kind: "AKAMAI_NETSTORAGE" },
+	]) {
+		const template = { ...TEMPLATE, outputs: [...outputs, mirror] };
+		expect(encodingPlanSchema.safeParse(template).success).toBe(true);
+		expect(watchReplayDestinations(template, RULE)).toBeNull();
+		expect(
+			watchReplayDestinations(template, {
+				...RULE,
+				outputBucket: "fixed-container",
+				outputCredentialId: RULE.credentialId,
+				outputCredential: { provider: "AZURE_BLOB" },
+				outputAzureAccountName: "pinnedaccount",
+			})?.at(-1),
+		).toMatchObject({
+			container: "fixed-container",
+			expectedAccountName: "pinnedaccount",
+		});
+	}
+	expect(
+		watchReplayDestinations(
+			{
+				...TEMPLATE,
+				outputs: [
+					...outputs,
+					{ ...azure, expectedAccountName: "pinnedaccount" },
+				],
+			},
+			RULE,
+		)?.at(-1),
+	).toMatchObject({
+		container: azure.container,
+		expectedAccountName: "pinnedaccount",
+	});
+});

@@ -816,10 +816,16 @@ test("discard refuses wrong roles, unknown or mixed routes, changed access, SSM 
 });
 test("historical extension exclusions cannot block or inherit a sibling route's approval", async () => {
 	const second = id.replace(/1$/, "2");
-	for (const overflow of [false, true]) {
+	for (const [overflow, enabled, noWindow] of [
+		[false, true, false],
+		[false, false, false],
+		[true, false, false],
+		[true, true, true],
+	]) {
 		const otherRoute = {
 			...route,
-			windows: [[0, null, 1]],
+			enabled,
+			windows: [[0, enabled ? null : 110, 1]],
 			extensions: ["mov"],
 			...(overflow ? { windowOverflowBeforeMs: 150 } : {}),
 			webhookUrl: route.webhookUrl.replace(/1$/, "2"),
@@ -844,15 +850,35 @@ test("historical extension exclusions cannot block or inherit a sibling route's 
 			api: (path, body) => {
 				assert.equal(body, undefined);
 				if (!path.includes(second)) return diff();
+				if (noWindow) {
+					assert.ok(path.endsWith("&checkWindow=1"));
+					return {
+						watchRuleId: second,
+						configRevision: 2,
+						enabled,
+						syncVersion: 3,
+						organizationId: id,
+						outsideWindow: true,
+					};
+				}
 				const previous = {
 					watchRuleId: second,
 					revision: overflow ? 2 : 1,
 					extensions: ["mov"],
 				};
-				return { ...diff(), from: previous, to: { ...previous, revision: 2 } };
+				return {
+					...diff(),
+					enabled,
+					destinations: null,
+					from: previous,
+					to: { ...previous, revision: 2 },
+				};
 			},
 			confirm: (plan) => {
-				assert.equal(plan[1].skip, "EXTENSION_NOT_SELECTED");
+				assert.equal(
+					plan[1].skip,
+					noWindow ? "OUTSIDE_WINDOW" : "EXTENSION_NOT_SELECTED",
+				);
 				return true;
 			},
 			invoke: async (payload) => ({
@@ -930,4 +956,115 @@ test("a receiver-excluded record cannot be discarded as an accepted:0 duplicate"
 		);
 		assert.equal(invoked, false);
 	}
+});
+
+test("replay retains the message when even one mirror lacks its own stable namespace", async () => {
+	let prompted = false;
+	for (const mirror of [
+		{ kind: "AZURE", container: "media" },
+		{ kind: "GENERIC_S3", bucket: "media" },
+		{ kind: "S3", bucket: null },
+		{ kind: "AKAMAI_NETSTORAGE" },
+	]) {
+		await assert.rejects(
+			replay(
+				{
+					...basic,
+					api: () => ({
+						...diff(),
+						destinations: [
+							...destinations,
+							{ ...destinations[0], key: "mirror", ...mirror },
+						],
+					}),
+					confirm: () => {
+						prompted = true;
+						return true;
+					},
+				},
+				event,
+			),
+			/destination/i,
+		);
+	}
+	assert.equal(prompted, false);
+});
+
+test("a genuinely eligible paused upload must still block the entire receipt", async () => {
+	const calls = [];
+	for (const window of [1, 2]) {
+		const load = () => [
+			{ id, route: { ...route, enabled: false, windows: [[0, 150, window]] } },
+		];
+		await assert.rejects(
+			replay(
+				{
+					...basic,
+					load,
+					api: () => ({ ...diff(window), enabled: false }),
+					confirm: () => {
+						calls.push("prompted");
+						return true;
+					},
+					invoke: () => calls.push("sent"),
+				},
+				event,
+				true,
+			),
+			/paused/i,
+		);
+	}
+	assert.deepEqual(calls, []);
+});
+
+test("discard resolves an upload older than SSM history through the database twice", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "review-discard-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const record = {
+		bucket,
+		key: "v.mp4",
+		eventTime: new Date(100).toISOString(),
+	};
+	const input = {
+		arn,
+		receiptInfo: { message: "m", records: [record] },
+		reason: "fixture",
+		auditFile: join(dir, "one.jsonl"),
+	};
+	const calls = [];
+	let missing = true;
+	const deps = {
+		...basic,
+		load: () => [
+			{
+				id,
+				route: {
+					...route,
+					windowOverflowBeforeMs: 200,
+					windows: [[200, null, 2]],
+				},
+			},
+		],
+		identity: () => ({ Account: "000000000000", Arn: "aws-actor" }),
+		api: (path) => {
+			if (path.endsWith("discard-access"))
+				return { arn, actor: "token:test", organizationId: id };
+			assert.ok(path.endsWith("&checkWindow=1"));
+			calls.push("db");
+			return missing
+				? {
+						outsideWindow: true,
+						watchRuleId: id,
+						organizationId: id,
+						configRevision: 2,
+						syncVersion: 3,
+					}
+				: diff(1);
+		},
+		retire: () => calls.push("deleted"),
+	};
+	await assert.rejects(discard(deps, input), /owner/i);
+	missing = false;
+	await discard(deps, input);
+	assert.deepEqual(calls, ["db", "db", "db", "deleted"]);
 });

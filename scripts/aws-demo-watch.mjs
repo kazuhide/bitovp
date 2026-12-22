@@ -261,6 +261,19 @@ export function routes(call, tenant) {
 	});
 }
 
+// Refuse a stale or incomplete API response, including a mirror without a pin.
+function stableDestination(d) {
+	if (!d?.key || !d.credentialId || !d.prefixTemplate) return false;
+	if (d.kind === "AZURE")
+		return (
+			!!d.container && /^[a-z0-9]{3,24}$/.test(d.expectedAccountName ?? "")
+		);
+	return (
+		["S3", "S3_ROLE_BASED", "GCS", "GCS_SERVICE_ACCOUNT"].includes(d.kind) &&
+		!!d.bucket
+	);
+}
+
 // The CLI can read route metadata but never the rule's webhook bearer token.
 // Review every object and every destination before any Lambda invocation or POST.
 export async function replay(
@@ -280,14 +293,27 @@ export async function replay(
 			const { index, id, organizationId, syncVersion, configRevision } = target;
 			const record = records[index];
 			const revisions = await api(
-				`/api/watch-rules/${id}/revisions?eventTime=${encodeURIComponent(record.eventTime)}`,
+				`/api/watch-rules/${id}/revisions?eventTime=${encodeURIComponent(record.eventTime)}${target.match === "verify" ? "&checkWindow=1" : ""}`,
 			);
+			demand(
+				revisions.enabled === target.enabled &&
+					revisions.organizationId === organizationId &&
+					revisions.syncVersion === syncVersion,
+				"Paused, ineligible or stale watch route. Message retained.",
+			);
+			if (revisions.outsideWindow === true) {
+				demand(
+					target.match === "verify" &&
+						revisions.watchRuleId === id &&
+						revisions.configRevision === configRevision,
+					"Unverified upload window. Message retained.",
+				);
+				plan.push({ target, skip: "OUTSIDE_WINDOW" });
+				continue;
+			}
 			const { from, to } = revisions;
 			demand(
-				revisions.enabled === true &&
-					revisions.organizationId === organizationId &&
-					revisions.syncVersion === syncVersion &&
-					from?.watchRuleId === id &&
+				from?.watchRuleId === id &&
 					to?.watchRuleId === id &&
 					revisionMatches(target, from.revision) &&
 					to.revision === configRevision &&
@@ -296,15 +322,18 @@ export async function replay(
 				"Paused, ineligible or stale watch route. Message retained.",
 			);
 			const { destinations, ruleName } = revisions;
-			demand(
-				Array.isArray(destinations) &&
-					destinations.length > 0 &&
-					destinations.every(
-						(d) => d?.key && d.kind && d.credentialId && d.prefixTemplate,
-					),
-				"Missing effective destination. Message retained.",
-			);
 			const eligible = matchesExtension(s3ObjectKey(record), from.extensions);
+			demand(
+				!eligible || target.enabled,
+				"Watch route paused. Message retained.",
+			);
+			if (eligible)
+				demand(
+					Array.isArray(destinations) &&
+						destinations.length > 0 &&
+						destinations.every(stableDestination),
+					"Missing or mutable destination. Select an S3 or GCS bucket or a pinned Azure account for every output. Message retained.",
+				);
 			demand(
 				eligible || target.match !== "forward",
 				"Inconsistent watch extension. Message retained.",
@@ -350,7 +379,7 @@ export async function replay(
 		approvedRecords: records,
 		targets: plan.map(({ target }) => target),
 		uploadRevisions: plan.map(({ from, skip }) =>
-			skip ? { revision: from.revision, skip } : from.revision,
+			skip ? { ...(from && { revision: from.revision }), skip } : from.revision,
 		),
 	});
 	demand(
@@ -423,20 +452,44 @@ export async function discard(
 					([start, end]) => start <= ms && (end === null || ms < end),
 				);
 				let revision = null;
-				if (window) {
+				const overflow =
+					route.windowOverflowBeforeMs != null &&
+					ms < route.windowOverflowBeforeMs;
+				if (window || overflow) {
+					// History older than the SSM cut-off is still authoritative in the DB.
 					const result = await api(
-						`/api/watch-rules/${id}/revisions?eventTime=${encodeURIComponent(eventTime)}`,
+						`/api/watch-rules/${id}/revisions?eventTime=${encodeURIComponent(eventTime)}${overflow ? "&checkWindow=1" : ""}`,
 					);
-					const { from } = result;
 					demand(
 						result.organizationId === admin.organizationId &&
-							result.syncVersion === route.syncVersion &&
-							from?.watchRuleId === id &&
-							from.revision === window[2] &&
-							Array.isArray(from.extensions),
+							result.syncVersion === route.syncVersion,
 						"Unverified upload owner. Message retained.",
 					);
-					if (matchesExtension(key, from.extensions)) revision = from.revision;
+					if (result.outsideWindow === true) {
+						demand(
+							overflow &&
+								!window &&
+								result.watchRuleId === id &&
+								result.configRevision === route.configRevision,
+							"Unverified upload window. Message retained.",
+						);
+					} else {
+						const { from } = result;
+						demand(
+							from?.watchRuleId === id &&
+								Number.isSafeInteger(from.revision) &&
+								from.revision >= 1 &&
+								from.revision <= route.configRevision &&
+								(!window || from.revision === window[2]) &&
+								Array.isArray(from.extensions) &&
+								from.extensions.every(
+									(x) => typeof x === "string" && x.length > 0,
+								),
+							"Unverified upload owner. Message retained.",
+						);
+						if (matchesExtension(key, from.extensions))
+							revision = from.revision;
+					}
 				}
 				evidence.push({ id, syncVersion: route.syncVersion, revision });
 			}

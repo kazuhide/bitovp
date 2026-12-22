@@ -795,9 +795,11 @@ New configurations start with region `AUTO`, which lets Bitmovin select a region
 
 Live encoding continuously processes incoming video and audio and writes output for delivery. Creating a channel starts provisioning immediately. Depending on your Live Encoding pricing plan, charges may accrue before the planned input feed time. Creating it in the wizard is not a reservation that delays processing until that time.
 
-1. Open “Live Channels” and choose the action to create a channel.
-2. Configure the following 9 steps in order. Common step names match the VOD wizard.
-3. Review the plan, warnings, destinations and stop conditions, then create the channel.
+**Create just one channel for the first test.** If you already created it, open its details in Live Channels and go to step 4. Opening a sample starts a separate form. Submitting that form provisions a second channel.
+
+1. For fixed RTMPS, open “1080p · Four-rendition ABR” in the samples gallery. To configure a channel from scratch, use the creation action in Live Channels.
+2. Check the following 8 steps in order. Use only test material suitable for public viewing.
+3. To schedule a stop, select **Set program times and automatic stop** in **Review**. Check the plan, warnings, destinations and stop conditions, then create the channel.
 4. Send your feed to the input endpoint shown on the detail page, and follow Chapter 8 to confirm reception and delivery.
 
 | Step | Main settings |
@@ -809,8 +811,7 @@ Live encoding continuously processes incoming video and audio and writes output 
 | Packaging | Containers, bundled audio, media files, segment length, encryption and MP4 archive |
 | Encoding | Automatic restart and stop, monitoring conditions, timeouts and caching |
 | Manifests | HLS, DASH, DVR, publication delay, time and ad information |
-| Schedule | Planned input feed, program start and stop times, and a pre-program slate |
-| Review | Validation results, Live HD or Custom Live assessment, schedule and paths |
+| Review | Validation, Live HD or Custom Live assessment, paths, planned feed, program start and stop times, and a pre-program slate |
 
 For low-latency relay delivery with Player Web X, see [Experimental MoQ delivery](LIVE.md#experimental-moq-delivery).
 
@@ -828,9 +829,11 @@ Choose 24/7 Live explicitly after checking charges and account limits. A running
 
 You can send video from OBS Studio or FFmpeg on a computer without a local GPU. Use `rtmps://live-input.bitmovin.com/live` as the server. With automatic key generation, the server stays the same and the stream key changes on each start.
 
-**Before creating the channel**, open “1080p · Four-rendition ABR” in the samples gallery. Check the account, region, storage path and runtime limit. Cloud provisioning starts when you create the channel. Charges can begin before you send any media.
+Open the details of the channel you just created. If you have no channel yet, follow [Creating a Live channel](#creating-a-live-channel) and check the account, region, storage path and runtime limit before creating it.
 
-New storage evaluation presets request private writes (`PRIVATE`) on AWS S3 for both delivery and recording. If you select a separate recording destination, check its write permission too. Keep the bucket private.
+The AWS S3 evaluation presets request private writes (`PRIVATE`) for both delivery and recording. Keep S3 Block Public Access enabled. A CloudFront distribution without viewer restrictions lets anyone with the playback URL watch the content. Verify playback and stored object permissions separately.
+
+Check write access to both delivery and recording destinations. HLS output monitoring and MP4 inspection also require permission to list and read the relevant objects using the storage credentials configured in bitovp.
 
 For the first test, choose automatic generation. To reuse a configured sender, select a separate reserved key for each input. Reservations survive cancellation and channel stops. Delete unused test reservations in Stream Keys.
 
@@ -956,6 +959,8 @@ To preview `PRIVATE` S3 output in Live, you need a delivery URL the browser can 
 
 ### Heartbeat and history
 
+Open **Settings → Bitmovin event receiver**. Under **Per-encoding registrations**, follow the link for the run. In **Heartbeat log**, verify the run number and the app receipt time under **Push heartbeat receipts**. This requires Operator or higher access. Registration and API polls alone do not confirm Push delivery. If the requested run is missing from the last 100 runs, keep the result unconfirmed. Do not substitute the latest run.
+
 Heartbeat information provides periodic checks of input and encoding activity. On supported versions, the application registers signed Push notifications and prefers them while they are fresh. Otherwise, it uses fresh information retrieved from the provider. Missing Push notifications alone do not establish input loss.
 
 The administrator-configured default Push interval is 20 seconds; zero disables registration. The interval is fixed for each broadcast run. The screen shows the last receipt time, provider sample time, receive rate, frame rate and events. Do not mistake delayed information or a duplicate delivery for a new input sample.
@@ -993,7 +998,7 @@ Stopping the channel, stopping the file input, stopping the current insertion an
 
 ### Planned input feed, program start, and stop times
 
-The Live creation wizard's “Schedule” step sets the planned input feed, program start and channel stop times. Channel provisioning begins at creation. Depending on your Live Encoding pricing plan, charges may accrue before the planned feed time; see the [Live Encoding calculation rules](https://legal.bitmovin.com/legal/emcm). Connect your external input or file input by the planned input feed time.
+In the Live creation wizard, open **Review** and select **Set program times and automatic stop**. Enter all three times for the input feed, program start and channel stop. Channel provisioning begins at creation. Depending on your Live Encoding pricing plan, charges may accrue before the planned feed time. See the [Live Encoding calculation rules](https://legal.bitmovin.com/legal/emcm). Connect your external input or file input by the planned input feed time.
 
 | Time | Meaning |
 |---|---|
@@ -1080,8 +1085,9 @@ Archive access is configured separately from the delivery mirror. Repeat broadca
 
 1. Stop the channel at the end of the broadcast.
 2. Wait for the provider to finish and finalize the file.
-3. Select the relevant broadcast run and open its archive destination and inspection results.
-4. Play the file and check video, audio and duration.
+3. With Operator or higher access, open **Live-to-VOD → MP4 archive** on the channel detail page. After the first stop, record the run number, bucket and full path including the filename. Select **Inspect**.
+4. After stopping a second broadcast, use **Recording run** to compare the two paths and inspection results. This selector affects only the recording inspection. It leaves the live controls and Live-to-VOD target unchanged.
+5. In **Storage**, verify that the two MP4 files exist at distinct paths. Check video, audio and duration. If a run is missing from the last 100 runs or its destination cannot be verified, use the path recorded at shutdown. A planned path alone does not prove that a file was written.
 
 The ordinary file inspection has a limited scope. It does not guarantee whole-file playback or audio/video synchronization.
 

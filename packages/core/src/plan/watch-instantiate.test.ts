@@ -9,6 +9,7 @@ import {
 	instantiateWatchPlan,
 	isWatchSubstitutableInputKind,
 	renderWatchOutputPrefix,
+	watchReplayDestinations,
 	watchRuleGraphCycleIssues,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,
@@ -1485,4 +1486,35 @@ describe("registered watch output locations", () => {
 			{ numRuns: 24 },
 		);
 	});
+});
+
+it("reviews only resolved destination identifiers for both inherited and overridden outputs", () => {
+	const { outputs } = encodingPlanSchema.parse(TEMPLATE);
+	const primary = outputs[0];
+	if (!primary || !("bucket" in primary))
+		throw new Error("Expected S3 fixture");
+	const inherited = watchReplayDestinations(TEMPLATE, RULE);
+	expect(inherited?.[0]).toEqual({
+		key: primary.key,
+		kind: primary.kind,
+		credentialId: primary.credentialId,
+		bucket: primary.bucket,
+		prefixTemplate: RULE.outputPrefixTemplate,
+	});
+	expect(
+		watchReplayDestinations(TEMPLATE, {
+			...RULE,
+			outputCredentialId: RULE.credentialId,
+			outputBucket: "other",
+			outputBasePrefix: "remote/",
+			outputCredential: { provider: "AWS_S3" },
+		})?.[0],
+	).toMatchObject({
+		bucket: "other",
+		credentialId: RULE.credentialId,
+		prefixTemplate: "remote/" + RULE.outputPrefixTemplate,
+	});
+	expect(
+		watchReplayDestinations(TEMPLATE, { ...RULE, outputBucket: "other" }),
+	).toBeNull();
 });

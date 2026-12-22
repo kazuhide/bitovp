@@ -45,6 +45,7 @@ raw.muxings.push({
 	filename: "archive.mp4",
 	destination: { outputKey: "origin", path: "qa/archive" },
 });
+const channelId = "00000000-0000-4000-8000-0000000000c1";
 const run = {
 	id: "12345678-1234-1234-1234-123456789abc",
 	seq: 1,
@@ -64,7 +65,7 @@ describe("MP4 archive inspection entry", () => {
 		}));
 	});
 	it("does not read until explicitly requested, then opens the exact archive with its measured size", async () => {
-		render(<LiveArchivePanel plan={raw} run={run} />);
+		render(<LiveArchivePanel channelId={channelId} plan={raw} run={run} />);
 		expect(screen.queryByTestId("inspection")).toBeNull();
 		expect(mocks.apiFetch).not.toHaveBeenCalled();
 		fireEvent.click(
@@ -98,7 +99,7 @@ describe("MP4 archive inspection entry", () => {
 		mocks.apiFetch.mockResolvedValue({
 			objects: [{ key: "archive.mp4", size: 1024 }],
 		});
-		render(<LiveArchivePanel plan={plan} run={run} />);
+		render(<LiveArchivePanel channelId={channelId} plan={plan} run={run} />);
 		fireEvent.click(
 			screen.getByRole("button", { name: "storage.inspect archive.mp4" }),
 		);
@@ -130,7 +131,7 @@ describe("MP4 archive inspection entry", () => {
 		objects,
 	}) => {
 		mocks.apiFetch.mockResolvedValue({ objects });
-		render(<LiveArchivePanel plan={raw} run={run} />);
+		render(<LiveArchivePanel channelId={channelId} plan={raw} run={run} />);
 		fireEvent.click(
 			screen.getByRole("button", { name: "storage.inspect archive.mp4" }),
 		);
@@ -139,7 +140,7 @@ describe("MP4 archive inspection entry", () => {
 	});
 	it("does not start inspection after a failed metadata read, and permits retry", async () => {
 		mocks.apiFetch.mockRejectedValueOnce(new Error("private provider detail"));
-		render(<LiveArchivePanel plan={raw} run={run} />);
+		render(<LiveArchivePanel channelId={channelId} plan={raw} run={run} />);
 		fireEvent.click(
 			screen.getByRole("button", { name: "storage.inspect archive.mp4" }),
 		);
@@ -154,22 +155,123 @@ describe("MP4 archive inspection entry", () => {
 	});
 	it("does not expose or read archive metadata for a viewer", () => {
 		mocks.allowed = false;
-		render(<LiveArchivePanel plan={raw} run={run} />);
+		render(<LiveArchivePanel channelId={channelId} plan={raw} run={run} />);
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(mocks.apiFetch).not.toHaveBeenCalled();
 	});
 	it("does not offer a finalized-file inspection while running", () => {
-		render(<LiveArchivePanel plan={raw} run={{ ...run, status: "RUNNING" }} />);
+		render(
+			<LiveArchivePanel
+				channelId={channelId}
+				plan={raw}
+				run={{ ...run, status: "RUNNING" }}
+			/>,
+		);
 		expect(
 			screen
 				.getByRole("button", { name: "storage.inspect archive.mp4" })
 				.hasAttribute("disabled"),
 		).toBe(true);
 	});
+	const secondId = "12345678-1234-1234-1234-123456789abd";
+	const second = {
+		...run,
+		id: secondId,
+		seq: 2,
+		outputPrefix: rebaseLivePlanForRun(raw, { runId: secondId, seq: 2 })
+			.outputPrefix,
+	};
+	it("inspects an explicitly selected earlier archive while a later run is live and forgets its dialog on a switch", async () => {
+		mocks.apiFetch.mockResolvedValueOnce({ runs: [second, run] });
+		render(
+			<LiveArchivePanel
+				channelId={channelId}
+				plan={raw}
+				run={{ ...second, status: "RUNNING" }}
+			/>,
+		);
+		const selector = await screen.findByRole("combobox", {
+			name: "liveArchive.recordingRun",
+		});
+		expect(mocks.apiFetch.mock.calls).toEqual([
+			[`/api/live-channels/${channelId}/runs`],
+		]);
+		expect(
+			screen.getByRole("button", { name: "storage.inspect archive.mp4" }),
+		).toBeDisabled();
+		fireEvent.change(selector, { target: { value: run.id } });
+		fireEvent.click(
+			screen.getByRole("button", { name: "storage.inspect archive.mp4" }),
+		);
+		expect((await screen.findByTestId("inspection")).textContent).toContain(
+			'"objectKey":"qa/archive/archive.mp4"',
+		);
+		expect(
+			new URL(
+				mocks.apiFetch.mock.calls[1]?.[0],
+				"https://example.test",
+			).searchParams.get("prefix"),
+		).toBe("qa/archive/archive.mp4");
+		fireEvent.change(selector, { target: { value: second.id } });
+		expect(screen.queryByTestId("inspection")).toBeNull();
+		expect(screen.getByText(new RegExp(second.outputPrefix))).toBeTruthy();
+	});
+	it("never interprets an invalid or overwritten historical prefix as a recording for that run", async () => {
+		const thirdId = "12345678-1234-1234-1234-123456789abe";
+		const third = {
+			...run,
+			id: thirdId,
+			seq: 3,
+			outputPrefix: rebaseLivePlanForRun(raw, { runId: thirdId, seq: 3 })
+				.outputPrefix,
+		};
+		mocks.apiFetch.mockResolvedValueOnce({
+			runs: [third, { ...second, outputPrefix: "wrong" }, run],
+		});
+		const view = render(
+			<LiveArchivePanel channelId={channelId} plan={raw} run={third} />,
+		);
+		const selector = await screen.findByRole("combobox");
+		fireEvent.change(selector, { target: { value: second.id } });
+		expect(await screen.findByText("liveArchive.runUnavailable")).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: "storage.inspect archive.mp4" }),
+		).toBeNull();
+		mocks.apiFetch.mockResolvedValueOnce({
+			runs: [third, { ...second, outputPrefix: "" }, run],
+		});
+		view.rerender(
+			<LiveArchivePanel
+				channelId={channelId}
+				plan={raw}
+				run={{ ...third, status: "RUNNING" }}
+			/>,
+		);
+		fireEvent.change(await screen.findByRole("combobox"), {
+			target: { value: run.id },
+		});
+		expect(await screen.findByText("liveArchive.runUnavailable")).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: "storage.inspect archive.mp4" }),
+		).toBeNull();
+	});
+	it("does not read history unless both the operator and archive are present", () => {
+		mocks.allowed = false;
+		const view = render(
+			<LiveArchivePanel channelId={channelId} plan={raw} run={second} />,
+		);
+		mocks.allowed = true;
+		view.rerender(
+			<LiveArchivePanel channelId={channelId} plan={null} run={second} />,
+		);
+		expect(screen.queryByRole("combobox")).toBeNull();
+		expect(mocks.apiFetch).not.toHaveBeenCalled();
+	});
 	it("uses the exact second-run prefix and fails closed on a mismatched prefix", async () => {
 		const rebased = rebaseLivePlanForRun(raw, { runId: run.id, seq: 2 });
 		const rendered = render(
 			<LiveArchivePanel
+				channelId={channelId}
 				plan={raw}
 				run={{ ...run, seq: 2, outputPrefix: rebased.outputPrefix }}
 			/>,
@@ -182,6 +284,7 @@ describe("MP4 archive inspection entry", () => {
 		);
 		rendered.rerender(
 			<LiveArchivePanel
+				channelId={channelId}
 				plan={raw}
 				run={{ ...run, seq: 2, outputPrefix: "wrong" }}
 			/>,

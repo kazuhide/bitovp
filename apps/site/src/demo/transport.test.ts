@@ -405,8 +405,8 @@ describe("isolated demo transport", () => {
 		);
 		expect(await (await restored.fetch(logPath)).json()).toEqual(stoppedLog);
 		expect(await (await restored.fetch(receiptsPath)).json()).toEqual({
-			items: [],
-			truncated: false,
+			run: { id: runId, status: "STOPPED" },
+			rows: [],
 		});
 		const currentLogPath = `${channelPath}/runs/${started.currentRun.id}/heartbeats`;
 		expect(
@@ -1109,6 +1109,30 @@ describe("isolated demo transport", () => {
 			await restored.fetch(logPath)
 		).json();
 		expect(after.rows.slice(0, before.rows.length)).toEqual(before.rows);
+	});
+
+	it("binds demo Push receipts to the run on a Webhook registration after another airing starts", async () => {
+		const { transport, advance } = fixture();
+		const { rows } = await (
+			await transport.fetch("/api/webhook-registrations")
+		).json();
+		const { id, channelId } = rows.find(
+			(row: { subject?: { kind: string } }) => row.subject?.kind === "run",
+		).subject;
+		const channelPath = `/api/live-channels/${channelId}`;
+		for (const action of ["stop", "start"]) {
+			advance(30_000);
+			expect(
+				(await transport.fetch(`${channelPath}/actions`, post({ action })))
+					.status,
+			).toBe(200);
+		}
+		const receipts = await (
+			await transport.fetch(
+				`${channelPath}/runs/${id}/heartbeat-receipts?limit=100`,
+			)
+		).json();
+		expect(receipts).toEqual({ run: { id, status: "STOPPED" }, rows: [] });
 	});
 
 	it("retains the five latest stopped runs and keeps their sequence after reload", async () => {

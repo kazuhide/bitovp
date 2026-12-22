@@ -566,7 +566,7 @@ test(
 	options,
 	(t) => {
 		for (const fail of ["probe-busy", "probe-late"]) {
-			const { run, file, read, original } = project(t);
+			const { run, file, read, write, original } = project(t);
 			assert.equal(run("up").code, 0);
 			const result = run("webhook enable", fail);
 			assert.notEqual(result.code, 0);
@@ -587,6 +587,36 @@ test(
 				`${result.output} events ${result.events.join(",")}`,
 			);
 			assert.ok(!result.events.includes("down"));
+			const backup = ".env.local-cpu.recovery";
+			const interrupted = read(".env");
+			write(backup, original + "UNEXPECTED_CONFIG=1\n");
+			const corrupt = run("webhook recover");
+			assert.notEqual(corrupt.code, 0);
+			assert.deepEqual(corrupt.events, []);
+			write(backup, original);
+			assert.equal(run("webhook recover", "busy").code, 3);
+			assert.equal(read(".env"), interrupted);
+			assert.equal(read(backup), original);
+			// A previous tunnel may no longer be reachable. Keep the snapshot
+			// through another failed probe, then explicitly recover to L1.
+			if (fail === "probe-late") {
+				write(backup, interrupted);
+				assert.notEqual(run("webhook recover", "probe").code, 0);
+				assert.equal(read(backup), interrupted);
+			}
+			const restored = run(
+				fail === "probe-late" ? "webhook recover --disable" : "webhook recover",
+			);
+			assert.equal(restored.code, 0, restored.output);
+			assert.equal(read(".env"), original);
+			assert.deepEqual(restored.events.slice(-4), [
+				"rescan",
+				"remove ingress",
+				"up local",
+				"off",
+			]);
+			assert.equal(existsSync(file(backup)), false);
+			assert.equal(run("webhook disable").code, 0);
 			const rollback = result.events.slice(result.events.indexOf("probe") + 1);
 			assert.deepEqual(
 				rollback,

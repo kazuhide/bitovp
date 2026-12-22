@@ -5,6 +5,7 @@ import {
 	createForwarder,
 	createWatchHandler,
 	readAll,
+	replayTargets,
 	routeRecord,
 } from "./index.mjs";
 
@@ -29,11 +30,17 @@ const route = {
 };
 const record = (ms, ext = "mp4") => ({
 	eventSource: "aws:s3",
+	eventVersion: "2.1",
 	eventName: "ObjectCreated:Put",
 	eventTime: new Date(ms).toISOString(),
 	s3: {
 		bucket: { name: "media" },
-		object: { key: `incoming%2Fvideo+one.${ext}` },
+		object: {
+			key: `incoming%2Fvideo+one.${ext}`,
+			size: 2,
+			eTag: "abc",
+			sequencer: "2",
+		},
 	},
 });
 const token = { current: old, next, revoked: false };
@@ -266,4 +273,54 @@ test("legacy custom origin takes precedence without an SSM endpoint request", as
 	assert.equal((await handle(event)).accepted, 1);
 	assert.deepEqual(urls, [binding]);
 	assert.ok(!calls.includes(endpoint));
+});
+
+test("a stale replay approval cannot fan out after a generation or target change", async () => {
+	const current = { ...route, syncVersion: 10 };
+	const records = [record(60, "mov")];
+	const routes = [{ id, route: current }];
+	const payload = {
+		replay: "bitovp-cli-v2",
+		approvedRecords: records,
+		targets: replayTargets(records, routes),
+		uploadRevisions: [2],
+	};
+	const calls = [];
+	const send = createForwarder({
+		origin,
+		load: () => routes,
+		token: () => token,
+		fetch: async (url) => {
+			calls.push(String(url));
+			return Response.json({ accepted: 1 }, { status: 202 });
+		},
+	});
+	await assert.rejects(send({ Records: records, replay: "bitovp-cli-v1" }));
+	await assert.rejects(
+		send({ ...payload, uploadRevisions: [1] }),
+		/Invalid upload revision/,
+	);
+	current.syncVersion++;
+	await assert.rejects(send(payload), /changed after approval/);
+	current.syncVersion--;
+	routes.push({ id: id.replace(/1$/, "2"), route: current });
+	await assert.rejects(send(payload), /changed after approval/);
+	routes.pop();
+	await assert.rejects(
+		send({ ...payload, approvedRecords: [...records, record(35)] }),
+		/Missing active route/,
+	);
+	await assert.rejects(
+		send({
+			...payload,
+			approvedRecords: [
+				...records,
+				{ ...records[0], eventName: "ObjectCreated:Unknown" },
+			],
+		}),
+		/Invalid S3/,
+	);
+	assert.deepEqual(calls, []);
+	assert.equal((await send(payload)).accepted, 1);
+	assert.deepEqual(calls, [current.webhookUrl]);
 });

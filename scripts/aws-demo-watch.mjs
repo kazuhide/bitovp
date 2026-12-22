@@ -1,13 +1,28 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	fsyncSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
+import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { expectedAppUrl } from "../deploy/aws-cpu-demo/cli/domain.mjs";
 import { watchRetirement } from "../deploy/aws-cpu-demo/cli/watch-retirement.mjs";
 import { cliAws } from "../deploy/aws-cpu-demo/cli.mjs";
+import {
+	matchesExtension,
+	replayTargets,
+	revisionMatches,
+	s3ObjectKey,
+} from "../deploy/aws-cpu-demo/watch-forwarder/index.mjs";
 
 const region = "ap-northeast-1";
 const sha = (value) =>
@@ -229,18 +244,27 @@ export function configureBucket(call, { arn, bucket, tenant, prefix, detach }) {
 }
 export function routes(call, tenant) {
 	// AWS CLI paginates the response. Only the metadata subtree is authorized.
-	return call("ssm", "get-parameters-by-path", {
-		Path: `/bitovp/${tenant}/watch-routes/meta`,
+	const path = `/bitovp/${tenant}/watch-routes/meta`;
+	const { Parameters, NextToken } = call("ssm", "get-parameters-by-path", {
+		Path: path,
 		Recursive: false,
 		WithDecryption: false,
-	}).Parameters.map(({ Name, Value }) => ({
-		id: Name.split("/").at(-1),
-		...JSON.parse(Value),
-	}));
+	});
+	demand(
+		Array.isArray(Parameters) && !NextToken,
+		"Incomplete SSM route metadata",
+	);
+	return Parameters.map(({ Name, Value }) => {
+		const id = Name.split("/").at(-1);
+		demand(Name === `${path}/${id}`, "Unexpected SSM route path");
+		return { ...JSON.parse(Value), id };
+	});
 }
 
+// The CLI can read route metadata but never the rule's webhook bearer token.
+// Review every object and every destination before any Lambda invocation or POST.
 export async function replay(
-	{ invoke, retire, api, display, confirm },
+	{ load, invoke, retire, api, display, confirm, renew },
 	envelope,
 	allow = false,
 ) {
@@ -249,85 +273,217 @@ export async function replay(
 		Array.isArray(records) && records.length > 0,
 		"Invalid OnFailure payload",
 	);
+	async function review() {
+		const targets = replayTargets(records, await load());
+		const plan = [];
+		for (const target of targets) {
+			const { index, id, organizationId, syncVersion, configRevision } = target;
+			const record = records[index];
+			const revisions = await api(
+				`/api/watch-rules/${id}/revisions?eventTime=${encodeURIComponent(record.eventTime)}`,
+			);
+			const { from, to } = revisions;
+			demand(
+				revisions.enabled === true &&
+					revisions.organizationId === organizationId &&
+					revisions.syncVersion === syncVersion &&
+					from?.watchRuleId === id &&
+					to?.watchRuleId === id &&
+					revisionMatches(target, from.revision) &&
+					to.revision === configRevision &&
+					Array.isArray(from.extensions) &&
+					from.extensions.every((x) => typeof x === "string" && x.length > 0),
+				"Paused, ineligible or stale watch route. Message retained.",
+			);
+			const { destinations, ruleName } = revisions;
+			demand(
+				Array.isArray(destinations) &&
+					destinations.length > 0 &&
+					destinations.every(
+						(d) => d?.key && d.kind && d.credentialId && d.prefixTemplate,
+					),
+				"Missing effective destination. Message retained.",
+			);
+			const eligible = matchesExtension(s3ObjectKey(record), from.extensions);
+			demand(
+				eligible || target.match !== "forward",
+				"Inconsistent watch extension. Message retained.",
+			);
+			plan.push({
+				target,
+				ruleName,
+				destinations,
+				from,
+				to,
+				...(!eligible && { skip: "EXTENSION_NOT_SELECTED" }),
+			});
+		}
+		return plan;
+	}
+	const plan = await review();
+	display({ destinations: plan });
+	const deliveries = plan.filter((item) => !item.skip);
+	demand(
+		new Set(deliveries.map(({ target }) => target.index)).size ===
+			records.length,
+		"Missing eligible watch destination. Message retained.",
+	);
+	const changed = deliveries.filter(
+		({ from, to }) => from.revision !== to.revision,
+	);
+	demand(
+		!changed.length || allow,
+		"Review the differences before passing --allow-current-config. Message retained.",
+	);
+	demand(
+		await confirm?.(plan),
+		"Approval missing or declined. Message retained.",
+	);
+	demand(
+		isDeepStrictEqual(plan, await review()),
+		"Watch plan changed after approval. Message retained.",
+	);
+	await renew();
+	// Deliberately omit Records so an older deployment cannot fan out blindly.
 	const { StatusCode, FunctionError, payload } = await invoke({
-		Records: records,
-		replay: "bitovp-cli-v1",
+		replay: "bitovp-cli-v2",
+		approvedRecords: records,
+		targets: plan.map(({ target }) => target),
+		uploadRevisions: plan.map(({ from, skip }) =>
+			skip ? { revision: from.revision, skip } : from.revision,
+		),
 	});
 	demand(
 		StatusCode === 200 &&
 			!FunctionError &&
-			Number.isSafeInteger(payload?.accepted) &&
+			payload?.complete === true &&
+			!payload.conflicts &&
+			payload.forwarded === deliveries.length - changed.length &&
+			Number.isSafeInteger(payload.accepted) &&
 			payload.accepted >= 0 &&
-			Number.isSafeInteger(payload.forwarded) &&
-			payload.forwarded >= payload.accepted,
-		"Synchronous invocation failed or invalid receipt",
+			payload.accepted <= payload.forwarded,
+		"Synchronous invocation failed or invalid receipt. Message retained.",
 	);
-	if (
-		payload.complete === false &&
-		Array.isArray(payload.conflicts) &&
-		payload.conflicts.length > 0
-	) {
-		const approvals = [];
-		for (const { index, id } of payload.conflicts) {
-			const record = records[index];
-			demand(
-				Number.isInteger(index) &&
-					record?.eventTime &&
-					/^[a-f0-9-]{36}$/i.test(id),
-				"Invalid conflict receipt",
-			);
-			const route = `/api/watch-rules/${id}`;
-			const diff = await api(
-				`${route}/revisions?eventTime=${encodeURIComponent(record.eventTime)}`,
-			);
-			display({
-				id,
-				index,
-				bucket: record.s3.bucket.name,
-				key: record.s3.object.key,
-				eventTime: record.eventTime,
-				...diff,
-			});
-			demand(
-				diff.enabled && diff.from.revision !== diff.to.revision,
-				"Rule is paused or conflicted. Message retained.",
-			);
-			approvals.push({
-				route,
-				body: {
-					record,
-					expectedAcceptedRevision: diff.from.revision,
-					approvedConfigRevision: diff.to.revision,
-				},
-			});
-		}
+	for (const {
+		target: { id, index },
+		from,
+		to,
+	} of changed) {
+		await renew();
+		const receipt = await api(`/api/watch-rules/${id}/replay-event`, {
+			record: records[index],
+			expectedAcceptedRevision: from.revision,
+			approvedConfigRevision: to.revision,
+		});
 		demand(
-			allow,
-			"Review the differences before passing --allow-current-config. Message retained.",
+			receipt?.accepted === 0 || receipt?.accepted === 1,
+			"Invalid approval receipt. Message retained.",
 		);
-		// A standard SQS queue can return a different head on every invocation.
-		// Show and confirm this exact message before the first billable POST.
-		demand(
-			await confirm?.(approvals),
-			"Approval missing or declined. Message retained.",
-		);
-		for (const { route, body } of approvals) {
-			const receipt = await api(`${route}/replay-event`, body);
-			demand(
-				receipt.accepted === 0 || receipt.accepted === 1,
-				"Invalid approval receipt",
-			);
-		}
-	} else
-		demand(
-			payload.complete === true && !payload.conflicts,
-			"Incomplete watch delivery",
-		);
+	}
 	await retire();
 }
 
-async function confirmReplay(messageId, approvals) {
-	const code = sha(JSON.stringify([messageId, approvals])).slice(0, 12);
+// Deleting an unwanted notification is a distinct administrative operation.
+// Verify both identities and bind the review to the organization and stack.
+export async function discard(
+	{ load, api, identity, confirm, display, retire, renew },
+	{ arn, receiptInfo, reason, auditFile },
+) {
+	async function review() {
+		const admin = await api("/api/watch-rules/discard-access");
+		const caller = await identity();
+		demand(
+			admin.arn === arn &&
+				admin.organizationId &&
+				admin.actor?.startsWith("token:") &&
+				caller.Account === arn.split(":")[4] &&
+				caller.Arn,
+			"Missing administrator access or mismatched AWS account.",
+		);
+		const routes = await load();
+		const rules = [];
+		for (const { bucket, key, eventTime } of receiptInfo.records) {
+			const matches = routes.filter(
+				({ route }) => route.bucket === bucket && key.startsWith(route.prefix),
+			);
+			demand(
+				(matches.length > 0 || admin.platformOwner === true) &&
+					matches.every(
+						({ route }) =>
+							route.organizationId === admin.organizationId &&
+							!route.pendingTransition,
+					),
+				"Unowned, mixed or changing watch routes. Message retained.",
+			);
+			// Current prefixes cannot establish ownership of an earlier upload.
+			const ms = Date.parse(eventTime);
+			const evidence = [];
+			for (const { id, route } of matches) {
+				const window = route.windows?.find(
+					([start, end]) => start <= ms && (end === null || ms < end),
+				);
+				let revision = null;
+				if (window) {
+					const result = await api(
+						`/api/watch-rules/${id}/revisions?eventTime=${encodeURIComponent(eventTime)}`,
+					);
+					const { from } = result;
+					demand(
+						result.organizationId === admin.organizationId &&
+							result.syncVersion === route.syncVersion &&
+							from?.watchRuleId === id &&
+							from.revision === window[2] &&
+							Array.isArray(from.extensions),
+						"Unverified upload owner. Message retained.",
+					);
+					if (matchesExtension(key, from.extensions)) revision = from.revision;
+				}
+				evidence.push({ id, syncVersion: route.syncVersion, revision });
+			}
+			demand(
+				admin.platformOwner === true ||
+					evidence.some((x) => x.revision !== null),
+				"Historical ownership unknown. Platform owner required. Message retained.",
+			);
+			rules.push(evidence.sort((a, b) => a.id.localeCompare(b.id)));
+		}
+		return {
+			awsActor: caller.Arn,
+			platformOwner: admin.platformOwner === true,
+			actor: admin.actor,
+			organizationId: admin.organizationId,
+			arn,
+			rules,
+		};
+	}
+	const access = await review();
+	const entry = { ...receiptInfo, ...access, reason };
+	display({ discard: entry, auditFile });
+	demand(await confirm?.(entry), "Discard declined. Message retained.");
+	demand(
+		isDeepStrictEqual(access, await review()),
+		"Discard access changed. Message retained.",
+	);
+	await renew();
+	const fd = openSync(auditFile, "wx", 0o600);
+	try {
+		const note = (data) => {
+			writeFileSync(
+				fd,
+				`${JSON.stringify({ at: new Date().toISOString(), ...data })}\n`,
+			);
+			fsyncSync(fd);
+		};
+		note({ action: "discard-approved", ...entry });
+		await retire();
+		note({ action: "delete-acknowledged", message: entry.message });
+	} finally {
+		closeSync(fd);
+	}
+}
+
+async function confirmReplay(messageId, action, details) {
+	const code = sha(JSON.stringify([messageId, action, details])).slice(0, 12);
 	if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
 	const terminal = createInterface({
 		input: process.stdin,
@@ -335,13 +491,85 @@ async function confirmReplay(messageId, approvals) {
 	});
 	try {
 		const answer = await terminal.question(
-			`Approve the displayed changes for ${messageId} and start encoding? Type ${code} to approve: `,
+			`${action} ${messageId}? Type ${code} to approve: `,
 			{ signal: AbortSignal.timeout(120000) },
 		);
 		return answer.trim() === code;
 	} finally {
 		terminal.close();
 	}
+}
+
+function replayOptions(args) {
+	const { values, tokens } = parseArgs({
+		args,
+		tokens: true,
+		options: {
+			"dry-run": { type: "boolean" },
+			"allow-current-config": { type: "boolean" },
+			"message-id": { type: "string" },
+			discard: { type: "boolean" },
+			reason: { type: "string" },
+			"audit-file": { type: "string" },
+		},
+	});
+	const {
+		"dry-run": dry,
+		"allow-current-config": allow,
+		"message-id": id,
+		discard: drop,
+		reason,
+		"audit-file": auditFile,
+	} = values;
+	demand(
+		tokens.length === Object.keys(values).length &&
+			(dry
+				? args.length === 1
+				: /^[A-Za-z0-9_-]{1,128}$/.test(id ?? "") &&
+					(drop
+						? !allow &&
+							reason?.trim() &&
+							reason.length <= 256 &&
+							auditFile &&
+							isAbsolute(auditFile)
+						: reason === undefined && auditFile === undefined)),
+		"Expected --dry-run or --message-id ID [--allow-current-config | --discard --reason TEXT --audit-file ABSOLUTE_PATH]",
+	);
+	return { dry, allow, id, drop, reason, auditFile };
+}
+
+function describe(message, arn) {
+	const envelope = JSON.parse(message.Body);
+	const records = envelope.requestPayload?.Records;
+	demand(
+		message.MessageId &&
+			message.ReceiptHandle &&
+			envelope.requestContext?.functionArn?.split(":").slice(0, 7).join(":") ===
+				arn &&
+			Array.isArray(records) &&
+			records.length > 0,
+		"Unexpected event source or empty message",
+	);
+	const receiptInfo = {
+		message: message.MessageId,
+		records: records.map((record, index) => {
+			const {
+				eventTime,
+				s3: { bucket, object },
+			} = record;
+			return {
+				index,
+				eventTime,
+				bucket: bucket.name,
+				key: s3ObjectKey(record),
+				size: object.size,
+				eTag: object.eTag,
+				versionId: object.versionId,
+				sequencer: object.sequencer,
+			};
+		}),
+	};
+	return { envelope, receiptInfo };
 }
 
 async function main([command, tenant, ...args]) {
@@ -406,13 +634,7 @@ async function main([command, tenant, ...args]) {
 			watchRetirement: state,
 		});
 	}
-	demand(
-		command === "watch-replay" &&
-			args.every((a) => ["--allow-current-config", "--dry-run"].includes(a)),
-		"Expected watch-replay [--dry-run] [--allow-current-config]",
-	);
-	// Even without approval, a 409 invokes the authenticated revisions API.
-	// Validate the destination before receiving a message or calling the Forwarder.
+	demand(command === "watch-replay", "Expected watch-replay");
 	const params = Object.fromEntries(
 		(stack.Parameters ?? []).map(({ ParameterKey, ParameterValue }) => [
 			ParameterKey,
@@ -424,15 +646,11 @@ async function main([command, tenant, ...args]) {
 		out.AppUrl === appUrl && new URL(appUrl).protocol === "https:",
 		"Unexpected Watch replay AppUrl. Message retained.",
 	);
-	const allow = args.includes("--allow-current-config"),
-		dry = args.includes("--dry-run");
+	const { dry, allow, id, drop, reason, auditFile } = replayOptions(args);
 	const QueueUrl = out.WatchFailureQueueUrl;
 	const api = async (path, body) => {
 		const token = process.env.BITOVP_API_TOKEN;
-		demand(
-			token,
-			"Set BITOVP_API_TOKEN for revision review. Message retained.",
-		);
+		demand(token, "Set BITOVP_API_TOKEN for this action. Message retained.");
 		const response = await fetch(appUrl + path, {
 			redirect: "error",
 			signal: AbortSignal.timeout(15000),
@@ -452,40 +670,77 @@ async function main([command, tenant, ...args]) {
 	const messages =
 		aws("sqs", "receive-message", {
 			QueueUrl,
-			MaxNumberOfMessages: dry ? 10 : 1,
+			MaxNumberOfMessages: 10,
 			VisibilityTimeout: dry ? 0 : 960,
 			WaitTimeSeconds: 2,
 		}).Messages ?? [];
-	if (!messages.length) display({ messages: 0 });
-	// With zero visibility SQS can return the same ID multiple times in one
-	// response, each time with a different receipt. Keep the queue available.
-	const displayed = new Set();
-	for (const message of messages) {
-		const receipt = { QueueUrl, ReceiptHandle: message.ReceiptHandle };
-		try {
-			const envelope = JSON.parse(message.Body);
-			demand(
-				envelope.requestContext?.functionArn
-					?.split(":")
-					.slice(0, 7)
-					.join(":") === arn,
-				"Unexpected event source",
+	if (dry) {
+		if (!messages.length) display({ messages: 0 });
+		const shown = new Set();
+		for (const message of messages) {
+			if (shown.has(message.MessageId)) continue;
+			display(describe(message, arn).receiptInfo);
+			shown.add(message.MessageId);
+		}
+		return;
+	}
+	const receipt = (message) => ({
+		QueueUrl,
+		ReceiptHandle: message.ReceiptHandle,
+	});
+	const visibility = (message, seconds) =>
+		aws("sqs", "change-message-visibility", {
+			...receipt(message),
+			VisibilityTimeout: seconds,
+		});
+	const selected = messages.filter((message) => message.MessageId === id);
+	const message = selected.length === 1 ? selected[0] : undefined;
+	let deleted = false;
+	try {
+		// Standard SQS cannot select a specific message by ID. Return all
+		// others immediately, before a potentially lengthy interactive review.
+		for (const item of messages) if (item !== message) visibility(item, 0);
+		demand(
+			message,
+			"Requested message not received exactly once. Retry --dry-run. Nothing sent.",
+		);
+		const { envelope, receiptInfo } = describe(message, arn);
+		display(receiptInfo);
+		const deps = {
+			api,
+			display,
+			load: () =>
+				routes(aws, tenant).map(({ id, ...route }) => {
+					demand(
+						route.webhookUrl ===
+							`${appUrl}/api/webhooks/watch-folders/${route.organizationId}/${id}`,
+						"Unexpected receiver binding",
+					);
+					return { id, route };
+				}),
+			confirm: (details) =>
+				confirmReplay(
+					id,
+					drop
+						? "Discard this entire message without replaying"
+						: "Approve all listed destinations and allow billable encoding for",
+					[sha(message.Body), sha(message.ReceiptHandle), details],
+				),
+			renew: () => visibility(message, 960),
+			retire: () => {
+				aws("sqs", "delete-message", receipt(message));
+				deleted = true;
+			},
+		};
+		if (drop)
+			await discard(
+				{ ...deps, identity: () => aws("sts", "get-caller-identity", {}) },
+				{ arn, receiptInfo, reason, auditFile },
 			);
-			if (dry && message.MessageId) {
-				if (displayed.has(message.MessageId)) continue;
-				displayed.add(message.MessageId);
-			}
-			display({
-				message: message.MessageId,
-				records: envelope.requestPayload.Records.map((r) => ({
-					eventTime: r.eventTime,
-					bucket: r.s3.bucket.name,
-					key: r.s3.object.key,
-				})),
-			});
-			if (dry) continue;
+		else
 			await replay(
 				{
+					...deps,
 					invoke: (payload) =>
 						aws(
 							"lambda",
@@ -493,23 +748,13 @@ async function main([command, tenant, ...args]) {
 							{ FunctionName: arn, InvocationType: "RequestResponse" },
 							payload,
 						),
-					confirm: (approvals) => confirmReplay(message.MessageId, approvals),
-					retire: () => aws("sqs", "delete-message", receipt),
-					api,
-					display,
 				},
 				envelope,
 				allow,
 			);
-			display({ retired: message.MessageId });
-		} catch (error) {
-			if (!dry)
-				aws("sqs", "change-message-visibility", {
-					...receipt,
-					VisibilityTimeout: 0,
-				});
-			throw error;
-		}
+		display({ retired: id, action: drop ? "discard" : "replay" });
+	} finally {
+		if (message && !deleted) visibility(message, 0);
 	}
 }
 if (

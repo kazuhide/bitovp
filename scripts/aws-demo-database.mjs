@@ -42,13 +42,14 @@ async function run({ env, directory }) {
 			[org, other],
 		);
 		assert.deepEqual(await databaseBlockers(app), []);
+		await retirementFixture(admin, app, other, env.BITOVP_TENANT_TEST_APP_URL);
 		const db = postgresRoutes(app);
 		assert.deepEqual(await db.list(), []);
 		assert.equal(await db.absent(id), true);
 		await db.rule({ ruleId: id, organizationId: org }, true, async (row) =>
 			assert.equal(row, undefined),
 		);
-		await previewSweepFixture(admin, app, env.BITOVP_TENANT_TEST_APP_URL);
+		await sweepFixture(admin, app, env.BITOVP_TENANT_TEST_APP_URL);
 		await watchFixture({ admin, app, db, org, directory });
 		await liveArchiveFixture(admin, app, other, env.BITOVP_TENANT_TEST_APP_URL);
 		await admin.query(
@@ -170,7 +171,7 @@ VALUES ($1,$2,$3,$4,'check-s3-output',repeat('a',64),'PENDING',now())`,
 
 // Capture the statements before taking the fence so changes in the pinned
 // Prisma query engine are caught without depending on its error translation.
-async function previewSweepQueries(datasourceUrl) {
+async function sweepQueries(datasourceUrl) {
 	const { PrismaClient } = await import(
 		"../packages/db/generated/client/index.js"
 	);
@@ -180,7 +181,7 @@ async function previewSweepQueries(datasourceUrl) {
 	});
 	const queries = [];
 	db.$on("query", ({ query, params }) => {
-		if (query.startsWith("UPDATE "))
+		if (query.startsWith("UPDATE ") || query.startsWith("DELETE "))
 			queries.push({ text: query, values: JSON.parse(params) });
 	});
 	try {
@@ -212,7 +213,18 @@ async function previewSweepQueries(datasourceUrl) {
 				error: { code: "WORKER_INTERRUPTED", message: "fixture" },
 			},
 		});
-		assert.equal(queries.length, 2);
+		// registrar.ts periodically prunes local tombstones, even with no jobs.
+		// Keep the freshly settled retry fixture newer than the prune cutoff.
+		const cutoff = new Date(now.getTime() - 7 * 86_400_000);
+		await db.webhookRegistration.deleteMany({
+			where: {
+				status: "DELETED",
+				claimedUntil: null,
+				deletedAt: { lt: cutoff },
+			},
+		});
+		assert.equal(queries.length, 3);
+		assert.equal(queries[2].values[0], "DELETED");
 		return queries;
 	} finally {
 		await db.$disconnect();
@@ -221,14 +233,15 @@ async function previewSweepQueries(datasourceUrl) {
 
 // Place real writers behind the stop fence. A cancelled PostgreSQL statement
 // aborts its transaction, but the same Worker session must survive a rollback.
-async function previewSweepFixture(
+async function sweepFixture(
 	admin,
 	app,
 	datasourceUrl,
-	truncated = false,
+	{ truncated = false, retry } = {},
 ) {
-	const [expiry, exhausted] = await previewSweepQueries(datasourceUrl);
-	const held = await fence(app);
+	const retire = Boolean(retry);
+	const [expiry, exhausted, prune] = await sweepQueries(datasourceUrl);
+	const held = await fence(app, retire);
 	const clients = [],
 		pending = [],
 		controls = [];
@@ -237,15 +250,23 @@ async function previewSweepFixture(
 		clients.push(client);
 		return client;
 	}
-	async function update(client, sql) {
+	async function update(client, sql, organizationId) {
 		// statement_timeout would also yield 57014. Bound waits with 55P03 instead.
 		await client.query(
 			"BEGIN; SET LOCAL statement_timeout=0; SET LOCAL lock_timeout='10s'",
 		);
-		const done = client.query(sql).then(
-			() => "OK",
-			(error) => error.code,
-		);
+		if (organizationId)
+			await client.query(
+				"SELECT set_config('bitovp.organization_id',$1,true)",
+				[organizationId],
+			);
+		const done = client
+			.query(sql)
+			.then(async () => {
+				if (organizationId) await client.query("COMMIT");
+				return "OK";
+			})
+			.catch((error) => error.code);
 		pending.push(done);
 		return { pid: client.processID, done };
 	}
@@ -281,30 +302,54 @@ WHERE pid=ANY($1::int[]) AND NOT granted AND locktype='relation'
 		} = await worker.query("SELECT host(inet_client_addr()) AS address");
 		assert.equal(isIPv4(address), true);
 		const wrong = address === "192.0.2.1" ? "192.0.2.2" : "192.0.2.1";
-		controls.push(
-			await update(await connect(admin), expiry),
-			await update(
-				await connect(app),
-				`UPDATE "public"."EncodingJob" SET "updatedAt"=now() WHERE false`,
-			),
-			await update(
-				await connect(app),
-				`UPDATE "public"."VodInputPreviewTask" SET "expiresAt"=now() WHERE "status"='SUCCEEDED' AND "expiresAt" <= now()`,
-			),
-			await update(
-				await connect(app),
-				`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=NULL WHERE "attempts" >= 3`,
-			),
-			await update(
-				await connect(app),
-				`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=now()
+		if (retire) {
+			controls.push(
+				await update(await connect(admin), prune),
+				await update(await connect(app), {
+					...prune,
+					text: prune.text.replace("IS NULL", "IS NOT NULL"),
+				}),
+				await update(await connect(app), {
+					...prune,
+					text: `${prune.text} AND "id" = gen_random_uuid()`,
+				}),
+				await update(
+					await connect(app),
+					{
+						text: `UPDATE "public"."WebhookRegistration" SET "nextAttemptAt"=now() WHERE id=$1`,
+						values: [retry.id],
+					},
+					retry.org,
+				),
+			);
+		} else {
+			// Routine stops never fence the Webhook registrar.
+			assert.equal((await worker.query(prune)).rowCount, 0);
+			controls.push(
+				await update(await connect(admin), expiry),
+				await update(
+					await connect(app),
+					`UPDATE "public"."EncodingJob" SET "updatedAt"=now() WHERE false`,
+				),
+				await update(
+					await connect(app),
+					`UPDATE "public"."VodInputPreviewTask" SET "expiresAt"=now() WHERE "status"='SUCCEEDED' AND "expiresAt" <= now()`,
+				),
+				await update(
+					await connect(app),
+					`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=NULL WHERE "attempts" >= 3`,
+				),
+				await update(
+					await connect(app),
+					`UPDATE "public"."VodInputPreviewTask" SET "leaseUntil"=now()
 WHERE "id" = gen_random_uuid() AND "status"='RUNNING' AND "expiresAt" > now()`,
-			),
-			await update(await connect(app), {
-				...expiry,
-				text: expiry.text.replace("<=", ">"),
-			}),
-		);
+				),
+				await update(await connect(app), {
+					...expiry,
+					text: expiry.text.replace("<=", ">"),
+				}),
+			);
+		}
 		const perId = await update(await connect(app), {
 			...expiry,
 			text: `${expiry.text} AND "id" = gen_random_uuid()`,
@@ -322,7 +367,7 @@ WHERE "id" = gen_random_uuid() AND "status"='RUNNING' AND "expiresAt" > now()`,
 			await held.verify();
 			await waiting(original[0].pid, controls);
 		} else {
-			for (const sql of [expiry, exhausted]) {
+			for (const sql of retire ? [prune] : [expiry, exhausted]) {
 				const sweep = await update(worker, sql);
 				await waiting(original[0].pid, [...controls, sweep]);
 				assert.equal(await held.cancelPreviewSweep(wrong), 0);
@@ -349,7 +394,9 @@ WHERE "id" = gen_random_uuid() AND "status"='RUNNING' AND "expiresAt" > now()`,
 	console.log(
 		truncated
 			? "Truncated preview task update left alone"
-			: "Only the two Worker preview sweeps cancelled, session and stop fence retained",
+			: retire
+				? "Only the Worker tombstone prune cancelled, retry updates and retirement fence retained"
+				: "Only the two Worker preview sweeps cancelled, session and stop fence retained",
 	);
 }
 
@@ -487,12 +534,9 @@ await runFixture(
 				statement_timeout: 3000,
 			});
 			try {
-				await previewSweepFixture(
-					admin,
-					app,
-					env.BITOVP_TENANT_TEST_APP_URL,
-					true,
-				);
+				await sweepFixture(admin, app, env.BITOVP_TENANT_TEST_APP_URL, {
+					truncated: true,
+				});
 			} finally {
 				await Promise.all([app.end(), admin.end()]);
 			}
@@ -668,4 +712,60 @@ async function liveArchiveFixture(admin, app, org, connectionString) {
 	console.log(
 		"Live encoder archive checks honor both the account and the terminal receipt",
 	);
+}
+
+async function retirementFixture(admin, app, org, datasourceUrl) {
+	const id = randomUUID();
+	await admin.query(
+		`INSERT INTO "WebhookRegistration" (id,"organizationId","bitmovinAccountId","encodingId",kind,status,"providerWebhookId","nextAttemptAt","updatedAt") VALUES ($1,$2,$3,'retire-me','encodingFinished','ACTIVE','hook',now()+interval '1 hour',now())`,
+		[id, org, randomUUID()],
+	);
+	const check = async (blocked) => {
+		assert.deepEqual(await databaseBlockers(app), []);
+		assert.deepEqual(
+			await databaseBlockers(app, undefined, undefined, true),
+			blocked ? ["WebhookRegistration"] : [],
+		);
+	};
+	const locked = await fence(app, true);
+	try {
+		await check(true);
+		const writer = await admin.connect();
+		try {
+			await writer.query("BEGIN");
+			await assert.rejects(
+				writer.query(
+					'LOCK TABLE "WebhookRegistration" IN ROW EXCLUSIVE MODE NOWAIT',
+				),
+				{ code: "55P03" },
+			);
+		} finally {
+			await writer.query("ROLLBACK");
+			writer.release();
+		}
+	} finally {
+		await locked.release();
+	}
+	for (const [set, blocked] of [
+		[`status='FAILED', "nextAttemptAt"=null,"providerWebhookId"=null`, true],
+		[`status='SKIPPED',configuration='{"createAttempted":true}'`, true],
+		[`configuration='{"createAttempted":false}'`, false],
+		[`"claimedUntil"=now()`, true],
+		[
+			`status='DELETED',"claimedUntil"=null,"providerWebhookId"='tombstone'`,
+			true,
+		],
+		[`"deletedAt"=now()`, false],
+	]) {
+		await admin.query(
+			`UPDATE "WebhookRegistration" SET ` + set + " WHERE id=$1",
+			[id],
+		);
+		await check(blocked);
+	}
+	// The last row is a settled tombstone. A real retry queued behind the
+	// fence must commit on release and block the required post-stop rescan.
+	await sweepFixture(admin, app, datasourceUrl, { retry: { id, org } });
+	await check(true);
+	await admin.query('DELETE FROM "WebhookRegistration" WHERE id=$1', [id]);
 }

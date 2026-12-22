@@ -31,7 +31,9 @@ const help = `Usage: scripts/aws-demo.sh <command> [tenant] [options]
   logs dev01 [web|worker|gateway] | shell dev01
   watch-attach-bucket dev01 bucket [--prefix path/]
   watch-detach-bucket dev01 bucket [--prefix path/]
-  watch-routes dev01 | watch-replay dev01 [--dry-run | --allow-current-config]
+  watch-routes dev01 | watch-replay dev01 --dry-run
+  watch-replay dev01 --message-id ID [--allow-current-config]
+  watch-replay dev01 --message-id ID --discard --reason TEXT --audit-file PATH
   stack-delete dev01                               CONFIRM_STACK_DELETE=dev01
 See docs/AWS-CPU-EVAL-DEPLOYMENT.ja.md for prerequisites.`;
 
@@ -757,14 +759,21 @@ ${scripts}wait-healthy.sh`);
 			if (command === "stack-delete") {
 				const status = JSON.parse(await send(`${stop} --status`));
 				check(
-					status.ok === true && status.stopProtocol === 1,
+					status.ok === true &&
+						status.stopProtocol === 1 &&
+						status.retirementProtocol === 1,
 					"Update the host shutdown protocol before stack deletion.",
 				);
 			}
-			const result = JSON.parse(await send(`${stop} --poweroff`));
+			const result = JSON.parse(
+				await send(
+					`${stop} ${command === "stack-delete" ? "--retire" : "--poweroff"}`,
+				),
+			);
 			if (command === "stack-delete")
 				check(
 					result.stopProtocol === 1 &&
+						result.retirementProtocol === 1 &&
 						result.ok === true &&
 						result.poweroff === true &&
 						Array.isArray(result.blockers) &&

@@ -368,6 +368,7 @@ function makeSweep(
 	store: ReturnType<typeof makeStore>,
 	over: {
 		pages?: { objects: WatchListedObject[]; nextCursor?: string }[];
+		headObject?: WatchSweepDeps["headObject"];
 		submit?: (plan: unknown) => Promise<SubmitOutcome>;
 		now?: Date;
 	} = {},
@@ -403,6 +404,7 @@ function makeSweep(
 	const emitEvent = vi.fn(async () => {});
 	const sweep = createWatchSweep({
 		prisma: store.prisma as unknown as AppPrismaClient,
+		headObject: over.headObject,
 		listPage,
 		submitPlan,
 		emitEvent,
@@ -1140,6 +1142,225 @@ function stableRow(over: Partial<ObjectRow> = {}): ObjectRow {
 		...over,
 	};
 }
+
+describe("unfinished POLL sightings", () => {
+	const key = "in/a.mp4";
+	const upload = MP4(key);
+	const mtimeMs = Date.parse(upload.lastModified ?? "");
+	const missing = { name: "NotFound", $metadata: { httpStatusCode: 404 } };
+	const sighting = (over: Partial<ObjectRow> = {}) =>
+		stableRow({
+			state: "SEEN",
+			contentId: `100:${mtimeMs}`,
+			mtimeMs,
+			stableCount: 1,
+			...over,
+		});
+
+	it("does not infer deletion from a partial listing or a failed continuation", async () => {
+		const row = sighting();
+		const rule = makeRule();
+		const store = makeStore([rule], [row]);
+		const headObject = vi.fn().mockRejectedValue(missing);
+		const { sweep, listPage } = makeSweep(store, {
+			headObject,
+			pages: [{ objects: [], nextCursor: "more" }],
+		});
+		expect(await sweep()).toMatchObject({ errors: 0 });
+		expect(rule.scanCursor).toBe("more");
+		rule.lastSweepAt = null;
+		listPage.mockRejectedValueOnce(new Error("Unavailable"));
+		expect(await sweep()).toMatchObject({ errors: 1 });
+		expect(rule.scanCursor).toBe("more");
+		expect(headObject).not.toHaveBeenCalled();
+		expect(row.state).toBe("SEEN");
+		rule.lastSweepAt = null;
+		listPage.mockResolvedValueOnce({ objects: [] });
+		await sweep();
+		expect(rule.scanCursor).toBeNull();
+		expect(headObject).toHaveBeenCalledWith(
+			expect.objectContaining({
+				bucket: "hot",
+				key,
+				source: { provider: "AWS_S3" },
+			}),
+		);
+		expect(row.state).toBe("SKIPPED");
+	});
+
+	it("protects an earlier page's current upload while checking unseen siblings", async () => {
+		const row = sighting();
+		const sibling = sighting({ id: "other", objectKey: "in/other.mp4" });
+		const rule = makeRule({ stabilityChecks: 4 });
+		const store = makeStore([rule], [row, sibling]);
+		const headObject = vi.fn().mockImplementation(async ({ key: readKey }) => {
+			if (readKey === key) return upload;
+			throw Object.assign(new Error("Gone"), missing);
+		});
+		const { sweep, listPage } = makeSweep(store, {
+			headObject,
+			pages: [
+				{ objects: [upload], nextCursor: "1" },
+				{ objects: [], nextCursor: "more" },
+			],
+		});
+		await sweep();
+		expect(headObject).not.toHaveBeenCalled();
+		rule.lastSweepAt = null;
+		listPage.mockResolvedValueOnce({ objects: [] });
+		await sweep();
+		expect(row).toMatchObject({ state: "SEEN", stableCount: 2 });
+		expect(sibling.state).toBe("SKIPPED");
+	});
+
+	it.each([
+		403, 404, 408, 429, 503,
+	])("does not treat a failed storage read (%s) as a missing key", async (statusCode) => {
+		const row = sighting();
+		const store = makeStore([makeRule()], [row]);
+		const headObject = vi.fn().mockRejectedValue({
+			statusCode,
+			Code: statusCode === 404 ? "NoSuchBucket" : "Unavailable",
+		});
+		await makeSweep(store, { headObject }).sweep();
+		expect(headObject).toHaveBeenCalledOnce();
+		expect(row).toMatchObject({
+			state: "SEEN",
+			stableCount: 1,
+			encodingJobId: null,
+		});
+	});
+
+	it.each([
+		"listed",
+		"earlier page",
+	] as const)("resolves the actual restored POLL receipt, not the latest other upload (%s)", async (page) => {
+		// A and B have finished. C has only been seen once. Version removal
+		// exposes A again; the most recent sibling of C is still B.
+		const completed = (i: number) =>
+			sighting({
+				id: `completed-${i}`,
+				state: "SUBMITTED",
+				encodingJobId: `job-${i}`,
+				createdAt: new Date(i),
+				mtimeMs: mtimeMs + i,
+				contentId: `100:${mtimeMs + i}`,
+			});
+		const a = completed(1);
+		const b = completed(2);
+		const c = sighting({
+			createdAt: new Date(3),
+			mtimeMs: mtimeMs + 3,
+			contentId: `100:${mtimeMs + 3}`,
+		});
+		const rule = makeRule({ scanCursor: page === "listed" ? null : "last" });
+		const store = makeStore([rule], [a, b, c]);
+		store.jobStatuses.set("job-1", "FINISHED");
+		store.jobStatuses.set("job-2", "FINISHED");
+		store.prisma.watchedObject.findFirst.mockResolvedValue(b);
+		const restored = {
+			...upload,
+			lastModified: new Date(mtimeMs + 1).toISOString(),
+		};
+		const { sweep, submitPlan } = makeSweep(store, {
+			pages: [{ objects: page === "listed" ? [restored] : [] }],
+			headObject: async ({ poll }) => ({
+				...upload,
+				...(poll && { pollListing: restored }),
+			}),
+		});
+		expect(await sweep()).toMatchObject({ errors: 0 });
+		expect(c).toMatchObject({ state: "SKIPPED", encodingJobId: null });
+		expect([a.state, b.state]).toEqual(["SUBMITTED", "SUBMITTED"]);
+		expect(submitPlan).not.toHaveBeenCalled();
+	});
+
+	it("does not retire a current receipt on a fractional-second HEAD fallback without an exact sibling", async () => {
+		const b = sighting({
+			id: "previous",
+			state: "SUBMITTED",
+			encodingJobId: "job-b",
+		});
+		const c = sighting({
+			mtimeMs: mtimeMs + 3,
+			contentId: `100:${mtimeMs + 3}`,
+		});
+		const store = makeStore([makeRule()], [b, c]);
+		store.prisma.watchedObject.findFirst.mockResolvedValue(b);
+		const { sweep } = makeSweep(store, {
+			headObject: async ({ poll }) => ({
+				...upload,
+				...(poll && {
+					pollListing: {
+						...upload,
+						lastModified: new Date(mtimeMs + 3).toISOString(),
+					},
+				}),
+			}),
+		});
+		await sweep();
+		expect(c.state).toBe("SEEN");
+	});
+
+	it("keeps a sighting if the supplemental read for subsecond precision fails", async () => {
+		const row = sighting();
+		const store = makeStore([makeRule()], [row]);
+		const headObject = vi
+			.fn()
+			.mockResolvedValueOnce(upload)
+			.mockRejectedValueOnce(missing);
+		await makeSweep(store, { headObject }).sweep();
+		expect(headObject).toHaveBeenCalledTimes(2);
+		expect(row.state).toBe("SEEN");
+	});
+
+	it("retains unmatched or incomplete replacement evidence until the listing catches up", async () => {
+		const row = sighting();
+		const rule = makeRule();
+		const store = makeStore([rule], [row]);
+		const headObject = vi
+			.fn()
+			.mockResolvedValueOnce({ size: 200 })
+			.mockResolvedValueOnce({ ...MP4(key, 200), pollListing: MP4(key, 200) });
+		const { sweep } = makeSweep(store, { headObject });
+		await sweep();
+		rule.lastSweepAt = null;
+		await sweep();
+		expect(headObject).toHaveBeenCalledTimes(2);
+		expect(row).toMatchObject({ state: "SEEN", stableCount: 1 });
+	});
+
+	it("keeps the original receipt on exact reappearance and does not auto-rearm it", async () => {
+		const row = sighting();
+		const rule = makeRule();
+		const store = makeStore([rule], [row]);
+		const headObject = vi.fn().mockRejectedValue(missing);
+		await makeSweep(store, { headObject }).sweep();
+		expect(row.state).toBe("SKIPPED");
+		const { sweep, submitPlan } = makeSweep(store, {
+			headObject,
+			pages: [{ objects: [upload] }],
+		});
+		for (let i = 0; i < 3; i++) {
+			rule.lastSweepAt = null;
+			await sweep();
+		}
+		expect(store.objects).toEqual([row]);
+		expect(row.state).toBe("SKIPPED");
+		expect(submitPlan).not.toHaveBeenCalled();
+		const rearm = stableRow({
+			id: "manual",
+			contentId: `${row.contentId}#rearm-1`,
+			mtimeMs,
+		});
+		store.objects.push(rearm);
+		rule.lastSweepAt = null;
+		await sweep();
+		expect(submitPlan).toHaveBeenCalledOnce();
+		expect(rearm.state).toBe("SUBMITTED");
+		expect(headObject).toHaveBeenCalledOnce();
+	});
+});
 
 describe("POLL queue acknowledgements", () => {
 	it.each([

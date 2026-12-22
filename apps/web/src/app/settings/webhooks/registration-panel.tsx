@@ -189,7 +189,7 @@ function RegistrationRow({ row }: { row: RegistrationWire["rows"][number] }) {
 					</Link>
 				) : (
 					<Link
-						href={`/live/${row.subject.channelId}`}
+						href={`/live/${row.subject.channelId}?${new URLSearchParams({ webhookRunId: row.subject.id })}#sec-heartbeat-log`}
 						className="underline-offset-2 hover:underline"
 					>
 						{t("webhookReg.runSubject", {

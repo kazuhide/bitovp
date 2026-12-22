@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GET } from "./route";
+import { GET, HEAD } from "./route";
 
 const stubs = vi.hoisted(() => ({
 	resolve: vi.fn(),
@@ -14,6 +14,31 @@ vi.mock("@/lib/server/activity-stream", async (load) => ({
 	subscribeToActivity: stubs.subscribe,
 }));
 
+describe("HEAD /api/activity", () => {
+	it("checks browser identity without opening an event stream", async () => {
+		const { AuthContextError } = await import("@/lib/auth/tenancy");
+		const request = (headers = {}) =>
+			new Request("https://bitovp.example/api/activity", {
+				method: "HEAD",
+				headers,
+			});
+		stubs.subscribe.mockClear();
+		const calls = stubs.resolve.mock.calls.length;
+		expect(
+			(await HEAD(request({ authorization: "Bearer bo_fixture" }))).status,
+		).toBe(403);
+		expect(stubs.resolve.mock.calls).toHaveLength(calls);
+		stubs.resolve.mockRejectedValueOnce(
+			new AuthContextError(401, "Authentication required"),
+		);
+		expect((await HEAD(request())).status).toBe(401);
+		stubs.resolve.mockResolvedValueOnce({ organizationId: "org" });
+		const success = await HEAD(request());
+		expect(success.status).toBe(204);
+		expect(success.body).toBeNull();
+		expect(stubs.subscribe).not.toHaveBeenCalled();
+	});
+});
 describe("GET /api/activity", () => {
 	it("rejects bad sessions before subscribing", async () => {
 		const { AuthContextError } = await import("@/lib/auth/tenancy");

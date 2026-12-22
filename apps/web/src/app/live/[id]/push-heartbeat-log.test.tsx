@@ -93,6 +93,11 @@ it.each([
 	"older",
 ])("does not replace or refetch the selected %s page on current-run shutdown", async (mode) => {
 	const selected = { ...props, runId: mode === "history" ? "old-run" : "run" };
+	if (mode === "history")
+		apiFetch.mockResolvedValue({
+			...page,
+			run: { id: selected.runId, status: "STOPPED" },
+		});
 	const view = renderWithQuery(<PushHeartbeatLog {...selected} />);
 	await screen.findByText("2026-09-07T00:00:02.123Z");
 	if (mode === "older") {
@@ -314,6 +319,15 @@ it("disconnects on older pages and in the background; foreground latest receives
 	});
 	expect(apiFetch).toHaveBeenCalledTimes(background);
 	expect(activity.connections()).toBe(0);
+});
+it("does not display a current-run response while inspecting an earlier run", async () => {
+	renderWithQuery(<PushHeartbeatLog {...props} runId="old-run" />);
+	expect(
+		await screen.findByRole("button", { name: "Retry" }),
+	).toBeInTheDocument();
+	expect(
+		screen.queryByText("2026-09-07T00:00:02.123Z"),
+	).not.toBeInTheDocument();
 });
 it("read failure is not an empty-success message, and retry is explicit", async () => {
 	apiFetch.mockRejectedValue(new Error("offline"));

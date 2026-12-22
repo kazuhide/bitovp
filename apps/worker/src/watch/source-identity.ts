@@ -1,6 +1,11 @@
 import { isManagedEditingObjectKey, watchObjectExtension } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
-import { compareWatchPoll, type WatchPollIdentity } from "@bitovp/storage";
+import {
+	compareWatchPoll,
+	describeStorageError,
+	type WatchObjectIdentity,
+	type WatchPollIdentity,
+} from "@bitovp/storage";
 import {
 	type HeadWatchObject,
 	verifyWatchObject,
@@ -126,6 +131,89 @@ function pollSource(rule: Rule): WatchSource | null {
 		default:
 			return null;
 	}
+}
+
+// A completed LIST is not a snapshot. In particular, an object on a previous
+// page can still be current. Require independent storage evidence before
+// releasing a POLL hold. Never skip on a timeout or an ambiguous identity.
+export async function confirmRetiredSighting(
+	db: Pick<AppPrismaClient, "watchedObject">,
+	rule: Rule,
+	row: { id: string; objectKey: string },
+	head: HeadWatchObject,
+): Promise<string | null> {
+	const source = pollSource(rule);
+	const key = row.objectKey;
+	if (!source || !key.startsWith(rule.prefix)) return null;
+	let current: WatchObjectIdentity;
+	try {
+		current = await boundedHead(rule, key, source, head);
+	} catch (error) {
+		const { code, status } = describeStorageError(error);
+		if (
+			status === 404 &&
+			["NotFound", "NoSuchKey", "BlobNotFound", "ApiError"].includes(code)
+		)
+			return "The upload disappeared before it became stable.";
+		return null;
+	}
+
+	const modified = Date.parse(current.lastModified ?? "");
+	if (
+		!Number.isSafeInteger(current.size) ||
+		current.size <= 0 ||
+		!Number.isSafeInteger(modified) ||
+		modified <= 0
+	)
+		return null;
+	const size = BigInt(current.size);
+	// S3 HEAD rounds to seconds. Ask the storage adapter for the exact-key
+	// LIST stamp in this second, including when the original stamp was .000.
+	// Never interpret a failure of this supplemental read as a deletion.
+	if (
+		source.provider !== "GCS_SERVICE_ACCOUNT" &&
+		source.provider !== "AZURE_BLOB" &&
+		modified % 1000 === 0 &&
+		current.pollListing === undefined
+	) {
+		try {
+			const precise = await boundedHead(rule, key, source, head, {
+				size,
+				mtimeMs: modified,
+			});
+			if (
+				precise.size !== current.size ||
+				precise.lastModified !== current.lastModified
+			)
+				return null;
+			current = precise;
+		} catch {
+			return null;
+		}
+	}
+	const mtimeMs = current.pollListing
+		? Date.parse(current.pollListing.lastModified ?? "")
+		: modified;
+	if (compareWatchPoll({ size, mtimeMs }, key, current) !== "match")
+		return null;
+	// Removing newer versions can restore an arbitrary older upload. Only the
+	// receipt for this exact observation protects the replacement from loss.
+	const replacement = await db.watchedObject.findUnique({
+		where: {
+			watchRuleId_objectKey_contentId: {
+				watchRuleId: rule.id,
+				objectKey: key,
+				contentId: `${size}:${mtimeMs}`,
+			},
+		},
+		select: { id: true, size: true, mtimeMs: true },
+	});
+	return replacement &&
+		replacement.id !== row.id &&
+		replacement.size === size &&
+		replacement.mtimeMs === mtimeMs
+		? "The upload was replaced before it became stable."
+		: null;
 }
 
 // Both recovery and the consumer resolve the actual committed receipt. Never

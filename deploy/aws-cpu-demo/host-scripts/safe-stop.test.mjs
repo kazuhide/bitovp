@@ -234,7 +234,7 @@ test("a failed watch reconciliation prevents poweroff before and after shutdown"
 	}
 });
 
-test("only the verified Worker waiting at disconnect may interrupt its fenced preview sweep", async () => {
+test("only the verified Worker waiting at disconnect may interrupt a fenced maintenance sweep", async () => {
 	const { monitorStop } = await import("./safe-stop.mjs");
 	const id = "a".repeat(64);
 	const state = id + " bitovp worker running 172.30.0.5";
@@ -304,6 +304,32 @@ test("only the verified Worker waiting at disconnect may interrupt its fenced pr
 		if (service === "worker") {
 			await assert.rejects(check(), /lost/);
 			assert.equal(canceled.length, expected ? 1 : 0);
+		}
+	}
+});
+
+test("retirement explicitly locks and checks subscriptions both before and after stopping", async () => {
+	for (const fail of [1, 2, 0]) {
+		const io = host();
+		let scanned = 0;
+		io.fence = async (retire) => {
+			assert.equal(retire, true);
+			return { verify: async () => {}, release: async () => {} };
+		};
+		io.blockers = async (_counts, retire) => {
+			assert.equal(retire, true);
+			return ++scanned === fail ? ["WebhookRegistration"] : [];
+		};
+		const result = await safeStop(io, "--retire");
+		assert.equal(scanned, fail || 2);
+		assert.equal(io.calls.includes("poweroff"), !fail);
+		if (fail) {
+			assert.equal(result.ok, false);
+			assert.deepEqual(result.blockers, ["WebhookRegistration"]);
+			if (fail === 2) assert.ok(io.calls.includes("up"));
+		} else {
+			assert.equal(result.retirementProtocol, 1);
+			assert.equal(result.poweroff, true);
 		}
 	}
 });

@@ -178,6 +178,68 @@ describe("ChannelDetail heartbeat correlation disclosure", () => {
 		expect(screen.getByText("Current airing B")).toBeVisible();
 	});
 
+	it("pins each Webhook link to its complete run, including same-channel navigation", async () => {
+		const channel = (runId: string) => (
+			<ChannelDetail
+				id={CHANNEL}
+				initialHeartbeatCorrelation={{ kind: "registration", runId }}
+			/>
+		);
+		const view = renderWithQuery(channel(HISTORICAL_RUN));
+		const card = await heartbeatCard();
+		expect(card.open).toBe(true);
+		expect(await within(card).findByRole("combobox")).toHaveValue(
+			HISTORICAL_RUN,
+		);
+		const calls = () =>
+			apiFetch.mock.calls
+				.map(([url]) => String(url))
+				.filter(
+					(url) =>
+						/\/(?:heartbeats|heartbeat-receipts)\?/.test(url) &&
+						url.includes("/runs/"),
+				);
+		await waitFor(() =>
+			expect(calls()).toEqual(
+				expect.arrayContaining([
+					expect.stringContaining(`/runs/${HISTORICAL_RUN}/heartbeats?`),
+					expect.stringContaining(
+						`/runs/${HISTORICAL_RUN}/heartbeat-receipts?`,
+					),
+				]),
+			),
+		);
+		expect(calls().every((url) => url.includes(HISTORICAL_RUN))).toBe(true);
+		expect(card.querySelector("[data-heartbeat-window-start]")).toBeNull();
+		collapse(card);
+		view.rerender(channel(CURRENT_RUN));
+		const next = await heartbeatCard();
+		expect(next.open).toBe(true);
+		expect(await within(next).findByRole("combobox")).toHaveValue(CURRENT_RUN);
+	});
+	it("keeps an expired or unrelated Webhook run unavailable and never reads the latest log instead", async () => {
+		renderWithQuery(
+			<ChannelDetail
+				id={CHANNEL}
+				initialHeartbeatCorrelation={{
+					kind: "registration",
+					runId: "00000000-0000-4000-8000-000000000044",
+				}}
+			/>,
+		);
+		const card = await heartbeatCard();
+		expect(
+			await within(card).findByText(
+				"Requested run or UTC window is unavailable.",
+			),
+		).toBeVisible();
+		expect(within(card).queryByRole("combobox")).toBeNull();
+		expect(
+			apiFetch.mock.calls.some(([url]) =>
+				/\/runs\/[^/]+\/(?:heartbeats|heartbeat-receipts)\?/.test(String(url)),
+			),
+		).toBe(false);
+	});
 	it("opens an invalid correlation so its refusal is visible", async () => {
 		renderWithQuery(
 			<ChannelDetail

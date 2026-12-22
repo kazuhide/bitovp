@@ -2604,6 +2604,9 @@ export const en = {
 	},
 	liveArchive: {
 		title: "MP4 archive",
+		recordingRun: "Recording run",
+		runUnavailable:
+			"The recording path for this run could not be verified. Check the path you recorded at shutdown in Storage.",
 		enable: "Save an MP4 archive",
 		help: "Save one existing H.264 video and AAC audio together, alongside live delivery. No separate encoding is created. Storage outputs only; not Akamai MSL.",
 		requiresStreams: "Add an H.264 video and AAC audio in Encodes first.",

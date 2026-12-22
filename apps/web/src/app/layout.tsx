@@ -6,6 +6,7 @@ import {
 import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
+import { EvaluationActivity } from "@/components/evaluation-activity";
 import { Providers } from "@/components/providers";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ORGANIZATION_HEADER } from "@/lib/auth/tenancy";
@@ -101,6 +102,10 @@ export default async function RootLayout({
 									headerStore.get(ORGANIZATION_HEADER) ?? undefined
 								}
 							>
+								{process.env.BITOVP_AWS_IDLE_ACTIVITY === "true" &&
+								headerStore.get(ORGANIZATION_HEADER) ? (
+									<EvaluationActivity />
+								) : null}
 								<AppShell>{children}</AppShell>
 							</Providers>
 						</ThemeProvider>

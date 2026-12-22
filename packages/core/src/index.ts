@@ -1429,6 +1429,7 @@ export {
 	renderWatchOutputPrefix,
 	watchEventTriggerFor,
 	watchObjectExtension,
+	watchReplayDestinations,
 	watchRuleGraphCycleIssues,
 	watchSelfIntersectionIssues,
 	watchTemplateIssues,

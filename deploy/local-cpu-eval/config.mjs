@@ -395,6 +395,25 @@ export function run([action, root, host, raw, compose, ...args]) {
 	if (action === "init") return generate(root, host, info, args);
 	const env = validate(root, host, info);
 	if (action === "validate") return "";
+	if (action === "recover") {
+		// Never import arbitrary values or credentials from a saved file. Only
+		// the two derived ingress settings can differ from the validated env.
+		const saved = readSettings(".env.local-cpu.recovery");
+		requireValue(
+			["none", "quick-tunnel"].includes(saved.LOCAL_CPU_WEBHOOK) &&
+				Object.keys(saved).length === Object.keys(env).length &&
+				(args.length === 0 || (args.length === 1 && args[0] === "--disable")),
+			"Invalid recovery snapshot or option.",
+		);
+		env.LOCAL_CPU_WEBHOOK = saved.LOCAL_CPU_WEBHOOK;
+		Object.assign(env, derive(env, info, host));
+		requireMatch(saved, env);
+		if (args.length) {
+			env.LOCAL_CPU_WEBHOOK = "none";
+			Object.assign(env, derive(env, info, host));
+		}
+		return encoded(env);
+	}
 	if (action === "cert") {
 		installCertificate(env);
 		return "";

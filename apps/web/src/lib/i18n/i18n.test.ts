@@ -201,7 +201,8 @@ describe("catalogue parity", () => {
 		// Wizard instructions, switching, input verification and timing.
 		// MediaPackage v1 gallery title and bucket help now have at least 26 characters.
 		// Measured VOD hints for PRIVATE and restored ACL omissions.
-		pinWithDriftAid(long.length, 2111, "long");
+		// Archive run selection warns when a recording cannot be linked to its run.
+		pinWithDriftAid(long.length, 2112, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.
@@ -289,7 +290,8 @@ describe("catalogue parity", () => {
 		// Short wizard labels and accessible control names.
 		// The MediaPackage v1 gallery title and bucket help left the short set.
 		// Includes the action for assigning PRIVATE to a restored output.
-		pinWithDriftAid(short.size, 4830, "short");
+		// The archive selector adds a label distinct from the heartbeat log.
+		pinWithDriftAid(short.size, 4831, "short");
 	});
 
 	/**

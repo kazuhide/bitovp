@@ -47,6 +47,7 @@ import {
 	supportsWizardEncoderPsnr,
 	videoKeys,
 	videoMuxingRelPath,
+	WIZARD_AUDIO_LANGUAGE,
 	type WizardAudioCodec,
 	type WizardAudioRendition,
 	type WizardConcatenationSource,
@@ -813,7 +814,10 @@ function hlsBag(
 	if (audioGroupId !== undefined) {
 		bag.audioGroupId = audioGroupId;
 	}
-	const audioLanguage = nonDefault(asString(m.audioLanguage), "en");
+	const audioLanguage = nonDefault(
+		asString(m.audioLanguage),
+		primary && m.generationMode !== "DEFAULT" ? WIZARD_AUDIO_LANGUAGE : "en",
+	);
 	if (audioLanguage !== undefined) {
 		bag.audioLanguage = audioLanguage;
 	}
@@ -888,11 +892,11 @@ function dashBag(
 		bag.defaultPeriods =
 			m.defaultPeriods as WizardDashOptions["defaultPeriods"];
 	bag.acl = readDestinationAcl(m);
-	// Primary DASH defaults audioLanguage to "ja" in buildPlan; extra DASH
+	// Primary DASH and HLS share a wizard default. Extra DASH
 	// defaults to the schema "en".
 	const audioLanguage = nonDefault(
 		asString(m.audioLanguage),
-		primary ? "ja" : "en",
+		primary && m.generationMode !== "DEFAULT" ? WIZARD_AUDIO_LANGUAGE : "en",
 	);
 	if (audioLanguage !== undefined) {
 		bag.audioLanguage = audioLanguage;

@@ -23,7 +23,7 @@ pwsh -File scripts/local-cpu.ps1 init [--profile local|quick-tunnel|lan-tls] [--
     [--lan-bind-ip IP --lan-host HOST --lan-port 8443 --lan-cidrs CIDRS --lan-subnet CIDR --host-fw-confirmed]
 pwsh -File scripts/local-cpu.ps1 lan-cert import CERT KEY
 pwsh -File scripts/local-cpu.ps1 up [-Build | --prebuilt output/verified-images.yml]
-pwsh -File scripts/local-cpu.ps1 webhook enable [--force] | webhook disable | webhook status
+pwsh -File scripts/local-cpu.ps1 webhook enable [--force] | webhook disable | webhook status | webhook recover [--disable]
 pwsh -File scripts/local-cpu.ps1 setup-code | status | doctor | down [--force]
 '@
 }
@@ -364,7 +364,24 @@ function Invoke-ApplicationStartup {
     if (!(Test-ApplicationReady (Get-RunningInventory))) { throw 'Application services did not become healthy.' }
 }
 
+function Restore-WebhookSwitch([string[]]$Options) {
+    Assert-LanAddress
+    $backup = "$AppFile.local-cpu.recovery"
+    Assert-PrivateFile $backup
+    $candidate = Invoke-Config recover $Options
+    Invoke-GuardedStop (Get-RunningInventory)
+    Write-PrivateFile $AppFile $candidate -Replace
+    Read-LocalConfig
+    $before = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Invoke-ApplicationStartup
+    Test-WebhookRoute $before
+    [IO.File]::Delete($backup)
+    'Recovery verified.'
+}
+
 function Invoke-WebhookSwitch([string]$Mode, [switch]$Force) {
+    $backup = "$AppFile.local-cpu.recovery"
+    if (Test-Path -LiteralPath $backup) { throw 'Use webhook recover before switching again.' }
     Assert-LanAddress
     $running = Get-RunningInventory
     if (!(Test-ApplicationReady $running)) { throw 'Start the application and wait for healthy services before switching.' }
@@ -374,8 +391,6 @@ function Invoke-WebhookSwitch([string]$Mode, [switch]$Force) {
         return
     }
     $candidate = Invoke-Config switch @($Mode)
-    $backup = "$AppFile.local-cpu.recovery"
-    if (Test-Path -LiteralPath $backup) { throw 'Review .env.local-cpu.recovery before switching again.' }
     Write-PrivateFile $backup ([IO.File]::ReadAllText($AppFile, $Utf8))
     try {
         if ($Force) {
@@ -400,11 +415,12 @@ function Invoke-WebhookSwitch([string]$Mode, [switch]$Force) {
         $current = Get-RunningInventory
         if ($current.ContainsKey('web') -or $current.ContainsKey('worker')) { Invoke-GuardedStop $current }
         Assert-PrivateFile $backup
-        [IO.File]::Move($backup, $AppFile, $true)
+        Write-PrivateFile $AppFile (Invoke-Config recover) -Replace
         Read-LocalConfig
         $before = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         Invoke-ApplicationStartup
         Test-WebhookRoute $before
+        [IO.File]::Delete($backup)
         [Console]::Error.WriteLine('Original settings restored. Use polling if the network blocks Quick Tunnel.')
         throw $original
     }
@@ -492,11 +508,15 @@ function Invoke-LocalCpu([string]$Command, [string[]]$Options) {
         'webhook' {
             if ($Options.Count -eq 1 -and $Options[0] -eq 'status') {
                 Invoke-LocalTool ($Compose + $Helper + @('status'))
+            } elseif ($Options.Count -eq 1 -and $Options[0] -eq 'recover') {
+                Restore-WebhookSwitch @()
+            } elseif ($Options.Count -eq 2 -and $Options[0] -eq 'recover' -and $Options[1] -ceq '--disable') {
+                Restore-WebhookSwitch @('--disable')
             } elseif ($Options.Count -eq 1 -and $Options[0] -in 'enable', 'disable') {
                 Invoke-WebhookSwitch $Options[0].ToLowerInvariant()
             } elseif ($Options.Count -eq 2 -and $Options[0] -eq 'enable' -and $Options[1] -in '--force', '-Force') {
                 Invoke-WebhookSwitch enable -Force
-            } else { throw 'Expected webhook enable [--force] | disable | status.' }
+            } else { throw 'Expected webhook enable [--force] | disable | status | recover [--disable].' }
         }
         'down' {
             if (!$Options.Count) {

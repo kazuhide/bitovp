@@ -1751,6 +1751,13 @@ describe.runIf(appUrl && adminUrl)(
 				expect(await diff.json()).toMatchObject({
 					from: { revision: 1, extensions: ["mp4"] },
 					to: { revision: 2, extensions: ["mov"] },
+					destinations: expect.arrayContaining([
+						expect.objectContaining({
+							bucket: "delivery",
+							credentialId,
+							prefixTemplate: "assets/out/{uuid}",
+						}),
+					]),
 					enabled: true,
 				});
 				const decision = {

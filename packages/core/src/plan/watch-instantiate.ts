@@ -236,6 +236,28 @@ function watchDestinationTemplate(
 	);
 }
 
+/** Approve the worker's resolved output bindings without exposing a preset body. */
+export function watchReplayDestinations(
+	presetBody: unknown,
+	rule: WatchOutputOverride & { outputPrefixTemplate: string },
+) {
+	const parsed = encodingPlanSchema.safeParse(presetBody);
+	if (!parsed.success) return null;
+	const plan = bindDestinations(parsed.data, rule);
+	if (!plan?.outputs.length) return null;
+	return plan.outputs.map((output) => ({
+		key: output.key,
+		kind: output.kind,
+		credentialId: output.credentialId,
+		...("bucket" in output && { bucket: output.bucket }),
+		...(output.kind === "AZURE" && {
+			container: output.container,
+			expectedAccountName: output.expectedAccountName,
+		}),
+		prefixTemplate: watchDestinationTemplate(rule),
+	}));
+}
+
 function invalidDestination(): WatchTemplateIssue {
 	return {
 		code: "CREDENTIAL_PROVIDER",

@@ -16,6 +16,7 @@ allowBuilds:
 overrides:
   "semver@^6": "6.3.2"
   "semver@^7": "7.8.6"
+  "bullmq@5.78.1>cron-parser": "5.10.7"
   "bullmq@5.78.1>semver": "7.8.6"
   "next@16.4.5>postcss": "8.5.31"
   "sharp@": "0.35.5"
@@ -49,6 +50,8 @@ minimumReleaseAgeExclude:
 
 # Preserve supplementary characters in the SDK's numeric XML references.
 patchedDependencies:
+  # Use the supported parser API in both BullMQ entry points on the v5 queue format.
+  'bullmq@5.78.1': patches/bullmq@5.78.1.patch
   '@aws-sdk/xml-builder@3.972.42': patches/@aws-sdk__xml-builder@3.972.42.patch
   # Temporarily reject repeated extglobs; see docs/verification/picomatch-mitigation.md.
   'picomatch@4.0.7': patches/picomatch@4.0.7.patch

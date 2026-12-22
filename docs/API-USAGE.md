@@ -80,6 +80,13 @@ tests):
   receipt for every affected record before deleting the queue message.
   A conflicting revision requires a
   fresh review. Ordinary re-arm cannot bypass a hold.
+- **SQS replay** requires explicit approval of the whole message. The CLI
+  checks the organization and `syncVersion` returned with the revision snapshots.
+  `GET /api/watch-rules/discard-access` is an ADMIN-only, read-only check of
+  the actor, organization, platform ownership and configured Forwarder ARN.
+  AWS permissions control SQS deletion. Follow the
+  [review and discard procedure](AWS-CPU-EVAL-DEPLOYMENT.ja.md#既存-s3-バケットの接続と保留通知)
+  to record an unwanted message before removing it.
 - **After a detection history reset**, `PATCH /api/watch-rules/{id}` with
   `{"enabled":true}` returns 409 even for a previously paused rule. Reload the
   rule and review the input prefix or pending events against existing jobs.

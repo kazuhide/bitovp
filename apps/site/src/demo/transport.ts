@@ -1332,7 +1332,16 @@ export function createDemoTransport(
 								simulatedObservationTime(selected, timestamp),
 							),
 						);
-					return json({ items: [], truncated: false });
+					return json({
+						run: {
+							id: selected.id,
+							status:
+								selected.endedAt === undefined
+									? simulatedLiveStatus(entry, timestamp)
+									: "STOPPED",
+						},
+						rows: [],
+					});
 				}
 				if (suffix === "alerts" && get) return json({ open: [], history: [] });
 				if (suffix === "runs" && get)

@@ -2247,6 +2247,7 @@ export type WizardDraft = {
 	legacyBandingSettings?: true;
 	legacyPerTitleQuality?: true;
 	legacyVodOutputAcl?: true;
+	legacyVodAudioLanguage?: true;
 };
 
 /** Older writers omitted stream conditions and HE-AAC signaling. Only reattach those
@@ -2499,6 +2500,24 @@ export function restoreVodWizardDraft(
 		draft.legacyAdvancedOptions,
 		draft.legacyPerTitleQuality,
 	);
+	// Old VOD drafts omitted each primary manifest's implicit language,
+	// including on imported plans. Pin only the enabled manual outputs so
+	// resaving them retains their tags while new forms keep the shared default.
+	if (draft.legacyVodAudioLanguage && draftRecord(value.manifests)) {
+		const { hlsOptions, dashOptions } = restored.manifests;
+		if (
+			value.manifests.hls === true &&
+			hlsOptions?.generationMode !== "DEFAULT" &&
+			hlsOptions?.audioLanguage === undefined
+		)
+			restored.manifests.hlsOptions = { ...hlsOptions, audioLanguage: "en" };
+		if (
+			value.manifests.dash === true &&
+			dashOptions?.generationMode !== "DEFAULT" &&
+			dashOptions?.audioLanguage === undefined
+		)
+			restored.manifests.dashOptions = { ...dashOptions, audioLanguage: "ja" };
+	}
 	// Before the private default, an unchecked ACL in a new or public-based
 	// draft meant omission. An imported explicit grant or omission already
 	// has its own provenance in the base. Do not reinterpret a newer choice.
@@ -2543,6 +2562,7 @@ const envelope = z
 		bandingSettings: z.literal("complete").optional(),
 		perTitleQuality: z.literal("complete").optional(),
 		vodOutputAcl: z.literal("complete").optional(),
+		vodAudioLanguage: z.literal("und").optional(),
 		kind: z.enum(["vod", "live"]),
 		savedAt: z.number().finite(),
 		step: z.number().int().min(0).max(8),
@@ -2635,6 +2655,7 @@ export function writeWizardDraft(
 						bandingSettings: "complete",
 						perTitleQuality: "complete",
 						vodOutputAcl: "complete",
+						vodAudioLanguage: "und",
 					}
 				: {}),
 			...(hasInputOrder ? { vodInputOrder: "authored" } : {}),
@@ -2735,6 +2756,9 @@ export function readWizardDraftRecord(
 					: {}),
 				...(kind === "vod" && !record.bandingSettings
 					? { legacyBandingSettings: true as const }
+					: {}),
+				...(kind === "vod" && !record.vodAudioLanguage
+					? { legacyVodAudioLanguage: true as const }
 					: {}),
 				...(kind === "vod" && !record.vodOutputAcl
 					? { legacyVodOutputAcl: true as const }

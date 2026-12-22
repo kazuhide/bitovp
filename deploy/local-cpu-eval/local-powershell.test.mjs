@@ -314,6 +314,17 @@ test(
 		run("webhook enable", 3, "probe-busy");
 		assert.ok(read(".env.local-cpu.recovery") === original);
 		assert.ok(active().includes("ingress"));
+		run("webhook recover", 3, "busy");
+		assert.ok(read(".env.local-cpu.recovery") === original);
+		const tunnel = read(".env");
+		writeFileSync(file(".env.local-cpu.recovery"), tunnel);
+		run("webhook recover", 1, "probe");
+		assert.equal(read(".env.local-cpu.recovery"), tunnel);
+		run("webhook recover --disable");
+		assert.ok(!active().includes("ingress"));
+		assert.ok(read(".env") === original);
+		assert.equal(existsSync(file(".env.local-cpu.recovery")), false);
+		run("webhook disable");
 	},
 );
 

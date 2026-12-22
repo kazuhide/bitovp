@@ -131,12 +131,13 @@ function fixture(overrides = {}) {
 				sent = JSON.parse(args.at(-1)).commands[0];
 				return { Command: { CommandId: "command" } };
 			case "get-command-invocation":
-				if (sent.endsWith("--poweroff")) states[app] = states[nat] = "stopped";
+				if (/--(poweroff|retire)$/.test(sent))
+					states[app] = states[nat] = "stopped";
 				return {
 					Status: "Success",
 					ResponseCode: 0,
 					StandardOutputContent:
-						'{"ok":true,"stopProtocol":1,"blockers":[],"poweroff":true}',
+						'{"ok":true,"stopProtocol":1,"retirementProtocol":1,"blockers":[],"poweroff":true}',
 				};
 			case "get-bucket-location":
 				return { LocationConstraint: "ap-northeast-1" };
@@ -342,6 +343,13 @@ test("stack-delete refuses remaining bucket, SQS, and active-job evidence and re
 	clock.now += retirementMs;
 	calls.length = 0;
 	await invoke("stack-delete");
+	assert.ok(
+		calls.some(
+			(c) =>
+				c.command === "send-command" &&
+				JSON.stringify(c.args).includes("--retire"),
+		),
+	);
 	assert.deepEqual(
 		calls.slice(-2).map((c) => c.command),
 		["delete-stack", "wait"],
@@ -656,7 +664,10 @@ test("delete refuses outdated hosts and rejects a legacy receipt even if the pre
 					ok: true,
 					poweroff: true,
 					blockers: [],
-					...(++sent === 1 && current ? { stopProtocol: 1 } : {}),
+					stopProtocol: 1,
+					...(++sent === 1 && current
+						? { stopProtocol: 1, retirementProtocol: 1 }
+						: {}),
 				}),
 			}),
 		});

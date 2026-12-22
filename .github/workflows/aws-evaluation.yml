@@ -7,6 +7,7 @@ on:
       - deploy/aws-cpu-demo/**
       - verification/lean/aws-evaluation/**
       - scripts/aws-demo*
+      - scripts/verify-eval-output-acl.mjs
       - tools/s3-watch-folder/**
       - apps/worker/src/orchestrator/**
       - apps/worker/src/watch/**

@@ -2569,6 +2569,9 @@ export const ja = {
 	},
 	liveArchive: {
 		title: "MP4 アーカイブ",
+		recordingRun: "録画の配信回",
+		runUnavailable:
+			"この配信回の録画先を特定できません。停止時に記録した保存先をストレージで確認してください。",
 		enable: "MP4 アーカイブを保存",
 		help: "既存の H.264 映像 1 本と AAC 音声を、ライブ配信と同時に保存します。別のエンコードは作成しません。保存先はストレージのみで、Akamai MSL は選択できません。",
 		requiresStreams:

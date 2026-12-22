@@ -10,10 +10,10 @@ http {
   uwsgi_temp_path /var/cache/nginx/uwsgi;
   scgi_temp_path /var/cache/nginx/scgi;
   resolver 127.0.0.11 valid=10s ipv6=off;
-  map $uri $interactive {
-    default 1;
-    /api/health 0;
-    ~^/api/webhooks/ 0;
+  # Polls, stream closure, prefetches and anonymous traffic are not gestures.
+  map "$request_method:$uri:$http_x_bitovp_interaction:$status" $interactive {
+    default 0;
+    "HEAD:/api/activity:1:204" 1;
   }
   # Same host clock as wait-healthy.sh. Divide Unix seconds by 10 and
   # ignore fractions. If sampling dies, the last two slots expire by themselves.

@@ -1,3 +1,4 @@
+import { watchReplayDestinations } from "@bitovp/core";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getServerContext } from "@/lib/server/context";
@@ -36,7 +37,21 @@ export async function GET(
 		return await ctx.prisma.$transaction(async (tx) => {
 			const rule = await tx.watchRule.findFirst({
 				where: { id, awsManagedEventRouting: true },
-				select: { eventEnabled: true, configRevision: true },
+				select: {
+					name: true,
+					presetId: true,
+					preset: { select: { revision: true, body: true } },
+					outputCredentialId: true,
+					outputBucket: true,
+					outputBasePrefix: true,
+					outputAzureAccountName: true,
+					outputPrefixTemplate: true,
+					outputCredential: { select: { provider: true } },
+					eventEnabled: true,
+					configRevision: true,
+					syncVersion: true,
+					organizationId: true,
+				},
 			});
 			if (!rule) return jsonError(404, "Watch rule not found");
 			const from =
@@ -52,8 +67,22 @@ export async function GET(
 				});
 			const [previous, current] = await Promise.all([load(from), load(to)]);
 			if (!previous || !current) return jsonError(404, "Revision not found");
+			const destinations =
+				to === rule.configRevision &&
+				current.presetId === rule.presetId &&
+				current.presetRevision === rule.preset.revision
+					? watchReplayDestinations(rule.preset.body, rule)
+					: null;
 			return NextResponse.json(
-				{ from: previous, to: current, enabled: rule.eventEnabled },
+				{
+					ruleName: rule.name,
+					destinations,
+					from: previous,
+					to: current,
+					enabled: rule.eventEnabled,
+					organizationId: rule.organizationId,
+					syncVersion: rule.syncVersion,
+				},
 				{ headers: { "Cache-Control": "private, no-store" } },
 			);
 		});

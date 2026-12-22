@@ -592,6 +592,13 @@ test("Compose overlay keeps credentials separate, static ingress and one trusted
 	assert.match(conf, /location = \/api\/activity \{[^}]*proxy_buffering off;/);
 	assert.match(conf, /if \(-f \$drain_guard\) \{ return 503; \}/);
 	assert.doesNotMatch(conf, /\$request_uri|\$http_authorization/);
+	// Only an authenticated, explicit user-gesture receipt should keep the
+	// instance awake. No API polling, SSE close, RSC, Webhook or failed login.
+	assert.match(
+		conf,
+		/map "\$request_method:\$uri:\$http_x_bitovp_interaction:\$status" \$interactive \{\s*default 0;\s*"HEAD:\/api\/activity:1:204" 1;\s*\}/,
+	);
+	assert.equal(web.environment.BITOVP_AWS_IDLE_ACTIVITY, "true");
 });
 test("host units and commands resolve to installed files", () => {
 	for (const unit of [

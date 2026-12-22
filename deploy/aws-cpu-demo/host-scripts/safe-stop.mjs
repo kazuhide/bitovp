@@ -50,6 +50,8 @@ const failure = (code, blockers = []) => ({ ok: false, code, blockers });
 // managed route reconciliation and a post-quiescence rescan.
 const stopProtocol = 1;
 export async function safeStop(io, mode) {
+	const retire = mode === "--retire";
+	const poweroff = retire || mode === "--poweroff";
 	const drain = io.drain;
 	let stage = "PREFLIGHT";
 	const mine = {
@@ -78,6 +80,7 @@ export async function safeStop(io, mode) {
 			return {
 				ok: true,
 				stopProtocol,
+				retirementProtocol: 1,
 				healthy,
 				counts,
 				blockers: [
@@ -119,9 +122,9 @@ export async function safeStop(io, mode) {
 		stage = "WATCH_ROUTE_SYNC_FAILED";
 		await io.reconcile?.();
 		stage = "LOCK_BUSY";
-		held = await io.fence();
+		held = await io.fence(retire);
 		stage = "WORKLOAD_CHECK_FAILED";
-		blockers = await io.blockers();
+		blockers = await io.blockers(undefined, retire);
 		if (blockers.length) {
 			stage = "ACTIVE_WORK";
 			throw new Error(stage);
@@ -145,19 +148,20 @@ export async function safeStop(io, mode) {
 		stage = "WATCH_ROUTE_SYNC_FAILED";
 		await io.reconcile?.();
 		stage = "QUIESCENCE_FAILED";
-		blockers = await io.blockers();
+		blockers = await io.blockers(undefined, retire);
 		if (blockers.length) throw new Error(stage);
 		await io.close();
 		stage = "COMPOSE_STOP_FAILED";
 		await io.stopStack();
-		if (mode === "--poweroff") {
+		if (poweroff) {
 			stage = "POWEROFF_FAILED";
 			await io.poweroff();
 		}
 		return {
 			ok: true,
 			stopProtocol,
-			poweroff: mode === "--poweroff",
+			poweroff,
+			...(retire ? { retirementProtocol: 1 } : {}),
 			blockers: [],
 		};
 	} catch {
@@ -212,7 +216,7 @@ export async function supervisedStop(stop, verify, period = 400) {
 	}
 	if (failed || lost) throw new Error(lost ? "LOCK_LOST" : "STOP_FAILED");
 }
-// A zero-row preview cleanup UPDATE can start after admission was closed.
+// A preview sweep or retirement-time tombstone prune can start after admission closes.
 // Only the stopping Worker's own disconnect stall permits a targeted cancel.
 // The fence and both workload scans remain mandatory, even after cancellation.
 export function monitorStop(service, id, held, execute = run, now = Date.now) {
@@ -279,9 +283,12 @@ export async function runtime() {
 	let closed = false;
 	return {
 		drain: drainFile("/run/bitovp-gateway"),
-		async blockers(counts) {
-			const db = await databaseBlockers(pool, counts, () =>
-				checkLiveInventory(compose),
+		async blockers(counts, retire) {
+			const db = await databaseBlockers(
+				pool,
+				counts,
+				() => checkLiveInventory(compose),
+				retire,
 			);
 			if (queueBlocked(await queueSnapshot(redis)))
 				db.push("QUEUE_ACTIVE_WORK");
@@ -301,7 +308,7 @@ export async function runtime() {
 					70000,
 				);
 		},
-		fence: () => fence(pool),
+		fence: (retire) => fence(pool, retire),
 		async stop(service, held, candidateId) {
 			// During a failed deployment, Compose ps may omit restarting
 			// containers. Stop the exact ID from the checked project inventory.
@@ -363,7 +370,7 @@ if (
 	try {
 		const mode = process.argv[2] ?? "";
 		if (
-			!["", "--resume", "--status", "--poweroff"].includes(mode) ||
+			!["", "--resume", "--status", "--poweroff", "--retire"].includes(mode) ||
 			process.argv.length > 3
 		)
 			throw new Error("Invalid option");

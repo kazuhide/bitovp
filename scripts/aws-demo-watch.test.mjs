@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createForwarder } from "../deploy/aws-cpu-demo/watch-forwarder/index.mjs";
 import {
 	configureBucket,
+	discard,
 	mergeNotifications,
 	replay,
 	routes,
@@ -73,17 +80,75 @@ test("routes never reads or decrypts the token subtree", () => {
 		return { Parameters: [] };
 	}, tenant);
 });
+test("incomplete or foreign SSM results never constitute an empty or approved route set", () => {
+	assert.throws(
+		() => routes(() => ({ NextToken: "more", Parameters: [] }), tenant),
+		/Incomplete/,
+	);
+	assert.throws(
+		() =>
+			routes(
+				() => ({
+					Parameters: [
+						{ Name: "/bitovp/t22/watch-routes/meta/other", Value: "{}" },
+					],
+				}),
+				tenant,
+			),
+		/Unexpected SSM/,
+	);
+});
 const event = {
 	requestPayload: {
 		Records: [
 			{
 				eventSource: "aws:s3",
+				eventVersion: "2.1",
 				eventName: "ObjectCreated:Put",
 				eventTime: new Date(100).toISOString(),
-				s3: { bucket: { name: bucket }, object: { key: "v.mp4", size: 2 } },
+				s3: {
+					bucket: { name: bucket },
+					object: { key: "v.mp4", size: 2, eTag: "abc", sequencer: "2" },
+				},
 			},
 		],
 	},
+};
+const origin = "https://dev01.eval.example";
+const route = {
+	organizationId: id,
+	bucket,
+	prefix: "",
+	extensions: ["mp4"],
+	configRevision: 2,
+	syncVersion: 3,
+	enabled: true,
+	windows: [[0, null, 2]],
+	webhookUrl: `${origin}/api/webhooks/watch-folders/${id}/${id}`,
+};
+const destinations = [
+	{
+		key: "main",
+		kind: "S3",
+		credentialId: id,
+		bucket: "delivered",
+		prefixTemplate: "jobs/{uuid}",
+	},
+];
+const diff = (from = 2) => ({
+	destinations,
+	enabled: true,
+	syncVersion: 3,
+	organizationId: id,
+	from: { watchRuleId: id, revision: from, extensions: ["mp4"] },
+	to: { watchRuleId: id, revision: 2, extensions: ["mp4"] },
+});
+const basic = {
+	load: () => [{ id, route }],
+	api: () => diff(),
+	display: () => {},
+	confirm: () => true,
+	renew: () => {},
 };
 test("delete only after synchronous success including idempotent accepted:0", async () => {
 	const success = {
@@ -91,13 +156,14 @@ test("delete only after synchronous success including idempotent accepted:0", as
 		payload: { forwarded: 1, accepted: 0, complete: true },
 	};
 	let deleted = 0;
-	const deps = { retire: () => deleted++ };
+	const deps = { ...basic, retire: () => deleted++ };
 	for (const invalid of [
 		{ StatusCode: 202 },
 		{ FunctionError: "Unhandled" },
 		{ payload: {} },
 		{ payload: { forwarded: 1, accepted: 0, complete: false } },
 		{ payload: { forwarded: 0, accepted: 1, complete: true } },
+		{ payload: { forwarded: 0, accepted: 0, complete: true } },
 	])
 		await assert.rejects(
 			replay({ ...deps, invoke: () => ({ ...success, ...invalid }) }, event),
@@ -106,72 +172,164 @@ test("delete only after synchronous success including idempotent accepted:0", as
 	await replay({ ...deps, invoke: () => success }, event);
 	assert.equal(deleted, 1);
 });
-test("Lambda conflict receipt requires explicit approval, exact revision pair and a receipt for every record", async () => {
-	const origin = "https://dev01.eval.example";
+test("mixed revisions need approval for every target before even one delivery, then exact receipts", async () => {
+	const records = structuredClone(event.requestPayload.Records);
+	records.push({ ...records[0], eventTime: new Date(200).toISOString() });
+	const mixed = { requestPayload: { Records: records } };
+	const calls = [];
+	const load = () => [
+		{
+			id,
+			route: {
+				...route,
+				windows: [
+					[0, 150, 1],
+					[150, null, 2],
+				],
+			},
+		},
+	];
 	const forward = createForwarder({
 		origin,
-		load: async () => [
-			{
-				id,
-				route: {
-					bucket,
-					prefix: "",
-					organizationId: id,
-					webhookUrl: `${origin}/api/webhooks/watch-folders/${id}/${id}`,
-					windows: [[0, null, 1]],
-					configRevision: 2,
-					extensions: ["mov"],
-				},
-			},
-		],
-		token: () => ({ current: "b".repeat(43) }),
-		fetch: async () => new Response(null, { status: 409 }),
+		load,
+		token: () => ({ current: "T".repeat(43) }),
+		fetch: async (_url, req) => {
+			calls.push(JSON.parse(req.body).Records[0].eventTime);
+			return Response.json({ accepted: 1 }, { status: 202 });
+		},
 	});
-	const calls = [];
 	const deps = {
-		invoke: async (e) => ({ StatusCode: 200, payload: await forward(e) }),
-		api: async (_path, body) => {
-			if (!body)
-				return { enabled: true, from: { revision: 1 }, to: { revision: 2 } };
+		load,
+		invoke: async (payload) => {
+			calls.push("invoked");
+			return { StatusCode: 200, payload: await forward(payload) };
+		},
+		renew: () => {},
+		api: async (path, body) => {
+			if (!body) return diff(path.includes("100Z") ? 1 : 2);
 			calls.push(body);
 			return { accepted: 1 };
 		},
-		display: () => calls.push("diff"),
+		display: ({ destinations }) =>
+			assert.deepEqual(
+				destinations.map((x) => x.target.index),
+				[0, 1],
+			),
 		retire: () => calls.push("deleted"),
 	};
-	await assert.rejects(forward(event.requestPayload));
-	await assert.rejects(replay(deps, event), /allow-current/);
-	assert.deepEqual(calls, ["diff"]);
+	await assert.rejects(replay(deps, mixed), /allow-current/);
+	await assert.rejects(replay(deps, mixed, true), /approval/i);
 	await assert.rejects(
-		replay({ ...deps, confirm: async () => false }, event, true),
+		replay({ ...deps, confirm: () => false }, mixed, true),
 		/approval/i,
 	);
-	assert.deepEqual(calls, ["diff", "diff"]);
+	assert.deepEqual(calls, []);
 	await replay(
 		{
 			...deps,
-			confirm: async (approval) => {
-				assert.equal(approval[0].body.record.s3.object.key, "v.mp4");
-				assert.equal(approval[0].body.approvedConfigRevision, 2);
-				calls.push("confirmed");
+			confirm: (plan) => {
+				assert.equal(plan[0].to.revision, 2);
+				calls.push("approved");
 				return true;
 			},
 		},
-		event,
+		mixed,
 		true,
 	);
-	assert.deepEqual(calls.slice(2), [
-		"diff",
-		"confirmed",
+	assert.deepEqual(calls, [
+		"approved",
+		"invoked",
+		records[1].eventTime,
 		{
-			record: event.requestPayload.Records[0],
+			record: records[0],
 			expectedAcceptedRevision: 1,
 			approvedConfigRevision: 2,
 		},
 		"deleted",
 	]);
+	calls.length = 0;
+	await assert.rejects(
+		replay(
+			{
+				...deps,
+				confirm: () => true,
+				api: (path, body) => (body ? {} : deps.api(path)),
+			},
+			mixed,
+			true,
+		),
+		/receipt/,
+	);
+	assert.ok(!calls.includes("deleted"));
 });
-
+test("retry after a failed queue delete still requires approval and honors accepted:0", async () => {
+	let attempts = 0;
+	const deps = {
+		...basic,
+		invoke: () => ({
+			StatusCode: 200,
+			payload: {
+				complete: true,
+				forwarded: 1,
+				accepted: attempts++ === 0 ? 1 : 0,
+			},
+		}),
+		retire: () => {
+			if (attempts === 1) throw new Error("SQS unavailable");
+		},
+	};
+	await assert.rejects(replay(deps, event), /SQS unavailable/);
+	await assert.rejects(
+		replay({ ...deps, confirm: () => false }, event),
+		/approval/i,
+	);
+	assert.equal(attempts, 1);
+	await replay(deps, event);
+	assert.equal(attempts, 2);
+});
+test("absent, paused, stale, cross-organization and ineligible routes or an expired lease retain the message", async () => {
+	const calls = [];
+	const deps = {
+		...basic,
+		invoke: () => calls.push("invoke"),
+		retire: () => calls.push("delete"),
+	};
+	let reads = 0;
+	for (const patch of [
+		{ load: () => [] },
+		{ load: () => [{ id, route: { ...route, pendingTransition: {} } }] },
+		{
+			load: () => [
+				{ id, route },
+				{ id, route: { ...route, organizationId: id.replace(/1$/, "2") } },
+			],
+		},
+		{
+			load: () => {
+				throw new Error("SSM unavailable");
+			},
+		},
+		{ api: () => ({ ...diff(), enabled: false }) },
+		{ api: () => ({ ...diff(), organizationId: "other" }) },
+		{ api: () => ({ ...diff(), syncVersion: 9 }) },
+		{
+			api: () => ({ ...diff(), from: { ...diff().from, extensions: ["mov"] } }),
+		},
+		{
+			api: () => ({
+				...diff(),
+				to: { ...diff().to, presetName: `name${reads++}` },
+			}),
+		},
+		{
+			renew: () => {
+				throw new Error("expired");
+			},
+		},
+	])
+		await assert.rejects(replay({ ...deps, ...patch }, event, true));
+	assert.deepEqual(calls, []);
+});
 test("S3 title-cases Prefix on readback, including a repeated attach and partial detach", () => {
 	let config = structuredClone(other);
 	let writes = 0;
@@ -257,6 +415,7 @@ function runReplay(
 	flags = [],
 	conflict = false,
 	expectedAccount,
+	mode = "",
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "bitovp-replay-cli-"));
 	t.after(() => rmSync(dir, { force: true, recursive: true }));
@@ -272,30 +431,44 @@ function emit(value){console.log(JSON.stringify(value))}
 const command=args.slice(0,2).join(" ");
 fs.appendFileSync(process.env.CALLS,command+"\\n");
 switch(command){
- case "sts get-caller-identity": emit({ Account: "000000000000" }); break;
+ case "sts get-caller-identity": emit({ Account: "000000000000", Arn: "arn:aws:iam::000000000000:user/test" }); break;
+ case "ssm get-parameters-by-path": {
+  const id=${JSON.stringify(id)};
+  const meta={...${JSON.stringify(route)},windows:[[0,null, process.env.CONFLICT?1:2]],webhookUrl:${JSON.stringify(output.AppUrl)}+"/api/webhooks/watch-folders/"+id+"/"+id};
+  emit({Parameters:[{Name:"/bitovp/dev01/watch-routes/meta/"+id, Value:JSON.stringify(meta)}]});break;
+ }
  case "cloudformation describe-stacks":
   emit({Stacks:[JSON.parse(process.env.STACK)]});break;
  case "sqs receive-message": {
   const input=JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json"))));
-  const item={MessageId:"one",ReceiptHandle:"r", Body: JSON.stringify({requestContext:{functionArn:arn},requestPayload:{ Records:[{eventTime:"2026-01-01T00:00:00.000Z",s3:{bucket:{name:"src"},object:{key:"file"}}}] }})};
+  const item={MessageId:"one",ReceiptHandle:"r", Body: JSON.stringify({requestContext:{functionArn:arn},requestPayload:{ Records:[{...${JSON.stringify(event.requestPayload.Records[0])},eventTime:"2026-01-01T00:00:00.000Z"}] }})};
   if (input.VisibilityTimeout===0) {
     assert.equal(input.MaxNumberOfMessages,10);
     emit({Messages:[item,{...item, ReceiptHandle:"r2"},{...item, MessageId:"two", ReceiptHandle:"r3"}]});
-  } else emit({Messages:[item]});
+  } else if(process.env.MODE==="replace") emit({Messages:[{...item,MessageId:"other"}]});
+  else if(process.env.MODE==="duplicate") emit({Messages:[item,item]});
+  else if(process.env.MODE==="multiple") emit({Messages:[{MessageId:"two",ReceiptHandle:"r2",Body:"unrelated"},item]});
+  else emit({Messages:[item]});
   break;
  }
  case "lambda invoke":
   assert.equal(arg("--function-name"),arn);
   assert.equal(arg("--invocation-type"),"RequestResponse");
   assert.match(arg("--payload"),/^fileb:/);
-  assert.equal(JSON.parse(fs.readFileSync(arg("--payload").slice(8))).replay,"bitovp-cli-v1");
+  const payload=JSON.parse(fs.readFileSync(arg("--payload").slice(8)));
+  assert.equal(payload.replay,"bitovp-cli-v2");
+  assert.equal(payload.Records,undefined);
+  assert.equal(payload.approvedRecords[0].s3.object.key,"v.mp4");
   fs.writeFileSync(args.at(-1),JSON.stringify(process.env.CONFLICT ? {accepted:0,forwarded:0,complete:false,conflicts:[{index:0,id:${JSON.stringify(id)}}]} : {accepted:1,forwarded:1,complete:true}));
   emit({StatusCode:200});break;
  case "sqs delete-message":
   assert.deepEqual(JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json")))),{QueueUrl:"q",ReceiptHandle:"r"});
   emit({});break;
  case "sqs change-message-visibility":
-  assert.deepEqual(JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json")))),{QueueUrl:"q",ReceiptHandle:"r",VisibilityTimeout:0});
+  const change=JSON.parse(fs.readFileSync(new URL(arg("--cli-input-json"))));
+  assert.ok([0,960].includes(change.VisibilityTimeout));
+  const expected=process.env.MODE==="multiple" && !change.VisibilityTimeout?"r2":"r";
+  assert.deepEqual(change,{QueueUrl:"q",ReceiptHandle:expected,VisibilityTimeout:change.VisibilityTimeout});
   emit({});break;
  default: process.exit(2);
 }
@@ -307,10 +480,16 @@ switch(command){
 	writeFileSync(
 		mockApi,
 		`
+if(["approve","multiple"].includes(process.env.MODE)) {
+ for(const stream of [process.stdin,process.stdout])Object.defineProperty(stream,"isTTY",{value:true});
+ require("node:readline/promises").createInterface=()=>({question:async text=>text.match(/Type ([a-f0-9]+) to approve/)[1],close(){}});
+ require("node:module").syncBuiltinESMExports();
+}
 globalThis.fetch = async (url, options) => {
 	require("node:fs").appendFileSync(process.env.CALLS, options.method+" "+url+"\\n");
 	require("node:assert/strict").equal(options.headers.Authorization, "Bearer mock");
-	return Response.json({enabled:true,from:{revision:1},to:{revision:2}});
+	if(url.endsWith("discard-access"))return Response.json({organizationId:${JSON.stringify(id)}, actor:"token:mock-admin",arn:${JSON.stringify(arn)}});
+	return Response.json(process.env.CONFLICT?${JSON.stringify(diff(1))}:${JSON.stringify(diff())});
 };
 `,
 	);
@@ -335,6 +514,7 @@ globalThis.fetch = async (url, options) => {
 				BITOVP_API_TOKEN: "mock",
 				EXPECTED_AWS_ACCOUNT_ID: expectedAccount,
 				CALLS: calls,
+				MODE: mode,
 				CONFLICT: conflict ? "yes" : "",
 				STACK: JSON.stringify({
 					StackId:
@@ -359,15 +539,43 @@ globalThis.fetch = async (url, options) => {
 }
 test("watch-replay supplies the required Lambda CLI arguments and deletes only after a valid synchronous receipt", (t) => {
 	for (const stack of [custom, cloudfront]) {
-		const result = runReplay(t, stack);
+		const result = runReplay(
+			t,
+			stack,
+			["--message-id", "one"],
+			false,
+			undefined,
+			"approve",
+		);
 		assert.equal(result.status, 0, result.stderr);
+		const read = `GET ${stack.output.AppUrl}/api/watch-rules/${id}/revisions?eventTime=2026-01-01T00%3A00%3A00.000Z`;
 		assert.deepEqual(result.calls, [
 			"cloudformation describe-stacks",
 			"sqs receive-message",
+			"ssm get-parameters-by-path",
+			read,
+			"ssm get-parameters-by-path",
+			read,
+			"sqs change-message-visibility",
 			"lambda invoke",
 			"sqs delete-message",
 		]);
 	}
+});
+test("selected message may arrive after another item, which is returned without processing", (t) => {
+	const result = runReplay(
+		t,
+		custom,
+		["--message-id", "one"],
+		false,
+		undefined,
+		"multiple",
+	);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.calls[2], "sqs change-message-visibility");
+	assert.equal(result.calls.filter((c) => c === "lambda invoke").length, 1);
+	assert.equal(result.calls.at(-1), "sqs delete-message");
+	assert.doesNotMatch(result.stdout, /unrelated/);
 });
 test("dry run shows each SQS message once even with zero visibility, while preserving distinct messages for the same key", (t) => {
 	for (const stack of [custom, cloudfront]) {
@@ -387,13 +595,13 @@ test("dry run shows each SQS message once even with zero visibility, while prese
 	}
 });
 test("CloudFront conflict review uses the matched origin even without approval and retains the message", (t) => {
-	const result = runReplay(t, cloudfront, [], true);
+	const result = runReplay(t, cloudfront, ["--message-id", "one"], true);
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /--allow-current-config/);
 	assert.deepEqual(result.calls, [
 		"cloudformation describe-stacks",
 		"sqs receive-message",
-		"lambda invoke",
+		"ssm get-parameters-by-path",
 		`GET ${cloudfront.output.AppUrl}/api/watch-rules/${id}/revisions?eventTime=2026-01-01T00%3A00%3A00.000Z`,
 		"sqs change-message-visibility",
 	]);
@@ -430,7 +638,296 @@ test("Watch checks the pinned AWS account before receiving events for a same-nam
 	assert.equal(mismatch.status, 1);
 	assert.match(mismatch.stderr, /Unexpected AWS account/);
 	assert.deepEqual(mismatch.calls, ["sts get-caller-identity"]);
-	const pinned = runReplay(t, cloudfront, [], false, "000000000000");
+	const pinned = runReplay(
+		t,
+		cloudfront,
+		["--message-id", "one"],
+		false,
+		"000000000000",
+		"approve",
+	);
 	assert.equal(pinned.status, 0, pinned.stderr);
 	assert.equal(pinned.calls.at(-1), "sqs delete-message");
+});
+
+test("an unpinned noninteractive replay may not invoke or delete even without a conflict", (t) => {
+	const result = runReplay(t, custom);
+	assert.equal(result.status, 1);
+	assert.ok(!result.calls.some((cmd) => /invoke|delete-message/.test(cmd)));
+});
+
+test("message pin, uniqueness and interactive review apply to every paid delivery", (t) => {
+	for (const mode of ["replace", "duplicate", ""]) {
+		const result = runReplay(
+			t,
+			cloudfront,
+			["--message-id", "one", "--allow-current-config"],
+			false,
+			undefined,
+			mode,
+		);
+		assert.equal(result.status, 1);
+		assert.ok(
+			!result.calls.some((command) =>
+				/invoke|delete-message|^POST/.test(command),
+			),
+		);
+		assert.equal(result.calls.at(-1), "sqs change-message-visibility");
+		if (mode) assert.match(result.stderr, /not received exactly once/);
+		else assert.match(result.stderr, /declined/);
+	}
+});
+test("dry-run and discard cannot be combined with other operations or repeated message selectors", (t) => {
+	for (const flags of [
+		["--dry-run", "--allow-current-config"],
+		["--message-id", "one", "--message-id", "two"],
+		["--message-id", "one", "--discard"],
+		[
+			"--message-id",
+			"one",
+			"--discard",
+			"--reason",
+			"test",
+			"--audit-file",
+			"/example",
+			"--allow-current-config",
+		],
+	]) {
+		const result = runReplay(t, custom, flags);
+		assert.equal(result.status, 1);
+		assert.deepEqual(result.calls, ["cloudformation describe-stacks"]);
+	}
+});
+test("explicit discard requires a durable audit of the exact receipt before individual removal", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "bitovp-discard-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "audit.jsonl");
+	const flags = [
+		"--message-id",
+		"one",
+		"--discard",
+		"--reason",
+		"demo retired",
+		"--audit-file",
+		path,
+	];
+	const result = runReplay(t, custom, flags, false, undefined, "approve");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.calls.at(-1), "sqs delete-message");
+	assert.equal(
+		result.calls.filter((cmd) => cmd.endsWith("/discard-access")).length,
+		2,
+	);
+	assert.ok(!result.calls.some((cmd) => /invoke|^POST/.test(cmd)));
+	const raw = readFileSync(path, "utf8");
+	assert.equal(statSync(path).mode & 0o777, 0o600);
+	const [entry, receipt] = raw
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	assert.equal(entry.action, "discard-approved");
+	assert.equal(entry.reason, "demo retired");
+	assert.equal(entry.message, "one");
+	assert.equal(entry.records[0].key, "v.mp4");
+	assert.equal(entry.organizationId, id);
+	assert.equal(entry.awsActor, "arn:aws:iam::000000000000:user/test");
+	assert.equal(receipt.action, "delete-acknowledged");
+	assert.doesNotMatch(raw, /ReceiptHandle|Authorization|Bearer/);
+	const conflict = runReplay(t, custom, flags, false, undefined, "approve");
+	assert.equal(conflict.status, 1);
+	assert.equal(conflict.calls.at(-1), "sqs change-message-visibility");
+	assert.ok(!conflict.calls.includes("sqs delete-message"));
+	assert.equal(readFileSync(path, "utf8"), raw);
+});
+test("discard refuses wrong roles, unknown or mixed routes, changed access, SSM errors and denied approvals", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "bitovp-discard-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const opts = {
+		arn,
+		receiptInfo: {
+			message: "one",
+			records: [
+				{ bucket, key: "v.mp4", eventTime: new Date(100).toISOString() },
+			],
+		},
+		reason: "demo retired",
+		auditFile: join(dir, "audit.jsonl"),
+	};
+	const admin = { organizationId: id, arn, actor: "token:demo" };
+	const awsIdentity = { Account: "000000000000", Arn: "aws-actor" };
+	const calls = [];
+	const deps = {
+		...basic,
+		api: (path) => (path.endsWith("discard-access") ? admin : diff()),
+		identity: () => awsIdentity,
+		retire: () => calls.push("deleted"),
+	};
+	let reads = 0;
+	for (const patch of [
+		{
+			api: () => {
+				throw new Error("403");
+			},
+		},
+		{ api: () => ({ ...admin, arn: "foreign" }) },
+		{ identity: () => ({ ...awsIdentity, Account: "111111111111" }) },
+		{ api: () => ({ ...admin, actor: `token:changed${reads++}` }) },
+		{
+			load: () => {
+				throw new Error("SSM failed");
+			},
+		},
+		{ load: () => [] },
+		{ load: () => [{ id, route: { ...route, windows: [[200, null, 2]] } }] },
+		{
+			api: (path) =>
+				path.endsWith("discard-access")
+					? admin
+					: { ...diff(), from: { ...diff().from, extensions: ["mov"] } },
+		},
+		{
+			load: () => [
+				{ id, route },
+				{ id, route: { ...route, organizationId: "other" } },
+			],
+		},
+		{ confirm: () => false },
+	])
+		await assert.rejects(discard({ ...deps, ...patch }, opts));
+	assert.deepEqual(calls, []);
+	await assert.rejects(
+		discard(
+			{
+				...deps,
+				load: () => [],
+				api: () => ({ ...admin, platformOwner: true }),
+				retire: () => {
+					throw new Error("delete failed");
+				},
+			},
+			opts,
+		),
+		/delete failed/,
+	);
+	assert.equal(
+		JSON.parse(readFileSync(opts.auditFile, "utf8")).action,
+		"discard-approved",
+	);
+});
+test("historical extension exclusions cannot block or inherit a sibling route's approval", async () => {
+	const second = id.replace(/1$/, "2");
+	for (const overflow of [false, true]) {
+		const otherRoute = {
+			...route,
+			windows: [[0, null, 1]],
+			extensions: ["mov"],
+			...(overflow ? { windowOverflowBeforeMs: 150 } : {}),
+			webhookUrl: route.webhookUrl.replace(/1$/, "2"),
+		};
+		const load = () => [
+			{ id, route },
+			{ id: second, route: otherRoute },
+		];
+		const calls = [];
+		const send = createForwarder({
+			origin,
+			load,
+			token: () => ({ current: "T".repeat(43) }),
+			fetch: async (url) => {
+				calls.push(String(url));
+				return Response.json({ accepted: 1 }, { status: 202 });
+			},
+		});
+		const deps = {
+			...basic,
+			load,
+			api: (path, body) => {
+				assert.equal(body, undefined);
+				if (!path.includes(second)) return diff();
+				const previous = {
+					watchRuleId: second,
+					revision: overflow ? 2 : 1,
+					extensions: ["mov"],
+				};
+				return { ...diff(), from: previous, to: { ...previous, revision: 2 } };
+			},
+			confirm: (plan) => {
+				assert.equal(plan[1].skip, "EXTENSION_NOT_SELECTED");
+				return true;
+			},
+			invoke: async (payload) => ({
+				StatusCode: 200,
+				payload: await send(payload),
+			}),
+			retire: () => calls.push("deleted"),
+		};
+		await replay(deps, event);
+		assert.deepEqual(calls, [route.webhookUrl, "deleted"]);
+		await assert.rejects(
+			replay({ ...deps, load: () => load().slice(1) }, event),
+			/eligible/i,
+		);
+		assert.deepEqual(calls, [route.webhookUrl, "deleted"]);
+	}
+});
+
+test("a preset destination must be visible before approval and unchanged after it", async () => {
+	const calls = [];
+	let reviewed = false;
+	const deps = {
+		...basic,
+		confirm: (plan) => {
+			assert.deepEqual(plan[0].destinations, destinations);
+			reviewed = true;
+			return true;
+		},
+		api: () =>
+			reviewed
+				? {
+						...diff(),
+						destinations: [{ ...destinations[0], bucket: "elsewhere" }],
+					}
+				: diff(),
+		invoke: () => calls.push("invoked"),
+		retire: () => calls.push("retired"),
+	};
+	await assert.rejects(
+		replay(
+			{ ...deps, api: () => ({ ...diff(), destinations: undefined }) },
+			event,
+		),
+		/destination/i,
+	);
+	await assert.rejects(replay(deps, event), /changed after approval/);
+	assert.deepEqual(calls, []);
+});
+test("a receiver-excluded record cannot be discarded as an accepted:0 duplicate", async () => {
+	for (const key of [
+		`incoming/${"bitovp-editing".toUpperCase()}/clip.mp4`,
+		"bitovp-editing%2Fclip.mp4",
+		"/v.mp4",
+		"v.mp4/",
+		"./v.mp4",
+		"a/../v.mp4",
+		"v%5Cx.mp4",
+		"v%00.mp4",
+		`${"x".repeat(1025)}.mp4`,
+	]) {
+		const copy = structuredClone(event);
+		copy.requestPayload.Records[0].s3.object.key = key;
+		let invoked = false;
+		await assert.rejects(
+			replay(
+				{
+					...basic,
+					invoke: () => {
+						invoked = true;
+					},
+				},
+				copy,
+			),
+			/Invalid S3/,
+		);
+		assert.equal(invoked, false);
+	}
 });

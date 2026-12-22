@@ -3497,10 +3497,12 @@ async function runVerificationRecorded(
 			);
 			return {
 				...base,
-				verdict: artefacts > 0 ? ("PASS" as const) : ("INVALID" as const),
+				// A dry run has no delivery report. Only an observed result can
+				// be sealed as PASS and used as evidence for a later run.
+				verdict: artefacts > 0 ? ("SKIP" as const) : ("INVALID" as const),
 				reason:
 					artefacts > 0
-						? `dry run: rewritten and compiles to ${artefacts} expected artefact group(s)`
+						? `dry run: rewritten and compiles to ${artefacts} expected artefact group(s), no encoding submitted`
 						: "dry run: rewritten plan compiles to NO expected artefacts",
 				elapsedMs: Date.now() - startedScenario,
 			};

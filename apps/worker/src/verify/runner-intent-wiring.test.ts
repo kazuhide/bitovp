@@ -414,6 +414,23 @@ describe("the VOD spend site, pinned by shape and order (EV-01)", () => {
 		expect(refusalBlock).toContain("NOT SEALED");
 	});
 
+	it("a prepared VOD dry run saves the plan without claiming delivery evidence", () => {
+		const start = RUNNER_SRC.indexOf(
+			"const expected = compileExpectedArtefacts(plan);",
+			RUNNER_SRC.indexOf("if (!s.plan)"),
+		);
+		expect(start).toBeGreaterThan(-1);
+		const end = RUNNER_SRC.indexOf("elapsedMs:", start);
+		expect(end).toBeGreaterThan(start);
+		const block = RUNNER_SRC.slice(start, end);
+		expect(block).toContain("dryRunArtefactCount(expected)");
+		expect(block).toContain(".plan.json");
+		expect(block).toContain(
+			'artefacts > 0 ? ("SKIP" as const) : ("INVALID" as const)',
+		);
+		expect(block).not.toContain('"PASS"');
+	});
+
 	it("a live dry run prepares the rewritten plan before returning a non-green verdict", () => {
 		const live = RUNNER_SRC.slice(
 			RUNNER_SRC.indexOf('if (s.kind === "LIVE")'),

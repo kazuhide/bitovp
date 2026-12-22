@@ -18,7 +18,15 @@ Windows ARM64 は実機検証前で、対応予定です。Docker Engine は 28 
 
 メモリは PC 全体で 16 GiB、Docker 用に 8 GiB 以上が目安です。WSL 2 でメモリに上限を設けている場合は `%USERPROFILE%\.wslconfig` の `[wsl2]` にある `memory` の値を確認します。必要な容量と初回ビルドの時間は、PC、ネットワーク、扱う素材によって変わります。
 
-この手順には `scripts/local-cpu.sh` と `scripts/local-cpu.ps1` を含む開発版のソース一式を使います。正式版 `v1.4.2` とその配布イメージにはこの機能がありません。対応する署名済みイメージが公開されるまでは `up --build` を使ってください。`--prebuilt` を使うには、対応版の [Web と Worker の署名検証](PREBUILT-IMAGES.md#use-an-image-pair)を済ませた設定ファイルが必要です。
+[bitovp v1.5.0 の配布ページ](https://github.com/kazuhide/bitovp/releases/tag/v1.5.0)の「Assets」から `bitovp-v1.5.0.zip` と `SHA256SUMS` をダウンロードします。ダウンロード先で次のコマンドを実行し、表示された値が `SHA256SUMS` の `bitovp-v1.5.0.zip` の行と一致することを確認してください。英字の大文字と小文字は区別しません。一致しない場合は展開せず、ファイル名とリリースを確認してください。
+
+| 環境 | SHA-256 を調べるコマンド |
+| --- | --- |
+| macOS | `shasum -a 256 bitovp-v1.5.0.zip` |
+| Linux、WSL 2 | `sha256sum bitovp-v1.5.0.zip` |
+| Windows の PowerShell 7 | `Get-FileHash -Algorithm SHA256 .\bitovp-v1.5.0.zip` |
+
+以下の手順では `up --build` でソースからビルドします。`--prebuilt` を使えるのは、同じリリースと CPU アーキテクチャに対応する署名済みイメージが公開され、[Web と Worker の署名検証](PREBUILT-IMAGES.md#use-an-image-pair)を済ませた設定ファイルがある場合だけです。
 
 ソースを新しいフォルダーに展開し、`docker-compose.yml` がある場所で実行します。Bash 用のスクリプトに実行権限がない場合は、コマンドの先頭に `bash` を付けてください。既存の環境から `.env` や `.env.migrate` をコピーしないでください。Windows では PowerShell と WSL 2 のどちらかに決め、初期化から停止まで同じ作業場所とシェルを使います。
 

@@ -19,7 +19,7 @@
 ## 自分の PC で始める
 
 1. [OS 別の準備](LOCAL-CPU-DOCKER.ja.md#起動前の準備)を確認し、Docker と Docker Compose 2.30 以上を用意します。
-2. このガイドと `scripts/local-cpu.sh`、`scripts/local-cpu.ps1` を含むソース一式を新しいフォルダーに展開し、ターミナルでそのフォルダーを開きます。リリース版 `v1.4.2` にはこの機能が含まれていません。
+2. [bitovp v1.5.0 の配布ページ](https://github.com/kazuhide/bitovp/releases/tag/v1.5.0)の「Assets」から `bitovp-v1.5.0.zip` と `SHA256SUMS` をダウンロードします。[ZIP の SHA-256 を照合](LOCAL-CPU-DOCKER.ja.md#起動前の準備)してから新しいフォルダーに展開し、ターミナルで `docker-compose.yml` があるフォルダーを開きます。
 3. 使用する環境の行を選び、左から順に実行します。初回はアプリをビルドします。
 
    | 環境 | 初期化 | 起動 |

@@ -80,11 +80,18 @@ back to transcoding. The default remains `LOOP`. Both modes require the
 product's Feeder feature to be enabled. The report's `liveFeed.status` of
 `ACCEPTED` confirms only the API request. Check the delivery verdict separately.
 
-For `ONCE`, the time limit includes download and packet inspection.
-`liveFeed.fedSeconds` counts only observed playback within that limit, ending
-early on verified EOF. The verifier needs at least 10 seconds between samples,
-matching session and source records, a clean stop and media in storage.
-Insufficient evidence makes the run INVALID and skips Live-to-VOD conversion.
+For `ONCE`, select a live muxing with a readable S3 or generic S3 origin.
+An Akamai MSL mirror is supported. Both rehearsal and paid runs reject a
+direct MSL-only origin before channel creation.
+
+The feed window includes download and packet inspection. An independent
+timer triggers teardown even if a sample is still reading storage.
+`liveFeed.fedSeconds` measures playback from the first push to the observed
+stop or verified EOF. A stop delay of up to five seconds counts toward playback.
+A longer delay, an unfinished sample, less than 10 seconds between samples,
+a stop error or missing source or media evidence makes the run INVALID and
+skips Live-to-VOD. A channel that reports ERROR before Feeder creation
+retains the `live:running` failure.
 
 The release verifier requires a named HMAC key, a known verifier revision, and
 matching source and database migration identities. It records a release

@@ -3375,6 +3375,7 @@ async function runVerificationRecorded(
 						rewrite: liveRewrite,
 						startTimeoutSec: config.liveStartTimeoutSec ?? 600,
 						feedSeconds: config.liveFeedSeconds ?? 0,
+						...(config.liveFeedOnce ? { feedOnce: true } : {}),
 					});
 					await writeFile(
 						join(config.runDir, `${s.name}.plan.json`),

@@ -51,6 +51,22 @@ export function observeOnce(
 	let digest: string | undefined;
 	let naturalEnd: number | undefined;
 	const gap = MIN_SAMPLE_GAP_SEC * 1000;
+	// All observations race one independent timer. Expiry unwinds the runner
+	// into its single teardown path even if a storage read never settles.
+	let closed = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, Math.max(0, deadline - deps.now()));
+	});
+	const overrun = (): never => {
+		throw new Error("ONCE observation exceeded its feed window");
+	};
+	async function observe<T>(pending: Promise<T>) {
+		const result = await Promise.race([pending, expired.then(overrun)]);
+		if (deps.now() >= deadline) overrun();
+		return result;
+	}
+
 	async function poll(explicitStop = false) {
 		const response = await deps.api(`/api/feeder-sessions/${id}`);
 		const parsed = detail.safeParse(response.json);
@@ -129,29 +145,40 @@ export function observeOnce(
 		return end;
 	}
 
+	async function waitUntil(until: number, firstSample = false) {
+		if (closed) overrun();
+		while (!closed && deps.now() < until) {
+			const state = await poll();
+			if (state !== "pushing") {
+				if (firstSample) throw new Error("ONCE ended before the first sample");
+				return;
+			}
+			const remaining = Math.min(until, deadline) - deps.now();
+			if (remaining <= 0) return;
+			await deps.sleep(Math.min(remaining, 1000));
+		}
+	}
+
 	return {
 		deadline,
+		observe,
+		waitUntil,
+		disarm() {
+			closed = true;
+			clearTimeout(timer);
+		},
+		// Reaching the deadline is normal only after both observations.
+		finish() {
+			return Promise.race([expired, waitUntil(deadline)]);
+		},
 		async waitForStart() {
-			while (deps.now() + gap <= deadline) {
+			while (!closed && deps.now() + gap <= deadline) {
 				const state = await poll();
 				if (state === "pushing") return;
 				if (state !== "preparing") break;
 				await deps.sleep(1000);
 			}
 			throw new Error("ONCE playback did not start in time for two samples");
-		},
-		async waitUntil(until: number, firstSample = false) {
-			while (true) {
-				const state = await poll();
-				if (state !== "pushing") {
-					if (firstSample)
-						throw new Error("ONCE ended before the first sample");
-					return;
-				}
-				const remaining = Math.min(until, deadline) - deps.now();
-				if (remaining <= 0) return;
-				await deps.sleep(Math.min(remaining, 1000));
-			}
 		},
 		async alreadyStopped(body: unknown) {
 			const details = (
@@ -169,10 +196,14 @@ export function observeOnce(
 				typeof end !== "number" ||
 				started === undefined ||
 				firstSampleAt < started ||
-				Math.min(end, deadline) - firstSampleAt < gap
+				end - firstSampleAt < gap
 			)
 				throw new Error("ONCE playback did not cover both samples");
-			return (Math.min(end, deadline) - started) / 1000;
+			if (end > deadline + 5_000)
+				throw new Error(
+					"ONCE stop exceeded the five-second confirmation allowance",
+				);
+			return (end - started) / 1000;
 		},
 	};
 }

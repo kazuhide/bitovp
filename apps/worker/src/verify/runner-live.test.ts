@@ -527,9 +527,12 @@ function onceProduct(
 		terminal?: Record<string, unknown>;
 		stopConflict?: string;
 		conflictStatus?: string;
+		statuses?: string[];
+		channelStopError?: string;
+		stopLag?: number;
 	} = {},
 ) {
-	const product = fakeProduct();
+	const product = fakeProduct(opts);
 	const { deps } = product;
 	const api = deps.api;
 	let acceptedAt = 0;
@@ -554,6 +557,7 @@ function onceProduct(
 		const complete = eof !== undefined && deps.now() >= eof;
 		if (path.startsWith("/api/feeder-sessions/") && path.endsWith("/actions")) {
 			stopAt = deps.now();
+			if (opts.stopLag) await deps.sleep(opts.stopLag * 1000);
 			if (complete || opts.stopConflict)
 				return {
 					status: 409,
@@ -570,7 +574,11 @@ function onceProduct(
 		const error =
 			opts.fail !== undefined && deps.now() >= acceptedAt + opts.fail * 1000;
 		const running = deps.now() >= start;
-		const end = complete ? eof : stopAt;
+		const end = complete
+			? eof
+			: stopAt === undefined
+				? undefined
+				: stopAt + (opts.stopLag ?? 0) * 1000;
 		const packets = { video: 720, audio: 1125 };
 		return {
 			status: 200,
@@ -650,6 +658,8 @@ describe("ONCE feeder observations", () => {
 	});
 	it.each([
 		{ prepare: 21, fail: 2 },
+		{ channelStopError: "provider stop not confirmed" },
+		{ stopLag: 15 },
 		{ fail: 7 },
 		{ prepare: 38 },
 		{ eof: 6 },
@@ -673,6 +683,106 @@ describe("ONCE feeder observations", () => {
 		expect(stoppedAfter()).toBeLessThanOrEqual(
 			opts.fail === undefined ? 45 : opts.fail + 1,
 		);
+	});
+	it("uses the actual stop time when confirmation lags the stop request", async () => {
+		const { deps, stoppedAfter } = onceProduct({ prepare: 21, stopLag: 2 });
+		const result = await run(deps);
+		expect(stoppedAfter()).toBe(45);
+		expect(result.liveFeed?.fedSeconds).toBe(26);
+	});
+	it.each([
+		0, 15_000,
+	])("stops at the budget with a %i ms second listing", async (listingMs) => {
+		vi.useFakeTimers();
+		try {
+			const { deps, calls, stoppedAfter, liveToVodRequests } = onceProduct({
+				prepare: 21,
+				statuses: ["RUNNING"],
+			});
+			const begin = Date.now();
+			deps.now = Date.now;
+			deps.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+			const list = deps.listAll;
+			let delayed = false;
+			deps.listAll = async (...args) => {
+				if (!delayed && deps.now() - begin >= 31_000) {
+					delayed = true;
+					await deps.sleep(listingMs);
+				}
+				return list(...args);
+			};
+			const result = run(deps);
+			await vi.advanceTimersByTimeAsync(46_000);
+			expect(delayed).toBe(true);
+			expect(stoppedAfter()).toBe(45);
+			await vi.advanceTimersByTimeAsync(20_000);
+			const outcome = await result;
+			if (listingMs) {
+				expect(outcome.invalid).toMatch(/ONCE/);
+				expect(liveToVodRequests).toHaveLength(0);
+			} else {
+				expect(outcome.invalid).toBeUndefined();
+				expect(outcome.liveFeed?.fedSeconds).toBe(24);
+				expect(liveToVodRequests).toHaveLength(1);
+			}
+			expect(
+				calls.filter((c) => c === "POST /api/live-channels/<id>/actions"),
+			).toHaveLength(2);
+			expect(
+				calls.filter((c) => c === "POST /api/feeder-sessions/<id>/actions"),
+			).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("retains a product FAIL on channel ERROR before Feeder creation and skips the roll", async () => {
+		const { deps, calls, liveToVodRequests } = onceProduct({
+			statuses: ["ERROR"],
+		});
+		const result = await run(deps);
+		expect(result.invalid).toBeUndefined();
+		expect(result.liveFeed?.status).toBe("NOT_REQUESTED");
+		expect(
+			result.report?.checks.find((c) => c.id === "live:running")?.verdict,
+		).toBe("FAIL");
+		expect(result.cleanup?.localClean).toBe(true);
+		expect(calls).not.toContain("POST /api/feeder-sessions");
+		expect(liveToVodRequests).toHaveLength(0);
+	});
+	it("refuses an MSL-only rehearsal and paid run before any dispatch, preserving origin + MSL", async () => {
+		const { deps, calls } = fakeProduct();
+		const input = {
+			plan: plan("live-akamai-msl-ts"),
+			feedOnce: true,
+			feedSeconds: 45,
+			startTimeoutSec: 60,
+			rewrite: {
+				...REWRITE,
+				akamaiMsl: {
+					credentialId: "77777777-7777-4777-8777-777777777777",
+					streamId: 1,
+					eventName: "ev",
+				},
+				akamaiStorage: {
+					credentialId: "66666666-6666-4666-8666-666666666666",
+					bucket: "akamai-live-bucket",
+				},
+			},
+		};
+		expect(() => prepareLiveScenarioForRun(input)).toThrow(/ONCE.*storage/);
+		const result = await runLiveScenario(deps, {
+			...input,
+			scenario: "live-akamai-msl-ts",
+			feed: FEED,
+		});
+		expect(result.invalid).toMatch(/ONCE.*storage/);
+		expect(calls).toEqual([]);
+		expect(() =>
+			prepareLiveScenarioForRun({
+				...input,
+				plan: plan("live-akamai-msl-storage"),
+			}),
+		).not.toThrow();
 	});
 	it("checks session state even while waiting on the first segment", async () => {
 		const { deps, stoppedAfter, liveToVodRequests } = onceProduct({ fail: 4 });

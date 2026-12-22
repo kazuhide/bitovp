@@ -1517,6 +1517,7 @@ export function prepareLiveScenarioForRun(input: {
 	rewrite: LiveRunOptions["rewrite"];
 	startTimeoutSec: number;
 	feedSeconds: number;
+	feedOnce?: boolean;
 	verificationKey?: string;
 }): PreparedLiveScenario {
 	const parsed = liveChannelPlanSchema.safeParse(input.plan);
@@ -1546,6 +1547,20 @@ export function prepareLiveScenarioForRun(input: {
 		};
 	}
 	const expected = compileExpectedLiveArtefacts(submitted);
+	// MSL is an ingest endpoint. A storage origin with an MSL mirror
+	// still has a readable writer for the single-pass media check.
+	if (
+		input.feedOnce &&
+		!expected.muxings.some((m) =>
+			submitted.outputs.some(
+				(o) =>
+					o.key === m.outputKey && (o.kind === "S3" || o.kind === "GENERIC_S3"),
+			),
+		)
+	)
+		throw new Error(
+			"ONCE requires a live muxing with readable S3 or generic S3 storage",
+		);
 	if (expected.muxings.length + expected.manifests.length === 0) {
 		throw new Error(
 			"rewritten live plan compiles to no muxing or manifest artefact group",
@@ -1587,6 +1602,7 @@ export async function runLiveScenario(
 			rewrite: options.rewrite,
 			startTimeoutSec: options.startTimeoutSec,
 			feedSeconds: options.feedSeconds,
+			...(options.feedOnce ? { feedOnce: true } : {}),
 			...(options.intent ? { verificationKey: options.intent.key } : {}),
 		});
 	} catch (err) {
@@ -1651,6 +1667,7 @@ export async function runLiveScenario(
 			return;
 		}
 		stopped = true;
+		once?.disarm();
 		// The FEEDER first, and in the same place as the channel. It used to be stopped
 		// inside the `try`, so an exception between the feed and the stop left a live ffmpeg
 		// push process running (review catch, reproduced).
@@ -1666,7 +1683,7 @@ export async function runLiveScenario(
 		// A channel left RUNNING costs money, so this runs even when the run failed. The
 		// OUTPUT is deliberately left in place: the artefacts are the evidence, and deleting
 		// them on failure would make the report unreproducible.
-		await stopChannelConfirmed(deps, channelId, stopFailures);
+		await stopChannelConfirmed(deps, channelId, stopFailures, Boolean(once));
 	};
 
 	const closeIntent = async (
@@ -1712,6 +1729,39 @@ export async function runLiveScenario(
 		await intent.terminal(intentTerminal);
 		intentClosed = true;
 		return intentTerminal;
+	};
+
+	const finishCleanup = async (channelId: string) => {
+		// First read the local half of the durable teardown seal:
+		// local projection, feeder `processGoneAt`, host
+		// process and queue. Provider proof is joined only after EV-01 below.
+		const localCleanup = await sealCleanup(deps, channelId, temporaryStreamKey);
+		// EV-01 owns provider discovery, exact-set teardown and terminal
+		// readback. Close it now, after product teardown, before EV-02 assembles
+		// any tuple. The local STOPPED projection is never provider evidence.
+		const terminalDossier = await closeIntent(localCleanup);
+		const providerTerminal = providerTerminalFromIntentDossier(
+			terminalDossier,
+			{
+				channelId,
+				...(localCleanup.liveChannelRunId
+					? { liveChannelRunId: localCleanup.liveChannelRunId }
+					: {}),
+				...((localCleanup.providerEncodingId ?? providerId)
+					? {
+							providerEncodingId: localCleanup.providerEncodingId ?? providerId,
+						}
+					: {}),
+				providerStreamIds: localCleanup.providerStreamIds,
+				providerOutputIds: localCleanup.providerOutputIds,
+			},
+		);
+		const cleanup = finalizeLiveCleanupSeal(localCleanup, {
+			established: providerTerminal.confirmed,
+			detail: providerTerminal.detail,
+		});
+		sealedCleanup = cleanup;
+		return { cleanup, terminalDossier };
 	};
 
 	let verificationDispatch: VerificationDispatchFence | undefined;
@@ -1938,6 +1988,27 @@ export async function runLiveScenario(
 			...(channel.encoderIp ? { encoderIp: channel.encoderIp } : {}),
 		};
 
+		if (options.feedOnce && status === "ERROR") {
+			// Provisioning failed before a Feeder request existed. Preserve
+			// the product finding without starting a recording conversion.
+			const observed = { at: deps.now(), status };
+			await stopEverything();
+			const { cleanup } = await finishCleanup(channelId);
+			const report = await verifyLiveChannel(expectedForRun, {
+				coordinates,
+				samples: [observed],
+				fed: false,
+			});
+			return {
+				scenario: options.scenario,
+				channelId,
+				liveFeed,
+				submittedPlan: submitted,
+				report,
+				cleanup,
+			};
+		}
+
 		// Feed only what the feeder can drive, and only if the channel is actually up:
 		// pushing at a channel that never reached RUNNING would produce a feeder error
 		// that reads like a media defect.
@@ -2094,7 +2165,8 @@ export async function runLiveScenario(
 		 */
 		if (options.feedOnce && expectedForRun.ingest.feedable && !once)
 			throw new Error("ONCE Feeder request was not accepted");
-		await once?.waitForStart();
+		const observe = once?.observe ?? (<T>(pending: Promise<T>) => pending);
+		if (once) await observe(once.waitForStart());
 		const fedAt = deps.now();
 		/**
 		 * Measure the origin BEFORE the first sample, and let it inform nothing.
@@ -2129,7 +2201,9 @@ export async function runLiveScenario(
 		);
 		const firstPublish =
 			publishCapSec >= 5
-				? await measureFirstPublish(deps, expectedForRun, publishCapSec, once)
+				? await observe(
+						measureFirstPublish(deps, expectedForRun, publishCapSec, once),
+					)
 				: {
 						polls: 0,
 						note: once
@@ -2139,23 +2213,38 @@ export async function runLiveScenario(
 		deps.log?.(`[verify] ${options.scenario}: ${firstPublish.note}`);
 		if (once && deps.now() + MIN_SAMPLE_GAP_SEC * 1000 > once.deadline)
 			throw new Error("ONCE window is too short for both samples");
-		const first = await sample(
-			deps,
-			expectedForRun,
-			channelId,
-			mslOutputs,
-			options.rewrite.prefix,
+		const first = await observe(
+			sample(
+				deps,
+				expectedForRun,
+				channelId,
+				mslOutputs,
+				options.rewrite.prefix,
+			),
 		);
 		const remaining = options.feedSeconds * 1000 - (deps.now() - fedAt);
-		if (once) await once.waitUntil(once.deadline);
+		// Start the second observation a poll before the deadline when
+		// possible. Never sacrifice the minimum movement interval.
+		if (once)
+			await observe(
+				once.waitUntil(
+					Math.max(
+						first.at + MIN_SAMPLE_GAP_SEC * 1000,
+						once.deadline - POLL_MS,
+					),
+				),
+			);
 		else await deps.sleep(Math.max(remaining, MIN_SAMPLE_GAP_SEC * 1000));
-		const second = await sample(
-			deps,
-			expectedForRun,
-			channelId,
-			mslOutputs,
-			options.rewrite.prefix,
+		const second = await observe(
+			sample(
+				deps,
+				expectedForRun,
+				channelId,
+				mslOutputs,
+				options.rewrite.prefix,
+			),
 		);
+		if (once) await once.finish();
 		const elapsed = (deps.now() - fedAt) / 1000;
 
 		await stopEverything();
@@ -2221,36 +2310,7 @@ export async function runLiveScenario(
 			fed,
 			...(afterStop ? { afterStop } : {}),
 		});
-		// First read the local half of the durable teardown seal:
-		// local projection, feeder `processGoneAt`, host
-		// process and queue. Provider proof is joined only after EV-01 below.
-		const localCleanup = await sealCleanup(deps, channelId, temporaryStreamKey);
-		// EV-01 owns provider discovery, exact-set teardown and terminal
-		// readback. Close it now, after product teardown, before EV-02 assembles
-		// any tuple. The local STOPPED projection is never provider evidence.
-		const terminalDossier = await closeIntent(localCleanup);
-		const providerTerminal = providerTerminalFromIntentDossier(
-			terminalDossier,
-			{
-				channelId,
-				...(localCleanup.liveChannelRunId
-					? { liveChannelRunId: localCleanup.liveChannelRunId }
-					: {}),
-				...((localCleanup.providerEncodingId ?? channel.bitmovinEncodingId)
-					? {
-							providerEncodingId:
-								localCleanup.providerEncodingId ?? channel.bitmovinEncodingId,
-						}
-					: {}),
-				providerStreamIds: localCleanup.providerStreamIds,
-				providerOutputIds: localCleanup.providerOutputIds,
-			},
-		);
-		const cleanup = finalizeLiveCleanupSeal(localCleanup, {
-			established: providerTerminal.confirmed,
-			detail: providerTerminal.detail,
-		});
-		sealedCleanup = cleanup;
+		const { cleanup, terminalDossier } = await finishCleanup(channelId);
 		const source = await readFedSourceEvidence(deps, feederId, options.feed);
 		// The evidence TUPLE: everything this
 		// PASS would be a pass OF, one leg per (manifest, delivery target),
@@ -2325,6 +2385,8 @@ export async function runLiveScenario(
 			invalid: `harness error: ${err instanceof Error ? err.message : String(err)}`,
 		};
 	} finally {
+		// A timed-out origin read cannot delay stopping behind another read.
+		if (once) await stopEverything();
 		if (intent && channelId && !providerId) {
 			// Ambiguous-create paths return before the normal detail read. Recover
 			// the exact provider id from the adopted local row before stopping it.
@@ -2893,6 +2955,7 @@ async function stopChannelConfirmed(
 	deps: LiveApiDeps,
 	channelId: string,
 	stopFailures: string[],
+	requireCleanProjection = false,
 ): Promise<void> {
 	const acknowledged = await stopWithRetry(
 		deps,
@@ -2911,7 +2974,21 @@ async function stopChannelConfirmed(
 	const confirmed = await awaitStatus({
 		read: async () => {
 			const res = await deps.api(`/api/live-channels/${channelId}`);
-			return (res.json as { status?: string } | null)?.status;
+			type Projection = { status?: string; error?: unknown };
+			const row = res.json as
+				| (Projection & { currentRun?: Projection | null })
+				| null;
+			if (
+				requireCleanProjection &&
+				row?.status === "STOPPED" &&
+				(res.status !== 200 ||
+					row.error !== null ||
+					(row.currentRun &&
+						(row.currentRun.status !== "STOPPED" ||
+							row.currentRun.error !== null)))
+			)
+				stopFailures.push("ONCE channel stop was not confirmed cleanly");
+			return row?.status;
 		},
 		wanted: ["STOPPED", "ERROR"],
 		sleep: () => deps.sleep(POLL_MS),

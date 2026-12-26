@@ -10,7 +10,7 @@ it("owns and resolves the pinned DASH compatibility client", async () => {
 	const pkg = JSON.parse(
 		await readFile(join(WORKER_ROOT, "package.json"), "utf8"),
 	) as { devDependencies?: Record<string, string> };
-	expect(pkg.devDependencies?.dashjs).toBe("5.2.0");
+	expect(pkg.devDependencies?.dashjs).toBe("5.3.0");
 
 	const expected = join(
 		WORKER_ROOT,

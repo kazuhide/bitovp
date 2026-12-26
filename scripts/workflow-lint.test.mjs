@@ -129,7 +129,7 @@ test("the composite installs the pinned workspace, preserves script restrictions
 	assert.equal(action.runs.steps.length, 2);
 	const [setup, install] = action.runs.steps;
 	assert.deepEqual(setup, {
-		uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+		uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
 		with: {
 			"node-version": "24",
 			"check-latest": true,

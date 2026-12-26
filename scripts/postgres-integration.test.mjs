@@ -627,7 +627,7 @@ for (const cancellation of [false, true])
 			).match(/image: (postgres:\S+)/)?.[1];
 			assert.match(
 				expectedImage,
-				/^postgres:17\.11-alpine@sha256:[a-f0-9]{64}$/,
+				/^postgres:17\.12-alpine@sha256:[a-f0-9]{64}$/,
 			);
 			assert.equal(image, expectedImage);
 			assert.equal(ran, true);

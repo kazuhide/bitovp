@@ -90,22 +90,24 @@ describe("security maintenance images", () => {
 		);
 	});
 
-	it("uses the same PostgreSQL and Redis security patch images in both deployments", () => {
-		const images = ["docker-compose.yml", "docker-compose.customer.yml"].map(
-			(file) => readFileSync(join(root, file), "utf8"),
-		);
+	it("keeps PostgreSQL and Redis pins identical in standard, customer and editing Compose", () => {
+		const images = [
+			"docker-compose.yml",
+			"docker-compose.customer.yml",
+			"docker-compose.editing.yml",
+		].map((file) => readFileSync(join(root, file), "utf8"));
 		for (const [image, pattern, minimumMinor, minimumPatch] of [
 			[
 				"postgres",
 				/^image: postgres:17\.(\d+)-alpine@sha256:[a-f0-9]{64}$/,
-				11,
+				12,
 				0,
 			],
 			[
 				"redis",
 				/^image: redis:8\.(\d+)\.(\d+)-alpine@sha256:[a-f0-9]{64}$/,
-				10,
-				3,
+				12,
+				2,
 			],
 		] as const) {
 			const pinned = images.map((text) =>
@@ -115,7 +117,7 @@ describe("security maintenance images", () => {
 					?.trim(),
 			);
 			expect(pinned[0]).toMatch(pattern);
-			expect(pinned[1]).toBe(pinned[0]);
+			for (const mirror of pinned.slice(1)) expect(mirror).toBe(pinned[0]);
 			const version = pinned[0]?.match(pattern);
 			const minor = Number(version?.[1]);
 			const patch = Number(version?.[2] ?? 0);
@@ -124,6 +126,28 @@ describe("security maintenance images", () => {
 					(minor === minimumMinor && patch >= minimumPatch),
 			).toBe(true);
 		}
+	});
+
+	it.each([
+		["deploy/observability/compose.archive.yaml", /^ +image: (postgres:\S+)$/m],
+		[
+			".github/workflows/monitoring-typography.yml",
+			/^ +image: (postgres:\S+)$/m,
+		],
+		["deploy/observability/sql/test.sh", /^image='(postgres:[^']+)'$/m],
+		[
+			"deploy/observability/tests/with-broadcast-summary.sh",
+			/^ +'(postgres:[^']+)'\)$/m,
+		],
+	] as const)("uses the deployed PostgreSQL image in %s", (file, pattern) => {
+		const expected = readFileSync(
+			join(root, "docker-compose.yml"),
+			"utf8",
+		).match(/^ +image: (postgres:\S+)$/m)?.[1];
+		expect(expected).toBeDefined();
+		expect(readFileSync(join(root, file), "utf8").match(pattern)?.[1]).toBe(
+			expected,
+		);
 	});
 
 	it("pins the same cloudflared image for both optional tunnel modes", () => {

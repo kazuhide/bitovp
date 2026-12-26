@@ -52,6 +52,6 @@ minimumReleaseAgeExclude:
 patchedDependencies:
   # Use the supported parser API in both BullMQ entry points on the v5 queue format.
   'bullmq@5.78.1': patches/bullmq@5.78.1.patch
-  '@aws-sdk/xml-builder@3.972.42': patches/@aws-sdk__xml-builder@3.972.42.patch
+  '@aws-sdk/xml-builder@3.972.45': patches/@aws-sdk__xml-builder@3.972.45.patch
   # Temporarily reject repeated extglobs; see docs/verification/picomatch-mitigation.md.
   'picomatch@4.0.7': patches/picomatch@4.0.7.patch

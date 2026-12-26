@@ -10,7 +10,7 @@ $Platform = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'darwin' }
     else { 'linux' }
 $CommandLock = Join-Path $Root '.env.local-cpu.lock'
 $Tools = 'deploy/local-cpu-eval'
-$NodeImage = 'node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54'
+$NodeImage = 'node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202'
 $Utf8 = [Text.UTF8Encoding]::new($false, $true)
 $ExitStatus = 1
 $Revision = 'unknown'

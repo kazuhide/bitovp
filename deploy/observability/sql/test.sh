@@ -3,7 +3,7 @@
 set -euo pipefail
 sql_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$sql_dir/../../.." && pwd)
-image='postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0'
+image='postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325'
 container=$(docker create --network none --tmpfs /var/lib/postgresql/data \
   -e POSTGRES_HOST_AUTH_METHOD=trust -v "$sql_dir:/sql:ro" "$image")
 trap 'docker rm -fv "$container" >/dev/null' EXIT

@@ -41,8 +41,8 @@ if [[ "$analytics_enabled" == true ]]; then
   docker build --quiet --tag "$fixture_image" "$root/deploy/observability" >/dev/null
   grafana_image=$fixture_image
 fi
-grafana_fixture_user=admin
-grafana_fixture_password=grafana-layout-fixture
+grafana_fixture_user='admin'
+grafana_fixture_password='grafana-layout-fixture'
 printf '%s\n' "$grafana_fixture_password" > "$state/grafana-password"
 chmod 0444 "$state/grafana-password"
 
@@ -63,7 +63,7 @@ network=$(docker network create "bitovp-grafana-layout-${state##*.}")
 postgres=$(docker create --network "$network" --network-alias fixture-db \
   --tmpfs /var/lib/postgresql/data -e POSTGRES_HOST_AUTH_METHOD=trust \
   -v "$root/deploy/observability/sql:/sql:ro" \
-  'postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0')
+  'postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325')
 docker start "$postgres" >/dev/null
 for ((i=0; i<60; i++)); do
   if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi

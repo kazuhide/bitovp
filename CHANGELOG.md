@@ -6,6 +6,10 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+### Changed
+
+- Update the Web, Worker and local evaluation images to Node.js 24.24.0 and the editing gateway to nginx 1.31.11.
+
 ## [1.5.0] - 2026-12-23
 
 **Upgrading from v1.4.2** requires a maintenance window. Pause uploads,

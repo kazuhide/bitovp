@@ -17,10 +17,10 @@
 		"native:preflight": "tsx scripts/native-editing-preflight.ts"
 	},
 	"dependencies": {
-		"@aws-sdk/client-batch": "^3.1161.0",
-		"@aws-sdk/client-s3": "^3.1161.0",
-		"@aws-sdk/lib-storage": "^3.1161.0",
-		"@aws-sdk/s3-request-presigner": "^3.1161.0",
+		"@aws-sdk/client-batch": "^3.1197.0",
+		"@aws-sdk/client-s3": "^3.1197.0",
+		"@aws-sdk/lib-storage": "^3.1197.0",
+		"@aws-sdk/s3-request-presigner": "^3.1197.0",
 		"@azure/identity": "^4.13.3",
 		"@azure/storage-blob": "^12.33.0",
 		"@bitmovin/api-sdk": "1.292.0",
@@ -39,7 +39,7 @@
 	},
 	"devDependencies": {
 		"@types/node": "catalog:",
-		"dashjs": "5.2.0",
+		"dashjs": "5.3.0",
 		"fast-check": "3.23.2",
 		"typescript": "catalog:",
 		"vitest": "catalog:"

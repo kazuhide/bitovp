@@ -40,10 +40,18 @@ describe("security maintenance images", () => {
 			/^node:24\.\d+\.\d+-bookworm-slim@sha256:[a-f0-9]{64}$/,
 		);
 		expect(bases[1]).toBe(bases[0]);
-		const version = bases[0]?.match(/^node:24\.(\d+)\.(\d+)-/);
-		const minor = Number(version?.[1]);
-		const patch = Number(version?.[2]);
-		expect(minor > 22 || (minor === 22 && patch >= 1)).toBe(true);
+		const version = bases[0]?.match(/^node:24\.(\d+)\./);
+		expect(Number(version?.[1])).toBeGreaterThanOrEqual(24);
+
+		for (const [file, pattern] of [
+			["scripts/local-cpu.sh", /^node_image='([^']+)'$/m],
+			["scripts/local-cpu.ps1", /^\$NodeImage = '([^']+)'$/m],
+			["Dockerfile", /^FROM (\S+) AS ffmpeg-toolchain$/m],
+			["docs/FFMPEG-BUILD.md", /^(node:\S+)$/m],
+		] as const) {
+			const pin = readFileSync(join(root, file), "utf8").match(pattern)?.[1];
+			expect(pin, file).toBe(bases[0]);
+		}
 	});
 
 	it("ships only the production web workspace and compiled output", () => {

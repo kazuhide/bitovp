@@ -142,6 +142,44 @@ describe("independent motion evidence for a recovered luma segment", () => {
 		...Array.from({ length: 30 }, () => ({ yavg: 512, ydif: 448 })),
 	];
 	const extendedOptions = { ...options, mask: extended.map(() => false) };
+	it("rejects a midpoint change in motion level that conceals two contrary motion matches", () => {
+		const a = source.map((_, i) => ({
+			yavg: 512,
+			ydif: i === 5 || i === 6 ? 448 : [2, 9, 18, 21].includes(i) ? 401 : 400,
+		}));
+		const b = source.map(({ yavg }, i) => ({ yavg, ydif: i < 15 ? 396 : 404 }));
+		const capture = b.map(({ yavg }, i) => ({
+			yavg: i === 5 ? 64 : yavg,
+			ydif:
+				i === 0
+					? 0
+					: i === 5 || i === 6
+						? 448
+						: (a[i]?.ydif ?? 0) + (i < 15 ? -4 : 4),
+		}));
+		// Luma and the whole clean motion series resemble B. Each half
+		// independently matches A after centering its own motion level.
+		const r = alignWithFallback([...a, ...b], capture, extendedOptions);
+		expect(r.alignment.includedFrames).toBe(0);
+		expect(r.signatureConflict).toBe(true);
+		const adjacent = align([...a, ...b], [...b, ...capture, ...b], 30);
+		expect(adjacent.segments.map((segment) => segment.included)).toEqual([
+			true,
+			false,
+			true,
+		]);
+		expect(adjacent.includedFrames).toBe(60);
+		// With a flat second half there is no independent confirmation
+		// of the first half's alternative. The unique full fit still holds.
+		const single = capture.map((row, i) =>
+			i < 15 ? row : { ...row, ydif: 404 },
+		);
+		expect(align([...a, ...b], single, 30).segments[0]).toMatchObject({
+			offset: 30,
+			isolatedFrame: 5,
+			included: true,
+		});
+	});
 	it.each([
 		0, 2,
 	])("ignores false motion peaks at an isolated defect while checking luma offset %i", (offset) => {

@@ -818,6 +818,15 @@ function matchAroundExtreme(
 		const independent = clean ?? motionFit(start, end);
 		if (independent && independent.offset !== first.offset)
 			return { motionConflict: true as const };
+		// A step in motion level can dominate correlation over the full
+		// interval. Center each half separately before trusting that peak.
+		// Neither half alone suffices to veto a strong luma match.
+		const left = motionFit(start, split, isolatedFrame);
+		if (left && left.offset !== first.offset) {
+			const right = motionFit(split, end, isolatedFrame);
+			if (right?.offset === left.offset)
+				return { motionConflict: true as const };
+		}
 	}
 	return {
 		isolatedFrame,

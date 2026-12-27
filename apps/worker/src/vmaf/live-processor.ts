@@ -58,6 +58,12 @@ import {
 	captureRenditionWindow,
 	defaultCaptureBrowserFactory,
 } from "./live-capture";
+import {
+	liveSignatureFilter,
+	referenceJoinArgs,
+	referenceList,
+	referencePieceArgs,
+} from "./live-reference";
 import type {
 	LocalVmafResourceSession,
 	LocalVmafResources,
@@ -861,7 +867,7 @@ function createLiveVmafProcessorRun(
 			"error",
 			...input,
 			"-vf",
-			`fps=${fps},signalstats,metadata=print:file=-`,
+			liveSignatureFilter(fps),
 			"-an",
 			"-f",
 			"null",
@@ -920,22 +926,13 @@ function createLiveVmafProcessorRun(
 		// own copy loop) decoded the way the live encoder decodes it — fps
 		// conform, nothing else — so every loop transition, however long, is
 		// the encoder's. `startFrame` is a decode index: ring start + offset.
-		const argv = [
-			"-hide_banner",
-			"-nostdin",
-			"-v",
-			"error",
-			"-i",
+		const argv = referencePieceArgs(
 			pushedPath,
-			"-vf",
-			// fps first so `n` counts conformed frames; select drops the first
-			// `startFrame`; setpts re-bases the timeline to a clean 0..W sequence.
-			`fps=${fps},select='gte(n\\,${startFrame})',setpts=N/FRAME_RATE/TB`,
-			"-frames:v",
-			String(windowFrames),
-			"-an",
+			startFrame,
+			windowFrames,
 			destPath,
-		];
+			fps,
+		);
 		const run = await deps.runner.run(deps.ffmpegPath, argv);
 		if (run.code !== 0) {
 			throw new Error(
@@ -1045,7 +1042,7 @@ function createLiveVmafProcessorRun(
 		const distortedInput: DistortedInput = ["-i", clip.clipPath];
 
 		const logPath = join(jobDir, `vmaf-${target.renditionKey}.json`);
-		const alignedRefPath = join(jobDir, `aligned-${target.renditionKey}.mp4`);
+		const alignedRefPath = join(jobDir, `aligned-${target.renditionKey}.nut`);
 		const cleanup = [...clip.localPaths, logPath, alignedRefPath];
 		let cleaned = false;
 		const clean = async () => {
@@ -1128,44 +1125,39 @@ function createLiveVmafProcessorRun(
 				alignment.offset,
 			);
 			const referencePieces = referencePiecesOf(referenceRuns, timeline.frames);
-			const pieces: string[] = [];
+			const pieces: { path: string; frames: number }[] = [];
+			// A long window can repeat a short loop many times. Decode and
+			// encode each distinct cut once, then reuse it in the input list.
+			const cuts = new Map<string, string>();
 			for (const [k, piece] of referencePieces.entries()) {
-				const piecePath =
-					referencePieces.length === 1
-						? alignedRefPath
-						: join(jobDir, `aligned-${target.renditionKey}-${k}.mp4`);
-				await buildAlignedReference(
-					args.pushedPath,
-					args.ringStart + piece.ringIndex,
-					piece.frameEnd - piece.frameStart,
-					piecePath,
-					fps,
-				);
-				pieces.push(piecePath);
+				const frames = piece.frameEnd - piece.frameStart;
+				const key = `${piece.ringIndex}/${frames}`;
+				let path = cuts.get(key);
+				if (!path) {
+					path =
+						referencePieces.length === 1
+							? alignedRefPath
+							: join(jobDir, `aligned-${target.renditionKey}-${k}.nut`);
+					if (path !== alignedRefPath) cleanup.push(path);
+					await buildAlignedReference(
+						args.pushedPath,
+						args.ringStart + piece.ringIndex,
+						frames,
+						path,
+						fps,
+					);
+					cuts.set(key, path);
+				}
+				pieces.push({ path, frames });
 			}
 			if (pieces.length > 1) {
-				cleanup.push(...pieces);
 				const listPath = join(jobDir, `aligned-${target.renditionKey}.txt`);
 				cleanup.push(listPath);
-				await writeFile(
-					listPath,
-					`${pieces.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n")}\n`,
+				await writeFile(listPath, referenceList(pieces, fps));
+				const joinRun = await deps.runner.run(
+					deps.ffmpegPath,
+					referenceJoinArgs(listPath, alignedRefPath),
 				);
-				const joinRun = await deps.runner.run(deps.ffmpegPath, [
-					"-hide_banner",
-					"-nostdin",
-					"-v",
-					"error",
-					"-f",
-					"concat",
-					"-safe",
-					"0",
-					"-i",
-					listPath,
-					"-c",
-					"copy",
-					alignedRefPath,
-				]);
 				if (joinRun.code !== 0) {
 					throw new Error(
 						`aligned-reference join failed (code ${joinRun.code}): ${stderrTail(joinRun.stderr)}`,
@@ -1173,6 +1165,9 @@ function createLiveVmafProcessorRun(
 				}
 			}
 
+			if (pieces.length > 1) {
+				for (const path of cuts.values()) await rm(path, { force: true });
+			}
 			const referenceProbe = args.resourceSession
 				? await probeResource(alignedRefPath)
 				: undefined;

@@ -279,7 +279,7 @@ function setup(
 		run: vi.fn(async (_bin: string, argv: string[]) => {
 			calls.push(argv);
 			const dest = argv.at(-1);
-			if (dest?.includes("/aligned-") && dest.endsWith(".mp4"))
+			if (dest?.includes("/aligned-") && dest.endsWith(".nut"))
 				await writeFile(dest, "measured-aligned-clip");
 			const joined = argv.join(" ");
 			// ffprobe on the downloaded source → the reference geometry the
@@ -864,6 +864,7 @@ describe("createLiveVmafProcessor", () => {
 		// One reference build (select over the pushed decode) ran.
 		const refBuild = t.calls.find((a) => a.join(" ").includes("select="));
 		expect(refBuild).toBeDefined();
+		expect(refBuild?.join(" ")).toContain("-c:v ffv1");
 		expect(refBuild?.join(" ")).toMatch(/select='gte\(n/);
 		// The libvmaf pass reads the ONE byte-concatenated clip with `-i`; the
 		// concat demuxer cannot open a bare fMP4 fragment and decoded every real

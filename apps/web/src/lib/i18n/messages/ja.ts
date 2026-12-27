@@ -3305,6 +3305,8 @@ export const ja = {
 		presetRole: "プリセットの用途",
 	},
 	inspect: {
+		undelivered: "検査は実行されませんでした。再検査で新しく依頼できます。",
+		queueUnconfirmed: "キューの応答を待っています。元の受付の状態を確認中です…",
 		requesting: "検査を要求しています…",
 		probing: "解析中:ファイルの先頭を、読み取り上限まで取得しています…",
 		container: "コンテナ",
@@ -5336,6 +5338,11 @@ export const ja = {
 		sourceFile: "素材ファイル",
 		sourceFileHelp:
 			"映像ストリームがストリーム位置 0 にあり、ライブ配信とコーデック・解像度・フレームレートが一致し、音声ストリーム数・サンプルレート・チャンネル数も同じ動画ファイル。JPG・PNG の静止画も登録できます(無音で、黒背景に収めて表示され、差し込み時に表示時間の指定が必要です)。Bitmovin は差し込み実行時までこれを検査しないため、ここでチェックします。",
+		checkAgain: "再確認",
+		undelivered: "検査が届きませんでした。再確認で新しい検査を開始します。",
+		versionUnavailable:
+			"素材の版を確認できません。読取権限とバージョン管理を確認してください。",
+		recheckRequired: "登録する素材をもう一度確認してください。",
 		checkCompatibility: "互換性を確認",
 		checking: "確認中…",
 		registerNeedsCheck: "先に互換性チェックを実行してください。",

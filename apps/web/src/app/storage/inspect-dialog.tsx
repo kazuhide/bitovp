@@ -236,7 +236,11 @@ function InspectBody({ target }: { target: InspectTarget }) {
 
 					{isInspectionRunning(row.status) ? (
 						<p role="status" className="text-sm text-zinc-400">
-							{t("inspect.probing")}
+							{row.status === "PENDING" &&
+							create.data?.id === row.id &&
+							create.data.code === "QUEUE_ACK_UNCONFIRMED"
+								? t("inspect.queueUnconfirmed")
+								: t("inspect.probing")}
 						</p>
 					) : null}
 
@@ -245,15 +249,24 @@ function InspectBody({ target }: { target: InspectTarget }) {
 							role="alert"
 							className="space-y-2 rounded-md border border-red-900 bg-red-950/30 px-3 py-2 text-sm"
 						>
-							{/* Verbatim: the worker writes this for an operator to read. */}
-							<p className="break-words text-red-300">
-								{row.error ?? t("inspect.failed")}
-							</p>
-							<p className="text-red-200/70 text-xs">
-								{t("prose.inspectBounded")}{" "}
-								<code className="font-mono">-movflags +faststart</code>
-								{t("uiX.inspectBoundedTailRest")}
-							</p>
+							{row.code ? (
+								<p className="text-red-300">
+									{row.code === "QUEUE_DELIVERY_FAILED"
+										? t("inspect.undelivered")
+										: t("contentInsertion.versionUnavailable")}
+								</p>
+							) : (
+								<>
+									<p className="break-words text-red-300">
+										{row.error ?? t("inspect.failed")}
+									</p>
+									<p className="text-red-200/70 text-xs">
+										{t("prose.inspectBounded")}{" "}
+										<code className="font-mono">-movflags +faststart</code>
+										{t("uiX.inspectBoundedTailRest")}
+									</p>
+								</>
+							)}
 						</div>
 					) : null}
 

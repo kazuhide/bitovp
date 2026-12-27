@@ -7,7 +7,6 @@ import {
 	heartbeatIngestMedia,
 	isSlateSupportedProvider,
 	type MediaAttributes,
-	masterKeyFromEnv,
 	normalizeSlateInputPath,
 	type ProbeResult,
 	parseMediaAttributes,
@@ -16,13 +15,13 @@ import {
 	slateConversionDestination,
 	slateImageDifference,
 } from "@bitovp/core";
-import { INSPECTION_SELECT } from "@/app/storage/inspect-shared";
+import type { SlateReceipt } from "@bitovp/db";
 import type {
 	SlatePreflightDto,
 	SlatePreflightStandDown,
 } from "@/lib/live-runtime/schemas";
 import type { ServerContext } from "./context";
-import { getStorageInspectQueue } from "./queue";
+import { inspectSlate, slateHistory } from "./slate-inspection";
 import { browserForCredentialId } from "./storage";
 
 /**
@@ -59,7 +58,7 @@ export type SlatePreflightRequest =
 	| { kind: "source"; source: SlateSource }
 	| { kind: "input"; inputId: string; inputPath: string };
 
-export type SlatePreflightOutcome =
+type PreflightResult =
 	| { status: "PENDING"; dto: SlatePreflightDto }
 	| { status: "OK"; dto: SlatePreflightDto; candidate: SlateSource | null }
 	| {
@@ -74,6 +73,11 @@ export type SlatePreflightOutcome =
 			dto: SlatePreflightDto;
 			candidate: SlateSource | null;
 	  };
+
+export type SlatePreflightOutcome = PreflightResult & {
+	verify?: () => Promise<boolean>;
+	receipt?: SlateReceipt;
+};
 
 /** The plain sentence a stood-down verdict carries — one spelling everywhere. */
 export function unverifiedSummary(
@@ -199,55 +203,6 @@ export async function findCredentialForObject(
 	return null;
 }
 
-async function latestInspection(ctx: ServerContext, source: SlateSource) {
-	return ctx.prisma.storageInspection.findFirst({
-		where: {
-			credentialId: source.credentialId,
-			bucket: source.bucket,
-			objectKey: source.key,
-		},
-		orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-		select: INSPECTION_SELECT,
-	});
-}
-
-/**
- * Start a storage inspection for the object — the same row + enqueue the
- * storage browser's `POST /api/storage-inspections` performs (jobId = row id
- * dedupes a redelivery; an enqueue failure marks the row ERROR and rethrows).
- */
-export async function startSlateInspection(
-	ctx: ServerContext,
-	source: SlateSource,
-): Promise<string> {
-	// The worker must decrypt the credential to read the object; fail here
-	// rather than leave a row PENDING forever behind a broken MASTER_KEY.
-	masterKeyFromEnv();
-	const row = await ctx.prisma.storageInspection.create({
-		data: {
-			credentialId: source.credentialId,
-			bucket: source.bucket,
-			objectKey: source.key,
-			status: "PENDING",
-		},
-		select: { id: true },
-	});
-	try {
-		await getStorageInspectQueue().add(
-			"storage-inspect",
-			{ storageInspectionId: row.id },
-			{ jobId: row.id, removeOnComplete: 1000, removeOnFail: 1000 },
-		);
-	} catch (enqueueErr) {
-		await ctx.prisma.storageInspection.update({
-			where: { id: row.id },
-			data: { status: "ERROR", error: "Enqueue failed — inspect again" },
-		});
-		throw enqueueErr;
-	}
-	return row.id;
-}
-
 function unverified(
 	standDown: SlatePreflightStandDown,
 	note: string,
@@ -285,11 +240,48 @@ export async function runSlatePreflight(options: {
 	api: BitmovinApi;
 	channelId: string;
 	request: SlatePreflightRequest;
+	bitmovinAccountId: string;
+	inspectionId?: string;
+	reselect?: boolean;
 }): Promise<SlatePreflightOutcome> {
 	const { ctx, api, channelId, request } = options;
 	const inputPath = normalizeSlateInputPath(
 		request.kind === "source" ? request.source.key : request.inputPath,
 	);
+
+	const history = await slateHistory(
+		ctx,
+		options.bitmovinAccountId,
+		request,
+		inputPath.path,
+	);
+	const refuse = (
+		code: NonNullable<SlatePreflightDto["code"]>,
+		inspectionId = history.receipt?.resourceId,
+	) => {
+		const note =
+			code === "QUEUE_DELIVERY_FAILED"
+				? "The queue did not deliver this inspection. Run a new check."
+				: code === "SLATE_SOURCE_UNVERIFIED"
+					? "The selected file has no readable, stable version."
+					: "Check the selected Slate inspection again before registration.";
+		const result = unverified("INSPECTION_FAILED", note, inputPath, null);
+		return { ...result, dto: { ...result.dto, inspectionId, code } };
+	};
+	if (history.receipt && history.receipt.resourceId !== options.inspectionId)
+		return refuse("SLATE_RECHECK_REQUIRED");
+	if (
+		(!history.receipt && options.inspectionId) ||
+		(history.receipt && !history.row && !options.reselect)
+	)
+		return refuse("SLATE_RESELECT_REQUIRED");
+	const unresolved = (reason: SlatePreflightStandDown, note: string) =>
+		history.receipt
+			? refuse("SLATE_SOURCE_UNVERIFIED")
+			: {
+					...unverified(reason, note, inputPath, null),
+					verify: history.stillUnbound,
+				};
 
 	// 1. Which object?
 	let candidate: SlateSource;
@@ -300,58 +292,60 @@ export async function runSlatePreflight(options: {
 		try {
 			resolved = await resolveInputBucket(api, request.inputId);
 		} catch (err) {
-			return unverified(
+			return unresolved(
 				"INPUT_UNRESOLVED",
 				`the Bitmovin input ${request.inputId} could not be read: ${err instanceof Error ? err.message : String(err)}`,
-				inputPath,
-				null,
 			);
 		}
 		if (resolved.bucket === null) {
-			return unverified(
+			return unresolved(
 				"INPUT_UNRESOLVED",
 				`the Bitmovin input ${request.inputId} names no bucket to probe (${resolved.reason})`,
-				inputPath,
-				null,
 			);
 		}
-		const credentialId = await findCredentialForObject(
-			ctx,
-			resolved.bucket,
-			inputPath.path,
-		);
+		// A revoked selection cannot fall back to a different credential.
+		const credentialId =
+			history.row && !options.reselect
+				? history.row.credentialId
+				: await findCredentialForObject(ctx, resolved.bucket, inputPath.path);
 		if (credentialId === null) {
-			return unverified(
+			return unresolved(
 				"NO_CREDENTIAL",
 				`no vaulted storage credential can read ${resolved.bucket}/${inputPath.path}, so the clip was not probed`,
-				inputPath,
-				null,
 			);
 		}
 		candidate = { credentialId, bucket: resolved.bucket, key: inputPath.path };
 	}
 
-	// 2. Its probe — adopt the latest inspection or start one.
-	const latest = await latestInspection(ctx, candidate);
-	if (latest === null || latest.status === "ERROR") {
-		if (latest?.status === "ERROR") {
-			return unverified(
-				"INSPECTION_FAILED",
-				`the object's inspection failed (${latest.error ?? "no reason recorded"}), so its attributes could not be compared`,
-				inputPath,
-				candidate,
-			);
-		}
-		const inspectionId = await startSlateInspection(ctx, candidate);
+	// 2. Poll only the bound inspection. Delivery failures cannot
+	// stand down as a legacy parser failure.
+	const checked = await inspectSlate(
+		ctx,
+		candidate,
+		history,
+		options.reselect === true,
+	);
+	if (typeof checked === "string") return refuse(checked);
+	const { row: latest, receipt, verify } = checked;
+	if (latest.handoffFailure)
+		return refuse(
+			latest.handoffFailure === "QUEUE_DELIVERY_FAILED"
+				? "QUEUE_DELIVERY_FAILED"
+				: "SLATE_SOURCE_UNVERIFIED",
+			latest.id,
+		);
+	if (latest.status === "ERROR") {
+		const result = unverified(
+			"INSPECTION_FAILED",
+			`the object's inspection failed (${latest.error ?? "no reason recorded"}), so its attributes could not be compared`,
+			inputPath,
+			candidate,
+		);
 		return {
-			status: "PENDING",
-			dto: {
-				status: "PENDING",
-				inspectionId,
-				summary: `PENDING: inspection ${inspectionId} started`,
-				candidate,
-				inputPath,
-			},
+			...result,
+			verify,
+			receipt,
+			dto: { ...result.dto, inspectionId: latest.id },
 		};
 	}
 	if (latest.status !== "FINISHED") {
@@ -360,6 +354,7 @@ export async function runSlatePreflight(options: {
 			dto: {
 				status: "PENDING",
 				inspectionId: latest.id,
+				...(checked.unconfirmed && { code: "QUEUE_ACK_UNCONFIRMED" as const }),
 				summary: `PENDING: inspection ${latest.id} is ${latest.status}`,
 				candidate,
 				inputPath,
@@ -422,6 +417,8 @@ export async function runSlatePreflight(options: {
 			: describeMediaDifferences(verdict.differences.filter((d) => d.blocking));
 		return {
 			status: "INCOMPATIBLE",
+			verify,
+			receipt,
 			candidate,
 			image,
 			dto: {
@@ -441,6 +438,8 @@ export async function runSlatePreflight(options: {
 					: "the channel has no ingest reference yet (no heartbeat and no recorded source), so the clip's attributes could not be compared";
 		return {
 			status: "UNVERIFIED",
+			verify,
+			receipt,
 			candidate,
 			dto: {
 				...base,
@@ -456,6 +455,8 @@ export async function runSlatePreflight(options: {
 	// format or channels — "matches the live ingest" alone read as all of it.
 	return {
 		status: "OK",
+		verify,
+		receipt,
 		candidate,
 		dto: {
 			...base,

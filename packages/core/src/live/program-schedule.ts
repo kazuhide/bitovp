@@ -69,6 +69,33 @@ export const sourceIdentitySchema = z.strictObject({
 });
 export type SourceIdentity = z.infer<typeof sourceIdentitySchema>;
 
+/** Only an immutable selector can pin every read of a newly selected Slate.
+ * HEAD can include provider-specific properties. Persist just the seal. */
+export const slateSourceIdentitySchema = sourceIdentitySchema
+	.strip()
+	.extend({
+		size: z.number().int().positive(),
+		generation: z.string().regex(/^\d+$/).max(64).optional(),
+	})
+	.refine(
+		(value) =>
+			!!value.generation ||
+			!!(value.versionId?.trim() && value.versionId.trim() !== "null"),
+	);
+
+export function sameSlateSourceVersion(a: unknown, b: unknown): boolean {
+	const left = slateSourceIdentitySchema.safeParse(a);
+	const right = slateSourceIdentitySchema.safeParse(b);
+	return (
+		left.success &&
+		right.success &&
+		left.data.size === right.data.size &&
+		left.data.etag === right.data.etag &&
+		left.data.generation === right.data.generation &&
+		left.data.versionId === right.data.versionId
+	);
+}
+
 /**
  * A feeder row's source WITH its seal. Separate from `slateSourceSchema`
  * because that one is `strictObject` and is also the wire shape a slate

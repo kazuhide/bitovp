@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const credentialGet = vi.fn();
 const inspectionCreate = vi.fn();
 const inspectionUpdate = vi.fn();
+const inspectionRead = vi.fn();
 const inspectionFindFirst = vi.fn();
 const inspectionFindMany = vi.fn();
 const queueAdd = vi.fn();
@@ -12,6 +13,7 @@ vi.mock("@/lib/server/context", () => ({
 		prisma: {
 			storageInspection: {
 				create: inspectionCreate,
+				findUnique: inspectionRead,
 				update: inspectionUpdate,
 				findFirst: inspectionFindFirst,
 				findMany: inspectionFindMany,
@@ -139,6 +141,7 @@ describe("POST /api/storage-inspections", () => {
 					bucket: BODY.bucket,
 					objectKey: BODY.objectKey,
 					status: "PENDING",
+					handoffKind: "STORAGE",
 					objectSize: null,
 				},
 			}),
@@ -176,14 +179,35 @@ describe("POST /api/storage-inspections", () => {
 		expect(inspectionCreate).not.toHaveBeenCalled();
 	});
 
-	it("marks the row ERROR with a re-try hint and 500s when the enqueue fails", async () => {
+	it.each([
+		"PENDING",
+		"RUNNING",
+		"FINISHED",
+		"ERROR",
+		"unreadable",
+	])("preserves %s and the accepted id when only the Redis acknowledgement is lost", async (state) => {
 		queueAdd.mockRejectedValueOnce(new Error("redis down"));
-		const res = await post();
-		expect(res.status).toBe(500);
-		expect(inspectionUpdate).toHaveBeenCalledWith({
-			where: { id: INSPECTION_ID },
-			data: { status: "ERROR", error: "Enqueue failed — inspect again" },
+		if (state === "unreadable")
+			inspectionRead.mockRejectedValueOnce(new Error("database down"));
+		else inspectionRead.mockResolvedValueOnce({ ...ROW, status: state });
+		const response = await post();
+		const uncertain = state === "PENDING" || state === "unreadable";
+		expect(response.status).toBe(uncertain ? 202 : 200);
+		expect(await response.json()).toMatchObject({
+			id: INSPECTION_ID,
+			bucket: BODY.bucket,
+			objectKey: BODY.objectKey,
+			status: uncertain ? "PENDING" : state,
+			...(uncertain && { code: "QUEUE_ACK_UNCONFIRMED" }),
 		});
+		expect(inspectionRead).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: expect.objectContaining({ id: INSPECTION_ID }),
+			}),
+		);
+		expect(inspectionUpdate).not.toHaveBeenCalled();
+		expect(inspectionCreate).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
 	});
 
 	describe("zod rejection", () => {

@@ -1,12 +1,24 @@
 import {
 	normalizeSlateInputPath,
+	type ProbeResult,
 	redactSecrets,
 	type SlateSource,
+	sameSlateSourceVersion,
 	slateConversionDestination,
 	slateNormalizationTarget,
 	slateNormalizeJobSchema,
+	slateSourceIdentitySchema,
 } from "@bitovp/core";
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	type Prisma,
+	readCheckedSlate,
+} from "@bitovp/db";
+import {
+	type BrowserCredential,
+	createBrowserForCredential,
+} from "@bitovp/storage";
+import { z } from "zod";
 import { loadChannelIngestMedia } from "../orchestrator/live-processor";
 import type { SdkOps } from "../orchestrator/sdk-ops";
 import { createSourceInput } from "../orchestrator/slate-register";
@@ -45,6 +57,13 @@ const TERMINAL_CHANNEL_STATUSES: ReadonlySet<string> = new Set([
 	"STOPPED",
 	"ERROR",
 ]);
+
+const inspectionReceipt = z.strictObject({
+	kind: z.literal("SLATE_INSPECTION"),
+	resourceId: z.uuid(),
+	requestKey: z.string().regex(/^[a-f0-9]{64}$/),
+	requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
 
 export type SlateNormalizeDeps = {
 	prisma: AppPrismaClient;
@@ -141,6 +160,39 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 				bucket: row.bucket,
 				key: row.sourceKey,
 			};
+			// Pre-migration rows retain their original probe flow. New registrations
+			// can wait for the encoder for hours, so revalidate the same seal
+			// on each side of conversion and before every provider creation.
+			const checkSource = async () => {
+				if (row.inspectionReceipt == null) return undefined;
+				const receipt = inspectionReceipt.parse(row.inspectionReceipt);
+				const inspection = await readCheckedSlate(deps.prisma, source, receipt);
+				if (inspection?.status !== "FINISHED" || !inspection.probe)
+					throw new Error(
+						"The selected Slate inspection is no longer available.",
+					);
+				const identity = slateSourceIdentitySchema.parse(
+					inspection.sourceIdentity,
+				);
+				const credential = await deps.resolveCredential(source.credentialId);
+				const browser = createBrowserForCredential({
+					provider: credential.provider as BrowserCredential["provider"],
+					config: credential.config,
+					secret: credential.secret,
+				});
+				try {
+					const current = await browser.headObject?.({
+						bucket: source.bucket,
+						key: source.key,
+					});
+					if (!sameSlateSourceVersion(identity, current))
+						throw new Error("The selected Slate file changed. Check it again.");
+				} finally {
+					browser.dispose?.();
+				}
+				return { identity, probe: inspection.probe as ProbeResult };
+			};
+			const checked = await checkSource();
 			const ingest = await loadChannelIngestMedia(
 				deps.prisma,
 				row.liveChannelId,
@@ -148,6 +200,7 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 			);
 			const prepared = await deps.prepare({
 				label: id,
+				...(checked && { checked }),
 				source,
 				ingest,
 				destination: slateConversionDestination(channel.plan),
@@ -200,6 +253,7 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 			let contentId =
 				existing.find((item) => item.description?.includes(marker))?.id ?? null;
 			if (contentId === null) {
+				await checkSource();
 				const input = await createSourceInput(
 					{ resolveCredential: deps.resolveCredential, sdk },
 					id,
@@ -208,6 +262,7 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 				if (input.inputId === null) {
 					return fail(input.reason);
 				}
+				await checkSource();
 				contentId = await sdk.createLiveInsertableContent(encodingId, {
 					name: row.name ?? `slate:${id.slice(0, 8)}`,
 					// Marker FIRST: adoption reads it with `includes`, and a provider

@@ -17,10 +17,15 @@ type RouteParams = { params: Promise<{ id: string }> };
 const bodySchema = z
 	.strictObject({
 		bitmovinAccountId: z.uuid(),
+		inspectionId: z.uuid().optional(),
+		reselect: z.boolean().optional(),
 		/** The picker's shape. */
 		source: slateSourceSchema.optional(),
 		/** The raw shape (advanced disclosure / API clients). */
 		input: insertableContentInputSchema.optional(),
+	})
+	.refine((value) => !value.reselect || !!value.inspectionId, {
+		message: "Reselection needs the previous inspection ID",
 	})
 	.refine(
 		(value) => (value.source !== undefined) !== (value.input !== undefined),
@@ -72,6 +77,9 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const preflight = await runSlatePreflight({
 			ctx,
 			api: resolved.api,
+			bitmovinAccountId,
+			inspectionId: parsed.data.inspectionId,
+			reselect: parsed.data.reselect,
 			channelId: id,
 			request: source
 				? { kind: "source", source }

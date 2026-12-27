@@ -166,6 +166,21 @@ beforeEach(() => {
 });
 
 describe("createSlatePreparer", () => {
+	it("uses the admitted probe and the pinned download even when another inspection is newer", async () => {
+		const { deps, probeObject } = makeDeps({ recorded: TS });
+		const identity = { versionId: "v1", size: 1024 };
+		const result = await createSlatePreparer(deps)({
+			label: "bound",
+			source: SOURCE,
+			ingest: INGEST,
+			checked: { probe: MP4, identity },
+		});
+		expect(result).toMatchObject({ kind: "READY", normalized: true });
+		expect(getObject).toHaveBeenCalledWith(
+			expect.objectContaining({ expect: identity, expectSize: 1024 }),
+		);
+		expect(probeObject).not.toHaveBeenCalled();
+	});
 	it("passes a still image through without touching storage, with or without a reference", async () => {
 		const { deps, runner } = makeDeps({ recorded: PNG });
 		const prepare = createSlatePreparer(deps);

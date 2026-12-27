@@ -296,6 +296,13 @@ export {
 export { readResetRtmpArchives } from "./reset-live-inventory";
 export { readVerificationCleanupWork } from "./reset-verification-encodings";
 export {
+	readCheckedSlate,
+	SLATE_INSPECTION_SELECT,
+	type SlateInspection,
+	type SlateReceipt,
+	slateReceipt,
+} from "./slate-receipt";
+export {
 	appendLiveChannelStepLogEntry,
 	appendLiveEffectStepLogEntry,
 	mergeEncodingJobSnapshot,

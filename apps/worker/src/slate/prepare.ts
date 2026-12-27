@@ -12,6 +12,7 @@ import {
 	type SlateConversionDestination,
 	type SlateNormalizationTarget,
 	type SlateSource,
+	type SourceIdentity,
 	slateDestinationKey,
 	slateFrameRateToken,
 	slateNormalizedKey,
@@ -87,6 +88,7 @@ export type SlatePreparer = (args: {
 	/** Names the scratch files; never customer-derived. */
 	label: string;
 	source: SlateSource;
+	checked?: { probe: ProbeResult; identity: SourceIdentity };
 	ingest: MediaAttributes | null;
 	/**
 	 * Where a converted file is written (`slateConversionDestination` of the
@@ -137,6 +139,7 @@ async function downloadWhole(args: {
 	key: string;
 	path: string;
 	maxBytes: number;
+	identity?: SourceIdentity;
 }): Promise<number> {
 	if (!args.browser.getObject) {
 		throw new PrepareError(
@@ -146,6 +149,10 @@ async function downloadWhole(args: {
 	const stream = await args.browser.getObject({
 		bucket: args.bucket,
 		key: args.key,
+		...(args.identity && {
+			expect: args.identity,
+			expectSize: args.identity.size,
+		}),
 	});
 	// mode 0600: customer media bytes in a shared work dir.
 	const sink = createWriteStream(args.path, { mode: 0o600 });
@@ -179,6 +186,10 @@ async function downloadWhole(args: {
 	await new Promise<void>((resolve, reject) => {
 		sink.end((err?: Error | null) => (err ? reject(err) : resolve()));
 	});
+	if (args.identity && bytes !== args.identity.size)
+		throw new PrepareError(
+			"The Slate download did not match the inspected object size.",
+		);
 	return bytes;
 }
 
@@ -221,11 +232,13 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 	return async function prepare({
 		label,
 		source,
+		checked,
 		ingest,
 		destination,
 		onProgress,
 	}) {
 		const probe =
+			checked?.probe ??
 			(await recordedProbe(deps.prisma, source, new Date())) ??
 			(await deps.probeObject({
 				label: `slate-prep-${label}`,
@@ -312,6 +325,7 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 				key: source.key,
 				path: srcPath,
 				maxBytes: maxBytes,
+				identity: checked?.identity,
 			});
 			// Best-effort: a touch that fails must not discard the work it
 			// protects (a missed touch only risks a stale-looking claim).

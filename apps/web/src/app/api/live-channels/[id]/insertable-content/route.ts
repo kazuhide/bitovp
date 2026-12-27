@@ -90,6 +90,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 const bodySchema = z.strictObject({
 	bitmovinAccountId: z.uuid(),
 	content: insertableContentCreateSchema,
+	inspectionId: z.uuid().optional(),
 });
 
 /** The input name for a picker-registered slate — stable, like the worker's. */
@@ -154,6 +155,8 @@ export async function POST(req: Request, { params }: RouteParams) {
 		// builds, and its other inputs ride through as before.
 		const firstInput = content.inputs?.[0];
 		const preflight = await runSlatePreflight({
+			bitmovinAccountId,
+			inspectionId: parsed.data.inspectionId,
 			ctx,
 			api,
 			channelId: id,
@@ -165,15 +168,18 @@ export async function POST(req: Request, { params }: RouteParams) {
 						inputPath: firstInput?.inputPath ?? "",
 					},
 		});
-		if (preflight.status === "PENDING") {
-			return jsonError(
+		const blocked = () =>
+			jsonError(
 				409,
-				"The clip's inspection is still running — poll the preflight route and retry once it reports a verdict",
+				preflight.status === "PENDING"
+					? "The inspection is still pending. Wait for the check to finish."
+					: "Check the selected file again before registering it.",
 				customerErrorDetails("SLATE_UNINSPECTED", {
 					inspectionId: preflight.dto.inspectionId ?? null,
+					reason: preflight.dto.code ?? "SLATE_RESELECT_REQUIRED",
 				}),
 			);
-		}
+		if (preflight.status === "PENDING" || preflight.dto.code) return blocked();
 		//  — the picker's shape acts on the preparation verdict.
 		const preparation = preflight.dto.preparation;
 		if (
@@ -215,8 +221,10 @@ export async function POST(req: Request, { params }: RouteParams) {
 			// broken MASTER_KEY (the same guard the inspection enqueue has).
 			masterKeyFromEnv();
 			const waiting = preparation.action === "WAIT_FOR_INPUT";
+			if (!preflight.receipt || !(await preflight.verify?.())) return blocked();
 			const row = await ctx.prisma.slateNormalization.create({
 				data: {
+					inspectionReceipt: preflight.receipt,
 					liveChannelId: id,
 					bitmovinAccountId,
 					name: content.name ?? null,
@@ -310,6 +318,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 					customerErrorDetails("SLATE_SOURCE_UNSUPPORTED"),
 				);
 			}
+			if (!(await preflight.verify?.())) return blocked();
 			const minted = await auditedBitmovinCall({
 				req,
 				ctx,
@@ -348,6 +357,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const description =
 			content.description ??
 			(preflight.status === "UNVERIFIED" ? preflight.dto.summary : undefined);
+		if (!(await preflight.verify?.())) return blocked();
 		const outcome = await auditedBitmovinCall({
 			req,
 			ctx,

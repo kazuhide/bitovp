@@ -89,6 +89,9 @@ it("leaves a running report alone in an empty queue unless this consumer owns QC
 	const tenant = vi.fn((run: () => Promise<void>) =>
 		runInOrganization("11111111-1111-4111-8111-111111111111", run),
 	);
+	Object.assign(prisma, {
+		$queryRaw: vi.fn(async () => [{ now: new Date() }]),
+	});
 	const stop = startOwnedVmafReconciliation(owns, tenant, { prisma, queue });
 	try {
 		await vi.advanceTimersByTimeAsync(0);

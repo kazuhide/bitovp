@@ -2,7 +2,7 @@
 
 import { SLATE_SUPPORTED_PROVIDERS, type SlateDifference } from "@bitovp/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { summarizeProbe } from "@/app/storage/inspect-shared";
 import { StoragePicker } from "@/components/storage-picker";
 import { Badge } from "@/components/ui/badge";
@@ -138,15 +138,35 @@ export function SlateRegisterForm({
 	const currentKey = draftKey(draft);
 	const armed = draft !== null && checkedFor === currentKey;
 
+	const queryKey = [
+		"slate-preflight",
+		channelId,
+		bitmovinAccountId,
+		currentKey,
+	] as const;
+	// Only a button press requests a new selection. Background refetches
+	// always carry the last receipt and cannot switch the file being judged.
+	const retryId = useRef<string | undefined>(undefined);
 	const preflight = useQuery({
-		queryKey: ["slate-preflight", channelId, currentKey],
+		queryKey,
 		enabled: armed,
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
 		retry: false,
-		queryFn: () =>
-			apiFetch<SlatePreflightDto>(`${base}/preflight`, {
+		queryFn: () => {
+			const inspectionId =
+				queryClient.getQueryData<SlatePreflightDto>(queryKey)?.inspectionId;
+			const reselect = !!inspectionId && retryId.current === inspectionId;
+			retryId.current = undefined;
+			return apiFetch<SlatePreflightDto>(`${base}/preflight`, {
 				method: "POST",
-				body: JSON.stringify(preflightBody(draft as Draft, bitmovinAccountId)),
-			}),
+				body: JSON.stringify({
+					...preflightBody(draft as Draft, bitmovinAccountId),
+					inspectionId,
+					...(reselect && { reselect: true }),
+				}),
+			});
+		},
 		// PENDING = the worker is probing the object; poll until the verdict.
 		refetchInterval: (query) =>
 			query.state.data?.status === "PENDING" ? POLL_MS : false,
@@ -156,7 +176,14 @@ export function SlateRegisterForm({
 	// : for a PICKED file the server converts what does not match (or
 	// waits for the input), so only a refusal keeps the button off. The raw
 	// input-id shape has no credential to write with and keeps the C36 gate.
+	const retryable =
+		verdict?.inspectionId &&
+		verdict.status === "DONE" &&
+		(verdict.code || verdict.standDown === "INSPECTION_FAILED");
 	const canRegister =
+		!preflight.isError &&
+		!preflight.isFetching &&
+		!verdict?.code &&
 		(canNormalize || verdict?.preparation?.action !== "NORMALIZE") &&
 		verdict?.status === "DONE" &&
 		(draft?.kind === "source" && verdict.preparation
@@ -174,7 +201,11 @@ export function SlateRegisterForm({
 				}
 			>(base, {
 				method: "POST",
-				body: JSON.stringify({ bitmovinAccountId, content: payload }),
+				body: JSON.stringify({
+					bitmovinAccountId,
+					content: payload,
+					inspectionId: verdict?.inspectionId,
+				}),
 			}),
 		onSuccess: (result) => {
 			setAccepted(result.normalization ?? null);
@@ -190,7 +221,7 @@ export function SlateRegisterForm({
 			// route re-checked and found it running — re-arm the poll.
 			if (apiCustomerErrorCode(error) === "SLATE_UNINSPECTED") {
 				void queryClient.invalidateQueries({
-					queryKey: ["slate-preflight", channelId, currentKey],
+					queryKey,
 				});
 			}
 		},
@@ -335,13 +366,20 @@ export function SlateRegisterForm({
 						create.reset();
 						setCheckedFor(currentKey);
 						if (armed) {
+							if (
+								verdict?.status === "PENDING" ||
+								(retryable && verdict?.code !== "SLATE_RECHECK_REQUIRED")
+							)
+								retryId.current = verdict?.inspectionId;
 							void preflight.refetch();
 						}
 					}}
 				>
 					{armed && (preflight.isFetching || verdict?.status === "PENDING")
 						? t("contentInsertion.checking")
-						: t("contentInsertion.checkCompatibility")}
+						: retryable
+							? t("contentInsertion.checkAgain")
+							: t("contentInsertion.checkCompatibility")}
 				</Button>
 				<Button
 					size="sm"
@@ -472,7 +510,20 @@ function PreflightVerdict({
 	if (pending || dto === undefined || dto.status === "PENDING") {
 		return (
 			<p role="status" className="mt-3 text-sm text-zinc-400">
-				{t("contentInsertion.preflightPending")}
+				{dto?.code === "QUEUE_ACK_UNCONFIRMED"
+					? t("inspect.queueUnconfirmed")
+					: t("contentInsertion.preflightPending")}
+			</p>
+		);
+	}
+	if (dto.code) {
+		return (
+			<p role="alert" className="mt-3 text-amber-300 text-sm">
+				{dto.code === "QUEUE_DELIVERY_FAILED"
+					? t("contentInsertion.undelivered")
+					: dto.code === "SLATE_SOURCE_UNVERIFIED"
+						? t("contentInsertion.versionUnavailable")
+						: t("contentInsertion.recheckRequired")}
 			</p>
 		);
 	}

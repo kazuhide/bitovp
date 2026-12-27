@@ -76,8 +76,15 @@ model StorageInspection {
   /// requires Content-Range, so a stale/wrong size cannot unbound the read.
   objectSize   BigInt?
   verifyAudioCopy Boolean @default(false)
-  /// Immutable version used for the audio-track inspection.
+  /// Expected version at Slate admission, distinct from the worker's proof.
+  slateSourceIdentity Json?
+  /// Immutable version the worker actually probed (audio copy or Slate).
   sourceIdentity Json?
+  /// Only Web producers participating in the pending-delivery sweep set a kind.
+  handoffKind          String?
+  handoffGeneration    Int       @default(0)
+  handoffMissingSince  DateTime?
+  handoffFailure       String?
   error        String?
   createdAt    DateTime                @default(now())
   updatedAt    DateTime                @updatedAt
@@ -86,6 +93,7 @@ model StorageInspection {
   /// object — findFirst on (credentialId, bucket, objectKey) ordered by
   /// createdAt desc. The trailing sorted column makes it a covering lookup
   /// instead of a filter-then-sort.
+  @@index([organizationId, status, id], map: "StorageInspection_handoff_scan")
   @@index([credentialId, bucket, objectKey, createdAt(sort: Desc)])
   /// Kept for the retention prune (ledger #27), which scans by age alone.
   @@index([createdAt(sort: Desc)])

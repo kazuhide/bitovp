@@ -63,6 +63,11 @@ model VmafJob {
   /// reads it to decide FINISHED vs QC_FAILED for BLOCK_MANIFESTS plans.
   gateVerdict    Json?
   status         VmafStatus   @default(PENDING)
+  /// Only Web producers participating in the pending-delivery sweep set a kind.
+  handoffKind          String?
+  handoffGeneration    Int       @default(0)
+  handoffMissingSince  DateTime?
+  handoffFailure       String?
   error          String?
   /// Progress + execution observability (set after the work list is built):
   /// totalUnits = targets × resolved per-title rungs; doneUnits bumped
@@ -81,6 +86,7 @@ model VmafJob {
 
   results VmafResult[]
 
+  @@index([organizationId, mode, status, id], map: "VmafJob_handoff_scan")
   @@index([encodingJobId])
 
   @@unique([organizationId, id])

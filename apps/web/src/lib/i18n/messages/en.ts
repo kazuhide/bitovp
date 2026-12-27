@@ -3343,6 +3343,10 @@ export const en = {
 		presetRole: "Preset role",
 	},
 	inspect: {
+		undelivered:
+			"The inspection was not delivered. Inspect again to start a new request.",
+		queueUnconfirmed:
+			"Waiting for queue confirmation. Checking the original request…",
 		requesting: "Requesting inspection…",
 		probing: "Probing — reading a capped slice of the object…",
 		container: "Container",
@@ -5392,6 +5396,12 @@ export const en = {
 		sourceFile: "Source file",
 		sourceFileHelp:
 			"A movie file whose video is at stream position 0 and matches the live stream's codec, resolution and frame rate, with the same number of audio streams at the same sample rate and channel count. JPG/PNG stills are accepted too: a still plays silent, letterboxed on black, and needs a display duration when inserted. Bitmovin does not check this until the insertion runs; the check here does.",
+		checkAgain: "Check again",
+		undelivered:
+			"The inspection was not delivered. Check again to start a new inspection.",
+		versionUnavailable:
+			"This file has no readable, stable version. Check access and object versioning.",
+		recheckRequired: "Check the selected file again before registering it.",
 		checkCompatibility: "Check compatibility",
 		checking: "Checking…",
 		registerNeedsCheck: "Run the compatibility check first.",

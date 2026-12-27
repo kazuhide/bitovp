@@ -113,6 +113,35 @@ Never run web or worker with a PostgreSQL superuser or BYPASSRLS role. An image
 rollback may be incompatible with an already-applied migration. Preserve the
 new worker while it owns pending cleanup or cancellation work.
 
+### Recover unclaimed inspections and live VMAF captures
+
+Apply `20261227020000_inspection_handoff` and upgrade Web and both worker
+roles together. Refresh open Slate forms. The new forms carry the inspection
+ID through polling, registration and any queued conversion. Slate files need
+a readable object version ID or generation. An old form without an ID must
+recheck a file if it has an earlier receipt, even after inspection pruning.
+
+A `202 QUEUE_ACK_UNCONFIRMED` means the queue may have accepted the request.
+Follow the original inspection or QC report ID. Never resubmit a pending
+capture. Allow workers to run in the default observe mode first. Check the
+`[inspection] pending delivery` logs by organization and queue for oldest
+age in milliseconds, missing jobs, unavailable lookups and claim races.
+Verify both Web and the consuming worker use the same Redis endpoint and
+queue, and confirm an ordinary request is claimed once before enabling writes.
+
+Set `BITOVP_INSPECTION_RECOVERY=enforce` on the consuming workers and restart
+them to enable recovery. Each minute the owner checks at most 100 pending
+rows per organization older than 120 seconds. Only new deliveries missing or
+terminal on two checks at least 30 seconds apart may become
+`QUEUE_DELIVERY_FAILED`. Waiting, active, delayed, unavailable or foreign jobs
+break the sequence. Only an operator can request another inspection or capture.
+Automatic VOD measurements use their existing recovery path.
+
+To stop recovery writes, unset the variable on all consuming workers and
+restart them. Keep the schema, Web and inspection receipts in place so clients
+can keep reading by ID. Check Redis connectivity and ownership before
+re-enabling writes.
+
 ### Post-deployment smoke
 
 Run the check on the deployment host with Node.js 24 or later. Use a

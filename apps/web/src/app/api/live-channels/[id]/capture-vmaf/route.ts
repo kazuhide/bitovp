@@ -2,6 +2,7 @@ import {
 	DEFAULT_VMAF_MODEL,
 	effectiveLivePlanForRun,
 	enumerateLiveCaptureTargets,
+	handOffInspection,
 	historicalLiveChannelPlanSchema,
 	isLocalGpuEnabled,
 	masterKeyFromEnv,
@@ -261,6 +262,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 					// it would claim to be pre-fix.
 					scoringVersion: VMAF_SCORING_VERSION,
 					status: "PENDING",
+					handoffKind: "LIVE_VMAF",
 					params: {
 						liveChannelId: id,
 						windowSeconds,
@@ -271,23 +273,29 @@ export async function POST(req: Request, { params }: RouteParams) {
 			});
 		});
 		if (!job) return unobservable();
-		try {
-			// jobId = vmafJobId dedupes any retry/redelivery at the queue.
-			await getVmafQueue().add(
-				"vmaf",
-				{ vmafJobId: job.id },
-				{ jobId: job.id, removeOnComplete: 1000, removeOnFail: 1000 },
-			);
-		} catch (enqueueErr) {
-			await ctx.prisma.vmafJob.update({
-				where: { id: job.id },
-				data: { status: "ERROR", error: "Enqueue failed — capture again" },
-			});
-			throw enqueueErr;
-		}
+		const result = await handOffInspection<{ status: string }>(
+			{ status: "PENDING" },
+			() =>
+				getVmafQueue().add(
+					"vmaf",
+					{ vmafJobId: job.id },
+					{ jobId: job.id, removeOnComplete: 1000, removeOnFail: 1000 },
+				),
+			() =>
+				ctx.prisma.vmafJob.findUnique({
+					where: { id: job.id, mode: "LIVE" },
+					select: { status: true },
+				}),
+		);
 		return NextResponse.json(
-			{ id: job.id, mode: "LIVE", status: "PENDING", windowSeconds },
-			{ status: 201 },
+			{
+				id: job.id,
+				mode: "LIVE",
+				status: result.row.status,
+				windowSeconds,
+				code: result.code,
+			},
+			{ status: result.status },
 		);
 	} catch (err) {
 		return routeError(err);

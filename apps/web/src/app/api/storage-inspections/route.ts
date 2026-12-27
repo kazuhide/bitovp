@@ -13,7 +13,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
-import { getStorageInspectQueue } from "@/lib/server/queue";
+import { enqueueStorageInspection } from "@/lib/server/inspection-handoff";
 import { clientKey, createFixedWindowLimiter } from "@/lib/server/rate-limit";
 
 /**
@@ -47,8 +47,8 @@ const limiter = createFixedWindowLimiter({
  *
  * Mirrors the capture-vmaf precedent: fail fast on a broken MASTER_KEY (the
  * worker must decrypt, so a bad key would only wedge the job), create the row,
- * enqueue with jobId = row id so a redelivery dedupes, and on enqueue failure
- * mark the row ERROR with a re-try hint instead of leaving it PENDING forever.
+ * enqueue with jobId = row id and resolve a lost Redis acknowledgement
+ * against that id without overwriting a result.
  */
 
 /**
@@ -172,29 +172,20 @@ export async function POST(req: Request) {
 				bucket,
 				objectKey,
 				status: "PENDING",
+				handoffKind: "STORAGE",
 				...(parsed.data.verifyAudioCopy && { verifyAudioCopy: true }),
 				objectSize: objectSize === undefined ? null : BigInt(objectSize),
 			},
 			select: INSPECTION_SELECT,
 		});
-		try {
-			// jobId = the row id dedupes any retry/redelivery at the queue; the
-			// payload is `storageInspectJobSchema` ({ storageInspectionId }).
-			await getStorageInspectQueue().add(
-				"storage-inspect",
-				{ storageInspectionId: row.id },
-				{ jobId: row.id, removeOnComplete: 1000, removeOnFail: 1000 },
-			);
-		} catch (enqueueErr) {
-			await ctx.prisma.storageInspection.update({
-				where: { id: row.id },
-				data: { status: "ERROR", error: "Enqueue failed — inspect again" },
-			});
-			throw enqueueErr;
-		}
-		return NextResponse.json(toInspectionDto(row as StorageInspectionRow), {
-			status: 201,
-		});
+		const result = await enqueueStorageInspection(ctx, row);
+		return NextResponse.json(
+			{
+				...toInspectionDto(result.row),
+				...(result.code && { code: result.code }),
+			},
+			{ status: result.status },
+		);
 	} catch (err) {
 		return routeError(err);
 	}

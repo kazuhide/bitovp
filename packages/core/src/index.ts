@@ -639,7 +639,9 @@ export {
 	SLATE_SUPPORTED_PROVIDERS,
 	type SlateSource,
 	type SourceIdentity,
+	sameSlateSourceVersion,
 	sealedFeederSourceSchema,
+	slateSourceIdentitySchema,
 	slateSourceSchema,
 	sourceIdentitySchema,
 } from "./live/program-schedule";
@@ -1485,6 +1487,7 @@ export {
 	FEEDER_MAX_ACTIVE_SESSIONS,
 	feederJobId,
 	feederJobSchema,
+	handOffInspection,
 	type LiveFeederActionParams,
 	type LiveFeederCommitParams,
 	type LiveFeederStageParams,

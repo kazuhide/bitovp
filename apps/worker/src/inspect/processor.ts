@@ -5,6 +5,8 @@ import {
 	type AudioCopyIdentity,
 	audioCopyIdentitySchema,
 	redactSecrets,
+	sameSlateSourceVersion,
+	slateSourceIdentitySchema,
 	storageInspectJobSchema,
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
@@ -141,6 +143,7 @@ async function downloadRange(args: {
 	start: number;
 	end: number;
 	expect?: AudioCopyIdentity;
+	expectSize?: number;
 }): Promise<RangeRead> {
 	const limit = args.end - args.start + 1;
 	const browser = createBrowserForCredential({
@@ -159,6 +162,7 @@ async function downloadRange(args: {
 			key: args.key,
 			range: { start: args.start, end: args.end },
 			...(args.expect && { expect: args.expect }),
+			...(args.expectSize && { expectSize: args.expectSize }),
 		});
 		// mode 0600: the slice holds CUSTOMER media bytes and lands in a shared
 		// workdir (os.tmpdir), where the default 0644 would let any other local
@@ -219,6 +223,11 @@ async function downloadRange(args: {
 		await new Promise<void>((resolve, reject) => {
 			sink.end((err?: Error | null) => (err ? reject(err) : resolve()));
 		});
+		if (args.expectSize !== undefined && (ignoredRange || bytes !== limit)) {
+			throw new InspectError(
+				"The selected Slate object returned an incomplete or incorrect byte range.",
+			);
+		}
 		return { bytes, ignoredRange };
 	} finally {
 		browser.dispose?.();
@@ -255,10 +264,19 @@ export function createStorageInspectProcessor(deps: StorageInspectDeps) {
 			`inspect-${id}${extname(row.objectKey) || ".bin"}`,
 		);
 		/** Persists an error string WE authored (see `InspectError`). */
+		const slate = row.handoffKind === "SLATE";
+		let checkedVersion: AudioCopyIdentity | undefined;
 		const fail = async (message: string) => {
 			await deps.prisma.storageInspection.update({
 				where: { id },
-				data: { status: "ERROR", error: redactSecrets(message) },
+				data: {
+					status: "ERROR",
+					error: redactSecrets(message),
+					...(slate &&
+						(checkedVersion
+							? { sourceIdentity: checkedVersion }
+							: { handoffFailure: "SLATE_SOURCE_UNVERIFIED" })),
+				},
 			});
 			return {
 				acknowledged: true as const,
@@ -293,7 +311,32 @@ export function createStorageInspectProcessor(deps: StorageInspectDeps) {
 			await rm(path, { force: true });
 			const credential = await deps.resolveCredential(row.credentialId);
 			let identity: AudioCopyIdentity | undefined;
-			if (row.verifyAudioCopy) {
+			const checkSlateVersion = async () => {
+				const browser = createBrowserForCredential({
+					provider: credential.provider as BrowserCredential["provider"],
+					config: credential.config,
+					secret: credential.secret,
+				});
+				try {
+					const current = await browser.headObject?.({
+						bucket: row.bucket,
+						key: row.objectKey,
+					});
+					if (
+						row.verifyAudioCopy ||
+						!sameSlateSourceVersion(row.slateSourceIdentity, current)
+					)
+						throw new InspectError(
+							"The selected Slate object is unversioned or changed during inspection. Select it again.",
+						);
+					return slateSourceIdentitySchema.parse(current);
+				} finally {
+					browser.dispose?.();
+				}
+			};
+			if (slate) {
+				identity = await checkSlateVersion();
+			} else if (row.verifyAudioCopy) {
 				const browser = createBrowserForCredential({
 					provider: credential.provider as BrowserCredential["provider"],
 					config: credential.config,
@@ -315,6 +358,7 @@ export function createStorageInspectProcessor(deps: StorageInspectDeps) {
 					browser.dispose?.();
 				}
 			}
+			const expectSize = slate ? identity?.size : undefined;
 			const head = await downloadRange({
 				credential,
 				bucket: row.bucket,
@@ -322,14 +366,15 @@ export function createStorageInspectProcessor(deps: StorageInspectDeps) {
 				expect: identity,
 				path,
 				start: 0,
-				end: INSPECT_HEAD_BYTES - 1,
+				expectSize,
+				end: Math.min(INSPECT_HEAD_BYTES, expectSize ?? INSPECT_HEAD_BYTES) - 1,
 			});
 			let bytesRead = head.bytes;
 
 			let probe: ProbeResult | undefined;
 			const runProbe = async (): Promise<ProbeResult | undefined> => {
 				const args = probeArgs(path);
-				if (identity)
+				if (row.verifyAudioCopy)
 					args.unshift(
 						"-format_whitelist",
 						"mov,wav,matroska,aac,mp3",
@@ -388,8 +433,16 @@ export function createStorageInspectProcessor(deps: StorageInspectDeps) {
 						expect: identity,
 						path,
 						start: tailStart,
-						end: tailStart + INSPECT_TAIL_BYTES - 1,
-					}).catch(() => ({ bytes: 0, ignoredRange: false }) as RangeRead);
+						expectSize,
+						end:
+							Math.min(
+								tailStart + INSPECT_TAIL_BYTES,
+								expectSize ?? Number.MAX_SAFE_INTEGER,
+							) - 1,
+					}).catch((error) => {
+						if (slate) throw error;
+						return { bytes: 0, ignoredRange: false };
+					});
 					bytesRead += tail.bytes;
 					tailRead = tail.bytes > 0 && !tail.ignoredRange;
 					if (tailRead) {
@@ -397,6 +450,7 @@ export function createStorageInspectProcessor(deps: StorageInspectDeps) {
 					}
 				}
 			}
+			if (slate) checkedVersion = await checkSlateVersion();
 			if (!probe?.streams?.length) {
 				return await fail(
 					`ffprobe found no streams in the ${Math.round(

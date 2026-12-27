@@ -1,4 +1,15 @@
-import type { AppPrismaClient } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	type SlateInspection,
+	slateReceipt,
+} from "@bitovp/db";
+
+const headObject = vi.fn();
+vi.mock("@bitovp/storage", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@bitovp/storage")>()),
+	createBrowserForCredential: () => ({ headObject, dispose: vi.fn() }),
+}));
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SdkOps } from "../orchestrator/sdk-ops";
 import {
@@ -22,6 +33,7 @@ const CRED_ID = "3e7a9b1c-0d2f-4e5a-8b6c-7d8e9f0a1b2c";
 const ENCODING_ID = "enc-1";
 
 type Row = {
+	inspectionReceipt?: unknown;
 	id: string;
 	liveChannelId: string;
 	bitmovinAccountId: string;
@@ -182,6 +194,59 @@ beforeEach(() => {
 });
 
 describe("createSlateNormalizeProcessor", () => {
+	it.each([
+		"deleted",
+		"changed",
+		"unchanged",
+	])("rechecks a %s inspection even after a long conversion", async (state) => {
+		const identity = { versionId: "one", size: 100 };
+		const inspection = {
+			id: ROW_ID,
+			credentialId: CRED_ID,
+			bucket: "b",
+			objectKey: "slates/brb.mp4",
+			verifyAudioCopy: false,
+			handoffKind: "SLATE",
+			status: "FINISHED",
+			probe: { streams: [] },
+			slateSourceIdentity: identity,
+			sourceIdentity: identity,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as unknown as SlateInspection;
+		const receipt = slateReceipt("1".repeat(64), inspection);
+		const { sdk, prepare, prisma, deps } = makeWorld({
+			row: { inspectionReceipt: receipt },
+		});
+		const findUnique = vi.fn().mockResolvedValue(inspection);
+		if (state === "deleted")
+			findUnique.mockResolvedValueOnce(inspection).mockResolvedValue(null);
+		Object.assign(prisma, {
+			storageInspection: { findUnique },
+			createRequest: { findFirst: vi.fn(async () => receipt) },
+		});
+		headObject
+			.mockReset()
+			.mockResolvedValueOnce(identity)
+			.mockResolvedValue(
+				state === "changed" ? { ...identity, versionId: "two" } : identity,
+			);
+		const result = await createSlateNormalizeProcessor(deps)({
+			slateNormalizationId: ROW_ID,
+		});
+		expect(result.status).toBe(state === "unchanged" ? "READY" : "ERROR");
+		expect(prepare).toHaveBeenCalledWith(
+			expect.objectContaining({
+				checked: { probe: inspection.probe, identity },
+			}),
+		);
+		expect(sdk.createS3Input).toHaveBeenCalledTimes(
+			state === "unchanged" ? 1 : 0,
+		);
+		expect(sdk.createLiveInsertableContent).toHaveBeenCalledTimes(
+			state === "unchanged" ? 1 : 0,
+		);
+	});
 	it("QUEUED → NORMALIZING → REGISTERING → READY: registers the prepared key under the row's marker and links the content id", async () => {
 		const { row, sdk, prepare, prisma, deps } = makeWorld({});
 		const result = await createSlateNormalizeProcessor(deps)({

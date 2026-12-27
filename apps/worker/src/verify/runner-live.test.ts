@@ -4743,6 +4743,74 @@ describe("Live verification v1 transport", () => {
 			result.cleanup?.execution?.feed?.issuedId,
 		);
 	});
+	it.each([
+		"lost",
+		"503",
+		"old server",
+		"wrong request",
+		"wrong target",
+		"wrong id",
+		"replayed",
+		"read failure",
+	])("never treats the feed ID alone as dispatch after %s, but stops only that feeder", async (mode) => {
+		const server = withVerificationServer(fakeProduct().deps, options.scenario);
+		const ops: string[] = [];
+		const stopped: unknown[] = [];
+		const result = await runScenario(
+			{
+				...server,
+				api: async (url, init) => {
+					const body = envelope(init?.body);
+					if (url.includes("&requestId=")) {
+						if (mode === "read failure") throw new Error("index unavailable");
+						const state = await server.journal?.load();
+						return {
+							status: 200,
+							json: {
+								version: 1,
+								verificationId: state?.verificationId,
+								target:
+									mode === "wrong target"
+										? { ...state?.target, runId: "other" }
+										: state?.target,
+								request: {
+									...state?.feed,
+									...(mode === "wrong request" && { requestId: "other" }),
+									...(mode === "wrong id" && { issuedId: "other" }),
+								},
+								dispatch:
+									mode === "old server"
+										? undefined
+										: ["503", "lost", "replayed"].includes(mode)
+											? "UNKNOWN"
+											: "QUEUED",
+							},
+						};
+					}
+					if (body?.request) ops.push(body.request.operation);
+					if (body?.action === "stop-feeder") stopped.push(init?.body);
+					const response = await server.api(url, init);
+					if (body?.request?.operation === "feed") {
+						if (mode === "replayed")
+							return {
+								status: 200,
+								json: { ...(response.json as object), replayed: true },
+							};
+						if (mode === "503") return { status: 503, json: {} };
+						throw new Error("response lost");
+					}
+					return response;
+				},
+			},
+			options,
+		);
+		expect(result.liveFeed?.status).toBe("UNCONFIRMED");
+		expect(result.invalid).toMatch(/UNKNOWN|UNATTRIBUTED/);
+		expect(ops).toEqual(["feed"]);
+		const id = (await server.journal?.load())?.feed?.issuedId;
+		expect(id).toBeTruthy();
+		expect(stopped).toEqual([expect.objectContaining({ feederId: id })]);
+	});
 	it("retains A's target after a lost stop, never rolling B or stopping its feeder", async () => {
 		const server = withVerificationServer(fakeProduct().deps, options.scenario);
 		const stops: unknown[] = [];

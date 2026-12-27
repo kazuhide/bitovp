@@ -7,6 +7,7 @@ import {
 	FEEDER_ACTIVE_STATUSES,
 	FEEDER_MAX_ACTIVE_SESSIONS,
 	feederJobId,
+	feederJobSchema,
 	feederOccupancyWhere,
 	isLocalGpuEnabled,
 	masterKeyFromEnv,
@@ -458,6 +459,94 @@ async function prepareFeederSession(
 	};
 }
 
+// A start receipt identifies what must be stopped. The insert committed
+// before Redis was contacted, so the receipt cannot attest to delivery.
+async function inspectStart(id: string) {
+	try {
+		const jobId = feederJobId({ feederSessionId: id, action: "start" });
+		const job = await getFeederQueue().getJob(jobId);
+		if (!job) return "MISSING";
+		const data = feederJobSchema.safeParse(job.data).data;
+		if (
+			job.id !== jobId ||
+			job.name !== "feeder" ||
+			data?.action !== "start" ||
+			data.feederSessionId !== id
+		)
+			return "CONFLICT";
+		const state = await job.getState();
+		return ["waiting", "active", "delayed", "prioritized"].includes(state)
+			? "PENDING"
+			: "UNKNOWN";
+	} catch (error) {
+		if (error instanceof AuthContextError) throw error;
+		return "UNKNOWN";
+	}
+}
+
+export async function readFeederDispatch(
+	prisma: ServerContext["prisma"],
+	id: string,
+	target: { channelId: string; runId: string | null },
+) {
+	const job = await inspectStart(id);
+	// Read again after Redis. A worker wins ownership with one atomic
+	// CREATED -> DOWNLOADING transition, even if Redis lost our reply.
+	const current = await prisma.feederSession.findUnique({
+		where: { id },
+		select: {
+			id: true,
+			liveChannelId: true,
+			liveChannelRunId: true,
+			status: true,
+			ownerId: true,
+			ownerGeneration: true,
+		},
+	});
+	if (
+		!current ||
+		current.id !== id ||
+		current.liveChannelId !== target.channelId ||
+		current.liveChannelRunId !== target.runId ||
+		job === "CONFLICT"
+	)
+		return "UNKNOWN";
+	if (
+		(current.status === "DOWNLOADING" || current.status === "PUSHING") &&
+		current.ownerId &&
+		current.ownerGeneration > 0
+	)
+		return "CLAIMED";
+	if (
+		current.status === "CREATED" &&
+		current.ownerId === null &&
+		current.ownerGeneration === 0
+	) {
+		if (job === "PENDING") return "QUEUED";
+		if (job === "MISSING") return "MISSING";
+	}
+	return "UNKNOWN";
+}
+
+function unconfirmedStart() {
+	return jsonError(
+		503,
+		"File-input queueing is unconfirmed. Check the existing session before starting another.",
+		{ code: "FEEDER_ENQUEUE_UNCONFIRMED" },
+	);
+}
+
+export async function replayVerificationFeeder(
+	prisma: ServerContext["prisma"],
+	id: string,
+	target: LiveVerificationRequest["target"],
+) {
+	const dispatch = await readFeederDispatch(prisma, id, target);
+	return dispatch === "QUEUED" || dispatch === "CLAIMED"
+		? NextResponse.json({ id, replayed: true })
+		: unconfirmedStart();
+}
+
 async function retryFailedSinglePassStart(queue: Queue, jobId: string) {
 	const job = await queue.getJob(jobId);
 	if (!job || (await job.getState()) !== "failed") return false;
@@ -584,7 +673,11 @@ export async function createFeeder(
 						}),
 				);
 				if (accepted.replayed)
-					return NextResponse.json({ id: accepted.issuedId, replayed: true });
+					return await replayVerificationFeeder(
+						ctx.prisma,
+						accepted.issuedId,
+						verification.target,
+					);
 				row = accepted.value;
 			} else if (singlePass && identity) {
 				const request = identity;
@@ -634,16 +727,34 @@ export async function createFeeder(
 				action: "start",
 			});
 		} catch (enqueueErr) {
-			// Redis down: sessions have no re-start action (stop-only), so the
-			// row goes ERROR with a recreate hint instead of wedging CREATED.
-			await ctx.prisma.feederSession.update({
-				where: { id: row.id },
-				data: {
-					status: "ERROR",
-					error: "Enqueue failed — create a new session",
-				},
+			if (enqueueErr instanceof AuthContextError) throw enqueueErr;
+			const dispatch = await readFeederDispatch(ctx.prisma, row.id, {
+				channelId: row.liveChannelId,
+				runId: row.liveChannelRunId,
 			});
-			throw enqueueErr;
+			if (dispatch === "MISSING" && !verification) {
+				// Ordinary LOOP has no replay key. Only retire a confirmed missing
+				// start while this exact row is still untouched. A delayed start will
+				// fail the same CREATED claim, and a worker that already won is safe.
+				const retired = await ctx.prisma.feederSession.updateMany({
+					where: {
+						id: row.id,
+						status: "CREATED",
+						ownerGeneration: 0,
+						ownerId: null,
+						pid: null,
+						publisherGeneration: 0,
+					},
+					data: {
+						status: "ERROR",
+						error: "Enqueue failed — create a new session",
+					},
+				});
+				if (retired.count === 1) throw enqueueErr;
+			}
+			// Verification owns a durable stop path even for an unclaimed row.
+			if (dispatch !== "QUEUED" && dispatch !== "CLAIMED")
+				return unconfirmedStart();
 		}
 		return NextResponse.json(verification ? { id: row.id } : row, {
 			status: 201,

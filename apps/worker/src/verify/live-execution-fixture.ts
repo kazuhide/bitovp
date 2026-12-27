@@ -30,6 +30,26 @@ export function withVerificationServer(
 			},
 		},
 		api: async (path, init) => {
+			if (
+				path.startsWith(`${LIVE_VERIFICATION_PATH}?`) &&
+				path.includes("&requestId=")
+			) {
+				const id = new URL(path, "http://test").searchParams.get("requestId");
+				const request = [execution.feed, execution.record].find(
+					(entry) => entry?.requestId === id,
+				);
+				return {
+					status: 200,
+					json: {
+						version: 1,
+						verificationId: execution.verificationId,
+						target: execution.target,
+						request,
+						...(request?.operation === "feed" &&
+							request.issuedId && { dispatch: "QUEUED" }),
+					},
+				};
+			}
 			if (path.startsWith(`${LIVE_VERIFICATION_PATH}?`))
 				return { status: 200, json: { version: 1, ...execution } };
 			if (path === LIVE_VERIFICATION_PATH) {

@@ -321,6 +321,44 @@ export class LiveExecutionSession {
 			(!current.record || !!current.record.issuedId)
 		);
 	}
+	// LIVE_ACCEPTED is committed with the feeder row, before enqueue.
+	// A lost reply needs positive delivery evidence for the same request.
+	private async confirmFeedDispatch(signal?: AbortSignal) {
+		const { verificationId, target, feed } = this.proof;
+		if (!feed?.issuedId || !target)
+			throw new Error("UNKNOWN: missing feed receipt");
+		signal?.throwIfAborted();
+		const params = new URLSearchParams({
+			verificationId,
+			requestId: feed.requestId,
+		});
+		const read = await this.api(
+			`${LIVE_VERIFICATION_PATH}?${params}`,
+			signal ? { signal } : undefined,
+		).catch(() => undefined);
+		const receipt = read?.json as {
+			version?: number;
+			verificationId?: string;
+			target?: unknown;
+			request?: unknown;
+			dispatch?: string;
+		} | null;
+		if (
+			read?.status !== 200 ||
+			receipt?.version !== 1 ||
+			!receipt.target ||
+			!receipt.request
+		)
+			throw new Error("UNKNOWN: no Live feed dispatch evidence");
+		if (
+			receipt.verificationId !== verificationId ||
+			!isDeepStrictEqual(receipt.target, target) ||
+			!isDeepStrictEqual(receipt.request, feed)
+		)
+			throw new Error("UNATTRIBUTED: Live feed dispatch changed identity");
+		if (receipt.dispatch !== "QUEUED" && receipt.dispatch !== "CLAIMED")
+			throw new Error("UNKNOWN: Live feed dispatch is unconfirmed");
+	}
 	async submit(
 		operation: "feed" | "record",
 		body: unknown,
@@ -349,7 +387,8 @@ export class LiveExecutionSession {
 		await this.refresh();
 		const issuedId = this.proof[operation]?.issuedId;
 		if (!response || response.status >= 500 || response.status === 408) {
-			if (issuedId)
+			if (issuedId) {
+				if (operation === "feed") await this.confirmFeedDispatch(signal);
 				return {
 					status: 200,
 					json:
@@ -357,6 +396,7 @@ export class LiveExecutionSession {
 							? { id: issuedId }
 							: { liveChannelRunId: target.runId, attemptId: issuedId },
 				};
+			}
 			if (!response)
 				throw new Error(
 					(failure instanceof Error ? `${failure.message} — ` : "") +
@@ -367,6 +407,7 @@ export class LiveExecutionSession {
 		}
 		if (response.status < 300) {
 			const receipt = response.json as {
+				replayed?: boolean;
 				id?: string;
 				attemptId?: string;
 				liveChannelRunId?: string;
@@ -383,6 +424,8 @@ export class LiveExecutionSession {
 				(operation === "record" && receipt?.liveChannelRunId !== target.runId)
 			)
 				throw new Error(`UNATTRIBUTED: ${operation} receipt changed identity`);
+			if (operation === "feed" && receipt?.replayed)
+				await this.confirmFeedDispatch(signal);
 		}
 		return response;
 	}

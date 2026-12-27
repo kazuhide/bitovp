@@ -20,7 +20,11 @@ import {
 } from "@/lib/server/http";
 import { liveWriteEnvelope } from "@/lib/server/live-mirror-gate";
 import { POST as feederAction } from "../../../feeder-sessions/[id]/actions/route";
-import { createFeeder } from "../../../feeder-sessions/handler";
+import {
+	createFeeder,
+	readFeederDispatch,
+	replayVerificationFeeder,
+} from "../../../feeder-sessions/handler";
 import { POST as channelAction } from "../../[id]/actions/route";
 import { requestRecording } from "../../[id]/live-to-vod/handler";
 import { POST as createChannel } from "../../route";
@@ -89,12 +93,22 @@ export async function GET(req: Request) {
 				(r) => r?.requestId === requestId,
 			);
 			if (!request) return jsonError(404, "Request not found");
-			return NextResponse.json({
-				version: 1,
-				verificationId: row.id,
-				target: execution.target,
-				request,
-			});
+			const dispatch =
+				request.operation === "feed" && request.issuedId && execution.target
+					? await readFeederDispatch(prisma, request.issuedId, execution.target)
+					: undefined;
+			return NextResponse.json(
+				{
+					version: 1,
+					verificationId: row.id,
+					target: execution.target,
+					request,
+					...(dispatch && {
+						dispatch: dispatch === "MISSING" ? "UNKNOWN" : dispatch,
+					}),
+				},
+				{ headers: { "Cache-Control": "no-store" } },
+			);
 		}
 		return NextResponse.json(
 			{
@@ -157,6 +171,45 @@ export async function POST(req: Request) {
 			if (data.action === "stop-feeder") {
 				if (!data.feederId || execution.feed?.issuedId !== data.feederId)
 					return conflict();
+				const id = data.feederId;
+				const current = await prisma.feederSession.findUnique({
+					where: { id },
+					select: {
+						id: true,
+						liveChannelId: true,
+						liveChannelRunId: true,
+						status: true,
+					},
+				});
+				if (
+					current?.id !== id ||
+					current.liveChannelId !== channelId ||
+					current.liveChannelRunId !== displayed.runId
+				)
+					return conflict();
+				if (current.status === "CREATED") {
+					// The queue might still be offline or the START reply in flight.
+					// Win against the worker's CREATED claim or leave its process to
+					// the ordinary Stop path. No process-gone timestamp is fabricated.
+					const retired = await prisma.feederSession.updateMany({
+						where: {
+							id,
+							liveChannelId: channelId,
+							liveChannelRunId: displayed.runId,
+							status: "CREATED",
+							ownerId: null,
+							ownerGeneration: 0,
+							publisherGeneration: 0,
+							publisherClaimedAt: null,
+							pid: null,
+							startedAt: null,
+							playbackDispatchedAt: null,
+						},
+						data: { status: "STOPPED", stoppedAt: new Date() },
+					});
+					if (retired.count === 1)
+						return NextResponse.json({ id, action: "stop", status: "STOPPED" });
+				}
 				return feederAction(internal(req, { action: "stop" }), {
 					params: Promise.resolve({ id: data.feederId }),
 				});
@@ -172,16 +225,14 @@ export async function POST(req: Request) {
 		const feed = verification.request.operation === "feed";
 		const replay = async () => {
 			const issued = await liveVerificationReceipt(prisma, verification);
-			if (issued)
-				return NextResponse.json(
-					feed
-						? { id: issued, replayed: true }
-						: {
-								attemptId: issued,
-								liveChannelRunId: displayed.runId,
-								replayed: true,
-							},
-				);
+			if (!issued) return;
+			return feed
+				? replayVerificationFeeder(prisma, issued, verification.target)
+				: NextResponse.json({
+						attemptId: issued,
+						liveChannelRunId: displayed.runId,
+						replayed: true,
+					});
 		};
 		const existing = await replay();
 		if (existing) return existing;

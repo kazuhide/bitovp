@@ -8,6 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "./route";
 
 const queueAdd = vi.fn();
+const queueGet = vi.fn();
+const getFeeder = vi.fn();
+const updateFeeder = vi.fn();
+const queued = (id: string, state = "waiting") => ({
+	id,
+	name: "feeder",
+	data: { feederSessionId: id, action: "start" },
+	getState: async () => state,
+});
 const seal = vi.fn();
 const stop = vi.fn();
 const create = vi.fn(async ({ data }) => data);
@@ -116,7 +125,13 @@ const prisma = {
 		findFirst: vi.fn(async () => ({ id: current.runId })),
 		updateMany: update,
 	},
-	feederSession: { count: vi.fn(async () => 0), create },
+	feederSession: {
+		count: vi.fn(async () => 0),
+		create,
+		findUnique: getFeeder,
+		update: updateFeeder,
+		updateMany: updateFeeder,
+	},
 	$queryRaw: vi.fn(async (sql: TemplateStringsArray) => {
 		expect(within).toBe(true);
 		expect(sql.join(" ")).toContain("FOR UPDATE");
@@ -142,7 +157,7 @@ vi.mock("@/lib/server/context", () => ({
 }));
 vi.mock("@/lib/server/queue", () => ({
 	getLiveChannelQueue: () => ({ add: queueAdd }),
-	getFeederQueue: () => ({ add: queueAdd }),
+	getFeederQueue: () => ({ add: queueAdd, getJob: queueGet }),
 }));
 vi.mock("@/lib/server/storage", () => ({
 	sealSourceIdentity: (...args: unknown[]) => seal(...args),
@@ -158,8 +173,8 @@ const journal = () =>
 const url = `http://test${LIVE_VERIFICATION_PATH}`;
 const post = (payload: unknown) =>
 	POST(new Request(url, { method: "POST", body: JSON.stringify(payload) }));
-async function prepare(operation: "feed" | "record") {
-	const body = operation === "feed" ? feed : record;
+async function prepare(operation: "feed" | "record", playbackMode = "ONCE") {
+	const body = operation === "feed" ? { ...feed, playbackMode } : record;
 	const request: LiveVerificationOperation = {
 		operation,
 		requestId: "request-1",
@@ -174,6 +189,16 @@ beforeEach(async () => {
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 	events.length = 0;
 	status = "RUNNING";
+	getFeeder.mockReset().mockImplementation(async ({ where }) => ({
+		id: where.id,
+		liveChannelId: channelId,
+		liveChannelRunId: runId,
+		status: "CREATED",
+		ownerGeneration: 0,
+		ownerId: null,
+	}));
+	queueGet.mockReset().mockImplementation(async (id) => queued(id));
+	updateFeeder.mockReset().mockResolvedValue({ count: 0 });
 	current = target;
 	switchAtLock = false;
 	seal.mockResolvedValue({ ok: true, identity: { etag: "e", size: 40 } });
@@ -278,21 +303,164 @@ describe("Live verification v1", () => {
 	});
 	it("recovers a concurrent receipt when the first submission occupies the channel during the retry", async () => {
 		const data = await prepare("feed");
+		const issued = "77777777-7777-4777-8777-777777777777";
 		prisma.feederSession.count
 			.mockResolvedValueOnce(0)
 			.mockResolvedValueOnce(0)
 			.mockImplementationOnce(async () => {
 				events.push({
 					eventType: "LIVE_ACCEPTED",
-					details: { ...data.request, issuedId: "issued-1" },
+					details: { ...data.request, issuedId: issued },
 				});
 				return 1;
 			});
 		const response = await post(data);
 		expect(response.status).toBe(200);
-		expect(await response.json()).toEqual({ id: "issued-1", replayed: true });
+		expect(await response.json()).toEqual({ id: issued, replayed: true });
 		expect(create).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it.each([
+		"waiting",
+		"claimed",
+		"claimed and queue unavailable",
+	])("checks the exact LOOP start after Redis loses a reply (%s)", async (mode) => {
+		const data = await prepare("feed", "LOOP");
+		queueAdd.mockRejectedValueOnce(new Error("acknowledgement lost"));
+		if (mode !== "waiting") {
+			getFeeder.mockImplementation(async ({ where }) => ({
+				id: where.id,
+				liveChannelId: channelId,
+				liveChannelRunId: runId,
+				status: "PUSHING",
+				ownerGeneration: 1,
+				ownerId: "worker",
+			}));
+			if (mode === "claimed and queue unavailable")
+				queueGet.mockRejectedValue(new Error("redis unavailable"));
+			else queueGet.mockResolvedValue(null);
+		}
+		const response = await post(data);
+		const id = (await journal().load()).feed?.issuedId;
+		expect(id).toBeTruthy();
+		expect(updateFeeder).not.toHaveBeenCalled();
+		expect(response.status).toBeLessThan(300);
+		expect(await response.json()).toMatchObject({ id });
+		expect(queueGet).toHaveBeenCalledWith(id);
+		expect(getFeeder).toHaveBeenCalledWith(
+			expect.objectContaining({ where: { id } }),
+		);
+		const receipt = await GET(
+			new Request(
+				`${url}?verificationId=${verificationId}&requestId=request-1`,
+			),
+		);
+		expect(await receipt.json()).toMatchObject({
+			request: { issuedId: id },
+			dispatch: mode === "waiting" ? "QUEUED" : "CLAIMED",
+		});
+		expect((await post(data)).status).toBe(200);
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(queueAdd).toHaveBeenCalledTimes(1);
+	});
+	it.each([
+		"missing",
+		"queue unavailable",
+		"wrong job",
+		"wrong payload",
+		"stop job",
+		"wrong airing",
+		"terminal",
+		"failed",
+		"completed",
+		"unknown",
+	])("retains ownership but never acknowledges or repeats an unproven LOOP start (%s)", async (mode) => {
+		const data = await prepare("feed", "LOOP");
+		queueAdd.mockRejectedValueOnce(new Error("timeout"));
+		queueGet.mockImplementation(async (id: string) => {
+			if (mode === "missing") return undefined;
+			if (mode === "queue unavailable") throw new Error("unavailable");
+			if (mode === "wrong job") return { ...queued(id), id: "other" };
+			if (mode === "wrong payload")
+				return {
+					...queued(id),
+					data: { feederSessionId: "other", action: "start" },
+				};
+			if (mode === "stop job")
+				return { ...queued(id), data: { feederSessionId: id, action: "stop" } };
+			return queued(
+				id,
+				["terminal", "wrong airing"].includes(mode) ? "waiting" : mode,
+			);
+		});
+		if (["terminal", "wrong airing"].includes(mode))
+			getFeeder.mockImplementation(async ({ where }) => ({
+				id: where.id,
+				liveChannelId: channelId,
+				liveChannelRunId: mode === "wrong airing" ? "other" : runId,
+				status: mode === "terminal" ? "STOPPED" : "CREATED",
+				ownerGeneration: 0,
+				ownerId: null,
+			}));
+		const response = await post(data);
+		const id = (await journal().load()).feed?.issuedId;
+		expect(id).toBeTruthy();
+		expect(updateFeeder).not.toHaveBeenCalled();
+		expect(response.status).toBe(503);
+		expect((await post(data)).status).toBe(503);
+		const receipt = await GET(
+			new Request(
+				`${url}?verificationId=${verificationId}&requestId=request-1`,
+			),
+		);
+		expect(await receipt.json()).toMatchObject({
+			request: { issuedId: id },
+			dispatch: "UNKNOWN",
+		});
+		expect(queueAdd).toHaveBeenCalledTimes(1);
+		expect(create).toHaveBeenCalledTimes(1);
+		const changed = mode === "wrong airing";
+		if (!changed)
+			stop.mockResolvedValueOnce(new Response(null, { status: 202 }));
+		const responseToStop = await post({
+			action: "stop-feeder",
+			verificationId,
+			target,
+			feederId: id,
+		});
+		expect(responseToStop.status).toBe(changed ? 409 : 202);
+		expect(stop).toHaveBeenCalledTimes(changed ? 0 : 1);
+	});
+	it("retires an unclaimed verification start under the worker's CREATED fence even if Redis stays down", async () => {
+		const data = await prepare("feed", "LOOP");
+		queueAdd.mockRejectedValueOnce(new Error("lost"));
+		queueGet.mockRejectedValue(new Error("unavailable"));
+		expect((await post(data)).status).toBe(503);
+		const id = (await journal().load()).feed?.issuedId;
+		updateFeeder.mockResolvedValueOnce({ count: 1 });
+		const response = await post({
+			action: "stop-feeder",
+			verificationId,
+			target,
+			feederId: id,
+		});
+		expect(response.status).toBe(200);
+		expect(updateFeeder).toHaveBeenCalledExactlyOnceWith({
+			where: expect.objectContaining({
+				id,
+				liveChannelId: channelId,
+				liveChannelRunId: runId,
+				status: "CREATED",
+				ownerId: null,
+				ownerGeneration: 0,
+				publisherGeneration: 0,
+				startedAt: null,
+				pid: null,
+			}),
+			data: { status: "STOPPED", stoppedAt: expect.any(Date) },
+		});
+		expect(stop).not.toHaveBeenCalled();
+		expect(queueAdd).toHaveBeenCalledTimes(1);
 	});
 	it("refuses switching to B while sealing the source", async () => {
 		const data = await prepare("feed");

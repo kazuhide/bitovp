@@ -30,6 +30,7 @@ vi.mock("@/lib/server/context", () => ({
 			feederSession: {
 				create: sessionCreate,
 				update: sessionUpdate,
+				updateMany: sessionUpdate,
 				findMany: sessionFindMany,
 				findUnique: sessionFindUnique,
 				count: sessionCount,
@@ -129,6 +130,7 @@ beforeEach(() => {
 	sessionCreate.mockImplementation(async ({ data }) => ({
 		id: data.id ?? SESSION_ID,
 		liveChannelId: data.liveChannelId,
+		liveChannelRunId: data.liveChannelRunId,
 		status: data.status,
 		protocol: data.protocol,
 		playbackMode: data.playbackMode,
@@ -824,16 +826,50 @@ describe("POST /api/feeder-sessions", () => {
 		expect(getCredential).toHaveBeenCalledWith(SRT_CRED_ID);
 	});
 
-	it("marks the row ERROR when enqueueing fails (recreate hint — no start action)", async () => {
+	it("retires only an unclaimed ordinary LOOP with no start job, using the same CREATED fence as the worker", async () => {
 		queueAdd.mockRejectedValueOnce(new Error("redis down"));
+		sessionFindUnique.mockResolvedValueOnce({
+			id: SESSION_ID,
+			liveChannelId: CHANNEL_ID,
+			liveChannelRunId: "run-1",
+			status: "CREATED",
+			ownerGeneration: 0,
+			ownerId: null,
+		});
+		sessionUpdate.mockResolvedValueOnce({ count: 1 });
 		const res = await POST(postRequest(rtmpBody));
 		expect(res.status).toBe(500);
+		expect(queueGetJob).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
 		expect(sessionUpdate).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { id: SESSION_ID },
+				where: expect.objectContaining({
+					id: SESSION_ID,
+					status: "CREATED",
+					ownerId: null,
+					ownerGeneration: 0,
+				}),
 				data: expect.objectContaining({ status: "ERROR" }),
 			}),
 		);
+	});
+	it("preserves an ordinary LOOP when dispatch cannot be read or the worker wins the claim race", async () => {
+		queueAdd
+			.mockRejectedValueOnce(new Error("lost ack"))
+			.mockRejectedValueOnce(new Error("lost ack"));
+		sessionFindUnique.mockResolvedValue({
+			id: SESSION_ID,
+			liveChannelId: CHANNEL_ID,
+			liveChannelRunId: "run-1",
+			status: "CREATED",
+			ownerGeneration: 0,
+			ownerId: null,
+		});
+		queueGetJob.mockRejectedValueOnce(new Error("connection dropped"));
+		expect((await POST(postRequest(rtmpBody))).status).toBe(503);
+		expect(sessionUpdate).not.toHaveBeenCalled();
+		sessionUpdate.mockResolvedValueOnce({ count: 0 });
+		expect((await POST(postRequest(rtmpBody))).status).toBe(503);
+		expect(sessionUpdate).toHaveBeenCalledTimes(1);
 	});
 });
 

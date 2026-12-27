@@ -817,7 +817,9 @@ source validation, EOF evidence and encoder shutdown.
 The paid verification runner uses the operator-only
 `/api/live-channels/verification/v1` protocol for creation, recording and
 stops. A GET with `verificationId` and `requestId` reads an existing receipt
-without submitting work. The feeder list accepts `snapshot=1` together with
+without submitting work. For LOOP inputs check the dispatch state before
+considering the request delivered. On `FEEDER_ENQUEUE_UNCONFIRMED`, check
+the existing feeder and avoid creating another session. The feeder list accepts `snapshot=1` together with
 `liveChannelId` and `queue=1` to return a generation and total across cursor
 pages. See [Live execution and recovery](VERIFY-ENVIRONMENT.md#live-execution-and-recovery).
 
@@ -837,13 +839,20 @@ link is the viewer's edge, not proof that the encoder is publishing.
 # storage inspection the worker runs on it.
 #
 # 1. preflight — 202 {status:"PENDING", inspectionId} while the inspection runs
-#    (poll the same call); 200 {status:"DONE", verdict, differences, probe, ...}
+#    Poll with the returned inspectionId at the top level, alongside
+#    bitmovinAccountId and source (or input). Keep this ID on registration.
+#    A 200 response carries {status:"DONE", verdict, differences, probe, ...}
 #    once it lands. verdict ∈ OK | INCOMPATIBLE | UNVERIFIED; UNVERIFIED carries
 #    `standDown` (NO_INGEST_REFERENCE, NO_PROBE, NO_CREDENTIAL, INPUT_UNRESOLVED,
 #    INSPECTION_FAILED) and a `note`. Nothing is created at Bitmovin.
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
   --data '{"bitmovinAccountId":"<accountId>","source":{"credentialId":"<credId>","bucket":"in","key":"slates/brb.mp4"}}' \
   "https://ovp.example.com/api/live-channels/<id>/insertable-content/preflight"
+#    Poll only the original inspection while pending, including after
+#    QUEUE_ACK_UNCONFIRMED. Wait for DONE and check the verdict and code.
+#    To recheck after a terminal delivery failure or a changed selection,
+#    send the previous inspectionId and reselect=true to preflight.
+#    Use the new ID returned by that call. A code blocks registration.
 # 2. register — `content.source` (the server mints the Bitmovin input from the
 #    vaulted credential) OR the raw `content.inputs:[{inputId,inputPath}]`,
 #    exactly one of the two. A leading "/" on the path is stripped and echoed
@@ -860,7 +869,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/jso
 #    file, or a raw `inputs` mismatch (an MKV blocks), is 422
 #    SLATE_INCOMPATIBLE.
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
-  --data '{"bitmovinAccountId":"<accountId>","content":{"name":"brb","source":{"credentialId":"<credId>","bucket":"in","key":"slates/brb.mp4"}}}' \
+  --data '{"bitmovinAccountId":"<accountId>","inspectionId":"<inspectionId>","content":{"name":"brb","source":{"credentialId":"<credId>","bucket":"in","key":"slates/brb.mp4"}}}' \
   "https://ovp.example.com/api/live-channels/<id>/insertable-content"
 ```
 

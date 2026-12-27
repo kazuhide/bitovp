@@ -42,8 +42,8 @@ const bodySchema = z
  * BEFORE the register button enables.
  *
  * Idempotent and poll-friendly: the first call adopts the object's latest
- * inspection or starts one and answers `PENDING` with its id; later calls
- * answer `PENDING` while it runs and `DONE` with the verdict once it lands.
+ * inspection or starts one. Later calls must carry the same inspectionId
+ * until a DONE verdict or an explicit recheck of that selection.
  * Nothing is created at Bitmovin. RUNNING-gated like the registration it
  * precedes, because the ingest reference is the running encoder's.
  *

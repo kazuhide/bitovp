@@ -112,6 +112,14 @@ target and request digest with the ledger. A missing ID or unreadable
 receipt leaves cleanup unresolved. Keep the intent open and investigate the
 original queue and provider state without issuing a second request.
 
+The feeder ID is reserved before the queue acknowledges the start. For a
+lost reply, require `dispatch` to be `QUEUED` or `CLAIMED` on the matching
+receipt. A database ID alone cannot confirm delivery. If the feeder was
+stopped before the first claim, the snapshot can show `stoppedBeforeClaim`.
+This can establish cleanup only when the queue is drained and the recorded
+session and airing match. It supplies no evidence of playback. A process
+that started still requires a recorded `processGoneAt`.
+
 A recording must finish on its original airing and attempt. Cleanup checks
 all feeder pages against the same list generation and count, including a
 closing read. Every accepted feeder must be present, stopped, proven gone

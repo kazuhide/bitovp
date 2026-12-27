@@ -15,16 +15,16 @@ import {
 	isLocalGpuEnabled,
 	type LiveCaptureTarget,
 	type LiveChannelPlan,
+	type LiveScoring,
 	type LoopProfile,
 	type LoopTimeline,
 	loopProfileSchema,
 	maskedOutputFrames,
-	type PooledMetrics,
 	parseVmafJson,
-	poolFrames,
 	redactSecrets,
 	resolveAvcHardware,
 	type SegmentAlignmentResult,
+	scoreLiveFrames,
 	sourceMaskOf,
 	timelineFromProfile,
 	type VmafCommandOptions,
@@ -101,7 +101,7 @@ import {
  *      equal-offset segments, split at the ring wrap so no piece reads across
  *      a loop transition, and join them (concat demuxer, copy).
  *   5. SCORE    — run libvmaf(distorted, reference), pool only the included,
- *      unmasked frames (`poolFrames`), and store a VmafResult with the
+ *      aligned samples with a known reference, and store a VmafResult with the
  *      per-frame array (gzip) AND the live alignment metadata (timeline,
  *      segments, reference runs, masked/excluded counts, capture selection,
  *      drift) in pooled.live.
@@ -354,8 +354,9 @@ export type LiveMetadata = {
 	masked: { frames: number; share: number };
 	/** Segments (and their frames) left out for low confidence. */
 	excluded: { segments: number[]; frames: number };
-	/** True when no segment aligned and every unmasked frame was pooled under the window's best offset. */
-	pooledWithoutAlignment: boolean;
+	/** Historical fallback only. Current writers never produce an unaligned aggregate. */
+	pooledWithoutAlignment: false;
+	scoring: LiveScoring;
 	/** Frames that reached the pooled metrics. */
 	includedFrames: number;
 	/** Output frames libvmaf never scored (subsampling stride, or a short decode — warned). */
@@ -1089,6 +1090,10 @@ function createLiveVmafProcessorRun(
 			const lowConfidence =
 				alignment.confidence < LOW_CONFIDENCE_THRESHOLD || !agreeingMajority;
 			const warnings: string[] = [...args.inheritedWarnings];
+			const cautions: string[] = [];
+			if (args.inheritedWarnings.length) cautions.push("reference-period");
+			if (lowConfidence) cautions.push("low-confidence");
+			if (alignment.drift.detected) cautions.push("drift");
 			if (lowConfidence) {
 				const spread = alignment.drift.maxDriftFrames;
 				warnings.push(
@@ -1107,6 +1112,7 @@ function createLiveVmafProcessorRun(
 			if (measuredPeriodFrames !== null) {
 				const residue = measuredPeriodFrames % timeline.frames;
 				if (Math.min(residue, timeline.frames - residue) > 1) {
+					cautions.push("period-mismatch");
 					warnings.push(
 						`The output repeats every ${measuredPeriodFrames} frames but the pushed reference repeats every ${timeline.frames} — the reference period may be wrong (row #256).`,
 					);
@@ -1272,46 +1278,41 @@ function createLiveVmafProcessorRun(
 					const excludedSegments = alignment.segments
 						.filter((seg) => !seg.included)
 						.map((seg) => seg.index);
-					const noSegmentIncluded = alignment.includedSegments === 0;
-					if (noSegmentIncluded) {
-						// Nothing aligned confidently: score every unmasked frame and say
-						// so — a bogus alignment is surfaced, never trusted .
-						warnings.push(
-							"No segment aligned with confidence; every unmasked frame was pooled under the window's best offset.",
-						);
-					}
-					const include = new Array<boolean>(distortedFrames).fill(false);
+					const aligned = new Array<boolean>(distortedFrames).fill(false);
 					for (const seg of alignment.segments) {
-						if (!seg.included && !noSegmentIncluded) {
-							continue;
-						}
-						for (let i = seg.frameStart; i < seg.frameEnd; i++) {
-							include[i] = !masked[i];
-						}
+						if (seg.included) aligned.fill(true, seg.frameStart, seg.frameEnd);
 					}
-					// Grid identity (rev427 re-review Q3): `include` is over the distorted
-					// signature grid (`fps` alone), `frameNum` over libvmaf's own decode
-					// of the same clip through the same fps conform, after
-					// `setpts=PTS-STARTPTS`. The two grids hold the same frames because
-					// each pass reads the clip's video alone: FFmpeg times an fMP4 clip
-					// from its first frame, which is the clip's start, and starts an
-					// MPEG-TS clip, which can hold audio, at the streams that it reads.
-					// A run that scored fewer frames than the grid (by more than the
-					// subsample stride) is said out loud.
+					// The signature pass and libvmaf use the same fps conform. Index
+					// by frameNum, never by the ordinal of a subsampled score.
 					const stride = Math.max(1, deps.subsample ?? 1);
-					const lastScored = parsed.frames.reduce(
-						(acc, frame) => Math.max(acc, frame.frameNum),
-						-1,
-					);
-					if (lastScored < distortedFrames - stride) {
+					const { scoring, pooled: summary } = scoreLiveFrames({
+						frames: parsed.frames,
+						inferredFrameNumbers: parsed.inferredFrameNumbers,
+						stride,
+						masked,
+						aligned,
+						cautions,
+						window: {
+							comparable: false,
+							disjoint: false,
+							include: aligned,
+							commonSeconds: null,
+							reasons: [],
+						},
+					});
+					if (!scoring.included) {
 						warnings.push(
-							`libvmaf scored frames up to ${lastScored} of a ${distortedFrames}-frame window — ${distortedFrames - 1 - lastScored} frames at the tail were not scored.`,
+							"No verified samples remain. Frame scores are retained for diagnosis only.",
+						);
+					} else if (scoring.status === "reference") {
+						warnings.push(
+							"Only the verified samples within this capture contribute to the estimate. Comparisons are unavailable.",
 						);
 					}
-					const pooledFrames = poolFrames(parsed.frames, include);
-					const pooled = pooledFrames.pooled as PooledMetrics & {
-						live?: LiveMetadata;
-					};
+					if (scoring.missing)
+						warnings.push(
+							`${scoring.missing} expected output samples were not scored.`,
+						);
 					const live: LiveMetadata = {
 						mode: "LIVE",
 						alignmentVersion: 2,
@@ -1342,18 +1343,14 @@ function createLiveVmafProcessorRun(
 							frames: maskedCount,
 							share: distortedFrames === 0 ? 0 : maskedCount / distortedFrames,
 						},
-						// Under the no-segment fallback nothing is kept out, so nothing is
-						// listed as excluded; the per-segment `included` flags and
-						// `pooledWithoutAlignment` say that no segment aligned.
-						excluded: noSegmentIncluded
-							? { segments: [], frames: 0 }
-							: {
-									segments: excludedSegments,
-									frames: distortedFrames - alignment.includedFrames,
-								},
-						pooledWithoutAlignment: noSegmentIncluded,
-						includedFrames: pooledFrames.includedFrames,
-						unscoredFrames: pooledFrames.unscoredFrames,
+						excluded: {
+							segments: excludedSegments,
+							frames: distortedFrames - alignment.includedFrames,
+						},
+						pooledWithoutAlignment: false,
+						scoring,
+						includedFrames: scoring.included,
+						unscoredFrames: scoring.total - scoring.scored,
 						measuredPeriodFrames,
 						captureSelection: clip.selection,
 						// The job's single sealed window, identical on every rendition (row
@@ -1361,7 +1358,7 @@ function createLiveVmafProcessorRun(
 						captureWindow: window,
 						...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
 					};
-					pooled.live = live;
+					const pooled = { ...summary, live };
 					// An aligned spool is the actual scoring input, distinct from the original
 					// feeder object. Never imply version pinning from a local hash alone.
 					const alignedReference = await verifiedFileIdentity(

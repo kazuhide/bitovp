@@ -808,10 +808,54 @@ describe("createLiveVmafProcessor", () => {
 		const live = (t.results[0]?.pooled as Row).live as Row;
 		expect(live.lowConfidence).toBe(true);
 		expect(typeof live.warning).toBe("string");
-		// rev428 nit: no segment aligned, so the record says the frames were
-		// pooled without an alignment and lists nothing as excluded.
-		expect(live.pooledWithoutAlignment).toBe(true);
-		expect(live.excluded).toEqual({ segments: [], frames: 0 });
+		// The full diagnostic series survives, but an unaligned window
+		// cannot produce a score, even if libvmaf emitted numeric values.
+		expect(live.pooledWithoutAlignment).toBe(false);
+		expect(live.excluded).toEqual({ segments: [0], frames: 8 });
+		expect(live.scoring).toMatchObject({
+			status: "unavailable",
+			included: 0,
+			scored: 5,
+			counts: { unaligned: 5 },
+		});
+		expect(t.results[0]?.pooled).not.toHaveProperty("mean");
+		const raw = JSON.parse(
+			gunzipSync(t.results[0]?.framesGzip as Uint8Array).toString(),
+		);
+		expect(raw).toHaveLength(5);
+	});
+
+	it("retains a rejected black segment for diagnosis, excluding it from all pooled metrics", async () => {
+		const sourceSig = [
+			10, 80, 30, 60, 20, 70, 40, 50, 32, 86, 55, 1, 69, 75, 41, 84, 28, 6,
+		];
+		const plan = livePlan();
+		const muxing = (plan.muxings as { segmentLength: number }[])[0];
+		if (muxing) muxing.segmentLength = 0.2;
+		const t = setup({
+			plan,
+			sourceSig,
+			distortedSig: sourceSig.map((n, i) => (i >= 6 && i < 12 ? 5 : n)),
+			vmafScores: sourceSig.map((_, i) => (i < 6 ? 96 : i < 12 ? 0 : 94)),
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.results[0]?.pooled).toMatchObject({
+			mean: 95,
+			min: 94,
+			worstFrame: { frameNum: 12 },
+			live: {
+				scoring: {
+					status: "reference",
+					included: 12,
+					scored: 18,
+					counts: { unaligned: 6 },
+				},
+			},
+		});
+		const raw = JSON.parse(
+			gunzipSync(t.results[0]?.framesGzip as Uint8Array).toString(),
+		);
+		expect(raw[6]).toEqual({ frameNum: 6, vmaf: 0 });
 	});
 
 	it("feeds the captured clip to libvmaf as a plain input — never a concat list (ledger #210)", async () => {

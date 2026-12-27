@@ -253,16 +253,18 @@ async function findCredentialForObject(
 ): Promise<CredentialSummary | "mismatch" | null> {
 	const candidates = boundId
 		? [await ctx.credentials.get(boundId)]
-		: (await ctx.credentials.list())
-				.filter((c) => isSlateSupportedProvider(c.provider))
-				.slice(0, LEGACY_CREDENTIAL_SEARCH_CAP);
-	let matched = false;
+		: (await ctx.credentials.list()).filter((c) =>
+				isSlateSupportedProvider(c.provider),
+			);
+	// Only a compatible storage location consumes a remote probe.
+	let probes = 0;
 	for (const candidate of candidates) {
+		if (probes >= LEGACY_CREDENTIAL_SEARCH_CAP) break;
 		let browser: Awaited<ReturnType<typeof browserForCredentialId>> = null;
 		try {
 			if (!candidate || !(await input.matches(ctx, candidate))) continue;
 			if (boundId) return candidate;
-			matched = true;
+			probes += 1;
 			browser = await browserForCredentialId(ctx, candidate.id, undefined, {
 				expectedCredential: candidate,
 			});
@@ -279,7 +281,7 @@ async function findCredentialForObject(
 			browser?.dispose?.();
 		}
 	}
-	return !matched && candidates.length ? "mismatch" : null;
+	return probes === 0 && candidates.length ? "mismatch" : null;
 }
 
 function unverified(

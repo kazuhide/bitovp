@@ -1233,11 +1233,18 @@ describe("existing provider input location", () => {
 		});
 		const other = stored("AZURE_BLOB", { accountName: "other" }, INPUT_ID);
 		const target = stored("AZURE_BLOB", { accountName: "target" });
-		credentialList.mockResolvedValue([other, target]);
+		credentialList.mockResolvedValue([
+			...Array.from({ length: 8 }, (_, i) => ({
+				...other,
+				id: `unrelated-${i}`,
+			})),
+			target,
+		]);
 		credentialGet.mockImplementation(async (id) =>
 			id === target.id ? target : other,
 		);
 		expect((await register()).status).toBe(201);
+		expect(listObjects).toHaveBeenCalledOnce();
 		expect(inspectionFindFirst).toHaveBeenCalledWith(
 			expect.objectContaining({
 				where: {
@@ -1248,6 +1255,22 @@ describe("existing provider input location", () => {
 			}),
 		);
 		expect(contentCreate).toHaveBeenCalledOnce();
+	});
+	it("limits remote probes to eight compatible credentials", async () => {
+		inputTypeGet.mockResolvedValue({ type: "AZURE" });
+		azureGet.mockResolvedValue({
+			container: SOURCE.bucket,
+			accountName: "target",
+		});
+		credentialList.mockResolvedValue(
+			Array.from({ length: 10 }, (_, i) =>
+				stored("AZURE_BLOB", { accountName: "target" }, `compatible-${i}`),
+			),
+		);
+		listObjects.mockResolvedValue({ objects: [] });
+		await check();
+		expect(listObjects).toHaveBeenCalledTimes(8);
+		expect(inspectionCreate).not.toHaveBeenCalled();
 	});
 	it.each([
 		{ host: "different.example.org" },

@@ -344,21 +344,19 @@ export async function resolveLiveFeed(
 	return { credentialId, bucket: config.inputBucket, key: config.sourceObject };
 }
 
-/** Validate ONCE before spending a slot. There is no await between
- * validation, reservation and dispatch, including for concurrent callers. */
+/** Validate every rewrite before spending a slot. LOOP mirrors can also
+ * collapse to one destination. Keep validation and reservation synchronous. */
 export function admitLiveSpend(
 	input: Parameters<typeof prepareLiveScenarioForRun>[0],
 	spend: ReturnType<typeof createSubmitBudget>["spend"],
 ) {
-	if (input.feedOnce) {
-		try {
-			prepareLiveScenarioForRun(input);
-		} catch (error) {
-			return {
-				verdict: "INVALID" as const,
-				reason: `live preparation failed: ${error instanceof Error ? error.message : String(error)}`,
-			};
-		}
+	try {
+		prepareLiveScenarioForRun(input);
+	} catch (error) {
+		return {
+			verdict: "INVALID" as const,
+			reason: `live preparation failed: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 	const slot = spend();
 	return slot.ok

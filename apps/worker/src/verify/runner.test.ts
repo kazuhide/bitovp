@@ -166,6 +166,54 @@ it("refuses missing or rotated ONCE sources in rehearsal and before spending the
 	expect(budget.spent()).toBe(1);
 });
 
+it.each([
+	false,
+	true,
+])("preserves the only LOOP slot after a mirror rewrite collapses S3 destinations (publicRead=%s)", (publicRead) => {
+	const plan = loadScenarios().find(
+		(s) => s.name === "live-rtmp-simple",
+	)?.livePlan;
+	const origin = plan?.outputs[0];
+	if (!plan || origin?.kind !== "S3")
+		throw new Error("Expected a Live S3 origin");
+	const input = {
+		plan,
+		rewrite: {
+			bitmovinAccountId: "11111111-1111-4111-8111-111111111111",
+			credentialId: "22222222-2222-4222-8222-222222222222",
+			outputBucket: "verify-out",
+			prefix: "verify/RUN/scenario/",
+			publicRead,
+		},
+		feedSeconds: 45,
+		startTimeoutSec: 60,
+	};
+	const mirrored = {
+		...input,
+		plan: {
+			...plan,
+			outputs: [
+				...plan.outputs,
+				{ ...origin, key: "copy", bucket: "distinct-copy" },
+			],
+			deliveryMirrors: [{ outputKey: "copy" }],
+		},
+	};
+	const budget = createSubmitBudget(1);
+	expect(admitLiveSpend(mirrored, budget.spend)).toMatchObject({
+		verdict: "INVALID",
+		reason: expect.stringMatching(/mirror.*storage/i),
+	});
+	expect(budget.spent()).toBe(0);
+	expect(admitLiveSpend(input, budget.spend)).toBeUndefined();
+	expect(budget.spent()).toBe(1);
+	expect(admitLiveSpend(input, budget.spend)).toMatchObject({
+		verdict: "SKIP",
+		reason: expect.stringMatching(/max-submits/),
+	});
+	expect(budget.spent()).toBe(1);
+});
+
 it("keeps the only paid slot for a runnable ONCE scenario", () => {
 	const budget = createSubmitBudget(1);
 	const scenarios = loadScenarios();

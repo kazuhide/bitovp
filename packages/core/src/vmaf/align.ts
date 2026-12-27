@@ -656,7 +656,7 @@ export type SegmentAlignment = {
 	 * reads a small value here whatever its own candidate saw).
 	 */
 	comparableAtWindowOffset: number;
-	/** A unique motion match contradicted a tentative isolated-frame fit. */
+	/** A unique motion or enriched match contradicted the luma fit. */
 	motionConflict?: true;
 	/** Output index omitted only from the phase estimate, never from VMAF. */
 	isolatedFrame?: number;
@@ -669,6 +669,8 @@ export type SegmentAlignOptions = {
 	recoverIsolatedFrame?: boolean;
 	/** Optional frame differences for confirming a noisy isolated-frame retry. */
 	isolatedMotion?: { source: number[]; distorted: number[] };
+	/** Live enriched pass only. Cross-check luma retries on the same grid. */
+	verifyLuma?: readonly SegmentAlignment[];
 	/** Do not fit or pool segments with contradictory independent evidence. */
 	excludedSegments?: ReadonlySet<number>;
 	/** Only this half-open portion can contribute offsets, drift and confidence. */
@@ -936,6 +938,9 @@ export function alignLoopedSegments(
 	}
 	const threshold = options.includeThreshold ?? DEFAULT_INCLUDE_CONFIDENCE;
 	const allowRecovery = options.recoverIsolatedFrame && !mask?.some(Boolean);
+	const check = options.verifyLuma;
+	if (check && (options.recoverIsolatedFrame || mask?.some(Boolean)))
+		throw Error("Luma retries require an unmasked enriched pass");
 	const motion = options.isolatedMotion;
 	const usableMotion =
 		allowRecovery &&
@@ -973,22 +978,32 @@ export function alignLoopedSegments(
 				break;
 			}
 		}
+		const luma = check?.[index];
+		if (check && (luma?.frameStart !== start || luma.frameEnd !== end))
+			throw Error("Mismatched luma segment boundaries");
+		// The difference at this cut includes the previous picture. Never
+		// align a frozen neighbour on a single transition out of a defect.
+		const previous = check?.[index - 1];
+		const fitStart =
+			previous?.isolatedFrame === start - 1 || previous?.motionConflict
+				? start + 1
+				: start;
 		// A slice shorter than the absolute floor (a 3-frame tail) never
 		// aligns on its own, masked or not — see MIN_COMPARABLE_FRAMES.
 		const best =
-			!eligible || end - start < MIN_COMPARABLE_FRAMES
+			!eligible || end - fitStart < MIN_COMPARABLE_FRAMES
 				? {
 						offset: 0,
 						dist: Number.POSITIVE_INFINITY,
 						ncc: 0,
 						secondNcc: Number.NEGATIVE_INFINITY,
-						comparable: eligible ? end - start : 0,
+						comparable: eligible ? end - fitStart : 0,
 					}
 				: bestOffsetOverSlice(
 						distortedSignatures,
 						sourceSignatures,
 						offsets,
-						start,
+						fitStart,
 						end,
 						mask,
 					);
@@ -1007,21 +1022,46 @@ export function alignLoopedSegments(
 						usableMotion,
 					)
 				: undefined;
-		segments.push({
+		const direct: SegmentAlignment = {
 			index,
 			frameStart: start,
 			frameEnd: end,
 			offset: mod(best.offset, f),
 			confidence,
-			comparableFrames: best.comparable,
+			// Only the fit loses the transition. Its picture still has a
+			// reference on this unmasked timeline and is scored as usual.
+			comparableFrames: best.comparable + (eligible ? fitStart - start : 0),
 			comparableAtWindowOffset: 0, // filled once the window offset is known
 			...recovered,
 			included:
 				eligible &&
 				(confidence >= threshold || recovered?.isolatedFrame !== undefined),
-		});
+		};
+		// Choosing one entire window by confidence rewards dropping a
+		// disagreeing run. Resolve each pair before computing window stats.
+		// Keep confirmed retries and their frame numbers even on agreement.
+		if (
+			eligible &&
+			luma &&
+			(luma.motionConflict ||
+				(luma.included && direct.included && luma.offset !== direct.offset))
+		) {
+			segments.push({
+				...direct,
+				included: false,
+				motionConflict: true,
+				confidence: 0,
+				comparableFrames: 0,
+			});
+		} else if (eligible && luma && (luma.included || !direct.included)) {
+			segments.push({ ...luma });
+		} else {
+			segments.push(direct);
+		}
 		start = end;
 	}
+	if (check && segments.length !== check.length)
+		throw Error("Mismatched number of segments");
 	const included = segments.filter((seg) => seg.included);
 
 	let offset: number;

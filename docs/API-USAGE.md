@@ -1049,8 +1049,14 @@ those samples. Use the export for exact frame-level analysis.
   luma and motion each uniquely select the same offset and at least one
   signal rules out each alternative at the usual threshold. The opposite
   half still needs a strong motion match on its own.
-  If an intact motion match contradicts the retry, `signature-conflict`
-  excludes that segment from scoring and keeps the row out of comparisons.
+  In a window with a retry, the two fits are checked per segment before
+  calculating window confidence and drift. When the fits disagree on a
+  segment's offset, `signature-conflict` excludes that segment from scoring
+  and keeps the row out of comparisons. A verified neighbouring segment
+  can still contribute, including when only motion distinguishes it.
+  A transition out of a damaged last picture cannot establish the next
+  segment's offset. `live.signatureMode` is `enriched` when the fallback
+  supplies a match. Confirmed retries retain their `isolatedFrame` marker.
 - `live.captureSelection.timing.decodedFrames` counts decoded output pictures
   before conversion to the scoring frame rate. `capture-frame-rate-conversion`
   means a dropped or repeated frame is possible, even if totals agree.

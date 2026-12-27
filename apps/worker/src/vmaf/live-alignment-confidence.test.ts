@@ -335,3 +335,128 @@ describe.each(rates)("Live signature controls at %d fps", (fps) => {
 		expect(result.drift.detected).toBe(true);
 	});
 });
+
+describe("direct evidence next to a recovered first picture", () => {
+	function fit(second: "conflict" | "flat" | "drift") {
+		// The edge=0 case from align.isolated.test.ts. Offsets 60 and 120
+		// each resemble the damaged half on only one of the two signals.
+		let seed = 7753;
+		const samples = Array.from({ length: 360 }, () => {
+			seed = (seed * 16807) % 2147483647;
+			return 82 + (seed % 1500) / 1000;
+		});
+		const luma = samples.slice(0, 180);
+		const motion = samples.slice(180);
+		const first = luma.slice(0, 60);
+		for (let i = 0; i < 30; i++) {
+			const noise = i % 2 === 0 ? 0.075 : -0.075;
+			first[i] = (luma[i] as number) + noise;
+			luma[i + 60] = (luma[i] as number) - noise / 5;
+			motion[i + 120] = (motion[i] as number) - noise / 5;
+		}
+		first[0] = 16;
+		const source = luma.map((yavg, i) => ({
+			yavg,
+			ydif: 100 - (motion[i] as number) / 2,
+		}));
+		const capture = source.slice(0, 120).map((_, i) => {
+			const yavg =
+				i < 60
+					? (first[i] as number)
+					: second === "flat"
+						? 82.75
+						: (luma[i + 2] as number);
+			// YAVG + 2 * YDIF is exactly the chosen reference sample even
+			// when the second segment's luma is flat or matches another phase.
+			const offset = i >= 60 && second === "drift" ? 2 : 0;
+			const reference = source[i + offset] as (typeof source)[number];
+			return {
+				yavg,
+				ydif: reference.ydif + (reference.yavg - yavg) / 2,
+			};
+		});
+		return alignWithFallback(source, capture, {
+			segmentFrames: 60,
+			mask: source.map(() => false),
+			includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+		});
+	}
+
+	it("withholds only the second segment when luma matches +2 and enriched matches zero", () => {
+		const { alignment, signatureConflict } = fit("conflict");
+		expect(signatureConflict).toBe(true);
+		expect(alignment.includedFrames).toBe(60);
+		expect(alignment.segments).toMatchObject([
+			{ included: true, offset: 0, isolatedFrame: 0 },
+			{ included: false },
+		]);
+		expect(alignment.drift.detected).toBe(false);
+	});
+
+	it("keeps the second segment when flat luma leaves an exact enriched match at zero", () => {
+		const { alignment, signatureConflict } = fit("flat");
+		expect(signatureConflict).toBeUndefined();
+		expect(alignment.includedFrames).toBe(120);
+		expect(alignment.segments).toMatchObject([
+			{ included: true, offset: 0, isolatedFrame: 0 },
+			{ included: true, offset: 0 },
+		]);
+		expect(alignment.drift.detected).toBe(false);
+	});
+
+	it("retains the recovered first picture and the two-frame drift when both signals agree on +2", () => {
+		const { alignment, signatureConflict } = fit("drift");
+		expect(signatureConflict).toBeUndefined();
+		expect(alignment.includedFrames).toBe(120);
+		expect(alignment.segments).toMatchObject([
+			{ included: true, offset: 0, isolatedFrame: 0 },
+			{ included: true, offset: 2 },
+		]);
+		expect(alignment.drift).toMatchObject({
+			detected: true,
+			maxDriftFrames: 2,
+		});
+	});
+});
+
+it("does not let the transition out of a damaged last picture align its neighbour", () => {
+	let seed = 7753;
+	function sample() {
+		seed = (seed * 16807) % 2147483647;
+		return 82 + (seed % 1500) / 1000;
+	}
+	const scene = () =>
+		Array.from({ length: 60 }, () => ({ yavg: sample(), ydif: sample() - 79 }));
+	const first = scene();
+	const next = scene();
+	// The first difference after the black picture could make either a
+	// freeze or the genuine next scene appear to match this decoy.
+	const flat = Array.from({ length: 60 }, (_, i) => ({
+		yavg: 82,
+		ydif: i ? 0 : 66,
+	}));
+	const flatMotion = scene().map((s) => ({ ...s, yavg: 82 }));
+	const source = [...first, ...next, ...flat, ...flatMotion];
+	const fit = (following: FrameStats[]) =>
+		align(
+			source,
+			[...first.with(59, { yavg: 16, ydif: 66 }), ...following],
+			60,
+		);
+	const frozen = fit(flat);
+	expect(frozen.includedFrames).toBe(60);
+	expect(frozen.segments[0]).toMatchObject({ isolatedFrame: 59, offset: 0 });
+	expect(frozen.segments[1]?.included).toBe(false);
+	const moving = fit(next.map((s, i) => (i ? s : { ...s, ydif: 66 })));
+	expect(moving.includedFrames).toBe(120);
+	expect(moving.drift.detected).toBe(false);
+	const independent = fit(
+		flatMotion.map((s, i) => (i ? s : { ...s, ydif: 66 })),
+	);
+	expect(independent.includedFrames).toBe(120);
+	expect(independent.segments[1]).toMatchObject({
+		included: true,
+		offset: 120,
+		comparableFrames: 60,
+	});
+});

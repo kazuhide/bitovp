@@ -247,7 +247,7 @@ const liveVmafParams = z
 	})
 	.passthrough();
 
-/** Which signature variant won the alignment (luma default, enriched fallback). */
+/** Enriched when the fallback supplies one or more aligned segments. */
 export type SignatureMode = "luma" | "enriched";
 
 /**
@@ -362,7 +362,7 @@ export type LiveMetadata = {
 	confidence: number;
 	lowConfidence: boolean;
 	fps: number;
-	/** "luma" unless the enriched fallback aligned better (flat-luma content). */
+	/** "luma" unless the enriched fallback supplied a match. */
 	signatureMode: SignatureMode;
 	/** The loop period F — the pushed CONTAINER timeline's, not the video frame count. */
 	sourceFrames: number;
@@ -441,8 +441,8 @@ function renditionRef(target: LiveCaptureTarget): Record<string, unknown> {
  * re-blending the already-extracted raw stats (no extra ffmpeg run). The luma
  * signal is encode-stable and discriminative for typical content (measured at
  * 0.997 confidence in the acceptance harness even on a low-variance clip), so it
- * is the default; enrichment is the genuinely-flat-luma rescue. Whichever scores
- * the higher confidence wins, and the chosen mode is reported in the metadata.
+ * is the default. After an isolated retry, reconcile the two signatures
+ * per segment before computing the window confidence and drift.
  */
 export function alignWithFallback(
 	sourceStats: FrameStats[],
@@ -475,13 +475,10 @@ export function alignWithFallback(
 		outputLuma,
 		lumaOptions,
 	);
-	const recovered = lumaAlignment.segments.filter(
+	const retried = lumaAlignment.segments.some(
 		(seg) => seg.motionConflict || seg.isolatedFrame !== undefined,
 	);
-	if (
-		!recovered.length &&
-		lumaAlignment.confidence >= options.includeThreshold
-	) {
+	if (!retried && lumaAlignment.confidence >= options.includeThreshold) {
 		return { alignment: lumaAlignment, signatureMode: "luma" };
 	}
 	// Luma was weak — try the edge-enriched signature for flat-luma content.
@@ -494,29 +491,19 @@ export function alignWithFallback(
 	const enrichedAlignment = alignLoopedSegments(
 		statsToSignature(sourceStats, { enrich: true }),
 		enriched,
-		options,
+		retried ? { ...options, verifyLuma: lumaAlignment.segments } : options,
 	);
-	// Excluding a real cut can make a different phase with similar luma
-	// look perfect. Conflicting phases cannot be used to choose a
-	// reference, vote on the window offset or enter the pooled score.
-	const conflicts = new Set<number>();
-	for (const seg of recovered) {
-		const direct = enrichedAlignment.segments[seg.index];
-		if (
-			seg.motionConflict ||
-			(direct?.included && direct.offset !== seg.offset)
-		)
-			conflicts.add(seg.index);
-	}
-	if (conflicts.size)
+	if (retried) {
+		const conflict = enrichedAlignment.segments.some((s) => s.motionConflict);
+		const usedEnriched = enrichedAlignment.segments.some(
+			(s) => s.included && !lumaAlignment.segments[s.index]?.included,
+		);
 		return {
-			alignment: alignLoopedSegments(sourceLuma, outputLuma, {
-				...lumaOptions,
-				excludedSegments: conflicts,
-			}),
-			signatureMode: "luma",
-			signatureConflict: true,
+			alignment: enrichedAlignment,
+			signatureMode: usedEnriched ? "enriched" : "luma",
+			...(conflict && { signatureConflict: true }),
 		};
+	}
 	return lumaAlignment.confidence < options.includeThreshold &&
 		enrichedAlignment.confidence > lumaAlignment.confidence
 		? { alignment: enrichedAlignment, signatureMode: "enriched" }

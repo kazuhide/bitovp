@@ -27,6 +27,7 @@ import {
 	publicHdrSourceProjection,
 	streamConditionSchema,
 	streamSelectionModeSchema,
+	synchronousSha256,
 	textFilterSchema,
 	trackMetadataSchema,
 	watermarkFilterSchema,
@@ -2600,6 +2601,10 @@ const envelope = z
 	.object({
 		version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
 		vodInputOrder: z.literal("authored").optional(),
+		legacyRevision: z
+			.string()
+			.regex(/^[a-f0-9]{64}$/)
+			.optional(),
 		renditionSettings: z.literal("complete").optional(),
 		advancedOptions: z.literal("complete").optional(),
 		bandingSettings: z.literal("complete").optional(),
@@ -2674,19 +2679,42 @@ function previousLiveSlot(key: string) {
 		? `bitovp.wizard-draft:${key.slice(prefix.length)}`
 		: null;
 }
-/** V4 owns a separate slot. Only consult a released slot before its first V4 save. */
+// Keep the fingerprint of the original record across autosaves. A second tab
+// running an earlier client can write an unrelated revision to the old slot.
+function migratedRevision(key: string, store: DraftStorage, capture = false) {
+	const legacy = previousLiveSlot(key);
+	if (!legacy) return;
+	const current = store.getItem(key);
+	if (current !== null) {
+		try {
+			if (current.length > WIZARD_DRAFT_MAX_SIZE) return;
+			const saved = JSON.parse(current)?.legacyRevision;
+			return typeof saved === "string" && /^[a-f0-9]{64}$/.test(saved)
+				? saved
+				: undefined;
+		} catch {
+			return;
+		}
+	}
+	if (!capture) return;
+	const raw = store.getItem(legacy);
+	if (raw && raw.length <= WIZARD_DRAFT_MAX_SIZE) return synchronousSha256(raw);
+}
+/** Prefer the V4 slot. Suppress only the legacy revision actually retired. */
 export function wizardDraftReadSlot(
 	key: string,
 	storage: DraftStorage = localStorage,
 ) {
 	const legacy = previousLiveSlot(key);
-	if (
-		!legacy ||
-		storage.getItem(key) !== null ||
-		storage.getItem(`${key}:migrated`) === "1"
-	)
-		return key;
-	return storage.getItem(legacy) !== null ? legacy : key;
+	if (!legacy || storage.getItem(key) !== null) return key;
+	const raw = storage.getItem(legacy);
+	if (raw === null) return key;
+	const retired = storage.getItem(`${key}:migrated`);
+	return retired &&
+		raw.length <= WIZARD_DRAFT_MAX_SIZE &&
+		synchronousSha256(raw) === retired
+		? key
+		: legacy;
 }
 export function discardWizardDraft(key: string, storage?: DraftStorage) {
 	try {
@@ -2695,9 +2723,8 @@ export function discardWizardDraft(key: string, storage?: DraftStorage) {
 		// Deleting the newer slot must not revive a legacy destination. Leave
 		// the legacy copy untouched for rollback. Write the marker first so a
 		// quota failure retains the new draft rather than exposing an old one.
-		const legacy = previousLiveSlot(key);
-		if (legacy && slot === key && store.getItem(legacy) !== null)
-			store.setItem(`${key}:migrated`, "1");
+		const retired = migratedRevision(key, store);
+		if (retired) store.setItem(`${key}:migrated`, retired);
 		store.removeItem(slot);
 	} catch {
 		/* Browser storage is best effort. */
@@ -2721,6 +2748,9 @@ export function writeWizardDraft(
 		const hasInputOrder = kind === "vod" && Array.isArray(projected.inputFiles);
 		const record = envelope.parse({
 			version: kind === "live" ? 4 : 3,
+			...(kind === "live" && {
+				legacyRevision: migratedRevision(key, storage ?? localStorage, true),
+			}),
 			renditionSettings: "complete",
 			advancedOptions: "complete",
 			...(kind === "vod"

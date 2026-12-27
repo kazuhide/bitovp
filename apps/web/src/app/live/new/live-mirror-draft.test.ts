@@ -159,6 +159,29 @@ it("never resurrects a discarded mirror from the old slot after the first v4 sav
 	expect(writeWizardDraft(key, "live", next, 1)).toBeTruthy();
 	expect(readWizardDraft(key, "live")).not.toBeNull();
 });
+it("retiring a v4 draft preserves an independent legacy edit made after migration", () => {
+	const old = key.replace("wizard-draft:v4:", "wizard-draft:");
+	const savedAt = Date.now();
+	const draft = {
+		version: 2,
+		kind: "live",
+		savedAt,
+		step: 1,
+		value: { name: "before" },
+	};
+	localStorage.setItem(old, JSON.stringify(draft));
+	expect(readWizardDraft(key, "live")?.value.name).toBe("before");
+	expect(writeWizardDraft(key, "live", initial(), 1)).toBeTruthy();
+	// Another tab still running the old client saves in the same millisecond.
+	localStorage.setItem(
+		old,
+		JSON.stringify({ ...draft, value: { name: "separate" } }),
+	);
+	expect(writeWizardDraft(key, "live", initial(), 2)).toBeTruthy();
+	discardWizardDraft(key);
+	expect(readWizardDraft(key, "live")?.value.name).toBe("separate");
+});
+
 it.each([
 	1, 2, 3,
 ])("does not upgrade unknown v%s intent to inheritance during autosaves", (version) => {

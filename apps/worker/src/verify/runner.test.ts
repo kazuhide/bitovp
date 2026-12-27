@@ -214,6 +214,79 @@ it.each([
 	expect(budget.spent()).toBe(1);
 });
 
+it.each([
+	"LOOP",
+	"ONCE",
+])("rejects a public direct write to a PRIVATE S3 mirror before reserving a %s slot", async (mode) => {
+	const scenario = "live-rtmp-simple";
+	const fixture = loadScenarios().find((s) => s.name === scenario)?.livePlan;
+	const origin = fixture?.outputs[0];
+	if (!fixture || origin?.kind !== "S3")
+		throw new Error("Expected a Live S3 origin");
+	const credentialId = "22222222-2222-4222-8222-222222222222";
+	const input = {
+		plan: {
+			...fixture,
+			deliveryMirrors: [{ outputKey: origin.key, acl: "PRIVATE" }],
+		},
+		rewrite: {
+			bitmovinAccountId: "11111111-1111-4111-8111-111111111111",
+			credentialId,
+			outputBucket: "verify-out",
+			prefix: "verify/RUN/scenario/",
+			publicRead: true,
+		},
+		feedSeconds: 45,
+		startTimeoutSec: 60,
+		...(mode === "ONCE" && {
+			feedOnce: true,
+			feed: { credentialId, bucket: "verify-in", key: "sample.mov" },
+		}),
+	};
+	const budget = createSubmitBudget(1);
+	expect(admitLiveSpend(input, budget.spend)).toMatchObject({
+		verdict: "INVALID",
+		reason: expect.stringContaining("LIVE_MIRROR_PRIVATE_CONFLICT"),
+	});
+	expect(budget.spent()).toBe(0);
+	expect(() => prepareLiveScenarioForRun(input)).toThrow(
+		/LIVE_MIRROR_PRIVATE_CONFLICT/,
+	);
+	const api = vi.fn(async () => {
+		throw new Error("unexpected product call");
+	});
+	const prepare = vi.fn(async () => {
+		throw new Error("unexpected intent");
+	});
+	const result = await runLiveScenario(
+		{
+			api,
+			readText: async () => "",
+			listAll: async () => [],
+			sleep: async () => {},
+			now: () => 0,
+		},
+		{
+			...input,
+			scenario,
+			intent: {
+				key: "verify:RUN:live-rtmp-simple:LIVE_CHANNEL",
+				prepare,
+				resolveTerminal: vi.fn(),
+			},
+		},
+	);
+	expect(result.invalid).toContain("LIVE_MIRROR_PRIVATE_CONFLICT");
+	expect(prepare).not.toHaveBeenCalled();
+	expect(api).not.toHaveBeenCalled();
+	const privateInput = {
+		...input,
+		rewrite: { ...input.rewrite, publicRead: false },
+	};
+	expect(admitLiveSpend(privateInput, budget.spend)).toBeUndefined();
+	expect(budget.spent()).toBe(1);
+});
+
 it("keeps the only paid slot for a runnable ONCE scenario", () => {
 	const budget = createSubmitBudget(1);
 	const scenarios = loadScenarios();

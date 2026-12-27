@@ -39,6 +39,7 @@ import {
 	LIVE_VERIFICATION_PATH,
 	type LiveChannelPlan,
 	type LiveEvidenceLeg,
+	type LiveMirrorAccess,
 	type LiveVerificationTarget,
 	liveChannelPlanSchema,
 	liveMirrorAccess,
@@ -286,6 +287,7 @@ export type LiveRunResult = {
 };
 
 export type PreparedLiveScenario = {
+	mirrorAccess: LiveMirrorAccess;
 	submitted: LiveChannelPlan;
 	expected: ExpectedLiveArtefacts;
 	mslOutputs: BoundLiveMslOutput[];
@@ -1723,6 +1725,19 @@ export function prepareLiveScenarioForRun(input: {
 			return dest;
 		});
 	}
+	// An S3 mirror may itself be a direct writer. A public rewrite can
+	// conflict with its PRIVATE override even when all buckets are distinct.
+	// Resolve the final compiler grants before reserving a submission slot.
+	const mirrorAccess = liveMirrorAccess(submitted);
+	const issue = mirrorAccess.issues[0];
+	if (issue)
+		throw new Error(
+			`Live mirror access rejected (${issue.code}): ${issue.message}`,
+		);
+	if (mirrorAccess.writes.some((write) => write.acl === "UNRESOLVED"))
+		throw new Error("Live mirror access requires resolved writes");
+	if (mirrorAccess.requiresConfirmation && input.rewrite.publicRead !== true)
+		throw new Error("Public Live mirror approval requires --live-public-read");
 	const expected = compileExpectedLiveArtefacts(submitted);
 	if (
 		input.feedOnce &&
@@ -1754,6 +1769,7 @@ export function prepareLiveScenarioForRun(input: {
 	return {
 		submitted,
 		expected,
+		mirrorAccess,
 		mslOutputs: bindLiveMslOutputs(submitted, input.rewrite.akamaiMsl),
 	};
 }
@@ -1840,14 +1856,9 @@ export async function runLiveScenario(
 		// Only --live-public-read authorizes public playback. A fixture ACL or a
 		// 409 from the server cannot grant consent. Bind the final rewritten plan
 		// (including its verification label) before marking the intent submitted.
-		const access = liveMirrorAccess(submitted);
+		const access = prepared.mirrorAccess;
 		if (access.requiresConfirmation) {
-			if (
-				options.rewrite.publicRead !== true ||
-				!session.actor ||
-				access.issues.length ||
-				access.writes.some((write) => write.acl === "UNRESOLVED")
-			)
+			if (options.rewrite.publicRead !== true || !session.actor)
 				throw new Error(
 					"Public Live mirror approval requires --live-public-read, resolved writes and a verified actor",
 				);

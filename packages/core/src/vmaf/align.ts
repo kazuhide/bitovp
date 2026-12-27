@@ -349,6 +349,7 @@ function bestOffsetOverSlice(
 	ncc: number;
 	secondNcc: number;
 	comparable: number;
+	scores: readonly { ncc: number }[];
 } {
 	const f = source.length;
 	// YDIF[i] compares i-1 and i. A damaged picture affects both transitions.
@@ -392,6 +393,7 @@ function bestOffsetOverSlice(
 		ncc: Number.isFinite(best.dist) ? best.ncc : 0,
 		secondNcc,
 		comparable: best.comparable,
+		scores,
 	};
 }
 
@@ -718,6 +720,42 @@ function median(values: number[]): number {
 }
 
 /**
+ * The strongest luma rival and the strongest motion rival need not be
+ * the same phase. Require both measurements to identify the same unique
+ * winner. Against each individual alternative, including adjacent offsets,
+ * at least one measurement must clear the usual confidence threshold.
+ * Both fits use the same ordered list of candidates.
+ */
+function edgeSupport(
+	offsets: number[],
+	luma: ReturnType<typeof bestOffsetOverSlice>,
+	motion: ReturnType<typeof bestOffsetOverSlice>,
+) {
+	if (luma.offset !== motion.offset) return 0;
+	if (
+		!(luma.ncc - luma.secondNcc > 1e-12) ||
+		!(motion.ncc - motion.secondNcc > 1e-12)
+	)
+		return 0;
+	let support = Math.min(1, luma.ncc, motion.ncc);
+	for (const [i, offset] of offsets.entries()) {
+		if (offset === luma.offset) continue;
+		const y = luma.scores[i];
+		const m = motion.scores[i];
+		if (!y || !m || !Number.isFinite(y.ncc) || !Number.isFinite(m.ncc))
+			return 0;
+		support = Math.min(
+			support,
+			Math.max(
+				computeConfidence(luma.ncc, y.ncc),
+				computeConfidence(motion.ncc, m.ncc),
+			),
+		);
+	}
+	return support;
+}
+
+/**
  * A single black/white picture can dominate the covariance of a quiet
  * segment. Only retry if one extreme is farther from its nearest neighbour
  * than the entire remaining range. Never select the discarded observation
@@ -725,8 +763,9 @@ function median(values: number[]): number {
  *
  * Require two non-overlapping halves of at least ten samples each.
  * Both must identify the same offset against every rival, including ±1.
- * If either luma half is weak, require full-strength matches on both
- * motion halves as well as the complete luma and motion sequences.
+ * Weak luma halves need independent full-segment luma and motion
+ * matches and motion support in both halves. Only the half containing
+ * an isolated first or last picture may use complementary evidence.
  * The suspect picture stays on the original grid for measurement.
  */
 function matchAroundExtreme(
@@ -763,7 +802,7 @@ function matchAroundExtreme(
 			isolatedFrame,
 		);
 		return {
-			offset: best.offset,
+			...best,
 			confidence: computeConfidence(best.ncc, best.secondNcc),
 		};
 	}
@@ -781,7 +820,12 @@ function matchAroundExtreme(
 	// picture i-1 to i. Neither cuts nor missing readings in another
 	// epoch can vote on this fit. The two transitions at the extreme
 	// can themselves create a stronger, false motion peak.
-	function motionFit(from: number, to: number, omit?: number) {
+	function motionFit(
+		from: number,
+		to: number,
+		omit?: number,
+		edge?: ReturnType<typeof fit>,
+	) {
 		if (!motion) return;
 		for (let i = from + 1; i < to; i++) {
 			if (omit !== undefined && (i === omit || i === omit + 1)) continue;
@@ -797,8 +841,11 @@ function matchAroundExtreme(
 			omit,
 			true,
 		);
-		const confidence = computeConfidence(best.ncc, best.secondNcc);
-		if (best.comparable < minimum || !(confidence >= required)) return;
+		if (best.comparable < minimum) return;
+		let confidence = computeConfidence(best.ncc, best.secondNcc);
+		if (edge && confidence < required)
+			confidence = edgeSupport(offsets, edge, best);
+		if (!(confidence >= required)) return;
 		return { offset: best.offset, confidence };
 	}
 	const clean = motionFit(start, end, isolatedFrame);
@@ -807,8 +854,18 @@ function matchAroundExtreme(
 		// Noisy luma needs corroboration from every motion slice, using
 		// neither transition at the extreme, at the original threshold.
 		if (!clean || clean.offset !== first.offset) return;
-		const left = motionFit(start, split, isolatedFrame);
-		const right = motionFit(split, end, isolatedFrame);
+		const left = motionFit(
+			start,
+			split,
+			isolatedFrame,
+			isolatedFrame === start ? first : undefined,
+		);
+		const right = motionFit(
+			split,
+			end,
+			isolatedFrame,
+			isolatedFrame === end - 1 ? last : undefined,
+		);
 		if (left?.offset !== first.offset || right?.offset !== first.offset) return;
 		support = Math.min(clean.confidence, left.confidence, right.confidence);
 	} else {

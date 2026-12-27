@@ -234,6 +234,120 @@ describe.skipIf(!toolsAvailable())(
 			expect(signal[41]?.yavg).toBe(signal[40]?.yavg);
 		}, 30000);
 
+		it.each([
+			"white",
+			"black",
+		])("keeps a %s first frame at the true 59.94 fps phase through two AVC encodes and one-second alignment", (color) => {
+			const fps = 60000 / 1001;
+			const n = 240;
+			const phase = 17;
+			ff(
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc2=size=640x360:rate=60000/1001",
+				"-frames:v",
+				String(2 * n),
+				"-pix_fmt",
+				"yuv420p",
+				"-c:v",
+				"libx264",
+				"-threads",
+				"2",
+				"-crf",
+				"17",
+				"source.mp4",
+			);
+			const source = parseSignalstats(
+				ff(...buildSignatureCommand("source.mp4", { fps, live: true })),
+				{ live: true },
+			);
+			expect(source).toHaveLength(2 * n);
+			// Cut the reference from the known source position, independent of
+			// the offset selected by the aligner.
+			ff(...referencePieceArgs("source.mp4", phase, n, "reference.nut", fps));
+			ff(
+				"-i",
+				"source.mp4",
+				"-vf",
+				[
+					`trim=start_frame=${phase}:end_frame=${phase + n}`,
+					"setpts=PTS-STARTPTS",
+					`drawbox=x=0:y=0:w=iw:h=ih:color=${color}:t=fill:enable='eq(n,0)'`,
+				].join(","),
+				"-c:v",
+				"libx264",
+				"-preset",
+				"fast",
+				"-threads",
+				"2",
+				"-crf",
+				"23",
+				"-pix_fmt",
+				"yuv420p",
+				"output.mp4",
+			);
+			const output = signature("output.mp4", fps);
+			expect(output).toHaveLength(n);
+			const { alignment } = alignWithFallback(source, output, {
+				segmentFrames: Math.round(fps),
+				mask: Array(source.length).fill(false),
+				includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+			});
+			const logPath = join(dir, "score.json");
+			ff(
+				...buildVmafCommand({
+					referencePath: "reference.nut",
+					distortedPath: "output.mp4",
+					model: "vmaf_v0.6.1",
+					logPath,
+					scaleToReference: { width: 640, height: 360 },
+					fpsConform: fps,
+					threads: 2,
+					subsample: 1,
+				}),
+			);
+			const { frames, inferredFrameNumbers } = parseVmafJson(
+				JSON.parse(readFileSync(logPath, "utf8")),
+				{ livePositions: true },
+			);
+			expect(inferredFrameNumbers).toBeFalsy();
+			expect(frames.map((f) => f.frameNum)).toEqual(
+				Array.from({ length: n }, (_, i) => i),
+			);
+			expect(frames[0]?.vmaf).toBeLessThan(10);
+			const recovered = alignment.segments.flatMap(
+				(s) => s.isolatedFrame ?? [],
+			);
+			const result = scoreLiveFrames({
+				frames,
+				stride: 1,
+				masked: Array<boolean>(n).fill(false),
+				aligned: alignment.segments.flatMap((s) =>
+					Array<boolean>(s.frameEnd - s.frameStart).fill(s.included),
+				),
+				window: {
+					comparable: true,
+					disjoint: false,
+					include: Array<boolean>(n).fill(true),
+					commonSeconds: n / fps,
+					reasons: [],
+				},
+				cautions: recovered.length ? ["isolated-frame-alignment"] : [],
+			});
+			expect(result.scoring.included).toBe(n);
+			expect(result.pooled?.worstFrame.frameNum).toBe(0);
+			expect(result.pooled?.min).toBe(frames[0]?.vmaf);
+			expect(alignment.segments.map((s) => s.offset)).toEqual([
+				phase,
+				phase,
+				phase,
+				phase,
+			]);
+			expect(recovered).toEqual([0]);
+			expect(result.scoring.status).toBe("reference");
+		}, 120000);
+
 		it("keeps the exact isolated defect after alignment and distinguishes skipped samples", () => {
 			for (const [rate, fps, n] of [
 				["30000/1001", 30000 / 1001, 120],

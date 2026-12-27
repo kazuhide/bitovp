@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { newLiveState } from "@/app/live/new/live-presets";
 import { DEFAULT_WIZARD_STATE } from "@/app/vod/new/build-plan";
+import { creationIntentDigest } from "./creation-submission-digest";
 import { draftKey, readWizardDraft, writeWizardDraft } from "./wizard-draft";
 
 const { session } = vi.hoisted(() => ({
@@ -38,6 +39,133 @@ beforeEach(() => {
 	session.data.isImpersonating = false;
 });
 afterEach(() => vi.useRealTimers());
+
+const legacyLiveKey = 'bitovp.wizard-draft:["org","user","live","new"]';
+const liveDraftKey = draftKey(["org", "user"], "live", "new");
+const legacyValue = {
+	name: "Submitted",
+	inputKind: "RTMP",
+	mirror: { kind: "S3", bucket: "first", basePath: "live/a" },
+};
+function oldLiveRecord(value = legacyValue, step = 3) {
+	return JSON.stringify({
+		version: 2,
+		kind: "live",
+		savedAt: Date.now(),
+		step,
+		value,
+	});
+}
+function mountLiveDraft() {
+	return renderHook(
+		(name: string) =>
+			useWizardDraft({
+				kind: "live",
+				context: "new",
+				value: { ...newLiveState("ott-1080p-abr", "live/test"), name },
+				step: 3,
+				onRestore: vi.fn(),
+			}),
+		{ initialProps: "Initial" },
+	);
+}
+
+it.each([
+	"autosave",
+	"discard",
+])("waits for an older tab's Live lock and rechecks its replacement before %s", (action) => {
+	localStorage.setItem(legacyLiveKey, oldLiveRecord());
+	const hook = mountLiveDraft();
+	expect(hook.result.current.pending?.value.name).toBe("Submitted");
+	if (action === "autosave") act(() => hook.result.current.restore());
+	// The released client holds this origin lock until its replacement is saved.
+	const waiting: (() => void)[] = [];
+	const request = vi.spyOn(navigator.locks, "request").mockImplementation(((
+		scope: string,
+		apply: () => void,
+	) => {
+		if (scope === legacyLiveKey) waiting.push(apply);
+		else apply();
+		return Promise.resolve();
+	}) as LockManager["request"]);
+	try {
+		if (action === "autosave") {
+			hook.rerender("Edited");
+			act(() => vi.advanceTimersByTime(301));
+		} else act(() => hook.result.current.discard());
+		expect(waiting).toHaveLength(1);
+		const sibling = oldLiveRecord({ ...legacyValue, name: "Sibling" });
+		localStorage.setItem(legacyLiveKey, sibling);
+		act(() => waiting[0]?.());
+		expect(localStorage.getItem(liveDraftKey)).toBeNull();
+		expect(localStorage.getItem(legacyLiveKey)).toBe(sibling);
+		expect(hook.result.current.pending?.value.name).toBe("Sibling");
+	} finally {
+		request.mockRestore();
+	}
+});
+
+it.each([
+	"",
+	":working",
+])("clears the exact pre-v4 Live receipt in '%s' without reviving the offer", async (suffix) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const slot = legacyLiveKey + suffix;
+		localStorage.setItem(slot, oldLiveRecord());
+		const hook = mountLiveDraft();
+		expect(hook.result.current.pending?.value).toHaveProperty("mirrorSet");
+		const digest = await creationIntentDigest([legacyLiveKey, legacyValue]);
+		await act(async () => hook.result.current.finishRecoveredLive(digest));
+		expect(hook.result.current.available).toBe(false);
+		expect(localStorage.getItem(slot)).toBeNull();
+		act(() => vi.advanceTimersByTime(500));
+		hook.unmount();
+		expect(mountLiveDraft().result.current.available).toBe(false);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"other scope",
+	"other edit",
+	"concurrent step",
+])("keeps a different legacy Live revision after recovery (%s)", async (scenario) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const value =
+			scenario === "other edit"
+				? { ...legacyValue, name: "Sibling" }
+				: legacyValue;
+		localStorage.setItem(legacyLiveKey, oldLiveRecord());
+		const hook = mountLiveDraft();
+		// Another editor may replace the offered revision before lookup starts.
+		if (scenario === "other edit")
+			localStorage.setItem(legacyLiveKey, oldLiveRecord(value));
+		const originalKey =
+			scenario === "other scope"
+				? legacyLiveKey.replace("user", "other")
+				: legacyLiveKey;
+		const digest = await creationIntentDigest([originalKey, legacyValue]);
+		let expected = localStorage.getItem(legacyLiveKey);
+		await act(async () => {
+			const lookup = hook.result.current.finishRecoveredLive(digest);
+			if (scenario === "concurrent step") {
+				expected = oldLiveRecord(legacyValue, 4);
+				localStorage.setItem(legacyLiveKey, expected);
+			}
+			await lookup;
+		});
+		expect(localStorage.getItem(legacyLiveKey)).toBe(expected);
+		expect(hook.result.current.available).toBe(true);
+		expect(hook.result.current.pending?.value.name).toBe(value.name);
+		if (scenario === "concurrent step")
+			expect(hook.result.current.pending?.step).toBe(4);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
 
 it("never claims an unaccepted original when undoing to a fresh Live working copy", async () => {
 	const original = draftKey(["org", "user"], "live", "preset:moq");
@@ -152,7 +280,7 @@ it.for([
 		if (writer === "edited form") hook.rerender({ step: 8, name: "Edited" });
 		let last: string | null = null;
 		request.mockImplementationOnce(((scope: string, apply: () => void) => {
-			expect(scope).toBe(liveKey);
+			expect(scope).toBe(legacyLiveKey);
 			// A debounce which fires during recovery must leave the record
 			// intact until receipt verification decides what to keep.
 			vi.advanceTimersByTime(301);

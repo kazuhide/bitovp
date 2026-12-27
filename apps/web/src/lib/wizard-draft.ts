@@ -2673,7 +2673,7 @@ export function copiedJobDraftSlot(
 }
 // Version 2 separates packaging from manifests in the Live navigation only.
 const LEGACY_LIVE_STEPS = [0, 1, 2, 3, 6, 5, 7, 8] as const;
-function previousLiveSlot(key: string) {
+export function previousLiveSlot(key: string) {
 	const prefix = "bitovp.wizard-draft:v4:";
 	return key.startsWith(prefix)
 		? `bitovp.wizard-draft:${key.slice(prefix.length)}`
@@ -2739,6 +2739,12 @@ export function writeWizardDraft(
 	now = Date.now(),
 ) {
 	try {
+		// Capture the revision checked under the shared lock before projecting
+		// the new value. Later autosaves carry this same fingerprint forward.
+		const legacyRevision =
+			kind === "live"
+				? migratedRevision(key, storage ?? localStorage, true)
+				: undefined;
 		const projected = projectWizardDraft(
 			kind,
 			publicHdrSourceProjection(value, "draft"),
@@ -2748,9 +2754,7 @@ export function writeWizardDraft(
 		const hasInputOrder = kind === "vod" && Array.isArray(projected.inputFiles);
 		const record = envelope.parse({
 			version: kind === "live" ? 4 : 3,
-			...(kind === "live" && {
-				legacyRevision: migratedRevision(key, storage ?? localStorage, true),
-			}),
+			...(kind === "live" && { legacyRevision }),
 			renditionSettings: "complete",
 			advancedOptions: "complete",
 			...(kind === "vod"
@@ -2810,7 +2814,13 @@ export function readWizardDraftRecord(
 	kind: WizardDraftKind,
 	storage?: DraftStorage,
 	now = Date.now(),
-): { draft: WizardDraft; serialized: string; savedAt: number } | null {
+	mode: "read" | "snapshot" = "read",
+): {
+	draft: WizardDraft;
+	serialized: string;
+	savedAt: number;
+	legacySlot?: string;
+} | null {
 	try {
 		const slot = wizardDraftReadSlot(key, storage);
 		let serialized = (storage ?? localStorage).getItem(slot);
@@ -2845,12 +2855,15 @@ export function readWizardDraftRecord(
 			// the serialized snapshot as well as the form restored into memory.
 			safeValue = { ...safeValue, originPlayback: value.originPlayback };
 		}
-		if (safeValue !== record.value) {
+		// Receipt checks take a read-only snapshot outside the lock. Only a
+		// locked read may replace a record or remove an invalid one.
+		if (mode === "read" && safeValue !== record.value) {
 			serialized = JSON.stringify({ ...record, value: safeValue });
 			(storage ?? localStorage).setItem(slot, serialized);
 		}
 		return {
 			serialized,
+			...(slot !== key && record.version < 4 && { legacySlot: slot }),
 			savedAt: record.savedAt,
 			draft: {
 				step,
@@ -2883,7 +2896,7 @@ export function readWizardDraftRecord(
 			},
 		};
 	} catch {
-		discardWizardDraft(key, storage);
+		if (mode === "read") discardWizardDraft(key, storage);
 		return null;
 	}
 }

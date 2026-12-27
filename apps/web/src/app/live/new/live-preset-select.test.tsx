@@ -350,7 +350,9 @@ it("waits for the draft lock, ignores a second switch and preserves the generate
 	const lock = vi.spyOn(navigator.locks, "request").mockImplementationOnce(
 		((scope: string, apply: () => void) =>
 			new Promise<void>((resolve) => {
-				expect(scope).toBe(key("preset:moq"));
+				expect(scope).toBe(
+					'bitovp.wizard-draft:["org","user","live","preset:moq"]',
+				);
 				resume = () => {
 					apply();
 					resolve();

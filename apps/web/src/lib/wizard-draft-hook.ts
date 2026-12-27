@@ -10,6 +10,7 @@ import {
 	discardWizardDraft,
 	draftIdentity,
 	draftKey,
+	previousLiveSlot,
 	projectWizardDraft,
 	readWizardDraftRecord,
 	type WizardDraft,
@@ -29,9 +30,14 @@ function liveDraftValue(record: string | undefined) {
 function matchesDraft(
 	slot: string,
 	expected: string | null | undefined,
+	source?: string,
 ): boolean {
 	try {
-		return localStorage.getItem(wizardDraftReadSlot(slot)) === expected;
+		const current = wizardDraftReadSlot(slot);
+		return (
+			(!source || current === source) &&
+			localStorage.getItem(current) === expected
+		);
 	} catch {
 		return false;
 	}
@@ -171,6 +177,7 @@ export function useWizardDraft({
 		pendingKey: string;
 		retained: WizardDraft | null;
 		pending: WizardDraft | null;
+		pendingLegacyRevision?: string;
 		conflicted?: boolean;
 		baseline: string;
 		// A receipt check can leave the editor mounted (e.g. a deleted
@@ -192,6 +199,7 @@ export function useWizardDraft({
 				...state,
 				pendingKey: slot,
 				pending: saved.draft,
+				pendingLegacyRevision: saved.legacySlot ? saved.serialized : undefined,
 				conflicted: true,
 				writeKey: slot,
 			});
@@ -276,14 +284,14 @@ export function useWizardDraft({
 			const useWorking =
 				!!working &&
 				(!original || legacyOriginal || working.savedAt >= original.savedAt);
+			const offer = restoring ? null : useWorking ? working : original;
 			present({
 				key,
 				writeKey: restoring ? resume.writeKey : working ? workingKey : key,
 				pendingKey: useWorking ? workingKey : key,
 				retained: working && original && legacyOriginal ? original.draft : null,
-				pending: restoring
-					? null
-					: ((useWorking ? working : original)?.draft ?? null),
+				pending: offer?.draft ?? null,
+				pendingLegacyRevision: offer?.legacySlot ? offer.serialized : undefined,
 				baseline,
 			});
 		});
@@ -335,26 +343,53 @@ export function useWizardDraft({
 		// sibling save with identical fields can belong to a different step.
 		const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => ({
 			slot,
-			existing: readWizardDraftRecord(slot, kind),
+			existing: readWizardDraftRecord(
+				slot,
+				kind,
+				undefined,
+				Date.now(),
+				"snapshot",
+			),
 		}));
-		const offered =
-			latest.current?.key === recoveryKey ? latest.current.pending : null;
-		const matchesReceipt = async (value: unknown) =>
-			(await creationIntentDigest([recoveryKey, value])) === digest;
-		const matchesOffer = offered && (await matchesReceipt(offered.value));
+		const activeOffer =
+			latest.current?.key === recoveryKey ? latest.current : null;
+		const offered = activeOffer?.pending;
+		const legacyKey = previousLiveSlot(recoveryKey);
+		const matchesReceipt = async (value: unknown, legacyRevision?: string) => {
+			if ((await creationIntentDigest([recoveryKey, value])) === digest)
+				return true;
+			// Pre-v4 receipts used the old root key (also for :working) and
+			// the stored projection before conversion to mirrorSet.
+			if (!legacyKey || !legacyRevision) return false;
+			const original = JSON.parse(legacyRevision).value;
+			return (await creationIntentDigest([legacyKey, original])) === digest;
+		};
+		// The offered revision may have been replaced before lookup began.
+		// Match it independently so a sibling edit can replace a stale offer.
+		const matchesOffer =
+			offered &&
+			(await matchesReceipt(offered.value, activeOffer.pendingLegacyRevision));
 		let submittedValue = matchesOffer ? canonicalJson(offered.value) : null;
-		const copies = new Map<string, string>();
+		const copies = new Map<
+			string,
+			{ serialized: string; legacySlot?: string }
+		>();
 		for (const { slot, existing } of slots) {
-			if (existing && (await matchesReceipt(existing.draft.value))) {
+			if (!existing) continue;
+			const legacyRevision = existing.legacySlot
+				? existing.serialized
+				: undefined;
+			if (await matchesReceipt(existing.draft.value, legacyRevision)) {
 				submittedValue ??= canonicalJson(existing.draft.value);
-				copies.set(slot, existing.serialized);
+				copies.set(slot, existing);
 			}
 		}
 		const reconcile = () => {
 			// Recheck the exact record under the lock. A sibling tab may
 			// have replaced it while the receipt was being verified.
 			for (const [slot, original] of copies) {
-				if (!matchesDraft(slot, original)) continue;
+				if (!matchesDraft(slot, original.serialized, original.legacySlot))
+					continue;
 				discardWizardDraft(slot);
 				observed.current.set(slot, null);
 				accepted.current.delete(slot);

@@ -159,6 +159,24 @@ it("never resurrects a discarded mirror from the old slot after the first v4 sav
 	expect(writeWizardDraft(key, "live", next, 1)).toBeTruthy();
 	expect(readWizardDraft(key, "live")).not.toBeNull();
 });
+it("records the original Live revision even if a legacy editor writes during projection", () => {
+	const old = key.replace("wizard-draft:v4:", "wizard-draft:");
+	const draft = { version: 2, kind: "live", step: 1, savedAt: Date.now() };
+	const before = JSON.stringify({ ...draft, value: { name: "Original" } });
+	const after = JSON.stringify({ ...draft, value: { name: "Other editor" } });
+	localStorage.setItem(old, before);
+	const state = {
+		...initial(),
+		get name() {
+			localStorage.setItem(old, after);
+			return "Edited";
+		},
+	};
+	expect(writeWizardDraft(key, "live", state, 2)).toBeTruthy();
+	discardWizardDraft(key);
+	expect(readWizardDraft(key, "live")?.value.name).toBe("Other editor");
+});
+
 it("retiring a v4 draft preserves an independent legacy edit made after migration", () => {
 	const old = key.replace("wizard-draft:v4:", "wizard-draft:");
 	const savedAt = Date.now();

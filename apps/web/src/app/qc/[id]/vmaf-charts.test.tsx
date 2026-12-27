@@ -359,6 +359,41 @@ describe("FrameChart", () => {
 		).toEqual([0, 1.2, 6]);
 	});
 
+	it("keeps half a second aligned with the selected player when reports include two VOD rates", () => {
+		const live = timedResult("live", 30, [0, 15, 30], 5);
+		const vod = (fps: number) => {
+			const item = result(String(fps), "720p", 720, 1_000_000, [95, 84]);
+			item.frames = [{ frameNum: fps / 2, vmaf: 84 }];
+			item.comparison = {
+				version: 2,
+				clock: { fps, startSeconds: 4, frameCount: 100 },
+				reference: null,
+				pairs: {},
+			};
+			return item;
+		};
+		const series = [
+			{ key: "live", result: live },
+			{ key: "slow", result: vod(24) },
+			{ key: "fast", result: vod(60) },
+		];
+		for (const fps of [24, 60]) {
+			expect(
+				mergeComparisonFrames(series, series, fps).find(
+					(p) => p.frameNum === fps / 2,
+				),
+			).toMatchObject({ live: 50, slow: 84, fast: 84 });
+			expect(
+				mergeComparisonFrames(series.slice(0, 2), series, fps).find(
+					(p) => p.frameNum === fps / 2,
+				),
+			).toMatchObject({ live: 50, slow: 84 });
+		}
+		expect(series[1]?.result.frames[0]?.frameNum).toBe(12);
+		expect(
+			mergeComparisonFrames(series.slice(1)).map((p) => p.frameNum),
+		).toEqual([12, 30]);
+	});
 	it("preserves the VOD playback frame on mixed Live and VOD charts", () => {
 		const live = timedResult("a", 30, [0, 1, 15], 5);
 		const vod = result("vod", "720p", 720, 1_000_000, [95, 85, 89]);

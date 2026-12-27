@@ -1,19 +1,88 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { alignLoopedSegments } from "@bitovp/core";
-import { describe, expect, it } from "vitest";
+import { alignLoopedSegments, scoreLiveFrames } from "@bitovp/core";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { liveAlignmentGrid, liveCaptureMask } from "./live-capture";
 import { clipOf, fixture, NOW, requestedAt } from "./live-capture-set.fixture";
+import { sealCaptureTiming } from "./live-capture-timing";
 
-function dashFixture(shared: string, a = "", b = a, period = "") {
+const availabilityStart = `availabilityStartTime="${new Date(NOW - 30_000).toISOString()}"`;
+function dashFixture(
+	shared: string,
+	a = "",
+	b = a,
+	period = "",
+	availability = availabilityStart,
+	observedAt = NOW,
+) {
+	const now = vi.spyOn(Date, "now").mockReturnValue(observedAt);
+	onTestFinished(() => {
+		now.mockRestore();
+	});
 	const t = fixture("FMP4", "DASH");
-	const mpd = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic">
+	const mpd = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" ${availability}>
         <Period id="1" start="PT0S" ${period}><AdaptationSet mimeType="video/mp4">
         <SegmentTemplate media="$RepresentationID$/s$Number$.m4s" initialization="$RepresentationID$/init.mp4" startNumber="0" ${shared}
         <Representation id="a" bandwidth="500000">${a}</Representation>
         <Representation id="b" bandwidth="1000000">${b}</Representation>
         </AdaptationSet></Period></MPD>`;
 	t.data.set("out/stream.mpd", Buffer.from(mpd));
+	return t;
+}
+
+function slidingDash(
+	template: string,
+	options: {
+		clock?: string;
+		delay?: number;
+		periodStart?: number;
+		pts?: number;
+		first?: number;
+	} = {},
+) {
+	const t = dashFixture(
+		template,
+		"",
+		"",
+		"",
+		options.clock ?? `${availabilityStart} timeShiftBufferDepth="PT6S"`,
+		NOW + (options.delay ?? 0),
+	);
+	const key = "out/stream.mpd";
+	t.data.set(
+		key,
+		Buffer.from(
+			t.data
+				.get(key)
+				?.toString()
+				.replace('startNumber="0"', 'startNumber="1"')
+				.replace('start="PT0S"', `start="PT${options.periodStart ?? 0}S"`) ??
+				"",
+		),
+	);
+	for (const id of ["a", "b"]) {
+		for (let i = 0; i < 3; i++) t.data.delete(`out/${id}/s${i}.m4s`);
+		for (let i = 0; i < 6; i++) {
+			const path = `out/${id}/s${(options.first ?? 10) + i}.m4s`;
+			t.data.set(path, Buffer.alloc(10));
+			t.listedTimes.set(path, new Date(NOW - (6 - i) * 1000).toISOString());
+		}
+	}
+	const frames = Array.from({ length: 6 }, (_, i) => ({
+		pts_time: String((options.pts ?? 18) + 2 * i),
+		duration_time: "2",
+		pkt_pos: String(10 * (i + 1)),
+	}));
+	t.deps.probe = {
+		ffprobePath: "ffprobe",
+		runner: {
+			run: async () => ({
+				code: 0,
+				stdout: JSON.stringify({ frames }),
+				stderr: "",
+			}),
+		},
+	};
 	return t;
 }
 
@@ -288,6 +357,329 @@ describe("Live capture ladder", () => {
 		).toBe(false);
 	});
 
+	it.each([
+		'duration="2"/>',
+		'duration="2" endNumber="30"/>',
+		'><SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline></SegmentTemplate>',
+	])("retains only published DASH segments 13–15 from a six-second live window: %s", async (template) => {
+		const t = slidingDash(template);
+		const set = await t.capture();
+		for (const id of ["a", "b"]) {
+			const clip = clipOf(set, id);
+			expect(clip.selection.timing).toMatchObject({
+				commonStartSec: 24,
+				commonEndSec: 30,
+				commonDurationSec: 6,
+			});
+			expect(liveCaptureMask(clip.selection, 0.5, 6).include).toEqual([
+				false,
+				false,
+				false,
+				true,
+				true,
+				true,
+			]);
+			expect(liveAlignmentGrid(clip, 0.5, 6).activeRange).toEqual({
+				start: 3,
+				end: 6,
+			});
+		}
+	});
+
+	it("excludes future DASH numbers even when their bytes arrived early", async () => {
+		const t = slidingDash('duration="2"/>', {
+			first: 13,
+			pts: 24,
+			clock: availabilityStart,
+		});
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveCaptureMask(clip.selection, 0.5, 6).include).toEqual([
+			true,
+			true,
+			true,
+			false,
+			false,
+			false,
+		]);
+	});
+
+	it("does not promote a future DASH segment after an admission delay", async () => {
+		const t = slidingDash('duration="2"/>', {
+			first: 13,
+			pts: 24,
+			delay: 4000,
+		});
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveCaptureMask(clip.selection, 0.5, 6).include).toEqual([
+			false,
+			false,
+			true,
+			false,
+			false,
+			false,
+		]);
+	});
+
+	it("accounts for DASH period start and inherited presentation offset at the DVR edge", async () => {
+		const t = slidingDash(
+			'timescale="1000" presentationTimeOffset="40000"><SegmentTimeline><S t="40000" d="2000" r="29"/></SegmentTimeline></SegmentTemplate>',
+			{ periodStart: 4, pts: 58 },
+		);
+		const clip = clipOf(await t.capture(), "a");
+		expect(clip.selection.timing).toMatchObject({
+			commonStartSec: 24,
+			commonEndSec: 30,
+			commonDurationSec: 6,
+		});
+		expect(liveCaptureMask(clip.selection, 0.5, 6).include).toEqual([
+			false,
+			true,
+			true,
+			true,
+			false,
+			false,
+		]);
+	});
+
+	it("withholds an expired DASH window even if the template and all versions still exist", async () => {
+		const t = slidingDash('duration="2"/>', { delay: 7000 });
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveCaptureMask(clip.selection, 0.5, 6)).toMatchObject({
+			comparable: false,
+			disjoint: true,
+		});
+	});
+
+	it.each([
+		"",
+		'availabilityStartTime="not-a-clock"',
+		'timeShiftBufferDepth="PT6S"',
+		`${availabilityStart} timeShiftBufferDepth="PTbadS"`,
+	])("withholds a dynamic DASH window without valid clock evidence %s", async (clock) => {
+		const t = slidingDash('duration="2"/>', { clock });
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveCaptureMask(clip.selection, 0.5, 6).comparable).toBe(false);
+		expect(clip.selection.timing.reasons).toContain("capture-manifest-unknown");
+	});
+
+	it.each([
+		'duration="2"/>',
+		'><SegmentTimeline><S d="2" r="29"/></SegmentTimeline></SegmentTemplate>',
+	])("prevents reference pooling when the DASH DVR cut cannot be mapped to PTS: %s", async (template) => {
+		const t = slidingDash(template);
+		t.deps.probe = {
+			ffprobePath: "ffprobe",
+			runner: {
+				run: async () => ({
+					code: 0,
+					stdout: JSON.stringify({ frames: [] }),
+					stderr: "",
+				}),
+			},
+		};
+		const clip = clipOf(await t.capture(), "a");
+		expect(clip.selection.timing.reasons).toContain("capture-dash-unmapped");
+		expect(liveCaptureMask(clip.selection, 0.5, 6)).toMatchObject({
+			comparable: false,
+			disjoint: true,
+		});
+		expect(liveAlignmentGrid(clip, 0.5, 6).activeRange).toEqual({
+			start: 0,
+			end: 0,
+		});
+	});
+
+	it("does not admit a partial future DASH segment before completion", async () => {
+		const ast = new Date(NOW - 29_000).toISOString();
+		const t = slidingDash('duration="2"/>', {
+			clock: `availabilityStartTime="${ast}"`,
+		});
+		const clip = clipOf(await t.capture(), "a");
+		expect(clip.selection.timing.commonEndSec).toBe(28);
+		expect(liveCaptureMask(clip.selection, 0.5, 6).include).toEqual([
+			true,
+			true,
+			true,
+			true,
+			true,
+			false,
+		]);
+	});
+
+	it("does not accept DASH segment numbers outside the DVR even when the timestamps look current", async () => {
+		const t = slidingDash('duration="2"/>', { first: 1, pts: 24 });
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveCaptureMask(clip.selection, 0.5, 6)).toMatchObject({
+			comparable: false,
+			disjoint: true,
+		});
+	});
+
+	it("withholds unsupported delayed availability signalled by an inherited DASH BaseURL", async () => {
+		const t = slidingDash('duration="2"/>');
+		const key = "out/stream.mpd";
+		t.data.set(
+			key,
+			Buffer.from(
+				t.data
+					.get(key)
+					?.toString()
+					.replace(
+						"<Period",
+						'<BaseURL availabilityTimeOffset="-3">./</BaseURL><Period',
+					) ?? "",
+			),
+		);
+		const clip = clipOf(await t.capture(), "a");
+		expect(clip.selection.timing.reasons).toContain("capture-dash-unmapped");
+		expect(liveAlignmentGrid(clip, 0.5, 6).activeRange).toEqual({
+			start: 0,
+			end: 0,
+		});
+		expect(liveCaptureMask(clip.selection, 0.5, 6).comparable).toBe(false);
+	});
+
+	it.each([
+		['duration="1" endNumber="1"/>', ""],
+		[
+			'><SegmentTimeline><S t="0" d="1" r="1"/></SegmentTimeline></SegmentTemplate>',
+			"",
+		],
+		['duration="1"/>', 'duration="PT2S"'],
+	])("excludes the unpublished DASH tail from reference pooling: %s %s", async (template, period) => {
+		const t = dashFixture(template, "", "", period);
+		const clip = clipOf(await t.capture(), "a");
+		const window = liveCaptureMask(clip.selection, 1, 3);
+		const { activeRange } = liveAlignmentGrid(clip, 1, 3);
+		expect(activeRange).toEqual({ start: 0, end: 2 });
+		const { scoring, pooled } = scoreLiveFrames({
+			frames: [95, 85, 0].map((vmaf, frameNum) => ({ vmaf, frameNum })),
+			stride: 1,
+			masked: [false, false, false],
+			aligned: [0, 1, 2].map(
+				(i) => i >= activeRange.start && i < activeRange.end,
+			),
+			window: { ...window, commonSeconds: null },
+		});
+		expect(scoring).toMatchObject({ status: "reference", included: 2 });
+		expect(pooled?.mean).toBe(90);
+	});
+
+	it("retains inherited DASH presentation shifts when only one representation ends early", async () => {
+		const t = dashFixture(
+			'duration="1" presentationTimeOffset="10" endNumber="2"/>',
+			'<SegmentTemplate endNumber="1"/>',
+			'<SegmentTemplate presentationTimeOffset="20"/>',
+		);
+		t.pts.set("a", [10, 11, 12]);
+		t.pts.set("b", [20, 21, 22]);
+		const set = await t.capture();
+		for (const [id, shift] of [
+			["a", -10],
+			["b", -20],
+		] as const) {
+			const clip = clipOf(set, id);
+			expect(clip.selection.timing).toMatchObject({
+				presentationShiftSec: shift,
+				comparable: false,
+				disjoint: false,
+			});
+			expect(liveAlignmentGrid(clip, 1, 3).activeRange).toEqual({
+				start: 0,
+				end: 2,
+			});
+		}
+	});
+
+	it("keeps the surviving portion of a shifted DASH timeline after earlier numbers expire", async () => {
+		const t = slidingDash(
+			'><SegmentTimeline><S t="24" d="2" r="2"/></SegmentTimeline></SegmentTemplate>',
+		);
+		const key = "out/stream.mpd";
+		t.data.set(
+			key,
+			Buffer.from(
+				t.data
+					.get(key)
+					?.toString()
+					.replace('startNumber="1"', 'startNumber="13"') ?? "",
+			),
+		);
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveAlignmentGrid(clip, 0.5, 6).activeRange).toEqual({
+			start: 3,
+			end: 6,
+		});
+		expect(clip.selection.timing.comparable).toBe(false);
+	});
+
+	it.each([
+		false,
+		true,
+	])("retains the lower DASH number bound on reference-only captures (static %s)", async (isStatic) => {
+		const t = dashFixture('duration="1"/>');
+		const key = "out/stream.mpd";
+		t.data.set(
+			key,
+			Buffer.from(
+				t.data
+					.get(key)
+					?.toString()
+					.replace('startNumber="0"', 'startNumber="1"')
+					.replace(
+						'type="dynamic"',
+						isStatic ? 'type="static"' : 'type="dynamic"',
+					) ?? "",
+			),
+		);
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveAlignmentGrid(clip, 1, 3).activeRange).toEqual({
+			start: 1,
+			end: 3,
+		});
+	});
+
+	it("does not align a selection entirely outside the published DASH numbers", async () => {
+		const t = dashFixture('duration="1"/>');
+		const key = "out/stream.mpd";
+		t.data.set(
+			key,
+			Buffer.from(
+				t.data
+					.get(key)
+					?.toString()
+					.replace('startNumber="0"', 'startNumber="3"') ?? "",
+			),
+		);
+		const clip = clipOf(await t.capture(), "a");
+		expect(liveCaptureMask(clip.selection, 1, 3)).toMatchObject({
+			disjoint: true,
+			comparable: false,
+		});
+		expect(liveAlignmentGrid(clip, 1, 3).activeRange).toEqual({
+			start: 0,
+			end: 0,
+		});
+	});
+
+	it("never falls back to raw PTS after losing a mandatory DASH clock for a restricted number range", async () => {
+		const t = dashFixture(
+			'duration="1" endNumber="1" presentationTimeOffset="10"/>',
+			"",
+			"",
+			"",
+			"",
+		);
+		t.pts.set("a", [10, 11, 12]);
+		t.pts.set("b", [10, 11, 12]);
+		const clip = clipOf(await t.capture(), "a");
+		expect(clip.selection.timing.reasons).toContain("capture-dash-unmapped");
+		expect(liveAlignmentGrid(clip, 1, 3).activeRange).toEqual({
+			start: 0,
+			end: 0,
+		});
+	});
+
 	it("does not compare equal raw PTS in disjoint DASH presentation intervals", async () => {
 		const t = dashFixture(
 			'duration="1" presentationTimeOffset="10"/>',
@@ -373,16 +765,31 @@ describe("Live capture ladder", () => {
 	});
 
 	it.each([
-		'duration="1" endNumber="1"/>',
-		'duration="1" presentationTimeOffset="2bad"/>',
-		'duration="1" timescale="0"/>',
-		'duration="1" timescale="2.3"/>',
 		'duration="1" endNumber="2bad"/>',
-		'><SegmentTimeline><S t="0" d="1" r="1"/></SegmentTimeline></SegmentTemplate>',
 		'><SegmentTimeline><S t="0" d="1" r="1"/><S t="3" d="1"/></SegmentTimeline></SegmentTemplate>',
 		'><SegmentTimeline><S t="0" d="1" r="-1"/></SegmentTimeline></SegmentTemplate>',
 		'><SegmentTimeline><S t="0" d="1" r="9007199254740991"/></SegmentTimeline></SegmentTemplate>',
 		'><SegmentTimeline><S t="4" d="1" r="2"/></SegmentTimeline></SegmentTemplate>',
+	])("does not recover unrestricted scores for unmappable DASH limits %s", async (template) => {
+		const clip = clipOf(await dashFixture(template).capture(), "a");
+		expect(clip.selection.timing.reasons).toContain("capture-dash-unmapped");
+		expect(liveCaptureMask(clip.selection, 1, 3)).toMatchObject({
+			comparable: false,
+			disjoint: true,
+			include: [false, false, false],
+		});
+		expect(liveAlignmentGrid(clip, 1, 3).activeRange).toEqual({
+			start: 0,
+			end: 0,
+		});
+	});
+
+	it.each([
+		'duration="1" endNumber="1"/>',
+		'duration="1" presentationTimeOffset="2bad"/>',
+		'duration="1" timescale="0"/>',
+		'duration="1" timescale="2.3"/>',
+		'><SegmentTimeline><S t="0" d="1" r="1"/></SegmentTimeline></SegmentTemplate>',
 	])("withholds an unproven DASH segment range or clock %s", async (template) => {
 		const t = dashFixture(template);
 		const set = await t.capture();
@@ -439,6 +846,52 @@ describe("Live capture ladder", () => {
 			});
 	});
 
+	it.each([
+		"unpublished",
+		"rewind",
+		"unknown-epoch",
+		"partial-gap",
+	])("does not recover known HLS exclusions from unplaced footage (%s)", async (mode) => {
+		const t = fixture("TS");
+		const gap = "#EXT-X-GAP\n";
+		const playlist =
+			mode === "unpublished"
+				? [0, 1].map((i) => `#EXTINF:1,\n${gap}a/s${i}.ts\n`).join("")
+				: "#EXTINF:1,\na/s0.ts\n" +
+					(mode === "partial-gap" ? gap : "#EXT-X-DISCONTINUITY\n") +
+					"#EXTINF:1,\na/s1.ts\n#EXTINF:1,\na/s2.ts\n";
+		t.data.set("out/video_500000.m3u8", Buffer.from(`#EXTM3U\n${playlist}`));
+		if (mode !== "unpublished")
+			t.pts.set("a", mode === "rewind" ? [0, 1, 0] : [0, undefined, 2]);
+		const set = await t.capture();
+		for (const key of ["a", "b"]) {
+			const clip = clipOf(set, key);
+			expect(liveAlignmentGrid(clip, 10, 30).activeRange).toEqual({
+				start: 0,
+				end: 0,
+			});
+			expect(liveCaptureMask(clip.selection, 10, 30)).toMatchObject({
+				comparable: false,
+				disjoint: true,
+			});
+		}
+	});
+	it("keeps the full-window ratio in range after a fractional presentation clock shift", async () => {
+		const t = fixture("TS", "HLS", ["a"]);
+		const set = await t.capture();
+		const clip = clipOf(set, "a");
+		const timing = clip.selection.timing;
+		timing.ptsStartSec = 0;
+		timing.ptsEndSec = 10.2;
+		sealCaptureTiming(
+			set,
+			new Map([["a", { epochs: new Map(), presentationShiftSec: 64 }]]),
+		);
+		expect(timing.retainedShare).toBe(1);
+		expect(
+			liveCaptureMask(clip.selection, 25, 255).include.every(Boolean),
+		).toBe(true);
+	});
 	it("intersects only the published HLS run after a GAP", async () => {
 		const t = fixture("TS");
 		t.data.set(

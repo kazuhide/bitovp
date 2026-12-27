@@ -132,7 +132,12 @@ function outputTime(admittedAt: Date, secondsBefore: number) {
 }
 
 function obj(key: string, lastModified?: string): StorageObject {
-	return { key, size: 1000, ...(lastModified ? { lastModified } : {}) };
+	return {
+		key,
+		size: Buffer.byteLength(`bytes:${key}`),
+		etag: "fixture",
+		...(lastModified ? { lastModified } : {}),
+	};
 }
 
 type Row = Record<string, unknown>;
@@ -147,6 +152,7 @@ function setup(
 		plan?: Record<string, unknown> | null;
 		sourceSig?: number[];
 		distortedSig?: number[];
+		clockedSegmentFrames?: number;
 		vmafScores?: number[];
 		ffmpegScoreExit?: number;
 		/** Reference source W×H the canned ffprobe reports (default 1920×1080). */
@@ -298,6 +304,7 @@ function setup(
 
 	const sourceSig = opts.sourceSig ?? [10, 20, 30, 40, 50, 60, 70, 80];
 	const distortedSig = opts.distortedSig ?? [30, 40, 50, 60, 70, 80, 10, 20];
+	const perSegment = opts.clockedSegmentFrames ?? distortedSig.length;
 	const vmafScores = opts.vmafScores ?? [97, 98, 96, 99, 95];
 	const calls: string[][] = [];
 	const runner: ProcessRunner = {
@@ -310,6 +317,24 @@ function setup(
 			if (dest?.includes("/aligned-") && dest.endsWith(".nut"))
 				await writeFile(dest, "measured-aligned-clip");
 			const joined = argv.join(" ");
+			if (opts.clockedSegmentFrames && joined.includes("-show_frames")) {
+				return {
+					code: 0,
+					stderr: "",
+					stdout: JSON.stringify({
+						frames: distortedSig.map((_, i) => ({
+							pts_time: String(i / 30),
+							duration_time: String(1 / 30),
+							pkt_pos: String(
+								Buffer.byteLength("bytes:out/v1080/init.mp4") +
+									Math.floor(i / perSegment) *
+										Buffer.byteLength("bytes:out/v1080/segment_1.m4s") +
+									(i % perSegment),
+							),
+						})),
+					}),
+				};
+			}
 			// ffprobe on the downloaded source → the reference geometry the
 			// distorted side is conformed to (HIGH-1). Canned 1080p30 unless the
 			// test asks for another source size.
@@ -434,11 +459,43 @@ function setup(
 		obj(`${segDir}/segment_1.m4s`, outputTime(fixture.job.createdAt, 20)),
 		obj(`${segDir}/segment_2.m4s`, outputTime(fixture.job.createdAt, 10)),
 	];
+	if (opts.clockedSegmentFrames) {
+		listed.splice(1);
+		for (let i = 0; i < distortedSig.length / perSegment; i++)
+			listed.push(
+				obj(
+					`${segDir}/segment_${i + 1}.m4s`,
+					outputTime(fixture.job.createdAt, 20 - i),
+				),
+			);
+	}
+	const manifest = Buffer.from(
+		[
+			"#EXTM3U",
+			'#EXT-X-MAP:URI="v1080/init.mp4"',
+			`#EXT-X-PROGRAM-DATE-TIME:${outputTime(fixture.job.createdAt, 21)}`,
+			...listed
+				.slice(1)
+				.flatMap((object) => [
+					`#EXTINF:${perSegment / 30},`,
+					object.key.replace(/^out\//, ""),
+				]),
+		].join("\n"),
+	);
 	const getObject = vi.fn(async ({ key }: { key: string }) =>
-		Readable.from([Buffer.from(`bytes:${key}`)]),
+		Readable.from([
+			key.endsWith(".m3u8") ? manifest : Buffer.from(`bytes:${key}`),
+		]),
 	);
 	const browser: ObjectStorageBrowser = {
 		listBuckets: vi.fn(async () => ["b"]),
+		headObject: async ({ key }) => {
+			if (key.endsWith(".m3u8")) {
+				if (!opts.clockedSegmentFrames) throw Error("No program clock");
+				return { size: manifest.length, etag: "manifest" };
+			}
+			return obj(key);
+		},
 		listObjects: vi.fn(async () => ({
 			prefixes: [],
 			objects: listed,
@@ -1162,6 +1219,7 @@ describe("createLiveVmafProcessor", () => {
 		// A distorted signal unrelated to the source → low confidence.
 		const t = setup({
 			sourceSig: [10, 20, 30, 40, 50, 60, 70, 80],
+			clockedSegmentFrames: 8,
 			distortedSig: [5, 5, 5, 5, 5, 5, 5, 5],
 		});
 		const res = await t.processor.process({ vmafJobId: VMAF_JOB_ID });
@@ -1197,6 +1255,7 @@ describe("createLiveVmafProcessor", () => {
 		const t = setup({
 			plan,
 			sourceSig,
+			clockedSegmentFrames: 6,
 			distortedSig: sourceSig.map((n, i) => (i >= 6 && i < 12 ? 5 : n)),
 			vmafScores: sourceSig.map((_, i) => (i < 6 ? 96 : i < 12 ? 0 : 94)),
 		});
@@ -1530,6 +1589,44 @@ describe("live VMAF capture accepts the S3 family, not just AWS", () => {
 	it.each([
 		"before dequeue",
 		"during source GET",
+	])("withholds a pinned Generic S3 output if the account could have changed %s", async (when) => {
+		const t = setup({
+			plan: planWithOutput({
+				kind: "GENERIC_S3",
+				credentialId: OUT_CRED,
+				bucket: "out-bucket",
+			}),
+		});
+		const pinned = createHash("sha256")
+			.update(
+				JSON.stringify([
+					"GENERIC_S3",
+					OUT_CRED,
+					"https://origin-a.invalid",
+					true,
+					"out-bucket",
+				]),
+			)
+			.digest("hex");
+		t.fixture.run.originObservation = {
+			outputDestinations: { origin: pinned },
+		};
+		if (when === "before dequeue") t.fixture.output.updatedAt = new Date();
+		else
+			t.getObject.mockImplementationOnce(async ({ key }) => {
+				t.fixture.output.updatedAt = new Date();
+				return Readable.from([Buffer.from(`bytes:${key}`)]);
+			});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/destination/);
+		expect(t.resolveCredential).not.toHaveBeenCalledWith(OUT_CRED);
+		expect(t.browser.listObjects).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
+	it.each([
+		"before dequeue",
+		"during source GET",
 	])("retains a verified Azure output after a same-account credential rotation %s", async (when) => {
 		const t = setup({
 			plan: planWithOutput({
@@ -1700,7 +1797,16 @@ describe("live libvmaf conforms the distorted side to the reference geometry (HI
 		);
 		expect(t.results).toHaveLength(1);
 		expect(t.results[0]?.pooled).toMatchObject({
-			live: { scoring: { status: "reference" } },
+			live: {
+				scoring: {
+					status: "unavailable",
+					included: 0,
+					issues: expect.arrayContaining([
+						"capture-incomplete",
+						"capture-attempt-clock-unknown",
+					]),
+				},
+			},
 		});
 	});
 
@@ -1825,7 +1931,7 @@ describe("live results record which bytes they scored (HIGH-1, ledger #199)", ()
 			bucket: "out-bucket",
 			container: "FMP4",
 			segmentCount: 2,
-			pinned: false,
+			pinned: true,
 		});
 		// Ordered as concatenated: the fMP4 init first, then the media fragments.
 		expect(prov.distorted.keys).toEqual([

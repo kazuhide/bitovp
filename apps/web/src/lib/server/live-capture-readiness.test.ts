@@ -4,7 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkLiveCaptureReadiness } from "./live-capture-readiness";
 
 const now = Date.parse("2026-09-09T01:00:00Z");
-const createdAt = new Date(now - 60_000);
+const airing = {
+	createdAt: new Date(now - 60_000),
+	providerAcceptedAt: new Date(now - 30_000),
+	windowSeconds: 120,
+};
 const plan = {
 	outputs: [{ key: "out", kind: "S3", credentialId: "cred", bucket: "bucket" }],
 	renditions: ["v720", "v360"].map((key) => ({
@@ -37,6 +41,7 @@ function browser(
 ) {
 	return {
 		listObjects: list,
+		headObject: vi.fn(),
 		getObject: vi.fn(),
 		dispose: vi.fn(),
 	} as unknown as ObjectStorageBrowser;
@@ -65,7 +70,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					rooted,
-					createdAt,
+					airing,
 					async () => driver,
 					() => now,
 				)
@@ -88,7 +93,7 @@ describe("Live capture readiness at the request boundary", () => {
 		}
 		const result = await checkLiveCaptureReadiness(
 			templated,
-			createdAt,
+			airing,
 			async () =>
 				browser(
 					vi.fn(async ({ prefix }) => ({
@@ -117,7 +122,7 @@ describe("Live capture readiness at the request boundary", () => {
 		expect(
 			await checkLiveCaptureReadiness(
 				templated,
-				createdAt,
+				airing,
 				async () =>
 					browser(
 						vi.fn(async ({ prefix }) => ({
@@ -143,7 +148,7 @@ describe("Live capture readiness at the request boundary", () => {
 				(
 					await checkLiveCaptureReadiness(
 						literal,
-						createdAt,
+						airing,
 						async () =>
 							browser(
 								vi.fn(async ({ prefix }) => ({
@@ -180,11 +185,69 @@ describe("Live capture readiness at the request boundary", () => {
 			),
 		);
 		expect(
-			(await checkLiveCaptureReadiness(literal, createdAt, resolve, () => now))
+			(await checkLiveCaptureReadiness(literal, airing, resolve, () => now))
 				.kind,
 		).toBe(numbered ? "ready" : "unobservable");
 		if (!numbered) expect(resolve).not.toHaveBeenCalled();
 	});
+	it.each([
+		["init before connection", -50_000, "ready"],
+		["init at first media", -10_000, "ready"],
+		["init newer than media", -9_000, "awaiting"],
+		["init from a previous airing", -60_001, "awaiting"],
+	] as const)("applies the airing and media clocks separately (%s)", async (_name, initOffset, kind) => {
+		const cmaf = structuredClone(plan);
+		cmaf.muxings = cmaf.muxings.map((muxing) => ({
+			key: muxing.key,
+			streamKey: muxing.streamKey,
+			destination: muxing.destination,
+			kind: "CMAF",
+			segmentLength: 6,
+			segmentNaming: "segment_%number%.m4s",
+			initSegmentName: "init.mp4",
+		}));
+		const driver = browser(async ({ prefix }) => ({
+			prefixes: [],
+			objects: [
+				object(`${prefix}segment_1.m4s`),
+				object(`${prefix}init.mp4`, now + initOffset),
+			],
+		}));
+		expect(
+			(
+				await checkLiveCaptureReadiness(
+					cmaf,
+					airing,
+					async () => driver,
+					() => now,
+				)
+			).kind,
+		).toBe(kind);
+	});
+
+	it("keeps paging when all current-run media on the first page predate the confirmed push", async () => {
+		const list = vi.fn(
+			async ({ prefix, cursor }: { prefix?: string; cursor?: string }) => ({
+				prefixes: [],
+				objects: cursor
+					? [object(`${prefix}segment_2.ts`)]
+					: [object(`${prefix}segment_1.ts`, now - 50_000)],
+				...(cursor ? {} : { nextCursor: "more" }),
+			}),
+		);
+		expect(
+			(
+				await checkLiveCaptureReadiness(
+					plan,
+					airing,
+					async () => browser(list),
+					() => now,
+				)
+			).kind,
+		).toBe("ready");
+		expect(list).toHaveBeenCalledTimes(4);
+	});
+
 	it("requires a fresh CMAF init segment and media segment before capture is ready", async () => {
 		const cmaf = structuredClone(plan);
 		cmaf.muxings = cmaf.muxings.map((muxing) => ({
@@ -210,7 +273,7 @@ describe("Live capture readiness at the request boundary", () => {
 			);
 			const result = await checkLiveCaptureReadiness(
 				cmaf,
-				createdAt,
+				airing,
 				resolve,
 				() => now,
 			);
@@ -234,7 +297,7 @@ describe("Live capture readiness at the request boundary", () => {
 		}));
 		const result = await checkLiveCaptureReadiness(
 			cmaf,
-			createdAt,
+			airing,
 			async () =>
 				browser(
 					vi.fn(async ({ prefix, cursor }) => ({
@@ -284,7 +347,7 @@ describe("Live capture readiness at the request boundary", () => {
 		const resolve = vi.fn(async (_credentialId: string) => browser());
 		const result = await checkLiveCaptureReadiness(
 			mirrored,
-			createdAt,
+			airing,
 			resolve,
 			() => now,
 		);
@@ -314,7 +377,7 @@ describe("Live capture readiness at the request boundary", () => {
 		}
 		const resolve = vi.fn(async (_credentialId: string) => browser());
 		expect(
-			(await checkLiveCaptureReadiness(mirrored, createdAt, resolve, () => now))
+			(await checkLiveCaptureReadiness(mirrored, airing, resolve, () => now))
 				.kind,
 		).toBe("unobservable");
 		expect(resolve).not.toHaveBeenCalled();
@@ -330,7 +393,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					plan,
-					createdAt,
+					airing,
 					async () => driver,
 					() => now,
 				)
@@ -354,7 +417,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					azure,
-					createdAt,
+					airing,
 					async () => driver,
 					() => now,
 				)
@@ -372,8 +435,7 @@ describe("Live capture readiness at the request boundary", () => {
 			muxings: plan.muxings,
 		} as LiveChannelPlan;
 		expect(
-			(await checkLiveCaptureReadiness(huge, createdAt, resolve, () => now))
-				.kind,
+			(await checkLiveCaptureReadiness(huge, airing, resolve, () => now)).kind,
 		).toBe("unobservable");
 		expect(resolve).not.toHaveBeenCalled();
 	});
@@ -389,7 +451,7 @@ describe("Live capture readiness at the request boundary", () => {
 		});
 		const result = await checkLiveCaptureReadiness(
 			plan,
-			createdAt,
+			airing,
 			async () => browser(list),
 			() => clock,
 		);
@@ -407,7 +469,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					plan,
-					createdAt,
+					airing,
 					async () => browser(list),
 					() => now,
 				)
@@ -423,7 +485,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					plan,
-					createdAt,
+					airing,
 					async () => browser(list),
 					() => now,
 				)
@@ -445,7 +507,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					plan,
-					createdAt,
+					airing,
 					async () => browser(list),
 					() => now,
 				)
@@ -458,7 +520,7 @@ describe("Live capture readiness at the request boundary", () => {
 		const driver = browser();
 		const result = await checkLiveCaptureReadiness(
 			plan,
-			createdAt,
+			airing,
 			async () => driver,
 			() => now,
 		);
@@ -488,7 +550,7 @@ describe("Live capture readiness at the request boundary", () => {
 		expect(
 			await checkLiveCaptureReadiness(
 				plan,
-				createdAt,
+				airing,
 				async () => driver,
 				() => now,
 			),
@@ -510,7 +572,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					plan,
-					createdAt,
+					airing,
 					async () => driver,
 					() => now,
 				)
@@ -533,7 +595,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					plan,
-					createdAt,
+					airing,
 					async () => driver,
 					() => now,
 				)
@@ -561,7 +623,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					fmp4,
-					createdAt,
+					airing,
 					async () => withoutInit,
 					() => now,
 				)
@@ -580,7 +642,7 @@ describe("Live capture readiness at the request boundary", () => {
 			(
 				await checkLiveCaptureReadiness(
 					fmp4,
-					createdAt,
+					airing,
 					async () => withInit,
 					() => now,
 				)
@@ -588,12 +650,51 @@ describe("Live capture readiness at the request boundary", () => {
 		).toBe("ready");
 	});
 
+	it("refuses an output driver without the worker's HEAD capability before listing", async () => {
+		const driver = browser();
+		delete driver.headObject;
+		expect(
+			(
+				await checkLiveCaptureReadiness(
+					plan,
+					airing,
+					async () => driver,
+					() => now,
+				)
+			).kind,
+		).toBe("unobservable");
+		expect(driver.listObjects).not.toHaveBeenCalled();
+		expect(driver.dispose).toHaveBeenCalled();
+	});
+
+	it("only the freshest eligible segment on the weakest rendition bounds admission", async () => {
+		const driver = browser(async ({ prefix }) => ({
+			prefixes: [],
+			objects: [
+				object(
+					`${prefix}segment_3.ts`,
+					now - (prefix?.includes("v720") ? 5_000 : 4_000),
+				),
+				object(`${prefix}segment_2.ts`, now - 10_000),
+				object(`${prefix}segment_4.ts`, now + 200),
+			],
+		}));
+		const result = await checkLiveCaptureReadiness(
+			plan,
+			{ ...airing, windowSeconds: 10 },
+			async () => driver,
+			() => now,
+		);
+		expect(result).toMatchObject({ kind: "ready", expiresAt: now + 5_001 });
+		expect(driver.headObject).not.toHaveBeenCalled();
+	});
+
 	it("missing driver or failed storage read is actionable unobservable, never a job-ready fallback", async () => {
 		expect(
 			(
 				await checkLiveCaptureReadiness(
 					plan,
-					createdAt,
+					airing,
 					async () => null,
 					() => now,
 				)
@@ -606,7 +707,7 @@ describe("Live capture readiness at the request boundary", () => {
 		);
 		const result = await checkLiveCaptureReadiness(
 			plan,
-			createdAt,
+			airing,
 			async () => driver,
 			() => now,
 		);

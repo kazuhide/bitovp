@@ -159,7 +159,6 @@ export function liveScoreReader(
 			live?: {
 				pooledWithoutAlignment?: boolean;
 				scoring?: unknown;
-				framesGzipSha256?: unknown;
 			};
 		} | null
 	)?.live;
@@ -185,8 +184,8 @@ export function liveScoreReader(
 		// sample digest. An index without the bytes always needs the blob pin.
 		if (
 			!checksum ||
-			((typeof blob === "string" || meta?.framesGzipSha256 !== undefined) &&
-				meta?.framesGzipSha256 !== checksum)
+			((typeof blob === "string" || evidence.framesGzipSha256 !== undefined) &&
+				evidence.framesGzipSha256 !== checksum)
 		)
 			invalidate();
 	}

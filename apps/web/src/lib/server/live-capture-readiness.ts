@@ -1,4 +1,6 @@
 import {
+	beforeLiveAdmission,
+	eligibleLiveSegment,
 	enumerateLiveCaptureTargets,
 	initSegmentCandidates,
 	type LiveCaptureTarget,
@@ -17,20 +19,44 @@ type State = "ready" | "awaiting" | "unobservable";
 /** Existence/freshness only: not a complete capture window or decoded-media proof. */
 export async function checkLiveCaptureReadiness(
 	plan: LiveChannelPlan,
-	createdAt: Date,
+	airing: {
+		createdAt: Date;
+		providerAcceptedAt: Date;
+		windowSeconds: number;
+	},
 	resolveBrowser: (
 		credentialId: string,
 	) => Promise<ObjectStorageBrowser | null>,
 	now: () => number = Date.now,
-): Promise<{ kind: State; ready: number; total: number; expiresAt: number }> {
-	const expiresAt = now() + BUDGET_MS;
+): Promise<{
+	kind: State;
+	ready: number;
+	total: number;
+	checkedAt: number;
+	expiresAt: number;
+}> {
+	const checkedAt = now();
+	const deadline = checkedAt + BUDGET_MS;
+	let expiresAt = deadline;
 	const targets = enumerateLiveCaptureTargets(plan);
 	const total = targets.length;
-	const start = createdAt.getTime();
-	const unknown = { kind: "unobservable" as const, ready: 0, total, expiresAt };
+	const start = airing.createdAt.getTime();
+	const connectedAt = airing.providerAcceptedAt.getTime();
+	const { windowSeconds } = airing;
+	const unknown = {
+		kind: "unobservable" as const,
+		ready: 0,
+		total,
+		checkedAt,
+		expiresAt,
+	};
 	if (
 		!Number.isFinite(start) ||
-		start > now() ||
+		!Number.isFinite(connectedAt) ||
+		connectedAt < start ||
+		connectedAt > checkedAt ||
+		!Number.isFinite(windowSeconds) ||
+		windowSeconds <= 0 ||
 		total === 0 ||
 		total > MAX_TARGETS ||
 		total !==
@@ -69,17 +95,20 @@ export async function checkLiveCaptureReadiness(
 				target.segmentNaming,
 				target.segmentNamingIsTemplate === true,
 			);
-			if (now() >= expiresAt) return "unobservable";
+			if (now() >= deadline) return "unobservable";
 			browser = await resolveBrowser(source.credentialId);
-			if (!browser?.getObject) return "unobservable";
-			let segment = false;
-			let init = target.kind === "TS";
+			if (!browser?.getObject || !browser.headObject) return "unobservable";
+			let oldestMedia = Infinity;
+			let latestMedia = -Infinity;
+			// An initialization may predate the confirmed feed, but must be
+			// from this airing and cannot postdate the selected media.
+			let initAt = target.kind === "TS" ? -Infinity : Infinity;
 			let uncertain = false;
 			const initNames = new Set<string>();
 			let cursor: string | undefined;
 			const cursors = new Set<string>();
 			for (let page = 0; page < MAX_PAGES; page++) {
-				if (now() >= expiresAt) return "unobservable";
+				if (now() >= deadline) return "unobservable";
 				// SDK timeouts are opt-in at browser construction. Await this call;
 				// never race it into a detached read or start another after the budget.
 				const result = await browser.listObjects({
@@ -89,7 +118,7 @@ export async function checkLiveCaptureReadiness(
 					limit: 100,
 					...(cursor ? { cursor } : {}),
 				});
-				if (now() >= expiresAt || result.objects.length > 100)
+				if (now() >= deadline || result.objects.length > 100)
 					return "unobservable";
 				for (const object of result.objects) {
 					if (!object.key.startsWith(prefix)) continue;
@@ -115,21 +144,41 @@ export async function checkLiveCaptureReadiness(
 					if (!isSegment && !isInit) continue;
 					if (!Number.isFinite(object.size) || object.size <= 0) continue;
 					const modified = Date.parse(object.lastModified ?? "");
-					if (!Number.isFinite(modified) || modified > now()) {
+					const observedAt = now();
+					if (!Number.isFinite(modified) || modified > observedAt) {
 						uncertain = true;
 						continue;
 					}
 					if (modified < start) continue;
-					segment ||= isSegment;
-					init ||= isInit;
+					if (isInit && beforeLiveAdmission(modified, observedAt))
+						initAt = modified;
+					if (
+						isSegment &&
+						eligibleLiveSegment(modified, {
+							now: observedAt,
+							windowSeconds,
+							connectedAt,
+							segmentLengthSec: target.segmentLengthSec,
+						})
+					) {
+						oldestMedia = Math.min(oldestMedia, modified);
+						latestMedia = Math.max(latestMedia, modified);
+					}
 				}
-				if (segment && init && !target.initSegmentNameTemplate) return "ready";
-				if (!result.nextCursor)
-					return segment && init
-						? "ready"
-						: uncertain
-							? "unobservable"
-							: "awaiting";
+				if (
+					Number.isFinite(latestMedia) &&
+					initAt <= oldestMedia &&
+					(!result.nextCursor || !target.initSegmentNameTemplate)
+				) {
+					// A slow sibling listing or lock can age the last known segment
+					// out of this request. The lower window bound is inclusive.
+					expiresAt = Math.min(
+						expiresAt,
+						latestMedia + windowSeconds * 1000 + 1,
+					);
+					return "ready";
+				}
+				if (!result.nextCursor) return uncertain ? "unobservable" : "awaiting";
 				if (cursors.has(result.nextCursor)) return "unobservable";
 				cursors.add(result.nextCursor);
 				cursor = result.nextCursor;
@@ -154,15 +203,17 @@ export async function checkLiveCaptureReadiness(
 		}),
 	);
 	const ready = results.filter((state) => state === "ready").length;
+	const finished = now();
 	return {
 		kind:
-			now() >= expiresAt || results.includes("unobservable")
+			finished >= expiresAt || results.includes("unobservable")
 				? "unobservable"
 				: ready === total
 					? "ready"
 					: "awaiting",
 		ready,
 		total,
+		checkedAt: finished,
 		expiresAt,
 	};
 }

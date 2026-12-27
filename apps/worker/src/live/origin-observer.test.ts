@@ -7,12 +7,12 @@ const getObject = vi.fn();
 const dispose = vi.fn();
 vi.mock("@bitovp/storage", async (orig) => ({
 	...(await orig<Record<string, unknown>>()),
-	createBrowserForCredential: () => ({
+	createBrowserForCredential: vi.fn(() => ({
 		listBuckets: async () => [],
 		listObjects: async () => ({ objects: [], prefixes: [] }),
 		getObject: (input: unknown) => getObject(input),
 		dispose,
-	}),
+	})),
 }));
 
 import {
@@ -345,6 +345,11 @@ describe("origin observer", () => {
 	it("reads the run's MEDIA playlists at their derived keys and persists the cursor", async () => {
 		const world = makeWorld();
 		await world.observer();
+		const { createBrowserForCredential } = await import("@bitovp/storage");
+		expect(createBrowserForCredential).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ requireCredentialEndpoint: true }),
+		);
 		// Two renditions ⇒ two media playlists under the manifest dir.
 		const keys = getObject.mock.calls.map(
 			(call) => (call[0] as { key: string }).key,

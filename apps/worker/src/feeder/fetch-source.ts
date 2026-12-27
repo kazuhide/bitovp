@@ -157,11 +157,14 @@ export async function sealSourceIdentity(
 	bucket: string,
 	key: string,
 ): Promise<SourceIdentity | null> {
-	const browser = createBrowserForCredential({
-		provider: credential.provider as BrowserCredential["provider"],
-		config: credential.config,
-		secret: credential.secret,
-	});
+	const browser = createBrowserForCredential(
+		{
+			provider: credential.provider as BrowserCredential["provider"],
+			config: credential.config,
+			secret: credential.secret,
+		},
+		{ requireCredentialEndpoint: true },
+	);
 	try {
 		if (!browser.headObject) {
 			return null;
@@ -184,11 +187,14 @@ export async function sealSourceIdentity(
 
 export function createDefaultFetchSource(spoolDir: string): FetchSource {
 	return async function fetchSource(args) {
-		const browser = createBrowserForCredential({
-			provider: args.credential.provider as BrowserCredential["provider"],
-			config: args.credential.config,
-			secret: args.credential.secret,
-		});
+		const browser = createBrowserForCredential(
+			{
+				provider: args.credential.provider as BrowserCredential["provider"],
+				config: args.credential.config,
+				secret: args.credential.secret,
+			},
+			{ requireCredentialEndpoint: true },
+		);
 		try {
 			if (!browser.getObject) {
 				throw new Error(

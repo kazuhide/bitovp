@@ -156,6 +156,15 @@ to wait for a new airing with an unambiguous source.
 
 Use storage credentials that allow listing, reading metadata and reading
 the selected versions of initialization files, segments and manifests.
+Use storage that supports conditional or versioned reads. A listing time
+only shows when a write completed. Provide a program clock in the selected
+HLS epoch with `EXT-X-PROGRAM-DATE-TIME`, or a dynamic DASH manifest
+with a verifiable availability start, Period and media timeline. Keep
+encoder and service clocks synchronized. Without a mapping from decoded
+video to the confirmed feed interval, only diagnostic readings remain.
+A Generic S3 credential edit during the run requires a new airing, even
+for a label change. Do not override native service endpoints on the worker.
+
 Allow the worker to run ffprobe and FFmpeg with the FFV1 encoder and NUT
 muxer. Check free space on the worker scratch volume before long captures.
 The lossless reference can be substantially larger than a delivery encode.
@@ -167,8 +176,8 @@ Treat `FINISHED` as completion of processing. Check the per-rendition
 evidence in the [Live VMAF response](./API-USAGE.md#live-vmaf). Keep clocks
 synchronized and retain media from the confirmed feed through the time the
 job reads it. A delayed job still needs segments written before admission.
-Incomplete coverage or an unverified presentation timeline can produce a
-reference-only estimate. Inspect excluded intervals before using
+Partial alignment within a verified interval can produce a reference-only
+estimate. Inspect excluded intervals before using
 a high score to draw conclusions about brief freezes or black frames.
 Use full sampling for this investigation. An explicit `VMAF_SUBSAMPLE`
 greater than one can skip a one-frame defect.

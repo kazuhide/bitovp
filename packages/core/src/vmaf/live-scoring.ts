@@ -26,6 +26,10 @@ const count = z.int().nonnegative();
 const scoringSchema = z.object({
 	version: z.literal(1),
 	framesSha256: z.string().regex(/^[a-f0-9]{64}$/),
+	framesGzipSha256: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
 	summarySha256: z.string().regex(/^[a-f0-9]{64}$/),
 	status: z.enum(["comparable", "reference", "unavailable"]),
 	total: count.positive(),
@@ -83,6 +87,7 @@ export function publicLiveScoring(scoring: LiveScoring) {
 	const {
 		runs: _runs,
 		framesSha256: _frames,
+		framesGzipSha256: _compressed,
 		summarySha256: _summary,
 		...publicFields
 	} = scoring;
@@ -174,6 +179,7 @@ export function liveFrameReason(
 }
 
 type LiveScoreInput = {
+	framesGzipSha256?: string;
 	frames: readonly VmafFrame[];
 	inferredFrameNumbers?: boolean;
 	stride: number;
@@ -271,6 +277,9 @@ export function scoreLiveFrames(input: LiveScoreInput): {
 	}
 	const details: Omit<LiveScoring, "summarySha256"> = {
 		framesSha256: digest.finish(),
+		// Bind the index's database checksum to the same decision and metrics
+		// so replacing a blob and its checksum cannot retain another mean.
+		...(input.framesGzipSha256 && { framesGzipSha256: input.framesGzipSha256 }),
 		version: 1,
 		status: !kept.length
 			? "unavailable"

@@ -11,7 +11,9 @@ export function liveScoreRow(
 		{ frameNum: 2, vmaf: 94, psnr: 30 },
 	];
 	if (status === "comparable") frames[1] = { frameNum: 1, vmaf: 95, psnr: 31 };
+	const framesGzip = gzipSync(JSON.stringify(frames));
 	const { scoring, pooled } = scoreLiveFrames({
+		framesGzipSha256: createHash("sha256").update(framesGzip).digest("hex"),
 		frames,
 		stride: 1,
 		masked: [false, status !== "comparable", false],
@@ -24,7 +26,7 @@ export function liveScoreRow(
 			reasons: [],
 		},
 	});
-	const framesGzip = gzipSync(JSON.stringify(frames));
+
 	const unknown = status === "unknown" || status === "unaligned";
 	return {
 		id: status,
@@ -34,7 +36,6 @@ export function liveScoreRow(
 			...(unknown ? computePooled(frames) : pooled),
 
 			live: {
-				framesGzipSha256: createHash("sha256").update(framesGzip).digest("hex"),
 				offset: 0,
 				confidence: 0.95,
 				lowConfidence: false,

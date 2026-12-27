@@ -25,19 +25,20 @@ const mocks = vi.hoisted(() => ({
  */
 vi.mock("@bitovp/storage", async (importOriginal) => ({
 	...((await importOriginal()) as Record<string, unknown>),
-	createBrowserForCredential: () => ({
+	createBrowserForCredential: vi.fn(() => ({
 		getObject: mocks.getObject,
 		headObject: mocks.headObject,
 		dispose: mocks.dispose,
-	}),
+	})),
 }));
 
 import {
+	createBrowserForCredential,
 	ObjectVersionMismatchError,
 	ShortReadError,
 	VersionExpectationUnsupportedError,
 } from "@bitovp/storage";
-import { createDefaultFetchSource } from "./fetch-source";
+import { createDefaultFetchSource, sealSourceIdentity } from "./fetch-source";
 
 const credential: ResolvedCredential = {
 	provider: "AWS_S3",
@@ -79,6 +80,27 @@ const SEAL = {
 };
 
 describe("createDefaultFetchSource", () => {
+	it("guards the same endpoint while sealing and reading the feeder source", async () => {
+		mocks.headObject.mockResolvedValue({ ...SEAL });
+		const seal = await sealSourceIdentity(
+			credential,
+			args().bucket,
+			args().key,
+		);
+		if (!seal) throw Error("Expected a sealed identity");
+		mocks.getObject.mockResolvedValueOnce(Readable.from([Buffer.from(BYTES)]));
+		const fetched = await createDefaultFetchSource(spoolDir)({
+			...args(),
+			expect: seal,
+		});
+		await fetched.cleanup();
+		for (const i of [1, 2])
+			expect(createBrowserForCredential).toHaveBeenNthCalledWith(
+				i,
+				credential,
+				expect.objectContaining({ requireCredentialEndpoint: true }),
+			);
+	});
 	it("spools the object to <sessionId><ext> and cleanup() removes it", async () => {
 		mocks.getObject.mockResolvedValueOnce(
 			Readable.from([Buffer.from("mp4-bytes")]),

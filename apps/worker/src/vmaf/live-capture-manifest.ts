@@ -7,10 +7,15 @@ import {
 } from "@bitovp/core";
 import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { z } from "zod";
 import type { CapturedClip } from "./live-capture";
 import type { CaptureCoverage } from "./live-capture-timing";
 import { pinObject } from "./live-capture-version";
 
+const manifestInstant = z.iso
+	.datetime({ offset: true })
+	.transform((value) => Date.parse(value))
+	.pipe(z.number());
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 
 // Manifests are rolling snapshots. Read one named version, never a URL found
@@ -57,11 +62,18 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 	if (lines.shift() !== "#EXTM3U") throw Error("Invalid HLS capture manifest");
 	let epoch = 0;
 	let gap = false;
+	let dateTime: number | undefined;
 	let media = false;
 	let init: string | undefined;
 	const entries = new Map<
 		string,
-		{ epoch: number; order: number; init?: string; gap: boolean }
+		{
+			epoch: number;
+			order: number;
+			init?: string;
+			gap: boolean;
+			dateTime?: number;
+		}
 	>();
 	for (const line of lines) {
 		if (line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) {
@@ -74,7 +86,12 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 				throw Error("Invalid HLS epoch");
 			epoch = Number(value);
 		} else if (line === "#EXT-X-DISCONTINUITY") epoch++;
-		else if (line.startsWith("#EXTINF:")) {
+		else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
+			if (dateTime !== undefined) throw Error("Ambiguous HLS program time");
+			dateTime = manifestInstant.parse(
+				line.slice("#EXT-X-PROGRAM-DATE-TIME:".length),
+			);
+		} else if (line.startsWith("#EXTINF:")) {
 			const duration = Number(line.slice("#EXTINF:".length).split(",")[0]);
 			if (!Number.isFinite(duration) || duration <= 0 || media)
 				throw Error("Invalid HLS duration");
@@ -90,18 +107,37 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 			media = false;
 			const key = mediaKey(manifestKey, line);
 			if (entries.has(key)) throw Error("Ambiguous HLS segment version");
-			entries.set(key, { epoch, order: entries.size, init, gap });
+			entries.set(key, { epoch, order: entries.size, init, gap, dateTime });
+			dateTime = undefined;
 			gap = false;
 		}
 	}
 	// A playlist can explicitly rule out every physical object. This is
 	// stronger than an absent playlist, even if decoding yielded no PTS.
 	const selected = clip.objects.filter((item) => item.number !== undefined);
-	if (selected.length && selected.every((item) => entries.get(item.key)?.gap))
-		return null;
+	const published = selected.flatMap((item) => entries.get(item.key) ?? []);
+	if (published.length && published.every((entry) => entry.gap)) return null;
+	// A new epoch may legitimately restart PTS at zero. A nominal slice
+	// cannot locate that boundary, a GAP or the end of the published run.
+	if (
+		clip.selection.timing.ptsStartSec === undefined &&
+		published.length &&
+		(published.length !== selected.length ||
+			published.some(
+				(entry) =>
+					entry.gap ||
+					entry.epoch !== published[0]?.epoch ||
+					entry.init !== published[0]?.init,
+			))
+	) {
+		clip.selection.timing.reasons.push("capture-hls-unmapped");
+		throw Error("Cannot locate HLS exclusions on the decoded timeline");
+	}
 	let start: number | undefined;
 	let end: number | undefined;
 	let latest: number | undefined;
+	let programOriginMs: number | undefined;
+	let conflict = false;
 	let next: number | undefined;
 	const initKey = clip.container === "FMP4" ? clip.objects[0]?.key : undefined;
 	for (const object of clip.objects.toReversed()) {
@@ -116,6 +152,17 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 			(entry.epoch !== latest || entry.order + 1 !== next)
 		)
 			break;
+		// Only extrapolate along the measured, contiguous run in this epoch.
+		// Upload timestamps and playlist durations cannot anchor an airing.
+		if (entry.dateTime !== undefined && object.ptsStartSec !== undefined) {
+			const anchor = entry.dateTime - object.ptsStartSec * 1000;
+			if (
+				programOriginMs !== undefined &&
+				Math.abs(programOriginMs - anchor) > 1
+			)
+				conflict = true;
+			programOriginMs = Math.min(programOriginMs ?? Infinity, anchor);
+		}
 		latest = entry.epoch;
 		next = entry.order;
 		start = object.ptsStartSec;
@@ -123,13 +170,19 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 	}
 	if (start === undefined || end === undefined || latest === undefined)
 		throw Error("Unknown HLS coverage");
-	return { start, end, epoch: String(latest) };
+	return {
+		start,
+		end,
+		epoch: String(latest),
+		programOriginMs: conflict ? Number.NaN : programOriginMs,
+	};
 }
 
 // mpd-parser resolves inherited URLs but uses permissive parseInt for timing.
 // Read the original attributes of that same representation for clock/range proof.
 type DashElement = {
 	[attribute: `@_${string}`]: string | undefined;
+	BaseURL?: DashElement[];
 	AdaptationSet?: DashElement[];
 	Representation?: DashElement[];
 	SegmentTemplate?: DashElement;
@@ -137,20 +190,39 @@ type DashElement = {
 	S?: DashElement[];
 };
 
-function inheritedTemplate(period: DashElement, id: string | undefined) {
+function inheritedTemplate(
+	mpd: DashElement,
+	period: DashElement,
+	id: string | undefined,
+) {
 	const matches = (period.AdaptationSet ?? []).flatMap((set) =>
 		(set.Representation ?? [])
 			.filter((rep) => rep["@_id"] === id)
-			.map((rep) => [
-				period.SegmentTemplate,
-				set.SegmentTemplate,
-				rep.SegmentTemplate,
-			]),
+			.map((rep) => [period, set, rep]),
 	);
-	const [templates] = matches;
-	if (!templates || matches.length !== 1 || templates.some(Array.isArray))
-		throw Error("Ambiguous DASH template");
-	return { ...templates[0], ...templates[1], ...templates[2] };
+	const [scope] = matches;
+	if (!scope || matches.length !== 1)
+		throw Error("Ambiguous DASH representation");
+	const templates = scope.map((item) => item.SegmentTemplate);
+	if (templates.some(Array.isArray)) throw Error("Ambiguous DASH template");
+	const template: DashElement = {
+		...templates[0],
+		...templates[1],
+		...templates[2],
+	};
+	if (mpd["@_type"] === "dynamic") {
+		// BaseURL availability offsets accumulate across the hierarchy. Do
+		// not claim a complete interval for unsupported delivery schedules.
+		const bases = [mpd, ...scope].flatMap((item) => item.BaseURL ?? []);
+		for (const node of [template, ...bases]) {
+			if (
+				!/^[+-]?0+(?:\.0+)?$/.test(node["@_availabilityTimeOffset"] ?? "0") ||
+				!["true", "1"].includes(node["@_availabilityTimeComplete"] ?? "true")
+			)
+				throw Error("Unverified DASH availability timing");
+		}
+	}
+	return template;
 }
 
 function ticks(value: string | undefined) {
@@ -176,14 +248,14 @@ function seconds(value: string) {
 }
 
 /** Walk encoded runs, never expand the MPD's untrusted repeat counts. */
-function verifyDashRange(
+function publishedDashRange(
 	clip: CapturedClip,
 	template: DashElement,
 	scale: number,
 	periodEnd: number,
 	periodDuration: number,
 ) {
-	const media = clip.objects.filter(
+	const captured = clip.objects.filter(
 		(o): o is typeof o & { number: number } => o.number !== undefined,
 	);
 	let number = ticks(template["@_startNumber"] ?? "1");
@@ -192,29 +264,38 @@ function verifyDashRange(
 			? Infinity
 			: ticks(template["@_endNumber"]);
 	if (
-		media.some(
-			(o) =>
-				!Number.isSafeInteger(o.number) ||
-				o.number < number ||
-				o.number > endNumber,
-		)
+		endNumber < number ||
+		captured.some((o) => !Number.isSafeInteger(o.number))
 	)
-		throw Error("Outside DASH segment range");
+		throw Error("Invalid DASH segment range");
+	const media = captured.filter(
+		(o) => o.number >= number && o.number <= endNumber,
+	);
+	// The ordered selection is contiguous. Number bounds can trim either
+	// end, and a finite timeline or Period can only shorten the suffix.
+	function retained(count: number) {
+		if (count !== captured.length)
+			clip.selection.timing.reasons.push("capture-manifest-unknown");
+		if (!count) return { start: 0, end: 0 };
+		const start = media[0]?.ptsStartSec;
+		const end = media[count - 1]?.ptsEndSec;
+		if (start === undefined || end === undefined)
+			throw Error("Unknown DASH segment interval");
+		return { start, end };
+	}
 	if (template.SegmentTimeline === undefined) {
-		// A duration-only template gives approximate segment boundaries. Keep
-		// the measured PTS, but reject numbers outside a finite Period.
 		const duration = ticks(template["@_duration"]);
-		if (
-			!duration ||
-			media.some((o) => {
-				const start = (o.number - number) * duration;
-				return !Number.isSafeInteger(start) || start >= periodDuration * scale;
-			})
-		)
-			throw Error("Outside DASH period");
-		return;
+		if (!duration) throw Error("Invalid DASH segment duration");
+		const outside = media.findIndex((o) => {
+			const start = (o.number - number) * duration;
+			if (!Number.isSafeInteger(start))
+				throw Error("Invalid DASH segment start");
+			return start >= periodDuration * scale;
+		});
+		return retained(outside === -1 ? media.length : outside);
 	}
 	const runs = template.SegmentTimeline.S ?? [];
+	if (!runs.length) throw Error("Missing DASH timeline");
 	let time = 0;
 	let selected = 0;
 	for (const [i, run] of runs.entries()) {
@@ -261,7 +342,63 @@ function verifyDashRange(
 		}
 		number = nextNumber;
 	}
-	if (selected !== media.length) throw Error("Incomplete DASH timeline");
+	return retained(selected);
+}
+
+/** An open numbered template names future segments too. Use the admitted
+ * upper bound and the live DVR floor at the time this MPD was actually read.
+ * Both clocks are Period-relative until translated back to measured media PTS. */
+function dynamicDashWindow(
+	mpd: DashElement,
+	template: DashElement,
+	clip: CapturedClip,
+	periodStart: number,
+	periodDuration: number,
+	scale: number,
+	offsetSec: number,
+) {
+	const ast = manifestInstant.parse(mpd["@_availabilityStartTime"]);
+	const admitted = manifestInstant.parse(clip.selection.to);
+	const now = Date.now();
+	const expiry = mpd["@_availabilityEndTime"];
+	if (expiry !== undefined && now >= manifestInstant.parse(expiry))
+		return { start: 0, end: 0 };
+	const depth = Math.min(
+		...[mpd, template].map((item) =>
+			item["@_timeShiftBufferDepth"] === undefined
+				? Infinity
+				: seconds(item["@_timeShiftBufferDepth"]),
+		),
+	);
+	const floor = Math.max(0, (now - ast) / 1000 - periodStart - depth);
+	const edge = Math.min(
+		periodDuration,
+		(Math.min(now, admitted) - ast) / 1000 - periodStart,
+	);
+	let start = floor + offsetSec;
+	let end = edge + offsetSec;
+	const first = ticks(template["@_startNumber"] ?? "1");
+	const duration =
+		template.SegmentTimeline === undefined
+			? ticks(template["@_duration"]) / scale
+			: undefined;
+	for (const object of clip.objects) {
+		if (object.number === undefined) continue;
+		if (object.ptsStartSec === undefined || object.ptsEndSec === undefined)
+			throw Error("Unknown DASH segment clock");
+		// The timeline was checked against the measured PTS. For duration-only
+		// addressing, also require the URL number to be in the published range.
+		const measuredEnd = Math.min(periodDuration, object.ptsEndSec - offsetSec);
+		const expectedEnd =
+			duration === undefined
+				? measuredEnd
+				: Math.min(periodDuration, (object.number - first + 1) * duration);
+		if (expectedEnd <= floor) start = Math.max(start, object.ptsEndSec);
+		// A partially published next segment has no complete sample proof.
+		if (expectedEnd > edge + 0.000002 || measuredEnd > edge + 0.000002)
+			end = Math.min(end, object.ptsStartSec);
+	}
+	return { start, end };
 }
 
 async function dashBounds(text: string, key: string, clip: CapturedClip) {
@@ -272,7 +409,10 @@ async function dashBounds(text: string, key: string, clip: CapturedClip) {
 		processEntities: false,
 		removeNSPrefix: true,
 		isArray: (name) =>
-			name === "AdaptationSet" || name === "Representation" || name === "S",
+			name === "BaseURL" ||
+			name === "AdaptationSet" ||
+			name === "Representation" ||
+			name === "S",
 	}).parse(text);
 	// Without a proven mapping of object keys to Periods, never combine them.
 	const period: DashElement | undefined = MPD?.Period;
@@ -291,7 +431,6 @@ async function dashBounds(text: string, key: string, clip: CapturedClip) {
 			| {
 					media?: string;
 					initialization?: { sourceURL?: string };
-					startNumber?: number;
 			  }
 			| undefined;
 		if (
@@ -302,8 +441,6 @@ async function dashBounds(text: string, key: string, clip: CapturedClip) {
 			return false;
 		return clip.objects.every((object) => {
 			const number = object.number;
-			if (number !== undefined && number < (template.startNumber ?? 1))
-				return false;
 			const uri =
 				number === undefined
 					? template.initialization?.sourceURL
@@ -325,31 +462,82 @@ async function dashBounds(text: string, key: string, clip: CapturedClip) {
 	const [match] = matching;
 	if (!match || matching.length !== 1)
 		throw Error("Unverified DASH capture representation");
-	const template = inheritedTemplate(period, match.attributes.id);
-	const scale = ticks(template["@_timescale"] ?? "1");
-	if (!scale) throw Error("Invalid DASH timescale");
-	const offset = ticks(template["@_presentationTimeOffset"] ?? "0");
-	const start = seconds(period["@_start"] ?? "PT0S");
-	const duration = Math.min(
-		period["@_duration"] === undefined
-			? Infinity
-			: seconds(period["@_duration"]),
-		MPD["@_mediaPresentationDuration"] === undefined
-			? Infinity
-			: seconds(MPD["@_mediaPresentationDuration"]) - start,
-	);
-	if (duration <= 0) throw Error("Invalid DASH period");
-	verifyDashRange(clip, template, scale, offset + duration * scale, duration);
-	return {
-		epoch: JSON.stringify([
-			MPD["@_availabilityStartTime"],
-			period["@_id"],
-			start,
-		]),
-		start: offset / scale,
-		end: offset / scale + duration,
-		shift: start - offset / scale,
-	};
+	const dynamic = MPD["@_type"] === "dynamic";
+	if (!dynamic && (MPD["@_type"] ?? "static") !== "static")
+		throw Error("Unknown DASH type");
+	let template: DashElement | undefined;
+	try {
+		template = inheritedTemplate(MPD, period, match.attributes.id);
+		if (dynamic && period["@_start"] === undefined)
+			throw Error("Missing DASH Period start");
+		if (clip.selection.timing.ptsStartSec === undefined)
+			throw Error("Missing DASH presentation timestamps");
+		const scale = ticks(template["@_timescale"] ?? "1");
+		if (!scale) throw Error("Invalid DASH timescale");
+		const offset = ticks(template["@_presentationTimeOffset"] ?? "0");
+		const start = seconds(period["@_start"] ?? "PT0S");
+		const duration = Math.min(
+			period["@_duration"] === undefined
+				? Infinity
+				: seconds(period["@_duration"]),
+			MPD["@_mediaPresentationDuration"] === undefined
+				? Infinity
+				: seconds(MPD["@_mediaPresentationDuration"]) - start,
+		);
+		if (duration <= 0) throw Error("Invalid DASH period");
+		const published = publishedDashRange(
+			clip,
+			template,
+			scale,
+			offset + duration * scale,
+			duration,
+		);
+		const available = dynamic
+			? dynamicDashWindow(
+					MPD,
+					template,
+					clip,
+					start,
+					duration,
+					scale,
+					offset / scale,
+				)
+			: { start: offset / scale, end: offset / scale + duration };
+		const range = {
+			start: Math.max(published.start, available.start),
+			end: Math.min(published.end, available.end),
+		};
+		return {
+			epoch: JSON.stringify([
+				MPD["@_availabilityStartTime"],
+				period["@_id"],
+				start,
+			]),
+			...range,
+			shift: start - offset / scale,
+			programOriginMs: dynamic
+				? manifestInstant.parse(MPD["@_availabilityStartTime"]) +
+					(start - offset / scale) * 1000
+				: undefined,
+		};
+	} catch (error) {
+		// Uncertain timing may allow a local estimate, but never restore
+		// full-clip alignment when an advertised cut cannot be projected.
+		const first = Number(template?.["@_startNumber"] ?? 1);
+		if (
+			!template ||
+			template.SegmentTimeline !== undefined ||
+			template["@_endNumber"] !== undefined ||
+			clip.objects.some((o) => o.number !== undefined && o.number < first) ||
+			period["@_duration"] !== undefined ||
+			MPD["@_mediaPresentationDuration"] !== undefined ||
+			MPD["@_timeShiftBufferDepth"] !== undefined ||
+			template["@_timeShiftBufferDepth"] !== undefined ||
+			(dynamic && clip.selection.timing.ptsStartSec === undefined)
+		)
+			clip.selection.timing.reasons.push("capture-dash-unmapped");
+		throw error;
+	}
 }
 
 export async function captureManifestBounds(
@@ -389,6 +577,7 @@ export async function captureManifestBounds(
 				start: number;
 				end: number;
 				shift?: number;
+				programOriginMs?: number;
 			} | null =
 				manifest.kind === "DASH"
 					? await dashBounds(text, key, clip)
@@ -398,9 +587,21 @@ export async function captureManifestBounds(
 				if (
 					bounds.presentationShiftSec !== undefined &&
 					bounds.presentationShiftSec !== range.shift
-				)
+				) {
+					clip.selection.timing.reasons.push("capture-dash-unmapped");
 					throw Error("Conflicting DASH presentation clocks");
+				}
 				bounds.presentationShiftSec = range.shift;
+			}
+			const anchor = range.programOriginMs;
+			if (anchor !== undefined) {
+				const previous = bounds.programOriginMs;
+				bounds.programOriginMs =
+					previous === undefined
+						? anchor
+						: Math.abs(previous - anchor) > 1
+							? Number.NaN
+							: Math.min(previous, anchor);
 			}
 			bounds.epochs.set(manifest.key, range.epoch);
 			bounds.start = Math.max(bounds.start ?? -Infinity, range.start);

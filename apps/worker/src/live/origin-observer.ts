@@ -438,6 +438,7 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					);
 				destination = fingerprint;
 				browser = createBrowserForCredential(storageCredential, {
+					requireCredentialEndpoint: true,
 					readTimeoutMs: PLAYLIST_TIMEOUT_MS,
 				});
 			} catch (err) {

@@ -7,6 +7,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -337,9 +338,32 @@ describe.skipIf(!HAVE_TOOLS)(
 				.sort((a, b) => Number(a.slice(4, -3)) - Number(b.slice(4, -3)));
 			expect(segments.length).toBeGreaterThanOrEqual(12);
 			const admission = liveSourceFixture({ plan, bytes: readFileSync(src) });
+			const manifestKey = `out/${liveHlsEntryUris(plan).get("v1080")}`;
+			const path = (key: string) =>
+				key === manifestKey
+					? join(segDir, "media.m3u8")
+					: join(segDir, basename(key));
+			const programStart = new Date(
+				admission.job.createdAt.getTime() - 60_000,
+			).toISOString();
+			writeFileSync(
+				path(manifestKey),
+				[
+					"#EXTM3U",
+					`#EXT-X-PROGRAM-DATE-TIME:${programStart}`,
+					...segments.flatMap((name) => ["#EXTINF:2,", `v/${name}`]),
+				].join("\n"),
+			);
+			const head = (key: string) => {
+				const bytes = readFileSync(path(key));
+				return {
+					size: bytes.length,
+					etag: createHash("sha256").update(bytes).digest("hex"),
+				};
+			};
 			const listed: StorageObject[] = segments.map((n, i) => ({
 				key: `out/v/${n}`,
-				size: 1,
+				...head(`out/v/${n}`),
 				// all within the window, newest last
 				lastModified: new Date(
 					admission.job.createdAt.getTime() - (segments.length - i) * 2000,
@@ -348,10 +372,9 @@ describe.skipIf(!HAVE_TOOLS)(
 			const browser: ObjectStorageBrowser = {
 				listBuckets: async () => ["b"],
 				listObjects: async () => ({ prefixes: [], objects: listed }),
-				getObject: async ({ key }: { key: string }) =>
-					createReadStream(
-						key === "src/loop.mp4" ? src : join(segDir, basename(key)),
-					),
+				headObject: async ({ key }) => head(key),
+				getObject: async ({ key }) =>
+					createReadStream(key === "src/loop.mp4" ? src : path(key)),
 				dispose: () => {},
 			};
 
@@ -576,6 +599,20 @@ describe.skipIf(!HAVE_TOOLS)(
 					bytes: readFileSync(src),
 					loopProfile: fx.profile,
 				});
+				// The segment muxer ran offline. Anchor the playlist to the
+				// same simulated airing as its object-store write times.
+				const datedPlaylist = join(root, `media-${mode}.m3u8`);
+				const programStart = new Date(
+					admission.job.createdAt.getTime() - 60_000,
+				).toISOString();
+				writeFileSync(
+					datedPlaylist,
+					readFileSync(join(fx.segDirNorm, "media.m3u8"), "utf8").replace(
+						"#EXTINF:",
+						`#EXT-X-PROGRAM-DATE-TIME:${programStart}\n#EXTINF:`,
+					),
+				);
+				objects.set(manifestKey, datedPlaylist);
 				const listed: StorageObject[] = segments.map((n, i) => ({
 					key: `out/v/${n}`,
 					...head(`out/v/${n}`),

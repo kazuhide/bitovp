@@ -17,12 +17,13 @@ export type CapturedObject = ObjectVersion & {
 /** All intervals are half-open. Presentation seconds are NOT wall clock time. */
 export type CaptureTiming = {
 	requestedAt?: string;
+	programOriginMs?: number;
 	startedAt: string;
 	completedAt: string;
 	versionVerified: boolean;
 	ptsStartSec?: number;
 	ptsEndSec?: number;
-	/** DASH presentation seconds = raw media PTS + Period start - PTO/timescale. */
+	/** Translate raw media PTS into the shared presentation clock. */
 	presentationShiftSec?: number;
 	commonStartSec?: number;
 	commonEndSec?: number;
@@ -136,6 +137,8 @@ export async function measurePresentation(
 
 /** A manifest can further restrict the contiguous, measured video run. */
 export type CaptureCoverage = {
+	/** Wall time of raw PTS zero. Derived from the selected manifest epoch. */
+	programOriginMs?: number;
 	empty?: boolean;
 	start?: number;
 	end?: number;
@@ -149,6 +152,18 @@ export function sealCaptureTiming(
 ) {
 	const reasons = new Set<string>();
 	const epochs = new Map<string, string>();
+	// HLS renditions can start their local clocks at different program
+	// instants. Use one broadcast origin while preserving the DASH epoch.
+	let programEpochMs = Infinity;
+	for (const [key, clip] of results) {
+		if (clip instanceof Error) continue;
+		const origin = clip.selection.timing.programOriginMs;
+		if (origin !== undefined)
+			programEpochMs = Math.min(
+				programEpochMs,
+				origin - (coverage.get(key)?.presentationShiftSec ?? 0) * 1000,
+			);
+	}
 	let start = -Infinity;
 	let end = Infinity;
 	for (const [key, clip] of results) {
@@ -172,7 +187,10 @@ export function sealCaptureTiming(
 				reasons.add("capture-epoch-mismatch");
 			epochs.set(manifest, epoch);
 		}
-		const shift = bound?.presentationShiftSec ?? 0;
+		const shift =
+			t.programOriginMs !== undefined
+				? (t.programOriginMs - programEpochMs) / 1000
+				: (bound?.presentationShiftSec ?? 0);
 		if (shift) t.presentationShiftSec = shift;
 		start = Math.max(
 			start,
@@ -182,7 +200,11 @@ export function sealCaptureTiming(
 	}
 	// Missing version or wall-clock evidence cannot turn non-overlapping
 	// presentation intervals back into a usable full-window estimate.
-	const disjoint = reasons.has("capture-hls-gap") || end <= start;
+	const disjoint =
+		reasons.has("capture-hls-gap") ||
+		reasons.has("capture-hls-unmapped") ||
+		reasons.has("capture-dash-unmapped") ||
+		end <= start;
 	if (disjoint) reasons.add("capture-disjoint");
 	for (const clip of results.values()) {
 		if (clip instanceof Error) continue;
@@ -200,7 +222,12 @@ export function sealCaptureTiming(
 			t.commonStartSec = start;
 			t.commonEndSec = end;
 			t.commonDurationSec = end - start;
-			t.retainedShare = (end - start) / (t.ptsEndSec - t.ptsStartSec);
+			// A translated time origin can round an exact full interval just
+			// above one. Preserve the clock in the public, bounded projection.
+			t.retainedShare = Math.min(
+				1,
+				(end - start) / (t.ptsEndSec - t.ptsStartSec),
+			);
 			t.comparable = true;
 		}
 	}
@@ -261,7 +288,10 @@ export function liveCaptureMask(
 		comparable,
 		// A measured interval without a usable grid must not fall through to
 		// the diagnostic path which intentionally retains the full window.
-		disjoint: t?.disjoint === true || (t?.comparable === true && !comparable),
+		disjoint:
+			t?.disjoint === true ||
+			reasons.includes("capture-attempt-clock-unknown") ||
+			(t?.comparable === true && !comparable),
 		include,
 		reasons,
 	};

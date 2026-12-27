@@ -1020,6 +1020,11 @@ attempt and source version, even after another broadcast starts. The
 capture window ends at admission. Media written later cannot substitute
 for expired segments. An attempt must have verifiable source and ingest
 evidence, and its output destination must still match the airing.
+The worker requires a versioned or conditional read of each selected
+object. For an admitted capture, `capture-attempt-clock-unknown` means
+the media timestamps could not be mapped to the confirmed feed interval.
+The worker withholds the mean and preserves diagnostic readings. Check
+HLS program dates or the dynamic DASH availability and Period clocks.
 
 For a LIVE job, read `liveResults` in both list and detail responses.
 The legacy summary arrays only carry comparable rows. In the detail

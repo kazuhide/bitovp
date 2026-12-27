@@ -161,6 +161,11 @@ describe("sealSourceIdentity", () => {
 			lastModified: "2026-08-29T00:00:00.000Z",
 		});
 		const result = await sealSourceIdentity(ctx(), "cred-1", "media", "a.mp4");
+		const { createBrowserForCredential } = await import("@bitovp/storage");
+		expect(createBrowserForCredential).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ requireCredentialEndpoint: true }),
+		);
 		expect(result).toEqual({
 			ok: true,
 			// lastModified is deliberately NOT sealed: it survives a same-size

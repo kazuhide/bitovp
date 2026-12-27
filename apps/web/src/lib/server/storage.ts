@@ -28,6 +28,7 @@ export type FileQcPlaybackBinding = FileQcPlaybackStorage & {
 
 type StorageReadOptions = {
 	readTimeoutMs?: number;
+	requireCredentialEndpoint?: boolean;
 	expectedCredential?: Pick<CredentialSummary, "provider" | "updatedAt">;
 	/** Recorded Azure account, independent of the current credential config. */
 	expectedAccountName?: string;
@@ -192,6 +193,9 @@ async function resolveStorageBrowser(
 	};
 	const browser = createBrowserForCredential(browserCredential, {
 		readTimeoutMs,
+		...(options?.requireCredentialEndpoint
+			? { requireCredentialEndpoint: true }
+			: {}),
 		// Parse per call so an invalid allowlist surfaces as a request error.
 		endpointAllowlist: storageEndpointAllowlist(),
 		onWarning: warnUnrestrictedEndpointOnce,
@@ -297,7 +301,9 @@ export async function sealSourceIdentity(
 > {
 	let browser: ObjectStorageBrowser | null;
 	try {
-		browser = await browserForCredentialId(ctx, credentialId);
+		browser = await browserForCredentialId(ctx, credentialId, undefined, {
+			requireCredentialEndpoint: true,
+		});
 	} catch (err) {
 		if (err instanceof UnsupportedBrowseError) {
 			// A provider that cannot browse cannot be sealed — and cannot be

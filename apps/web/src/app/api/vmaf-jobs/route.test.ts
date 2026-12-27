@@ -311,7 +311,7 @@ describe("GET /api/vmaf-jobs", () => {
 		liveDigests.mockResolvedValueOnce(
 			sample.results.map((row) => ({
 				id: row.id,
-				digest: row.pooled.live.framesGzipSha256,
+				digest: row.pooled.live.scoring?.framesGzipSha256,
 			})),
 		);
 		const res = await GET(new Request("http://test/api/vmaf-jobs"));

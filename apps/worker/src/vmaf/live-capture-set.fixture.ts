@@ -154,11 +154,12 @@ export function fixture(
 			},
 		},
 	};
-	const capture = () =>
+	const capture = (attempt?: { runStartedAt: number; connectedAt: number }) =>
 		captureRenditionSet({
 			deps,
 			plan,
 			targets: enumerateLiveCaptureTargets(plan),
+			attempt,
 			jobDir,
 			requestedAt,
 			now: NOW,

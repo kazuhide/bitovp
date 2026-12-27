@@ -14,7 +14,13 @@ describe("streamed VMAF export bytes", () => {
 			...row,
 			pooled: {
 				...row.pooled,
-				live: { ...row.pooled.live, framesGzipSha256: "0".repeat(64) },
+				live: {
+					...row.pooled.live,
+					scoring: {
+						...row.pooled.live.scoring,
+						framesGzipSha256: "0".repeat(64),
+					},
+				},
 			},
 		};
 		const csv = await new Response(

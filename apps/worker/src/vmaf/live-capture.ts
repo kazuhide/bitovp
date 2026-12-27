@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
+	beforeLiveAdmission,
+	eligibleLiveSegment,
 	type LiveCaptureTarget,
 	type LiveChannelPlan,
 	vmafSourceFor,
@@ -156,11 +158,14 @@ export type CaptureBrowserFactory = (
 export const defaultCaptureBrowserFactory: CaptureBrowserFactory = (
 	credential,
 ) =>
-	createBrowserForCredential({
-		provider: credential.provider as BrowserCredential["provider"],
-		config: credential.config,
-		secret: credential.secret,
-	});
+	createBrowserForCredential(
+		{
+			provider: credential.provider as BrowserCredential["provider"],
+			config: credential.config,
+			secret: credential.secret,
+		},
+		{ requireCredentialEndpoint: true },
+	);
 
 /** Muxing paths are relative to the storage root, with optional outer slashes. */
 function directoryPrefix(path: string): string {
@@ -267,14 +272,6 @@ type AttemptWindow = {
 	connectedAt: number;
 };
 
-/** Whole-second storage clocks can hide an overwrite later in the same second. */
-function beforeAdmission(modified: number, admittedAt: number) {
-	return (
-		modified <
-		(modified % 1000 === 0 ? Math.floor(admittedAt / 1000) * 1000 : admittedAt)
-	);
-}
-
 /**
  * Discovers the segments to capture for ONE rendition: lists the prefix,
  * keeps the objects whose basename matches the segment template, parses each
@@ -336,12 +333,12 @@ export function selectWindowSegments(
 			const t = mtimeOf(s);
 			if (!Number.isFinite(t) || t < cutoff) return false;
 			if (!opts.attempt) return t <= opts.now;
-			// A segment can start before the connection even when its write
-			// finished afterwards. Recheck its actual duration after probing.
-			return (
-				t - target.segmentLengthSec * 1000 >= opts.attempt.connectedAt &&
-				beforeAdmission(t, opts.now)
-			);
+			return eligibleLiveSegment(t, {
+				now: opts.now,
+				windowSeconds: opts.windowSeconds,
+				connectedAt: opts.attempt.connectedAt,
+				segmentLengthSec: target.segmentLengthSec,
+			});
 		});
 		const droppedAfterNow = matched.filter((s) => {
 			const t = mtimeOf(s);
@@ -533,7 +530,14 @@ async function freezeRendition(
 	for (const { key, number } of wanted) {
 		args.deps.signal?.throwIfAborted();
 		const entry = byKey.get(key);
-		const frozen = await freezeObject(browser, bucket, entry, key, number);
+		const frozen = await freezeObject(
+			browser,
+			bucket,
+			entry,
+			key,
+			number,
+			!!args.attempt,
+		);
 		if (!frozen.pinned || !entry?.etag) versionVerified = false;
 		if (number === undefined) {
 			const initTime = Date.parse(frozen.lastModified ?? "");
@@ -543,7 +547,7 @@ async function freezeRendition(
 			if (
 				args.attempt &&
 				(!(initTime >= args.attempt.runStartedAt) ||
-					!beforeAdmission(initTime, args.now) ||
+					!beforeLiveAdmission(initTime, args.now) ||
 					initTime > firstTime)
 			)
 				throw Error(
@@ -730,23 +734,6 @@ async function captureAll(
 					await verifyCurrent(browser, bucket, object);
 				}
 				if (args.deps.probe) await measurePresentation(clip, args.deps.probe);
-				if (args.attempt) {
-					for (const object of clip.objects) {
-						if (
-							object.number === undefined ||
-							object.ptsStartSec === undefined ||
-							object.ptsEndSec === undefined
-						)
-							continue;
-						const latestStart =
-							Date.parse(object.lastModified ?? "") -
-							(object.ptsEndSec - object.ptsStartSec) * 1000;
-						if (!(latestStart >= args.attempt.connectedAt))
-							throw Error(
-								"Live capture segment crosses the confirmed push start",
-							);
-					}
-				}
 				if (args.plan && browser.headObject) {
 					try {
 						coverage.set(
@@ -756,6 +743,36 @@ async function captureAll(
 					} catch {
 						args.deps.signal?.throwIfAborted();
 						clip.selection.timing.reasons.push("capture-manifest-unknown");
+					}
+				}
+				if (args.attempt) {
+					// A write at T only gives an upper bound on a segment's start.
+					// Restrict both the reference alignment and every reported score
+					// to media actually presented within the admitted attempt.
+					const range = coverage.get(target.renditionKey);
+					const origin = range?.programOriginMs;
+					const timing = clip.selection.timing;
+					if (
+						!range ||
+						origin === undefined ||
+						!Number.isFinite(origin) ||
+						timing.ptsStartSec === undefined
+					) {
+						timing.reasons.push("capture-attempt-clock-unknown");
+					} else {
+						timing.programOriginMs = origin;
+						const from = Math.max(
+							args.attempt.connectedAt,
+							args.now - args.windowSeconds * 1000,
+						);
+						range.start = Math.max(
+							range.start ?? -Infinity,
+							(from - origin) / 1000,
+						);
+						range.end = Math.min(
+							range.end ?? Infinity,
+							(args.now - origin) / 1000,
+						);
 					}
 				}
 			} catch (error) {

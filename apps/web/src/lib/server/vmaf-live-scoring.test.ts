@@ -6,6 +6,29 @@ import { vmafExportStream } from "./vmaf-export";
 import { readVmafChartData } from "./vmaf-frames";
 import { liveScoreReader, publicLiveAlignment } from "./vmaf-live-scoring";
 
+it("rejects the wrong compressed series even if its matching checksum travels with it", () => {
+	const a = liveScoreRow("comparable");
+	const b = liveScoreRow("reference");
+	const checksum = b.pooled.live.scoring?.framesGzipSha256;
+	if (!checksum || !a.pooled.live.scoring?.framesGzipSha256)
+		throw Error("Expected checksummed Live rows");
+	const mixed = {
+		...a.pooled,
+		live: {
+			...a.pooled.live,
+			scoring: { ...a.pooled.live.scoring, framesGzipSha256: checksum },
+		},
+	};
+	expect(
+		liveScoreReader(a.pooled, a.pooled.live.scoring.framesGzipSha256).summary()
+			.status,
+	).toBe("comparable");
+	for (const blob of [checksum, b.framesGzip]) {
+		const reader = liveScoreReader(mixed, blob);
+		expect(reader.summary().status).toBe("unknown");
+		expect(reader.pooled).toBeNull();
+	}
+});
 function fixture(
 	numbers: number[],
 	total: number,

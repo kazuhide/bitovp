@@ -34,8 +34,12 @@ type FrameSeries = {
 export function mergeComparisonFrames(
 	series: readonly FrameSeries[],
 	allSeries: readonly FrameSeries[] = series,
+	playbackFps?: number,
 ): MergedPoint[] {
-	const position = frameAxis(allSeries.map((item) => item.result));
+	const position = frameAxis(
+		allSeries.map((item) => item.result),
+		playbackFps,
+	);
 	const byFrame = new Map<number, MergedPoint>();
 	for (const item of series) {
 		for (const frame of item.result.frames) {
@@ -63,11 +67,13 @@ export function mergeComparisonFrames(
 export function CompareFrameChart({
 	series,
 	allSeries = series,
+	playbackFps,
 	selectedFrame,
 	onFrameSelect,
 }: {
 	series: CompareSeries[];
 	allSeries?: CompareSeries[];
+	playbackFps?: number;
 	selectedFrame?: number;
 	onFrameSelect?: (frame: number) => void;
 }) {
@@ -78,8 +84,8 @@ export function CompareFrameChart({
 	);
 
 	const data = useMemo(
-		() => mergeComparisonFrames(withFrames, allSeries),
-		[withFrames, allSeries],
+		() => mergeComparisonFrames(withFrames, allSeries, playbackFps),
+		[withFrames, allSeries, playbackFps],
 	);
 
 	if (series.length === 0) {

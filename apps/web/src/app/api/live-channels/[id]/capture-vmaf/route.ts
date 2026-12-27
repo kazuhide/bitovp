@@ -211,7 +211,11 @@ export async function POST(req: Request, { params }: RouteParams) {
 		// capture readiness. Inspect the worker's actual TS/fMP4 targets instead.
 		const readiness = await checkLiveCaptureReadiness(
 			effectivePlan,
-			currentRun.createdAt,
+			{
+				createdAt: currentRun.createdAt,
+				providerAcceptedAt: source.providerAcceptedAt,
+				windowSeconds,
+			},
 			async (credentialId) => {
 				const locations = outputs.filter(
 					(o) => o.credentialId === credentialId,
@@ -235,6 +239,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 							provider: expected.provider,
 							updatedAt: expected.updatedAt,
 						},
+						requireCredentialEndpoint: true,
 						readTimeoutMs: LIVE_CAPTURE_READ_TIMEOUT_MS,
 					},
 				);
@@ -297,14 +302,19 @@ export async function POST(req: Request, { params }: RouteParams) {
 				plan: channel.plan,
 				outputs: lockedOutputs,
 			});
+			const admittedAt = Date.now();
 			if (
 				!lockedSource ||
 				lockedSource.receipt.proofSha256 !== source.receipt.proofSha256 ||
-				Date.now() >= readiness.expiresAt
+				admittedAt < readiness.checkedAt ||
+				admittedAt >= readiness.expiresAt
 			)
 				return null;
 			return tx.vmafJob.create({
 				data: {
+					// The worker freezes the window at createdAt. Persist the same
+					// instant that passed the final checks, after any lock wait.
+					createdAt: new Date(admittedAt),
 					mode: "LIVE",
 					model,
 					// Explicit, not the column default: the default is 1 so the migration

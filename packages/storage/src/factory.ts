@@ -67,6 +67,10 @@ export type BrowserFactoryOptions = {
 	disableS3ExpressSessionAuth?: true;
 	/** Allow only AWS S3 credentials and reject SDK endpoint overrides. */
 	requireNativeS3?: boolean;
+	/** Live evidence must refer to the credential's storage namespace, never
+	 * an SDK-selected emulator or profile endpoint. Explicit S3-compatible
+	 * endpoints and Azure account URLs already come from that credential. */
+	requireCredentialEndpoint?: boolean;
 	/**
 	 * : the STORAGE_ENDPOINT_ALLOWED_HOSTS rail for GENERIC_S3 —
 	 * the one provider whose endpoint is a free field. Defaults to the
@@ -122,7 +126,9 @@ export function createBrowserForCredential(
 				...s3Options(provider, config, accessKeyPair(secret)),
 				readTimeoutMs: options.readTimeoutMs,
 				disableS3ExpressSessionAuth: options.disableS3ExpressSessionAuth,
-				requireNativeEndpoint: options.requireNativeS3,
+				requireNativeEndpoint:
+					options.requireNativeS3 ||
+					(provider === "AWS_S3" && options.requireCredentialEndpoint),
 				hostnameCheck,
 			});
 			return browser;
@@ -141,6 +147,15 @@ export function createBrowserForCredential(
 				rangeChecksumsAreWholeObject: true,
 			});
 		case "GCS_SERVICE_ACCOUNT":
+			// @google-cloud/storage uses the emulator for its data base URL
+			// even with an explicit apiEndpoint. Reject before constructing it.
+			if (
+				options.requireCredentialEndpoint &&
+				process.env.STORAGE_EMULATOR_HOST !== undefined
+			)
+				throw new Error(
+					"Live reads require the native Google storage endpoint",
+				);
 			return createGcsBrowser(
 				secret.serviceAccountJson ?? "",
 				options.readTimeoutMs,

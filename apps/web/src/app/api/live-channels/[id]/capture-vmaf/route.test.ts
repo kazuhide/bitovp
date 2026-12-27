@@ -21,6 +21,7 @@ const txChannelRead = vi.fn();
 const txRunRead = vi.fn();
 const browserForCredentialId = vi.fn(async (..._args: unknown[]) => ({
 	listObjects,
+	headObject: vi.fn(),
 	getObject: vi.fn(),
 	dispose: vi.fn(),
 }));
@@ -507,6 +508,57 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		expect(JSON.stringify(result)).not.toContain("secret");
 		expect(vmafCreate).not.toHaveBeenCalled();
 	});
+	it.each([
+		["before confirmation", 9_000, 0, 409],
+		["crosses the confirmed start", 2_001, 0, 409],
+		["fully after confirmation", 2_000, 0, 201],
+		["already outside the requested window", 10_001, 0, 409],
+		["ages out under the admission locks", 9_999, 2, 409],
+		["still at the window boundary under the admission locks", 9_999, 1, 201],
+		["ambiguous second-resolution admission time", 500, 0, 409],
+		["exact admission millisecond", 0, 0, 409],
+	] as const)("uses the worker's frozen push window for readiness (%s)", async (_name, age, delay, status) => {
+		const started = Math.floor(Date.now() / 1000) * 1000 + 500;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+		const providerAcceptedAt = new Date(
+			started - (age >= 9_999 ? 40_000 : 8_000),
+		);
+		attemptFindMany.mockResolvedValue([{ ...ATTEMPT, providerAcceptedAt }]);
+		listObjects.mockImplementation(async ({ prefix }) => ({
+			prefixes: [],
+			objects: [
+				{
+					key: `${prefix}segment_1.ts`,
+					size: 188,
+					lastModified: new Date(started - age).toISOString(),
+				},
+			],
+		}));
+		locks.mockImplementation(async () => {
+			clock.mockReturnValue(started + delay);
+			return [{ id: CHANNEL_ID }];
+		});
+		try {
+			const response = await postCapture({ windowSeconds: 10 });
+			expect(response.status).toBe(status);
+			if (status === 409) {
+				expect(vmafCreate).not.toHaveBeenCalled();
+				expect(queueAdd).not.toHaveBeenCalled();
+				if (!delay)
+					expect((await response.json()).details.code).toBe(
+						"LIVE_VMAF_FIRST_SEGMENT_PENDING",
+					);
+			} else {
+				expect(vmafCreate.mock.calls[0]?.[0].data.createdAt).toEqual(
+					new Date(started + delay),
+				);
+				expect(queueAdd).toHaveBeenCalledOnce();
+			}
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it("does not queue capture when current-run readiness has never been observed", async () => {
 		runFindFirst.mockResolvedValueOnce({ ...RUN, originObservation: null });
 		listObjects.mockResolvedValue({ prefixes: [], objects: [] });
@@ -988,7 +1040,12 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		expect(vmafCreate).not.toHaveBeenCalled();
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
-	it("honors the established origin observer pin across key rotation and unrelated observer ticks", async () => {
+	it.each([
+		"unchanged",
+		"at run creation",
+		"before readiness",
+		"after readiness",
+	])("does not assume a Generic S3 endpoint pin identifies the account (%s)", async (when) => {
 		genericOutput();
 		const destination = createHash("sha256")
 			.update(
@@ -1001,6 +1058,55 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 				]),
 			)
 			.digest("hex");
+		runFindFirst.mockResolvedValue({
+			...RUN,
+			originObservation: { outputDestinations: { out: destination } },
+		});
+		// A secret-only edit can select another account with the same bucket,
+		// endpoint and credential id. The selected columns expose only its date.
+		if (when === "after readiness")
+			outputCredentials.mockResolvedValueOnce([GENERIC]);
+		if (when !== "unchanged")
+			outputCredentials.mockResolvedValue([
+				{
+					...GENERIC,
+					updatedAt:
+						when === "at run creation"
+							? RUN.createdAt
+							: new Date(RUN.createdAt.getTime() + 1),
+				},
+			]);
+		const res = await postCapture();
+		if (when === "unchanged") {
+			expect(res.status).toBe(201);
+			expect(queueAdd).toHaveBeenCalledOnce();
+			return;
+		}
+		expect(res.status).toBe(409);
+		expect(browserForCredentialId).toHaveBeenCalledTimes(
+			when === "after readiness" ? 1 : 0,
+		);
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it("honors a pinned OCI namespace across key rotation and unrelated observer ticks", async () => {
+		genericOutput();
+		const oci = {
+			...GENERIC,
+			provider: "OCI_OBJECT_STORAGE",
+			config: { namespace: "tenantone", region: "ap-osaka-1" },
+		};
+		const destination = createHash("sha256")
+			.update(
+				JSON.stringify([
+					oci.provider,
+					oci.id,
+					"https://tenantone.compat.objectstorage.ap-osaka-1.oraclecloud.com",
+					true,
+					"bucket",
+				]),
+			)
+			.digest("hex");
 		const originObservation = { outputDestinations: { out: destination } };
 		runFindFirst.mockResolvedValue({ ...RUN, originObservation });
 		txRunRead.mockResolvedValue({
@@ -1008,7 +1114,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 			originObservation: { ...originObservation, lastFetchAtMs: 1 },
 		});
 		outputCredentials.mockResolvedValue([
-			{ ...GENERIC, updatedAt: new Date(RUN.createdAt.getTime() + 1000) },
+			{ ...oci, updatedAt: new Date(RUN.createdAt.getTime() + 1000) },
 		]);
 		expect((await postCapture()).status).toBe(201);
 		expect(runFindFirst).toHaveBeenCalledWith(
@@ -1017,7 +1123,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 			}),
 		);
 		expect(outputCredentials).toHaveBeenCalledWith({
-			where: { organizationId: ORG, id: { in: [GENERIC.id] } },
+			where: { organizationId: ORG, id: { in: [oci.id] } },
 			select: {
 				id: true,
 				organizationId: true,
@@ -1027,7 +1133,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 			},
 		});
 		expect(JSON.stringify(vmafCreate.mock.calls)).not.toContain(
-			"origin-a.invalid",
+			"tenantone.compat.objectstorage.ap-osaka-1.oraclecloud.com",
 		);
 	});
 	it("refuses a changed or invalid origin witness even if credential dates look old", async () => {
@@ -1064,7 +1170,15 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		url: "rtmp://203.0.113.7/primary",
 		streamKey: "primary-key",
 	};
+	const contribution = {
+		...FEEDER.target,
+		url: "rtmp://203.0.113.7/contribution",
+	};
 	it.each([
+		[PLAN.liveInput, FEEDER.target, 409, ["contribution"]],
+		[PLAN.liveInput, contribution, 201, ["contribution"]],
+		[PLAN.liveInput, contribution, 201, ["contribution", "contribution"]],
+		[PLAN.liveInput, FEEDER.target, 409, ["live", "contribution"]],
 		[
 			PLAN.liveInput,
 			{ ...FEEDER.target, url: "rtmp://203.0.113.18/live" },
@@ -1101,8 +1215,35 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 			{ url: "rtmps://live-input.bitmovin.com/live", streamKey: "primary-key" },
 			409,
 		],
-	] as const)("requires the actual verified push to target this unambiguous input %#", async (liveInput, target, status) => {
-		const plan = { ...PLAN, liveInput };
+	] as const)("requires the actual verified push to target this unambiguous input %#", async (liveInput, target, status, paths?: readonly string[]) => {
+		const video = paths?.map((inputPath, i) => ({
+			key: `input-${i}`,
+			inputPath,
+			position: 0,
+		}));
+		const plan = {
+			...PLAN,
+			liveInput,
+			...(video
+				? {
+						// Do not choose an unrelated ingest by position. The compiler
+						// resolves the application by each rendition's ingestKey.
+						ingest: [...PLAN.ingest, ...video],
+						renditions: video.map(({ key }, i) => ({
+							...PLAN.renditions[0],
+							key: `v${i}`,
+							ingestKey: key,
+							bitrate: 3000000 + i,
+						})),
+						muxings: video.map((_, i) => ({
+							...PLAN.muxings[0],
+							key: `v${i}`,
+							streamKey: `v${i}`,
+							destination: { outputKey: "out", path: `live/video/${i}` },
+						})),
+					}
+				: {}),
+		};
 		expect(liveChannelPlanSchema.safeParse(plan).error?.issues).toBeUndefined();
 		channelFindUnique.mockResolvedValue({
 			id: CHANNEL_ID,
@@ -1160,6 +1301,9 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it("binds exactly one current-run publisher and never returns private coordinates", async () => {
 		const res = await postCapture();
 		expect(res.status).toBe(201);
+		expect(browserForCredentialId.mock.calls[0]?.[3]).toMatchObject({
+			requireCredentialEndpoint: true,
+		});
 		expect(feederFindMany).toHaveBeenCalledTimes(2);
 		expect(attemptFindMany).toHaveBeenCalledTimes(2);
 		expect(runFindFirst.mock.calls[0]?.[0]).toMatchObject({

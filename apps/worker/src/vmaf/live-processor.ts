@@ -1280,7 +1280,15 @@ function createLiveVmafProcessorRun(
 					// by frameNum, never by the ordinal of a subsampled score.
 					const stride = Math.max(1, deps.subsample ?? 1);
 					const scope = liveCaptureMask(clip.selection, fps, distortedFrames);
+					// PostgreSQL verifies this checksum for the paged index without
+					// loading the full frame blobs into the Web process.
+					const framesGzip = gzipSync(
+						Buffer.from(JSON.stringify(parsed.frames)),
+					);
 					const { scoring, pooled: summary } = scoreLiveFrames({
+						framesGzipSha256: createHash("sha256")
+							.update(framesGzip)
+							.digest("hex"),
 						frames: parsed.frames,
 						inferredFrameNumbers: parsed.inferredFrameNumbers,
 						stride,
@@ -1352,20 +1360,7 @@ function createLiveVmafProcessorRun(
 						captureWindow: window,
 						...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
 					};
-					const framesGzip = gzipSync(
-						Buffer.from(JSON.stringify(parsed.frames)),
-					);
-					// Let the paged report index verify the stored bytes in PostgreSQL
-					// without loading the full frame blobs into the Web process.
-					const pooled = {
-						...summary,
-						live: {
-							...live,
-							framesGzipSha256: createHash("sha256")
-								.update(framesGzip)
-								.digest("hex"),
-						},
-					};
+					const pooled = { ...summary, live };
 					// An aligned spool is the actual scoring input, distinct from the original
 					// feeder object. Never imply version pinning from a local hash alone.
 					const alignedReference = await verifiedFileIdentity(

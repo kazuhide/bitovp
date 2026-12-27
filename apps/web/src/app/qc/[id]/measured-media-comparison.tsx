@@ -45,6 +45,7 @@ export function MeasuredMediaComparison({
 	scoreAt: (id: string, position: number) => number | undefined;
 	renderChart: (selection: {
 		selectedPosition?: number;
+		playbackFps?: number;
 		onPositionSelect: (position: number) => void;
 	}) => ReactNode;
 }) {
@@ -565,6 +566,7 @@ export function MeasuredMediaComparison({
 			) : null}
 			{renderChart({
 				selectedPosition: open && clock ? position : undefined,
+				playbackFps: clock?.kind === "frame" ? clock.fps : undefined,
 				onPositionSelect: seek,
 			})}
 		</div>

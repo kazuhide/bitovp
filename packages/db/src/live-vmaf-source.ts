@@ -104,8 +104,8 @@ type Airing = {
 };
 
 /** Read only the destinations the capture will use (including a unique mirror).
- * The observer can prove a destination through a key rotation. Before its first
- * successful read, the credential must predate the run, as in origin-observer.
+ * Before the first successful origin read the credential must predate the run.
+ * A matching origin pin permits key rotation only for a known bucket namespace.
  * A mutable observation is never itself part of the immutable receipt. */
 export async function readLiveVmafOutputs(
 	db: Pick<AppTransactionClient, "credential">,
@@ -175,11 +175,16 @@ export async function readLiveVmafOutputs(
 		);
 		const pinned =
 			pins && Object.hasOwn(pins, outputKey) ? pins[outputKey] : undefined;
+		if (!fingerprint || (pinned !== undefined && pinned !== fingerprint))
+			return null;
+		// A Generic S3 service can select a different tenant by access key
+		// alone. Host, bucket and credential id can all stay unchanged. The
+		// stored pin does not attest to that tenant, even after a successful
+		// observer read. Check the credential provider since OCI also uses
+		// the GENERIC_S3 plan kind but embeds its namespace in the host.
 		if (
-			!fingerprint ||
-			(pinned === undefined
-				? !(row.updatedAt < run.createdAt)
-				: pinned !== fingerprint)
+			(pinned === undefined || row.provider === "GENERIC_S3") &&
+			!(row.updatedAt < run.createdAt)
 		)
 			return null;
 		outputs.push({
@@ -273,17 +278,36 @@ function targetsAiring(feeder: Feeder, { run, plan }: Airing) {
 	if (feeder.protocol === "RTMP") {
 		if (input.kind === "REDUNDANT_RTMP" && input.ingestPoints?.length !== 1)
 			return false;
+		const actual = feederRtmpTargetSchema.safeParse(feeder.target);
+		if (!actual.success) return false;
+		const base = actual.data.url.replace(/\/+$/, "");
+		if (input.kind === "RTMP") {
+			// The scheduler's /live default is not proof of the application
+			// selected by the compiler for each video StreamInput.
+			const ingest = new Map(
+				parsed.data.ingest.map((row) => [row.key, row.inputPath]),
+			);
+			const videos = parsed.data.renditions.filter(
+				(r) => r.codec === "H264" || r.codec === "H265",
+			);
+			return (
+				videos.length > 0 &&
+				actual.data.streamKey ===
+					(run.streamKey ?? parsed.data.start.streamKey) &&
+				videos.every((video) => {
+					const path = ingest.get(video.ingestKey)?.replace(/\/+$/, "");
+					return !!path && base === `rtmp://${run.encoderIp}/${path}`;
+				})
+			);
+		}
 		const expected = deriveFeederRtmpTarget(
 			parsed.data,
 			run.streamKey,
 			run.encoderIp,
 		);
-		const actual = feederRtmpTargetSchema.safeParse(feeder.target);
 		return (
 			expected.ok === true &&
-			actual.success &&
-			actual.data.url.replace(/\/+$/, "") ===
-				expected.url.replace(/\/+$/, "") &&
+			base === expected.url.replace(/\/+$/, "") &&
 			actual.data.streamKey === expected.streamKey
 		);
 	}

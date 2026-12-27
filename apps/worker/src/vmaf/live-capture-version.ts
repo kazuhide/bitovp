@@ -46,9 +46,18 @@ export async function freezeObject(
 	listed: StorageObject | undefined,
 	key: string,
 	number?: number,
+	admitted = false,
 ): Promise<FrozenObject> {
 	const head = await browser.headObject?.({ bucket, key });
 	const pinned = head ? pinObject(head) : undefined;
+	// Without a listing ETag, HEAD must itself establish a dated version.
+	// Otherwise a replacement after LIST can inherit the older timestamp.
+	if (
+		admitted &&
+		(!pinned ||
+			(!head?.lastModified && (!listed?.etag || listed.etag.startsWith("W/"))))
+	)
+		throw Error("Live capture cannot pin the admitted object for reading");
 	if (
 		head &&
 		listed &&

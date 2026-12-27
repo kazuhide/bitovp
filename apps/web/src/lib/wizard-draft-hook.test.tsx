@@ -374,6 +374,113 @@ it.each([
 	}
 });
 
+it.each([
+	"receipt",
+	"direct success",
+	"discard",
+	"newer working edit",
+	"preset undo",
+])("keeps the other Live working draft when restoring a newer original (%s)", async (action) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const base = {
+			...newLiveState("ott-1080p-abr", "live/test"),
+			schedule: EMPTY_SCHEDULE_DRAFT,
+		};
+		const submitted = {
+			...legacyValue,
+			mirror: { ...base.output, ...legacyValue.mirror },
+		};
+		const mount = (resume?: LiveDraftRevision, initialProps = base) => {
+			const livePreset = { resume };
+			return renderHook(
+				(value: typeof base) =>
+					useWizardDraft({
+						kind: "live",
+						liveRestoreBase: base,
+						livePreset,
+						context: "new",
+						value,
+						step: 3,
+						onRestore: vi.fn(),
+					}),
+				{ initialProps },
+			);
+		};
+		localStorage.setItem(
+			legacyLiveKey,
+			oldLiveRecord({ ...submitted, name: "Original" }),
+		);
+		const first = mount();
+		act(() => first.result.current.continueLive());
+		first.rerender({ ...base, name: "Working" });
+		act(() => vi.advanceTimersByTime(301));
+		first.unmount();
+		const working = `${liveDraftKey}:working`;
+		let saved = localStorage.getItem(working);
+		expect(readWizardDraft(working, "live")?.value.name).toBe("Working");
+
+		// A tab still running the released client sees only the original.
+		localStorage.setItem(legacyLiveKey, oldLiveRecord(submitted));
+		let view = mount();
+		const offered = view.result.current.pending;
+		expect(offered?.value.name).toBe("Submitted");
+		if (!offered) throw new Error("Missing original");
+		if (action === "discard") {
+			act(() => view.result.current.discard());
+			view.rerender({ ...base, name: "Fresh" });
+			act(() => vi.advanceTimersByTime(301));
+			expect(readWizardDraft(liveDraftKey, "live")?.value.name).toBe("Fresh");
+			expect(localStorage.getItem(working)).toBe(saved);
+			return;
+		}
+		act(() => view.result.current.restore());
+		const restored = restoreLiveWizardDraft(base, offered);
+		view.rerender(restored);
+		if (action === "newer working edit") {
+			saved =
+				writeWizardDraft(working, "live", { ...base, name: "Edited" }, 4) ??
+				null;
+		}
+		if (action === "preset undo") {
+			const revision =
+				await view.result.current.prepareLivePreset("preset:moq");
+			expect(revision?.writeKey).toBe(liveDraftKey);
+			view.unmount();
+			if (!revision) throw new Error("Missing revision");
+			view = mount(revision, restored);
+		}
+		act(() => vi.advanceTimersByTime(301));
+		expect(localStorage.getItem(working)).toBe(saved);
+		expect(
+			JSON.parse(localStorage.getItem(liveDraftKey) ?? "{}"),
+		).toMatchObject({
+			version: 4,
+			legacyRevision: expect.any(String),
+			legacyProjection: expect.any(String),
+			value: { name: "Submitted" },
+		});
+		if (action === "direct success") {
+			await act(async () => {
+				await view.result.current.afterSubmission()?.();
+			});
+		} else {
+			const digest = await creationIntentDigest([legacyLiveKey, submitted]);
+			await act(async () => view.result.current.finishRecoveredLive(digest));
+			expect(localStorage.getItem(legacyLiveKey)).toBeNull();
+		}
+		act(() => vi.advanceTimersByTime(500));
+		expect(readWizardDraft(liveDraftKey, "live")).toBeNull();
+		expect(localStorage.getItem(working)).toBe(saved);
+		view.unmount();
+		expect(mount().result.current.pending?.value.name).toBe(
+			action === "newer working edit" ? "Edited" : "Working",
+		);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
 it("never claims an unaccepted original when undoing to a fresh Live working copy", async () => {
 	const original = draftKey(["org", "user"], "live", "preset:moq");
 	const saved = writeWizardDraft(

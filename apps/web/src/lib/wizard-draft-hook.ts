@@ -230,8 +230,12 @@ export function useWizardDraft({
 			const snapshot = JSON.parse(contents);
 			const key = state.key;
 			const workingKey = `${key}:working`;
+			// A separate Live working copy may belong to another editor.
+			// Only VOD redirects autosaves to an existing recovery slot.
 			const slot =
-				state.writeKey === key && readWizardDraftRecord(workingKey, kind)
+				kind === "vod" &&
+				state.writeKey === key &&
+				readWizardDraftRecord(workingKey, kind)
 					? workingKey
 					: state.writeKey;
 			// Navigation alone must not recreate a Live value discarded by a
@@ -311,10 +315,12 @@ export function useWizardDraft({
 				!!working &&
 				(!original || legacyOriginal || working.savedAt >= original.savedAt);
 			const offer = restoring ? null : useWorking ? working : original;
+			const pendingKey = useWorking ? workingKey : key;
+			const writeKey = kind === "vod" && working ? workingKey : pendingKey;
 			present({
 				key,
-				writeKey: restoring ? resume.writeKey : working ? workingKey : key,
-				pendingKey: useWorking ? workingKey : key,
+				writeKey: restoring ? resume.writeKey : writeKey,
+				pendingKey,
 				retained: working && original && legacyOriginal ? original.draft : null,
 				pending: offer?.draft ?? null,
 				pendingLegacyRevision: offer?.legacySlot ? offer.serialized : undefined,
@@ -541,8 +547,15 @@ export function useWizardDraft({
 		} while (retry);
 	}
 	const available = key !== null && loaded?.key === key && !!loaded.pending;
+	// Starting fresh writes to :working. When a newer original is offered,
+	// a separate working draft has never been selected for replacement.
+	const canContinueLive =
+		available &&
+		!!livePreset &&
+		(loaded.pendingKey !== key || !observed.current.get(`${key}:working`));
 	return {
 		available,
+		canContinueLive,
 		/** Resolve target availability and flush the captured source before remount.
 		 * Never await another lock inside a draft transaction. */
 		async prepareLivePreset(
@@ -598,7 +611,7 @@ export function useWizardDraft({
 			return revision;
 		},
 		continueLive() {
-			if (!livePreset || !key || !available || !loaded?.pending) return;
+			if (!canContinueLive) return;
 			withWizardDraftLock(key, () => {
 				const working = `${key}:working`;
 				if (
@@ -788,14 +801,20 @@ export function useWizardDraft({
 						return;
 					}
 
-					// A newer working form still owns its legacy recovery record. The
-					// form just submitted can be cleared even if its original was removed.
-					if (
+					if (kind === "live" && loaded.writeKey === loaded.key) {
+						// Submitting the original leaves an independent working copy alone.
+						if (submitted(loaded.key, expectedOriginal))
+							discardWizardDraft(loaded.key);
+					} else if (
 						matchesDraft(workingKey, null) ||
 						submitted(workingKey, expectedWorking)
 					) {
+						// A newer working form still owns its legacy recovery record.
 						discardWizardDraft(workingKey);
-						if (submitted(loaded.key, expectedOriginal))
+						if (
+							(kind === "vod" || loaded.retained) &&
+							submitted(loaded.key, expectedOriginal)
+						)
 							discardWizardDraft(loaded.key);
 					}
 					if (mounted.current && active?.key === loaded.key)

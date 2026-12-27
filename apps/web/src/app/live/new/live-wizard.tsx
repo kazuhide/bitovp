@@ -1659,6 +1659,7 @@ function LiveWizardForm({
 					{...draft}
 					{...(history.current &&
 						normalWizard &&
+						draft.canContinueLive &&
 						!legacyLiveMetadataOnly(draftBase.current, draft.pending) && {
 							continueLabel: t("wizardSwitch.continue"),
 							discard: draft.continueLive,

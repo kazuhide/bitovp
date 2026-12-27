@@ -431,8 +431,11 @@ describe("Live verification v1", () => {
 		expect(responseToStop.status).toBe(changed ? 409 : 202);
 		expect(stop).toHaveBeenCalledTimes(changed ? 0 : 1);
 	});
-	it("retires an unclaimed verification start under the worker's CREATED fence even if Redis stays down", async () => {
-		const data = await prepare("feed", "LOOP");
+	it.each([
+		"LOOP",
+		"ONCE",
+	])("retires an unclaimed %s verification start under the worker's CREATED fence even if Redis stays down", async (playbackMode) => {
+		const data = await prepare("feed", playbackMode);
 		queueAdd.mockRejectedValueOnce(new Error("lost"));
 		queueGet.mockRejectedValue(new Error("unavailable"));
 		expect((await post(data)).status).toBe(503);

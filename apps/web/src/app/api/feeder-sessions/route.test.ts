@@ -993,13 +993,16 @@ describe("GET /api/feeder-sessions", () => {
 		expect(body.items[0]?.queued).toBe(true);
 	});
 
-	it("only attests an unclaimed stop with a full set of untouched worker and publisher fields", async () => {
+	it.each([
+		"LOOP",
+		"ONCE",
+	])("only attests an unclaimed %s stop with untouched worker, publisher and playback fields", async (playbackMode) => {
 		const retired = {
 			id: SESSION_ID,
 			liveChannelId: CHANNEL_ID,
 			liveChannelRunId: "r",
 			status: "STOPPED",
-			playbackMode: "LOOP",
+			playbackMode,
 			stoppedAt: new Date(),
 			ownerGeneration: 0,
 			ownerId: null,
@@ -1023,6 +1026,9 @@ describe("GET /api/feeder-sessions", () => {
 			{ ownerId: "private-worker" },
 			{ pid: 12 },
 			{ playbackDispatchedAt: new Date() },
+			{ playbackMode: undefined },
+			{ playbackMode: "INVALID" },
+			{ playbackReceipt: { reason: "EOF" } },
 			{ startedAt: new Date() },
 		];
 		sessionFindMany.mockResolvedValueOnce([

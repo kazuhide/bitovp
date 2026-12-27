@@ -236,7 +236,7 @@ export async function GET(req: Request) {
 				const unclaimed =
 					snapshot &&
 					row.status === "STOPPED" &&
-					row.playbackMode === "LOOP" &&
+					(row.playbackMode === "LOOP" || row.playbackMode === "ONCE") &&
 					row.stoppedAt instanceof Date &&
 					row.startedAt === null &&
 					row.pid === null &&

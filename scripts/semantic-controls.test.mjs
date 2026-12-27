@@ -60,7 +60,7 @@ function report(control, mutant, checkout = root) {
 	};
 }
 
-test("eight fixed faults retain complete 181-case inventories and 47 semantic witnesses", () => {
+test("eight fixed faults retain complete 182-case inventories and 47 semantic witnesses", () => {
 	assert.deepEqual(
 		CONTROLS.map((control) => control.id),
 		[
@@ -76,7 +76,7 @@ test("eight fixed faults retain complete 181-case inventories and 47 semantic wi
 	);
 	assert.equal(
 		CONTROLS.reduce((sum, control) => sum + control.cases.length, 0),
-		181,
+		182,
 	);
 	assert.equal(
 		CONTROLS.reduce(

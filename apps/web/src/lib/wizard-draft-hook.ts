@@ -1,18 +1,22 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LiveWizardState } from "@/app/live/new/build-live-plan";
 import { useSession } from "./auth/use-session";
 import {
 	canonicalJson,
 	creationIntentDigest,
+	synchronousSha256,
 } from "./creation-submission-digest";
 import {
 	copiedJobDraftSlot,
 	discardWizardDraft,
 	draftIdentity,
 	draftKey,
+	type LiveDraftMigration,
 	previousLiveSlot,
 	projectWizardDraft,
 	readWizardDraftRecord,
+	restoreLiveWizardDraft,
 	type WizardDraft,
 	type WizardDraftKind,
 	wizardDraftReadSlot,
@@ -25,6 +29,20 @@ import { withWizardDraftLock } from "./wizard-draft-lock";
 // and save time. Metadata-only restores use an empty baseline.
 function liveDraftValue(record: string | undefined) {
 	return record ? canonicalJson(JSON.parse(record).value) : null;
+}
+
+// Older drafts may omit values that the restore path fills from pristine
+// defaults. Derive the entire restored projection, never just a subset of it.
+function restoredLiveProjection(base: unknown, draft: WizardDraft) {
+	if (
+		!base ||
+		typeof base !== "object" ||
+		!("output" in base) ||
+		!("start" in base)
+	)
+		return null;
+	const state = restoreLiveWizardDraft(base as LiveWizardState, draft);
+	return canonicalJson(projectWizardDraft("live", state));
 }
 
 function matchesDraft(
@@ -54,6 +72,7 @@ export function useWizardDraft({
 	kind,
 	context,
 	liveRecoveryContext = context,
+	liveRestoreBase,
 	legacyCopiedJobId,
 	livePreset,
 	value,
@@ -64,6 +83,7 @@ export function useWizardDraft({
 	kind: WizardDraftKind;
 	context: string | null;
 	liveRecoveryContext?: string | null;
+	liveRestoreBase?: LiveWizardState;
 	legacyCopiedJobId?: string;
 	livePreset?: { resume?: LiveDraftRevision };
 	value: unknown;
@@ -175,6 +195,7 @@ export function useWizardDraft({
 		retained: WizardDraft | null;
 		pending: WizardDraft | null;
 		pendingLegacyRevision?: string;
+		migration?: LiveDraftMigration;
 		conflicted?: boolean;
 		baseline: string;
 		// A receipt check can leave the editor mounted (e.g. a deleted
@@ -228,6 +249,9 @@ export function useWizardDraft({
 				kind,
 				snapshot.value,
 				snapshot.step,
+				undefined,
+				Date.now(),
+				slot === state.pendingKey ? state.migration : undefined,
 			);
 			if (written) {
 				observed.current.set(slot, written);
@@ -247,6 +271,11 @@ export function useWizardDraft({
 		step,
 	});
 	const initial = useRef(serialized);
+	// The pristine form supplies defaults missing from older projections.
+	// Never use the current (possibly edited) form as the restore baseline.
+	const initialLive = useRef(
+		kind === "live" && !liveRestoreBase ? value : null,
+	);
 	const form = useRef(serialized);
 	form.current = serialized;
 	useEffect(() => {
@@ -367,11 +396,14 @@ export function useWizardDraft({
 		};
 		// The offered revision may have been replaced before lookup began.
 		// Match it independently so a sibling edit can replace a stale offer.
-		const matchesOffer =
+		const offeredRevision =
+			activeOffer && observed.current.get(activeOffer.pendingKey);
+		let matchesOffer =
 			offered &&
 			((await matchesReceipt(offered.value)) ||
 				(await matchesLegacyReceipt(activeOffer.pendingLegacyRevision)));
-		let submittedValue = matchesOffer ? canonicalJson(offered.value) : null;
+		let submittedValue =
+			matchesOffer && offered ? canonicalJson(offered.value) : null;
 		const copies: { slot: string; source: string; serialized: string }[] = [];
 		for (const { slot, existing, legacySlot, legacy } of slots) {
 			if (existing && (await matchesReceipt(existing.draft.value))) {
@@ -386,9 +418,42 @@ export function useWizardDraft({
 				legacy &&
 				(await matchesLegacyReceipt(legacy.serialized))
 			) {
-				// A hidden legacy copy has no authority over the visible v4 form.
-				if (existing?.legacySlot)
-					submittedValue ??= canonicalJson(legacy.draft.value);
+				const projected = canonicalJson(legacy.draft.value);
+				if (existing?.legacySlot) {
+					const restored =
+						recoveryKey === ownerKey
+							? restoredLiveProjection(
+									liveRestoreBase ?? initialLive.current,
+									legacy.draft,
+								)
+							: null;
+					submittedValue ??= restored ?? projected;
+				} else if (existing) {
+					// Migration keeps the old revision even after edits. Require both
+					// the original bytes and the unchanged projected form.
+					const current = JSON.parse(existing.serialized);
+					const saved = canonicalJson(current.value);
+					if (
+						current.version === 4 &&
+						current.legacyRevision === synchronousSha256(legacy.serialized) &&
+						(current.legacyProjection
+							? current.legacyProjection === synchronousSha256(saved)
+							: saved === projected)
+					) {
+						submittedValue ??= saved;
+						copies.push({
+							slot,
+							source: slot,
+							serialized: existing.serialized,
+						});
+						if (
+							offered &&
+							activeOffer.pendingKey === slot &&
+							offeredRevision === existing.serialized
+						)
+							matchesOffer = true;
+					}
+				}
 				copies.push({
 					slot,
 					source: legacySlot,
@@ -627,7 +692,28 @@ export function useWizardDraft({
 						baseline: "",
 						retained: offered,
 					});
-				} else present({ ...loaded, pending: null });
+				} else {
+					// Capture the restore projection before any edit or delayed save.
+					// A later page can supply different defaults for omitted fields.
+					const original = loaded.pendingLegacyRevision;
+					const restored =
+						original &&
+						restoredLiveProjection(
+							liveRestoreBase ?? initialLive.current,
+							offered,
+						);
+					present({
+						...loaded,
+						pending: null,
+						migration:
+							original && restored
+								? {
+										legacyRevision: synchronousSha256(original),
+										legacyProjection: synchronousSha256(restored),
+									}
+								: undefined,
+					});
+				}
 			});
 		},
 		discard() {

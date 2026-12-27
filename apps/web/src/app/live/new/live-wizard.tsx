@@ -894,7 +894,12 @@ function LiveWizardForm({
 		accounts.isSuccess &&
 		accounts.fetchStatus === "idle" &&
 		!accounts.data.some((entry) => entry.id === state.accountId);
+	const liveRestoreBase = {
+		...draftBase.current,
+		schedule: EMPTY_SCHEDULE_DRAFT,
+	};
 	const draft = useWizardDraft({
+		liveRestoreBase,
 		livePreset: normalWizard ? livePresetDraft.current : undefined,
 		kind: "live",
 		context:
@@ -906,7 +911,7 @@ function LiveWizardForm({
 		step,
 		onRestore: (saved) => {
 			const { schedule, ...restored } = restoreLiveWizardDraft(
-				{ ...draftBase.current, schedule: EMPTY_SCHEDULE_DRAFT },
+				liveRestoreBase,
 				saved,
 			);
 			if (!aisaPreviewEnabled && restored.aisaLive?.enabled) return;

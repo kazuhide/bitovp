@@ -2,9 +2,15 @@ import { webcrypto } from "node:crypto";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { newLiveState } from "@/app/live/new/live-presets";
+import { EMPTY_SCHEDULE_DRAFT } from "@/app/live/new/schedule-section";
 import { DEFAULT_WIZARD_STATE } from "@/app/vod/new/build-plan";
 import { creationIntentDigest } from "./creation-submission-digest";
-import { draftKey, readWizardDraft, writeWizardDraft } from "./wizard-draft";
+import {
+	draftKey,
+	readWizardDraft,
+	restoreLiveWizardDraft,
+	writeWizardDraft,
+} from "./wizard-draft";
 
 const { session } = vi.hoisted(() => ({
 	session: {
@@ -192,6 +198,137 @@ it.each([
 		expect(localStorage.getItem(legacyLiveKey)).toBe(older);
 		if (scenario === "v4 arrives")
 			expect(hook.result.current.pending?.value.name).toBe("Updated");
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"unchanged",
+	"working",
+	"before debounce",
+	"reopened",
+	"edited before autosave",
+	"changed defaults",
+	"changed mirror",
+	"concurrent v4",
+	"replaced source",
+])("checks the exact restored projection when a pre-v4 Live receipt is recovered (%s)", async (scenario) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const suffix = scenario === "working" ? ":working" : "";
+		const slot = liveDraftKey + suffix;
+		const previous = legacyLiveKey + suffix;
+		const base = {
+			...newLiveState("ott-1080p-abr", "live/test"),
+			schedule: EMPTY_SCHEDULE_DRAFT,
+		};
+		const submitted = {
+			...legacyValue,
+			mirror: {
+				...base.output,
+				kind: "S3",
+				bucket: "first",
+				basePath: "live/a",
+			},
+		};
+		const serialized = oldLiveRecord(submitted);
+		localStorage.setItem(previous, serialized);
+		let materialized = base;
+		const mount = (defaults = base) =>
+			renderHook(
+				(value: typeof base) =>
+					useWizardDraft({
+						kind: "live",
+						liveRestoreBase: defaults,
+						context: "new",
+						value,
+						step: 3,
+						onRestore: (saved) => {
+							materialized = restoreLiveWizardDraft(base, saved);
+						},
+					}),
+				{ initialProps: defaults },
+			);
+		let hook = mount();
+		act(() => hook.result.current.restore());
+		expect(materialized.mirror?.mirrorReview).toBe("required");
+		const initial =
+			scenario === "edited before autosave"
+				? { ...materialized, name: "Edited" }
+				: materialized;
+		hook.rerender(initial);
+		if (scenario !== "before debounce") {
+			act(() => vi.advanceTimersByTime(301));
+			expect(JSON.parse(localStorage.getItem(slot) ?? "{}")).toMatchObject({
+				version: 4,
+				legacyRevision: expect.any(String),
+				legacyProjection: expect.any(String),
+				value: { name: initial.name, schedule: expect.any(Object) },
+			});
+		}
+		if (scenario === "changed defaults" || scenario === "changed mirror") {
+			if (!materialized.mirror) throw new Error("missing restored mirror");
+			hook.rerender(
+				scenario === "changed defaults"
+					? {
+							...materialized,
+							output: { ...materialized.output, bucket: "Edited" },
+						}
+					: {
+							...materialized,
+							mirror: {
+								...materialized.mirror,
+								mirrorReview: "confirmed",
+								privateS3Mirror: true,
+							},
+						},
+			);
+			act(() => vi.advanceTimersByTime(301));
+		}
+		if (scenario === "reopened" || scenario === "changed defaults") {
+			hook.unmount();
+			// A fresh load may generate a different folder, or supply defaults
+			// that now coincide with an edit. Use the original restoration.
+			const output =
+				scenario === "reopened"
+					? { ...base.output, basePath: "live/new-page" }
+					: { ...base.output, bucket: "Edited" };
+			hook = mount({ ...base, output });
+			expect(hook.result.current.available).toBe(true);
+		}
+		if (scenario === "replaced source")
+			localStorage.setItem(previous, oldLiveRecord(submitted, 4));
+		const digest = await creationIntentDigest([legacyLiveKey, submitted]);
+		let retained = [
+			"edited before autosave",
+			"changed defaults",
+			"changed mirror",
+			"replaced source",
+		].includes(scenario)
+			? localStorage.getItem(slot)
+			: null;
+		await act(async () => {
+			const pending = hook.result.current.finishRecoveredLive(digest);
+			if (scenario === "concurrent v4")
+				retained =
+					writeWizardDraft(
+						slot,
+						"live",
+						{ ...materialized, name: "Sibling" },
+						4,
+					) ?? null;
+			await pending;
+		});
+		expect(localStorage.getItem(previous)).toBeNull();
+		expect(localStorage.getItem(slot)).toBe(retained);
+		act(() => vi.advanceTimersByTime(500));
+		expect(readWizardDraft(slot, "live")?.value).toEqual(
+			retained ? JSON.parse(retained).value : undefined,
+		);
+		if (!retained) expect(hook.result.current.available).toBe(false);
+		hook.unmount();
+		expect(mount().result.current.available).toBe(!!retained);
 	} finally {
 		vi.unstubAllGlobals();
 	}

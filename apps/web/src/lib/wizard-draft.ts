@@ -2597,14 +2597,19 @@ export function restoreVodWizardDraft(
 		additionalOutputs: restored.additionalOutputs.map(retainPin),
 	};
 }
+const liveMigration = z.object({
+	legacyRevision: z.string().regex(/^[a-f0-9]{64}$/),
+	legacyProjection: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
+});
+export type LiveDraftMigration = z.infer<typeof liveMigration>;
 const envelope = z
 	.object({
 		version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
 		vodInputOrder: z.literal("authored").optional(),
-		legacyRevision: z
-			.string()
-			.regex(/^[a-f0-9]{64}$/)
-			.optional(),
+		...liveMigration.partial().shape,
 		renditionSettings: z.literal("complete").optional(),
 		advancedOptions: z.literal("complete").optional(),
 		bandingSettings: z.literal("complete").optional(),
@@ -2681,24 +2686,30 @@ export function previousLiveSlot(key: string) {
 }
 // Keep the fingerprint of the original record across autosaves. A second tab
 // running an earlier client can write an unrelated revision to the old slot.
-function migratedRevision(key: string, store: DraftStorage, capture = false) {
+function liveMigrationFor(
+	key: string,
+	store: DraftStorage,
+	capture = false,
+	restore?: LiveDraftMigration,
+): LiveDraftMigration | undefined {
 	const legacy = previousLiveSlot(key);
 	if (!legacy) return;
 	const current = store.getItem(key);
 	if (current !== null) {
 		try {
 			if (current.length > WIZARD_DRAFT_MAX_SIZE) return;
-			const saved = JSON.parse(current)?.legacyRevision;
-			return typeof saved === "string" && /^[a-f0-9]{64}$/.test(saved)
-				? saved
-				: undefined;
+			return liveMigration.safeParse(JSON.parse(current)).data;
 		} catch {
 			return;
 		}
 	}
 	if (!capture) return;
 	const raw = store.getItem(legacy);
-	if (raw && raw.length <= WIZARD_DRAFT_MAX_SIZE) return synchronousSha256(raw);
+	if (!raw || raw.length > WIZARD_DRAFT_MAX_SIZE) return;
+	const legacyRevision = synchronousSha256(raw);
+	return restore?.legacyRevision === legacyRevision
+		? restore
+		: { legacyRevision };
 }
 /** Prefer the V4 slot. Suppress only the legacy revision actually retired. */
 export function wizardDraftReadSlot(
@@ -2723,7 +2734,7 @@ export function discardWizardDraft(key: string, storage?: DraftStorage) {
 		// Deleting the newer slot must not revive a legacy destination. Leave
 		// the legacy copy untouched for rollback. Write the marker first so a
 		// quota failure retains the new draft rather than exposing an old one.
-		const retired = migratedRevision(key, store);
+		const retired = liveMigrationFor(key, store)?.legacyRevision;
 		if (retired) store.setItem(`${key}:migrated`, retired);
 		store.removeItem(slot);
 	} catch {
@@ -2737,13 +2748,14 @@ export function writeWizardDraft(
 	step: number,
 	storage?: DraftStorage,
 	now = Date.now(),
+	restore?: LiveDraftMigration,
 ) {
 	try {
 		// Capture the revision checked under the shared lock before projecting
 		// the new value. Later autosaves carry this same fingerprint forward.
-		const legacyRevision =
+		const migration =
 			kind === "live"
-				? migratedRevision(key, storage ?? localStorage, true)
+				? liveMigrationFor(key, storage ?? localStorage, true, restore)
 				: undefined;
 		const projected = projectWizardDraft(
 			kind,
@@ -2754,7 +2766,7 @@ export function writeWizardDraft(
 		const hasInputOrder = kind === "vod" && Array.isArray(projected.inputFiles);
 		const record = envelope.parse({
 			version: kind === "live" ? 4 : 3,
-			...(kind === "live" && { legacyRevision }),
+			...migration,
 			renditionSettings: "complete",
 			advancedOptions: "complete",
 			...(kind === "vod"

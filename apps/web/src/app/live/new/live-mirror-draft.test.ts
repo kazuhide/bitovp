@@ -1,6 +1,7 @@
 import { compileLiveChannel, liveChannelPlanSchema } from "@bitovp/core";
 import { beforeEach, expect, it } from "vitest";
 import {
+	discardWizardDraft,
 	draftKey,
 	projectWizardDraft,
 	readWizardDraft,
@@ -137,6 +138,26 @@ it.each([
 		ok: false,
 		zodMessage: expect.stringContaining("c"),
 	});
+});
+it("never resurrects a discarded mirror from the old slot after the first v4 save", () => {
+	const old = key.replace("wizard-draft:v4:", "wizard-draft:");
+	const legacy = JSON.stringify({
+		version: 2,
+		kind: "live",
+		savedAt: Date.now(),
+		step: 1,
+		value: { mirror: initial().mirror },
+	});
+	localStorage.setItem(old, legacy);
+	expect(readWizardDraft(key, "live")).not.toBeNull();
+	const next = initial();
+	delete next.mirror;
+	expect(writeWizardDraft(key, "live", next, 1)).toBeTruthy();
+	discardWizardDraft(key);
+	expect(localStorage.getItem(old)).toBe(legacy);
+	expect(readWizardDraft(key, "live")).toBeNull();
+	expect(writeWizardDraft(key, "live", next, 1)).toBeTruthy();
+	expect(readWizardDraft(key, "live")).not.toBeNull();
 });
 it.each([
 	1, 2, 3,

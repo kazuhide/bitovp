@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { extname, join } from "node:path";
@@ -300,6 +301,24 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 						key: slateDestinationKey(destination, source, target),
 					}
 				: { ...source, key: slateNormalizedKey(source.key, target) };
+			// An older conversion may finish after a newer inspection of the
+			// same key. Only retries of this exact input and job share a target.
+			if (checked) {
+				const suffix = createHash("sha256")
+					.update(
+						JSON.stringify([
+							label,
+							source.credentialId,
+							source.bucket,
+							source.key,
+							checked.identity.versionId,
+							checked.identity.generation,
+						]),
+					)
+					.digest("hex")
+					.slice(0, 32);
+				out.key = out.key.replace(/\.ts$/u, `.i-${suffix}.ts`);
+			}
 			if (destination && destination.credentialId !== source.credentialId) {
 				const outCredential = await deps.resolveCredential(
 					destination.credentialId,

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	evaluateRole,
@@ -10,6 +10,15 @@ import {
 
 const REPO = join(__dirname, "..", "..", "..", "..");
 const DOC = readFileSync(join(REPO, "docs", "API-USAGE.md"), "utf8");
+
+// Count the route once even when a thin adapter imports its handler.
+function routeSource(path: string) {
+	const file = join(REPO, path);
+	const source = readFileSync(file, "utf8");
+	return /from ["']\.\/handler["']/.test(source)
+		? source + "\n" + readFileSync(join(dirname(file), "handler.ts"), "utf8")
+		: source;
+}
 
 describe("API usage documentation contract", () => {
 	it("keeps shell examples syntactically valid", () => {
@@ -92,7 +101,7 @@ describe("API usage documentation contract", () => {
 			.filter((f) => f.endsWith("route.ts"));
 		const paginated = routes
 			.filter((f) => {
-				const t = readFileSync(join(REPO, f), "utf8")
+				const t = routeSource(f)
 					.replace(/\/\*[\s\S]*?\*\//g, "")
 					.replace(/\/\/[^\n]*/g, "");
 				return /export async function GET/.test(t) && /nextCursor/.test(t);
@@ -142,7 +151,7 @@ describe("API usage documentation contract", () => {
 			.split("\n")
 			.filter((f) => f.endsWith("route.ts"));
 		const withA422 = routes.filter((f) => {
-			const t = readFileSync(join(REPO, f), "utf8")
+			const t = routeSource(f)
 				.replace(/\/\*[\s\S]*?\*\//g, "")
 				.replace(/\/\/[^\n]*/g, "");
 			return /(?:jsonError|liveToVodRequestError)\(\s*422\b/.test(t);

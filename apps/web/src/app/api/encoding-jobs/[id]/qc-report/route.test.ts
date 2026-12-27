@@ -109,6 +109,7 @@ function vmafRow(over: Record<string, unknown> = {}): Record<string, unknown> {
 				renditionRef: { renditionKey: "v360", height: 360, bitrate: 300000 },
 				provenance: {
 					rowEvidence: {
+						outputHeight: 360,
 						version: 2,
 						width: 1920,
 						height: 1080,
@@ -387,6 +388,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 				pooled: { mean: 0 },
 				provenance: {
 					rowEvidence: {
+						outputHeight: null,
 						version: 2,
 						width: 1920,
 						height: 1080,
@@ -402,6 +404,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 				pooled: { mean: 80 },
 				provenance: {
 					rowEvidence: {
+						outputHeight: 540,
 						version: 2,
 						width: 3840,
 						height: 2160,
@@ -429,6 +432,9 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 				.pooled.mean,
 		).toBe(0);
 		expect(json.measurement.reference).toBeNull();
+		expect(
+			json.renditions.find((r: { rendition: string }) => r.rendition === "a"),
+		).toMatchObject({ height: null, upscale: null });
 		expect(await (await GET(...request("csv"))).text()).toContain(
 			"b,,540,,4,80",
 		);

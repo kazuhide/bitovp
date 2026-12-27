@@ -117,6 +117,19 @@ describe("GET /api/vmaf-jobs/[id]/export", () => {
 			3.5 / 30,
 		);
 		expect(json.renditions[1].reference).toBeNull();
+		first.framesGzip = gz([
+			{ frameNum: 0, vmaf: 90 },
+			{ frameNum: 2, vmaf: 70 },
+		]);
+		const stale = await (await read("json")).json();
+		expect(
+			stale.renditions[0].frames.map(
+				(f: { frameCenterSeconds: number | null }) => f.frameCenterSeconds,
+			),
+		).toEqual([null, null]);
+		expect((await (await read("csv")).text()).split("\n")[1]).toBe(
+			"360p,0,90,,3840,2160,30,",
+		);
 		expect(JSON.stringify(json)).not.toContain("private");
 	});
 	it("selects and exports safe local execution metadata without private provenance", async () => {

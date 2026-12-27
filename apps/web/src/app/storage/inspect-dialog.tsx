@@ -253,7 +253,7 @@ function InspectBody({ target }: { target: InspectTarget }) {
 								<p className="text-red-300">
 									{row.code === "QUEUE_DELIVERY_FAILED"
 										? t("inspect.undelivered")
-										: t("contentInsertion.versionUnavailable")}
+										: t("inspect.versionUnavailable")}
 								</p>
 							) : (
 								<>

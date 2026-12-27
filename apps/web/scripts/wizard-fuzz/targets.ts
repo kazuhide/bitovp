@@ -110,7 +110,8 @@ function checkDraft(kind: WizardDraftKind, text: string) {
 	if (
 		!record(raw) ||
 		raw.kind !== kind ||
-		(raw.version !== 1 && raw.version !== (kind === "vod" ? 3 : 2)) ||
+		typeof raw.version !== "number" ||
+		!(kind === "vod" ? [1, 3] : [1, 2, 3, 4]).includes(raw.version) ||
 		typeof raw.savedAt !== "number" ||
 		raw.savedAt > now ||
 		now - raw.savedAt >= WIZARD_DRAFT_TTL ||

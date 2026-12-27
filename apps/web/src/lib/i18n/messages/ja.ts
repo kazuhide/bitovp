@@ -2557,6 +2557,11 @@ export const ja = {
 	},
 	/* Live-specific step names follow operator tasks without renaming the shared VOD labels. */
 	liveMirror: {
+		privateConflict:
+			"非公開の複製先に公開の書き込みもあります。複製元の公開設定か複製先を変更してください。",
+		accessOverlap:
+			"公開設定の異なる出力が同じ S3 オブジェクトに書き込む可能性があります。パスを分けるか公開設定をそろえてください。",
+		unresolved: "複製先を確認できません。出力先の設定を確認してください。",
 		title: "ストレージ同時出力",
 		enable: "ストレージにも同時出力する",
 		help: "セグメントとマニフェストを元のパスに複製します。S3 の複製先ごとに非公開か複製元の公開設定の継承を選べます。",
@@ -3322,6 +3327,8 @@ export const ja = {
 	},
 	inspect: {
 		undelivered: "検査は実行されませんでした。再検査で新しく依頼できます。",
+		versionUnavailable:
+			"素材の版を確認できません。読取権限とバージョン管理を確認してください。",
 		queueUnconfirmed: "キューの応答を待っています。元の受付の状態を確認中です…",
 		requesting: "検査を要求しています…",
 		probing: "解析中:ファイルの先頭を、読み取り上限まで取得しています…",
@@ -5356,8 +5363,6 @@ export const ja = {
 			"映像ストリームがストリーム位置 0 にあり、ライブ配信とコーデック・解像度・フレームレートが一致し、音声ストリーム数・サンプルレート・チャンネル数も同じ動画ファイル。JPG・PNG の静止画も登録できます(無音で、黒背景に収めて表示され、差し込み時に表示時間の指定が必要です)。Bitmovin は差し込み実行時までこれを検査しないため、ここでチェックします。",
 		checkAgain: "再確認",
 		undelivered: "検査が届きませんでした。再確認で新しい検査を開始します。",
-		versionUnavailable:
-			"素材の版を確認できません。読取権限とバージョン管理を確認してください。",
 		recheckRequired: "登録する素材をもう一度確認してください。",
 		checkCompatibility: "互換性を確認",
 		checking: "確認中…",

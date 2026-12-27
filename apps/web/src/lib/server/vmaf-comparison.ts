@@ -79,8 +79,15 @@ export function measuredRendition<T extends { height?: number | null }>(
 	row: Row,
 	ref: T,
 ): T {
-	const height = measurementOf(row)?.outputHeight;
-	return height ? { ...ref, height } : ref;
+	const data = measurementOf(row);
+	if (!data) return ref;
+	// The plan height is a target, even when it also appears in a label.
+	const measured = { ...ref };
+	const height =
+		data.outputHeight ?? hdrMeasurementOf(row.provenance)?.distorted.height;
+	if (height) measured.height = height;
+	else delete measured.height;
+	return measured;
 }
 export function rowReference(
 	job: Report,

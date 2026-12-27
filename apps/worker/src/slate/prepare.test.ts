@@ -181,6 +181,33 @@ describe("createSlatePreparer", () => {
 		);
 		expect(probeObject).not.toHaveBeenCalled();
 	});
+	it.each([
+		true,
+		false,
+	])("isolates converted files across replaced source inspections (delivery=%s)", async (useOutput) => {
+		const { deps } = makeDeps({});
+		const prepare = createSlatePreparer(deps);
+		const convert = async (versionId: string) => {
+			const result = await prepare({
+				label: "job-" + versionId,
+				source: SOURCE,
+				ingest: INGEST,
+				...(useOutput ? { destination: DEST } : {}),
+				checked: { probe: MP4, identity: { versionId, size: 1024 } },
+			});
+			if (result.kind !== "READY" || !result.normalized)
+				throw new Error("Expected conversion");
+			return result.source.key;
+		};
+		const b = await convert("two");
+		const lateA = await convert("one");
+		expect(lateA).not.toEqual(b);
+		expect(await convert("two")).toBe(b);
+		expect(putObject).toHaveBeenCalledWith(
+			expect.objectContaining({ key: lateA }),
+		);
+		expect(b).not.toContain("two");
+	});
 	it("passes a still image through without touching storage, with or without a reference", async () => {
 		const { deps, runner } = makeDeps({ recorded: PNG });
 		const prepare = createSlatePreparer(deps);

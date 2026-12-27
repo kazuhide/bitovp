@@ -2668,19 +2668,37 @@ export function copiedJobDraftSlot(
 }
 // Version 2 separates packaging from manifests in the Live navigation only.
 const LEGACY_LIVE_STEPS = [0, 1, 2, 3, 6, 5, 7, 8] as const;
+function previousLiveSlot(key: string) {
+	const prefix = "bitovp.wizard-draft:v4:";
+	return key.startsWith(prefix)
+		? `bitovp.wizard-draft:${key.slice(prefix.length)}`
+		: null;
+}
 /** V4 owns a separate slot. Only consult a released slot before its first V4 save. */
 export function wizardDraftReadSlot(
 	key: string,
 	storage: DraftStorage = localStorage,
 ) {
-	const prefix = "bitovp.wizard-draft:v4:";
-	if (!key.startsWith(prefix) || storage.getItem(key) !== null) return key;
-	const legacy = "bitovp.wizard-draft:" + key.slice(prefix.length);
+	const legacy = previousLiveSlot(key);
+	if (
+		!legacy ||
+		storage.getItem(key) !== null ||
+		storage.getItem(`${key}:migrated`) === "1"
+	)
+		return key;
 	return storage.getItem(legacy) !== null ? legacy : key;
 }
 export function discardWizardDraft(key: string, storage?: DraftStorage) {
 	try {
-		(storage ?? localStorage).removeItem(wizardDraftReadSlot(key, storage));
+		const store = storage ?? localStorage;
+		const slot = wizardDraftReadSlot(key, store);
+		// Deleting the newer slot must not revive a legacy destination. Leave
+		// the legacy copy untouched for rollback. Write the marker first so a
+		// quota failure retains the new draft rather than exposing an old one.
+		const legacy = previousLiveSlot(key);
+		if (legacy && slot === key && store.getItem(legacy) !== null)
+			store.setItem(`${key}:migrated`, "1");
+		store.removeItem(slot);
 	} catch {
 		/* Browser storage is best effort. */
 	}

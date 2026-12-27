@@ -2593,6 +2593,12 @@ export const en = {
 	},
 	// Live-specific wizard keys use AWS MediaLive vocabulary without renaming shared VOD labels.
 	liveMirror: {
+		privateConflict:
+			"A private mirror also receives a public write. Change its source access or choose a different destination.",
+		accessOverlap:
+			"Two outputs with different access may write to the same S3 object. Separate their paths or match their access.",
+		unresolved:
+			"The mirror destinations could not be verified. Check the output settings.",
 		title: "Storage mirror",
 		enable: "Also deliver to storage",
 		help: "Copies segments and manifests at their original paths. For each S3 mirror, choose private access or inherit each source grant.",
@@ -3361,6 +3367,8 @@ export const en = {
 	inspect: {
 		undelivered:
 			"The inspection was not delivered. Inspect again to start a new request.",
+		versionUnavailable:
+			"This file has no readable, stable version. Check access and object versioning.",
 		queueUnconfirmed:
 			"Waiting for queue confirmation. Checking the original request…",
 		requesting: "Requesting inspection…",
@@ -5415,8 +5423,6 @@ export const en = {
 		checkAgain: "Check again",
 		undelivered:
 			"The inspection was not delivered. Check again to start a new inspection.",
-		versionUnavailable:
-			"This file has no readable, stable version. Check access and object versioning.",
 		recheckRequired: "Check the selected file again before registering it.",
 		checkCompatibility: "Check compatibility",
 		checking: "Checking…",

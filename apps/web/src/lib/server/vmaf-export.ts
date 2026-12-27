@@ -17,6 +17,7 @@ import {
 	measurementOf,
 	publicClock,
 	rowReference,
+	sampleCheck,
 } from "./vmaf-comparison";
 import { iterateBandingFrames, iterateFrames } from "./vmaf-frames";
 
@@ -66,7 +67,15 @@ async function* fragments(
 		signal.throwIfAborted();
 		const ref = measuredRendition(result, result.renditionRef as RenditionRef);
 		const reference = withReference ? rowReference(job, result) : null;
-		const clock = withReference ? publicClock(measurementOf(result)) : null;
+		const measurement = withReference ? measurementOf(result) : null;
+		const check = sampleCheck(measurement);
+		if (blob && measurement?.clock) {
+			// Verify every sample before emitting the first timestamp. Keep the
+			// same memory bound as chart reads and preserve raw scores on mismatch.
+			for await (const frame of iterateFrames(blob, signal))
+				check.observe(frame.frameNum);
+		}
+		const clock = check.valid() ? publicClock(measurement) : null;
 		const label = renditionLabel(ref, index);
 		const csvLabel = format === "csv" ? csvCell(label) : "";
 		const hdrMeasurement = !bandingOnly && hdrMeasurementOf(result.provenance);

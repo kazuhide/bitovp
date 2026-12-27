@@ -88,7 +88,11 @@ export function useLiveMirrorReview(
 				</details>
 				{error ? (
 					<p role="alert" className="text-amber-300">
-						{error.message}
+						{error.code === "LIVE_MIRROR_PRIVATE_CONFLICT"
+							? t("liveMirror.privateConflict")
+							: error.code === "LIVE_MIRROR_ACL_OVERLAP"
+								? t("liveMirror.accessOverlap")
+								: t("liveMirror.unresolved")}
 					</p>
 				) : access?.requiresConfirmation ? (
 					<label className="flex items-start gap-2 text-amber-300">

@@ -522,7 +522,7 @@ function PreflightVerdict({
 				{dto.code === "QUEUE_DELIVERY_FAILED"
 					? t("contentInsertion.undelivered")
 					: dto.code === "SLATE_SOURCE_UNVERIFIED"
-						? t("contentInsertion.versionUnavailable")
+						? t("inspect.versionUnavailable")
 						: t("contentInsertion.recheckRequired")}
 			</p>
 		);

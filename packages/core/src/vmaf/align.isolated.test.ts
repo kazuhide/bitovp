@@ -115,6 +115,18 @@ describe("Live alignment under isolated corruption", () => {
 			segment(motion.slice(0, 30).concat(source.slice(100, 130)))?.included,
 		).toBe(false);
 		expect(segment(motion.with(19, Number.NaN))?.included).toBe(false);
+		// Excluded epochs and transitions touching a discarded picture
+		// cannot disable independent support inside the verified window.
+		const clipped = alignLoopedSegments(src, [...out, 123], {
+			segmentFrames: 60,
+			activeRange: { start: 0, end: 60 },
+			recoverIsolatedFrame: true,
+			isolatedMotion: { source, distorted: [...motion, Number.NaN] },
+		});
+		expect(clipped.segments[0]).toEqual(segment(motion));
+		expect(clipped.segments[1]?.included).toBe(false);
+		for (const index of [0, 1, 2])
+			expect(segment(motion.with(index, Number.NaN))).toEqual(segment(motion));
 	});
 	it("does not explain away a second change by independently centering each half", () => {
 		const src = signal(150);

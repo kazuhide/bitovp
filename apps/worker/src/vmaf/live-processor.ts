@@ -462,12 +462,13 @@ export function alignWithFallback(
 	const sourceLuma = statsToSignature(sourceStats, {});
 	const outputLuma = statsToSignature(distortedStatsArr, {});
 	const motion = (frame: FrameStats) => frame.ydif ?? Number.NaN;
-	const sourceMotion = sourceStats.map(motion);
-	const outputMotion = distortedStatsArr.map(motion);
 	const lumaOptions = {
 		...options,
 		recoverIsolatedFrame: true,
-		isolatedMotion: { source: sourceMotion, distorted: outputMotion },
+		isolatedMotion: {
+			source: sourceStats.map(motion),
+			distorted: distortedStatsArr.map(motion),
+		},
 	};
 	const lumaAlignment = alignLoopedSegments(
 		sourceLuma,
@@ -475,7 +476,7 @@ export function alignWithFallback(
 		lumaOptions,
 	);
 	const recovered = lumaAlignment.segments.filter(
-		(seg) => seg.isolatedFrame !== undefined,
+		(seg) => seg.motionConflict || seg.isolatedFrame !== undefined,
 	);
 	if (
 		!recovered.length &&
@@ -499,33 +500,11 @@ export function alignWithFallback(
 	// look perfect. Conflicting phases cannot be used to choose a
 	// reference, vote on the window offset or enter the pooled score.
 	const conflicts = new Set<number>();
-	const hasMotion = sourceMotion.every(Number.isFinite);
 	for (const seg of recovered) {
 		const direct = enrichedAlignment.segments[seg.index];
-		if (direct?.included && direct.offset !== seg.offset) {
-			conflicts.add(seg.index);
-			continue;
-		}
-		// An extreme YAVG can drown out a clear YDIF match in the blend.
-		// Fit only differences between pictures inside this segment. The
-		// first difference spans the previous segment or a clipped epoch.
-		if (!hasMotion) continue;
-		const start = seg.frameStart + 1;
-		const observed = outputMotion.slice(start, seg.frameEnd);
-		if (!observed.every(Number.isFinite)) continue;
-		const independent = alignLoopedSegments(sourceMotion, observed, {
-			byMotion: true,
-			segmentFrames: observed.length,
-			includeThreshold: Math.max(
-				LOW_CONFIDENCE_THRESHOLD,
-				options.includeThreshold,
-			),
-		});
-		// The local match starts at zero. Project the recovered phase onto
-		// the same first picture before comparing offsets on the source ring.
 		if (
-			independent.includedSegments &&
-			independent.offset !== (seg.offset + start) % sourceMotion.length
+			seg.motionConflict ||
+			(direct?.included && direct.offset !== seg.offset)
 		)
 			conflicts.add(seg.index);
 	}

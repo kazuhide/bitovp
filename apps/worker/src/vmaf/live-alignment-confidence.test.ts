@@ -142,6 +142,35 @@ describe("independent motion evidence for a recovered luma segment", () => {
 		...Array.from({ length: 30 }, () => ({ yavg: 512, ydif: 448 })),
 	];
 	const extendedOptions = { ...options, mask: extended.map(() => false) };
+	it.each([
+		0, 2,
+	])("ignores false motion peaks at an isolated defect while checking luma offset %i", (offset) => {
+		const capture = extended.slice(offset, offset + 30).map((row, i) => ({
+			yavg: i === 14 ? 64 : row.yavg,
+			// The true YDIF signal is attenuated. The larger pair of
+			// transitions *caused* by the defect alone suggests offset -4.
+			ydif:
+				i === 0
+					? 0
+					: i === 14 || i === 15
+						? 448
+						: i === 10 || i === 11
+							? 436
+							: 432,
+		}));
+		const result = alignWithFallback(extended, capture, extendedOptions);
+		if (offset === 0) {
+			expect(result.alignment.includedFrames).toBe(30);
+			expect(result.alignment.segments[0]).toMatchObject({
+				offset,
+				isolatedFrame: 14,
+			});
+			expect(result.signatureConflict).toBeUndefined();
+		} else {
+			expect(result.alignment.includedFrames).toBe(0);
+			expect(result.signatureConflict).toBe(true);
+		}
+	});
 	const attenuated = (offset: number) =>
 		observed.map((row, i) => ({
 			...row,

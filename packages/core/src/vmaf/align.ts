@@ -654,6 +654,8 @@ export type SegmentAlignment = {
 	 * reads a small value here whatever its own candidate saw).
 	 */
 	comparableAtWindowOffset: number;
+	/** A unique motion match contradicted a tentative isolated-frame fit. */
+	motionConflict?: true;
 	/** Output index omitted only from the phase estimate, never from VMAF. */
 	isolatedFrame?: number;
 	/** `confidence >= includeThreshold`: counts toward the window offset and is scored. */
@@ -665,8 +667,6 @@ export type SegmentAlignOptions = {
 	recoverIsolatedFrame?: boolean;
 	/** Optional frame differences for confirming a noisy isolated-frame retry. */
 	isolatedMotion?: { source: number[]; distorted: number[] };
-	/** Compare independent motion by NCC with a strictly unique phase. */
-	byMotion?: boolean;
 	/** Do not fit or pool segments with contradictory independent evidence. */
 	excludedSegments?: ReadonlySet<number>;
 	/** Only this half-open portion can contribute offsets, drift and confidence. */
@@ -777,37 +777,47 @@ function matchAroundExtreme(
 	const combined = fit(start, end);
 	if (combined.confidence < required || combined.offset !== first.offset)
 		return;
+	// Work in the original output coordinates. YDIF[i] crosses from
+	// picture i-1 to i. Neither cuts nor missing readings in another
+	// epoch can vote on this fit. The two transitions at the extreme
+	// can themselves create a stronger, false motion peak.
+	function motionFit(from: number, to: number, omit?: number) {
+		if (!motion) return;
+		for (let i = from + 1; i < to; i++) {
+			if (omit !== undefined && (i === omit || i === omit + 1)) continue;
+			if (!Number.isFinite(motion.distorted[i])) return;
+		}
+		const best = bestOffsetOverSlice(
+			motion.distorted,
+			motion.source,
+			offsets,
+			from + 1,
+			to,
+			undefined,
+			omit,
+			true,
+		);
+		const confidence = computeConfidence(best.ncc, best.secondNcc);
+		if (best.comparable < minimum || !(confidence >= required)) return;
+		return { offset: best.offset, confidence };
+	}
+	const clean = motionFit(start, end, isolatedFrame);
 	let support = Math.min(first.confidence, last.confidence);
 	if (support < required) {
-		// Do not lower the threshold for noisy luma. Require the same
-		// unique phase independently in *both* motion halves and the full
-		// segment. Never use a transition across a cut or the split.
-		if (!motion) return;
-		support = 1;
-		for (const [from, to] of [
-			[start, split],
-			[split, end],
-			[start, end],
-		] as const) {
-			const best = bestOffsetOverSlice(
-				motion.distorted,
-				motion.source,
-				offsets,
-				from + 1,
-				to,
-				undefined,
-				isolatedFrame,
-				true,
-			);
-			const confidence = computeConfidence(best.ncc, best.secondNcc);
-			if (
-				best.comparable < minimum ||
-				best.offset !== first.offset ||
-				!(confidence >= required)
-			)
-				return;
-			support = Math.min(support, confidence);
-		}
+		// Noisy luma needs corroboration from every motion slice, using
+		// neither transition at the extreme, at the original threshold.
+		if (!clean || clean.offset !== first.offset) return;
+		const left = motionFit(start, split, isolatedFrame);
+		const right = motionFit(split, end, isolatedFrame);
+		if (left?.offset !== first.offset || right?.offset !== first.offset) return;
+		support = Math.min(clean.confidence, left.confidence, right.confidence);
+	} else {
+		// An intact motion peak may still veto a false retry if excluding
+		// the extreme removed the only clue to a genuine scene change.
+		// It must never overrule an independently confirmed clean phase.
+		const independent = clean ?? motionFit(start, end);
+		if (independent && independent.offset !== first.offset)
+			return { motionConflict: true as const };
 	}
 	return {
 		isolatedFrame,
@@ -864,9 +874,7 @@ export function alignLoopedSegments(
 	const usableMotion =
 		allowRecovery &&
 		motion?.source.length === f &&
-		motion.distorted.length === w &&
-		motion.source.every(Number.isFinite) &&
-		motion.distorted.every(Number.isFinite)
+		motion.source.every(Number.isFinite)
 			? motion
 			: undefined;
 	const offsets = candidateOffsets(f, undefined, 0);
@@ -917,8 +925,6 @@ export function alignLoopedSegments(
 						start,
 						end,
 						mask,
-						undefined,
-						options.byMotion,
 					);
 		const confidence = Number.isFinite(best.dist)
 			? computeConfidence(best.ncc, best.secondNcc)
@@ -944,7 +950,9 @@ export function alignLoopedSegments(
 			comparableFrames: best.comparable,
 			comparableAtWindowOffset: 0, // filled once the window offset is known
 			...recovered,
-			included: eligible && (confidence >= threshold || !!recovered),
+			included:
+				eligible &&
+				(confidence >= threshold || recovered?.isolatedFrame !== undefined),
 		});
 		start = end;
 	}

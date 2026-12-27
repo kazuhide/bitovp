@@ -2597,12 +2597,11 @@ export function restoreVodWizardDraft(
 		additionalOutputs: restored.additionalOutputs.map(retainPin),
 	};
 }
+const draftHash = z.string().regex(/^[a-f0-9]{64}$/);
 const liveMigration = z.object({
-	legacyRevision: z.string().regex(/^[a-f0-9]{64}$/),
-	legacyProjection: z
-		.string()
-		.regex(/^[a-f0-9]{64}$/)
-		.optional(),
+	legacyRevision: draftHash,
+	legacyProjection: draftHash.optional(),
+	legacyReceipt: draftHash.optional(),
 });
 export type LiveDraftMigration = z.infer<typeof liveMigration>;
 const envelope = z

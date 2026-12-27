@@ -212,6 +212,16 @@ it.each([
 	"reverted",
 	"reverted working",
 	"reverted after reopen",
+	"reverted after legacy step",
+	"reverted after legacy step working",
+	"reverted after reopen and legacy step",
+	"reverted after separate legacy edit",
+	"reverted after legacy removal",
+	"reverted preset",
+	"reverted preset working",
+	"reverted after reopen preset",
+	"reverted after legacy step preset",
+	"reverted preset then new edit",
 	"unsaved edit",
 	"changed defaults",
 	"changed mirror",
@@ -239,12 +249,14 @@ it.each([
 		const serialized = oldLiveRecord(submitted);
 		localStorage.setItem(previous, serialized);
 		let materialized = base;
-		const mount = (defaults = base) =>
+		const preset = scenario.includes("preset");
+		const mount = (defaults = base, resume?: LiveDraftRevision) =>
 			renderHook(
 				(value: typeof base) =>
 					useWizardDraft({
 						kind: "live",
 						liveRestoreBase: defaults,
+						livePreset: preset ? { resume } : undefined,
 						context: "new",
 						value,
 						step: 3,
@@ -276,7 +288,7 @@ it.each([
 			hook.rerender({ ...materialized, name: "Saved edit" });
 			act(() => vi.advanceTimersByTime(301));
 			expect(readWizardDraft(slot, "live")?.value.name).toBe("Saved edit");
-			if (scenario === "reverted after reopen") {
+			if (scenario.startsWith("reverted after reopen")) {
 				hook.unmount();
 				hook = mount();
 				act(() => hook.result.current.restore());
@@ -316,8 +328,15 @@ it.each([
 			hook = mount({ ...base, output });
 			expect(hook.result.current.available).toBe(true);
 		}
-		if (scenario === "replaced source")
+		if (scenario === "replaced source" || scenario.includes("legacy step"))
 			localStorage.setItem(previous, oldLiveRecord(submitted, 4));
+		const separate =
+			scenario === "reverted after separate legacy edit"
+				? oldLiveRecord({ ...submitted, name: "Other tab" })
+				: null;
+		if (separate) localStorage.setItem(previous, separate);
+		if (scenario === "reverted after legacy removal")
+			localStorage.removeItem(previous);
 		const digest = await creationIntentDigest([legacyLiveKey, submitted]);
 		let retained =
 			reverted ||
@@ -341,7 +360,7 @@ it.each([
 					) ?? null;
 			await pending;
 		});
-		expect(localStorage.getItem(previous)).toBeNull();
+		expect(localStorage.getItem(previous)).toBe(separate);
 		if (scenario === "unsaved edit") {
 			expect(readWizardDraft(slot, "live")?.value.name).toBe("Unsaved edit");
 			retained = localStorage.getItem(slot);
@@ -352,6 +371,22 @@ it.each([
 			retained ? JSON.parse(retained).value : undefined,
 		);
 		if (!retained) expect(hook.result.current.available).toBe(false);
+		if (preset) {
+			const changed = scenario.endsWith("then new edit");
+			if (changed) hook.rerender({ ...initial, name: "Late edit" });
+			const revision =
+				await hook.result.current.prepareLivePreset("preset:moq");
+			if (!revision) throw new Error("Preset switch failed");
+			if (changed) {
+				expect(readWizardDraft(slot, "live")?.value.name).toBe("Late edit");
+			} else {
+				expect(localStorage.getItem(slot)).toBe(retained);
+				// Undo returns to the submitted form, not the saved edit.
+				hook.unmount();
+				hook = mount(initial, revision);
+				expect(hook.result.current.pending?.value.name).toBe("Saved edit");
+			}
+		}
 		hook.unmount();
 		expect(mount().result.current.available).toBe(!!retained);
 	} finally {

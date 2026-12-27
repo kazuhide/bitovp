@@ -342,7 +342,7 @@ export function useWizardDraft({
 				liveDraftValue(serialized) === liveDraftValue(loaded.baseline) &&
 				!lastWritten.current.size) ||
 			(loaded.recoveredValue !== undefined &&
-				JSON.stringify(JSON.parse(serialized).value) === loaded.recoveredValue)
+				liveDraftValue(serialized) === loaded.recoveredValue)
 		)
 			return;
 		let active = true;
@@ -413,6 +413,21 @@ export function useWizardDraft({
 		const restoredProjections = new Map<string, string>();
 		const copies: { slot: string; source: string; serialized: string }[] = [];
 		for (const { slot, existing, legacySlot, legacy } of slots) {
+			const current =
+				existing && !existing.legacySlot
+					? JSON.parse(existing.serialized)
+					: null;
+			// A sibling may have saved a different step or replaced the legacy
+			// slot. The original receipt can still identify the editor's form.
+			// This comparison only suppresses a redundant save. Removal below
+			// requires the original revision and a locked recheck of its bytes.
+			if (
+				current?.version === 4 &&
+				current.legacyReceipt === digest &&
+				current.legacyRevision &&
+				current.legacyProjection
+			)
+				restoredProjections.set(slot, current.legacyProjection);
 			if (existing && (await matchesReceipt(existing.draft.value))) {
 				submittedValue ??= canonicalJson(existing.draft.value);
 				copies.push({
@@ -435,10 +450,9 @@ export function useWizardDraft({
 								)
 							: null;
 					submittedValue ??= restored ?? projected;
-				} else if (existing) {
+				} else if (existing && current) {
 					// Migration keeps the old revision even after edits. Require both
 					// the original bytes and the unchanged projected form.
-					const current = JSON.parse(existing.serialized);
 					const saved = canonicalJson(current.value);
 					const migrated =
 						current.version === 4 &&
@@ -521,9 +535,7 @@ export function useWizardDraft({
 			const next = {
 				...active,
 				baseline,
-				recoveredValue: baseline
-					? JSON.stringify(JSON.parse(baseline).value)
-					: undefined,
+				recoveredValue: liveDraftValue(baseline) ?? undefined,
 				pending: removeOffer ? null : active.pending,
 			};
 			if (
@@ -600,11 +612,14 @@ export function useWizardDraft({
 						return;
 					}
 				}
-				const dirty =
-					liveDraftValue(serialized) !== liveDraftValue(active.baseline);
+				const currentValue = liveDraftValue(serialized);
+				const dirty = currentValue !== liveDraftValue(active.baseline);
+				const recovered = active.recoveredValue === currentValue;
 				if (active.pending && (active.conflicted || dirty)) return;
 				const saved = lastWritten.current.get(active.writeKey);
-				if ((dirty || saved) && saved?.form !== serialized) {
+				// The last saved edit can differ from the form that was just
+				// recovered. A preset switch must respect the autosave guard.
+				if (!recovered && (dirty || saved) && saved?.form !== serialized) {
 					saveForm(active, serialized);
 					if (lastWritten.current.get(active.writeKey)?.form !== serialized)
 						return;
@@ -615,7 +630,11 @@ export function useWizardDraft({
 					original: observed.current.get(key) ?? null,
 					working: observed.current.get(working) ?? null,
 					writeKey: active.writeKey,
-					resolved: !active.pending,
+					// Undo must offer the preserved revision instead of claiming
+					// it for the submitted form.
+					resolved:
+						!active.pending &&
+						!(recovered && observed.current.get(active.writeKey)),
 					accepted: accepted.current.has(active.writeKey),
 				};
 			});
@@ -734,6 +753,12 @@ export function useWizardDraft({
 								? {
 										legacyRevision: synchronousSha256(original),
 										legacyProjection: synchronousSha256(restored),
+										legacyReceipt: synchronousSha256(
+											canonicalJson([
+												previousLiveSlot(key),
+												JSON.parse(original).value,
+											]),
+										),
 									}
 								: undefined,
 					});

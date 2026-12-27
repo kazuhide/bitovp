@@ -85,11 +85,17 @@ function setup(restart = true) {
 	};
 	let locked = false;
 	const locks: string[] = [];
+	const readIntent = vi.fn(async () => row);
+	const begin = vi.fn(async () => {});
+	const commit = vi.fn(async () => {});
 	const prisma = {
 		$transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+			await begin();
 			locked = true;
 			try {
-				return await run(prisma);
+				const result = await run(prisma);
+				await commit();
+				return result;
 			} finally {
 				locked = false;
 			}
@@ -112,7 +118,7 @@ function setup(restart = true) {
 		},
 		liveChannel: { findUnique: async () => channel },
 		verificationResourceIntent: {
-			findUnique: async () => row,
+			findUnique: readIntent,
 			updateMany: async ({ data }: { data: object }) => {
 				Object.assign(row, data, { eventSeq: row.eventSeq + 1 });
 				return { count: 1 };
@@ -126,12 +132,13 @@ function setup(restart = true) {
 		},
 	};
 	const stops: {
+		at: number;
 		id: string;
 		locked: boolean;
 		bound: (typeof events)[number] | undefined;
 	}[] = [];
 	const stop = vi.fn(async (id: string) => {
-		stops.push({ id, locked, bound: events[0] });
+		stops.push({ at: now, id, locked, bound: events[0] });
 	});
 	const actions: unknown[] = [];
 	let status = "RUNNING";
@@ -210,6 +217,10 @@ function setup(restart = true) {
 			},
 		);
 	return {
+		now: () => now,
+		readIntent,
+		begin,
+		commit,
 		resolve,
 		load,
 		identity,
@@ -252,6 +263,172 @@ describe("recovering the first airing before LIVE_BOUND", () => {
 			{ action: "stop", verificationId: "intent", target },
 		]);
 		expect(closure.terminal).toBe(true);
+	});
+	it.each([
+		"journal",
+		"existing binding",
+		"transaction",
+		"lost commit reply",
+		"journal during binding",
+	])("recovers from a transient %s failure and stops only the durable target", async (issue) => {
+		const h = setup();
+		if (issue === "journal" || issue === "existing binding")
+			h.readIntent.mockRejectedValueOnce(new Error("read timeout"));
+		if (issue === "existing binding")
+			h.events.push({ eventType: "LIVE_BOUND", details: target });
+		if (issue === "transaction")
+			h.begin.mockRejectedValueOnce(new Error("database unavailable"));
+		if (issue === "lost commit reply")
+			h.commit.mockRejectedValueOnce(
+				new Error("connection reset after COMMIT"),
+			);
+		if (issue === "journal during binding")
+			h.readIntent
+				.mockResolvedValueOnce(h.row)
+				.mockRejectedValueOnce(new Error("timeout"));
+		const result = await h.resolve();
+		expect(h.stop).toHaveBeenCalledWith("A");
+		expect(h.stops.every((entry) => !entry.locked && entry.id === "A")).toBe(
+			true,
+		);
+		expect(h.events).toHaveLength(1);
+		expect(h.stops[0]?.bound).toMatchObject({
+			eventType: "LIVE_BOUND",
+			details: target,
+		});
+		expect(h.actions).toEqual([
+			{ action: "stop", verificationId: "intent", target },
+		]);
+		expect(result.terminal).toBe(true);
+		if (issue === "lost commit reply") expect(h.begin).toHaveBeenCalledTimes(1);
+	});
+	it.each([
+		"throw",
+		"incomplete",
+		"late bind retry",
+		"partial",
+		"second",
+		"lease lost",
+	])("reconciles delivery during stabilization after the first minute (%s)", async (issue) => {
+		const h = setup();
+		if (issue === "late bind retry")
+			h.begin.mockRejectedValueOnce(new Error("transient failure"));
+		h.load.mockImplementation(async () => {
+			if (h.now() < 65_000) {
+				if (issue === "incomplete" || issue === "partial")
+					return {
+						...h.provider,
+						identities: [],
+						identityComplete: false,
+						providerProofUncertain: issue === "partial",
+					};
+				throw new Error("index not ready");
+			}
+			if (issue === "second")
+				h.channel.runs = [
+					{ ...h.first, seq: 2, id: "other", bitmovinEncodingId: "B" },
+				];
+			if (issue === "lease lost") h.row.recoveryGeneration = 3;
+			return h.provider;
+		});
+		const result = await h.resolve();
+		if (issue === "second" || issue === "lease lost") {
+			expect(h.stop).not.toHaveBeenCalled();
+			expect(h.events).toEqual([]);
+			expect(h.actions).toEqual([]);
+			expect(result.terminal).toBe(false);
+			return;
+		}
+		expect(h.stops[0]).toMatchObject({
+			id: "A",
+			bound: { eventType: "LIVE_BOUND", details: target },
+		});
+		expect(h.stops[0]?.at).toBeGreaterThanOrEqual(65_000);
+		expect(h.stops[0]?.at).toBeLessThanOrEqual(80_000);
+		expect(h.events).toHaveLength(1);
+		expect(h.actions).toEqual([
+			{ action: "stop", verificationId: "intent", target },
+		]);
+		expect(result.terminal).toBe(issue !== "partial");
+	});
+	it.each([
+		"persistent",
+		"changed lease",
+		"conflicting event",
+		"different airing",
+	])("does not use a failed transaction as authority after %s", async (issue) => {
+		const h = setup();
+		h.begin.mockImplementationOnce(async () => {
+			if (issue === "changed lease") h.row.recoveryGeneration++;
+			if (issue === "different airing")
+				h.channel.runs = [
+					{ ...h.first, seq: 2, id: "second", bitmovinEncodingId: "B" },
+				];
+			if (issue === "conflicting event")
+				h.events.push({
+					eventType: "LIVE_BOUND",
+					details: { ...target, runId: "second", encodingId: "B" },
+				});
+			throw new Error("uncertain result");
+		});
+		if (issue === "persistent")
+			h.begin.mockRejectedValue(new Error("database down"));
+		const result = await h.resolve();
+		expect(h.stop).not.toHaveBeenCalled();
+		expect(h.actions).toEqual([]);
+		expect(result.terminal).toBe(false);
+		expect(h.now()).toBeLessThanOrEqual(120_000);
+	});
+	it.each([
+		"journal",
+		"transaction",
+		"different event",
+	])("rechecks a single complete discovery after an ambiguous %s result", async (issue) => {
+		const h = setup();
+		h.load
+			.mockResolvedValueOnce(h.provider)
+			.mockRejectedValue(new Error("marker unavailable"));
+		if (issue === "transaction")
+			h.begin.mockRejectedValueOnce(new Error("connection closed"));
+		else
+			h.readIntent.mockImplementationOnce(async () => {
+				if (issue === "different event")
+					h.events.push({
+						eventType: "LIVE_BOUND",
+						details: { ...target, runId: "second", encodingId: "B" },
+					});
+				throw new Error("timeout");
+			});
+		const result = await h.resolve();
+		expect(result.terminal).toBe(false);
+		if (issue === "different event") {
+			expect(h.stop).not.toHaveBeenCalled();
+			expect(h.actions).toEqual([]);
+		} else {
+			expect(h.stops[0]).toMatchObject({
+				id: "A",
+				locked: false,
+				bound: { eventType: "LIVE_BOUND", details: target },
+			});
+			expect(h.actions).toEqual([
+				{ action: "stop", verificationId: "intent", target },
+			]);
+			expect(h.events).toHaveLength(1);
+		}
+	});
+	it("stops an airing first proven at the deadline without claiming stability", async () => {
+		const h = setup();
+		h.load.mockImplementation(async () => {
+			if (h.now() < 120_000) throw new Error("index not ready");
+			return h.provider;
+		});
+		const result = await h.resolve();
+		expect(h.stops[0]).toMatchObject({
+			id: "A",
+			at: 120_000,
+			bound: { eventType: "LIVE_BOUND", details: target },
+		});
+		expect(result.terminal).toBe(false);
 	});
 	it("stops the proven provider even if the worker died before either pointer was committed, retaining an unresolved closure", async () => {
 		const h = setup();

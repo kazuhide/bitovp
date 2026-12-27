@@ -152,6 +152,7 @@ function makeWorld(over: {
 					key: "slates/brb.mp4.normalized-1280x720-30-48000-2ch.ts",
 				},
 				normalized: true,
+				uploadCredentialUpdatedAt: new Date("2020-01-01"),
 				target: {
 					width: 1280,
 					height: 720,
@@ -172,7 +173,7 @@ function makeWorld(over: {
 			tenantOrgId: null,
 		})),
 		makeSdk: vi.fn(() => sdk),
-		resolveCredential: vi.fn(async () => ({
+		resolveCredential: vi.fn(async (_credentialId?: string) => ({
 			updatedAt: new Date("2020-01-01"),
 			provider: "AWS_S3",
 			config: {},
@@ -199,8 +200,12 @@ describe("createSlateNormalizeProcessor", () => {
 		"deleted",
 		"changed",
 		"credential changed",
+		"output changed",
+		"output changed after input",
+		"output unchanged",
+		"output version missing",
 		"unchanged",
-	])("rechecks a %s inspection even after a long conversion", async (state) => {
+	])("rechecks inspected locations after a long conversion (%s)", async (state) => {
 		const identity = { versionId: "one", size: 100 };
 		const inspection = {
 			id: ROW_ID,
@@ -220,6 +225,32 @@ describe("createSlateNormalizeProcessor", () => {
 		const { sdk, prepare, prisma, deps } = makeWorld({
 			row: { inspectionReceipt: receipt },
 		});
+		if (state.startsWith("output ")) {
+			const uploadedAt = new Date("2020-02-01");
+			const outputId = "4c885bd1-33ef-47b0-9506-3b765f91f324";
+			prepare.mockResolvedValue({
+				kind: "READY",
+				source: { credentialId: outputId, bucket: "out", key: "converted.ts" },
+				normalized: true,
+				target: null,
+				note: "converted",
+				...(state !== "output version missing" && {
+					uploadCredentialUpdatedAt: uploadedAt,
+				}),
+			});
+			const source = await deps.resolveCredential();
+			deps.resolveCredential.mockImplementation(async (id) => {
+				if (id !== outputId) return source;
+				const changed =
+					state === "output changed" ||
+					(state === "output changed after input" &&
+						vi.mocked(sdk.createS3Input).mock.calls.length > 0);
+				return {
+					...source,
+					updatedAt: changed ? new Date("2020-02-02") : uploadedAt,
+				};
+			});
+		}
 		const findUnique = vi.fn().mockResolvedValue(inspection);
 		if (state === "credential changed") {
 			const initial = await deps.resolveCredential();
@@ -243,18 +274,21 @@ describe("createSlateNormalizeProcessor", () => {
 		const result = await createSlateNormalizeProcessor(deps)({
 			slateNormalizationId: ROW_ID,
 		});
-		expect(result.status).toBe(state === "unchanged" ? "READY" : "ERROR");
+		const ok = state === "unchanged" || state === "output unchanged";
+		expect(result.status).toBe(ok ? "READY" : "ERROR");
 		expect(prepare).toHaveBeenCalledWith(
 			expect.objectContaining({
-				checked: { probe: inspection.probe, identity },
+				checked: {
+					credentialUpdatedAt: new Date("2020-01-01"),
+					probe: inspection.probe,
+					identity,
+				},
 			}),
 		);
 		expect(sdk.createS3Input).toHaveBeenCalledTimes(
-			state === "unchanged" ? 1 : 0,
+			ok || state === "output changed after input" ? 1 : 0,
 		);
-		expect(sdk.createLiveInsertableContent).toHaveBeenCalledTimes(
-			state === "unchanged" ? 1 : 0,
-		);
+		expect(sdk.createLiveInsertableContent).toHaveBeenCalledTimes(ok ? 1 : 0);
 	});
 	it("QUEUED → NORMALIZING → REGISTERING → READY: registers the prepared key under the row's marker and links the content id", async () => {
 		const { row, sdk, prepare, prisma, deps } = makeWorld({});

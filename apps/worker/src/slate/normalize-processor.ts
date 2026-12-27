@@ -199,7 +199,11 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 					browser.dispose?.();
 				}
 				return {
-					checked: { identity, probe: inspection.probe as ProbeResult },
+					checked: {
+						identity,
+						probe: inspection.probe as ProbeResult,
+						credentialUpdatedAt: credential.updatedAt,
+					},
 					credential,
 				};
 			};
@@ -264,15 +268,33 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 			let contentId =
 				existing.find((item) => item.description?.includes(marker))?.id ?? null;
 			if (contentId === null) {
-				const verified = await checkSource();
+				// A converted file can be uploaded through a separate credential.
+				// Pin both locations before each provider mutation and pass the
+				// checked destination snapshot to the input builder.
+				const verifyRegistration = async () => {
+					const verified = await checkSource();
+					if (!verified) return;
+					const credential =
+						prepared.source.credentialId === source.credentialId
+							? verified.credential
+							: await deps.resolveCredential(prepared.source.credentialId);
+					if (
+						prepared.normalized &&
+						(!prepared.uploadCredentialUpdatedAt ||
+							credential.updatedAt?.getTime() !==
+								prepared.uploadCredentialUpdatedAt.getTime())
+					) {
+						throw new Error(
+							"The Slate upload credential changed before registration. Check it again.",
+						);
+					}
+					return credential;
+				};
+				const verified = await verifyRegistration();
 				const input = await createSourceInput(
 					{
-						// Use the checked snapshot for the source. A converted file
-						// may live in a separate destination credential.
 						resolveCredential: async (credentialId) =>
-							verified && credentialId === source.credentialId
-								? verified.credential
-								: deps.resolveCredential(credentialId),
+							verified ?? deps.resolveCredential(credentialId),
 						sdk,
 					},
 					id,
@@ -281,7 +303,7 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 				if (input.inputId === null) {
 					return fail(input.reason);
 				}
-				await checkSource();
+				await verifyRegistration();
 				contentId = await sdk.createLiveInsertableContent(encodingId, {
 					name: row.name ?? `slate:${id.slice(0, 8)}`,
 					// Marker FIRST: adoption reads it with `includes`, and a provider

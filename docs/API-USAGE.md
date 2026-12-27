@@ -850,9 +850,12 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/jso
   "https://ovp.example.com/api/live-channels/<id>/insertable-content/preflight"
 #    Poll only the original inspection while pending, including after
 #    QUEUE_ACK_UNCONFIRMED. Wait for DONE and check the verdict and code.
-#    To recheck after a terminal delivery failure or a changed selection,
-#    send the previous inspectionId and reselect=true to preflight.
-#    Use the new ID returned by that call. A code blocks registration.
+#    To retry a terminal delivery failure or inspect a new version at the
+#    same location, send that location's inspectionId and reselect=true to
+#    preflight. Use the new ID it returns. A code blocks registration.
+#    For a different source or input path, start preflight without the old
+#    inspectionId or reselect. If the new location has its own history,
+#    use the inspectionId returned for that location.
 # 2. register — `content.source` (the server mints the Bitmovin input from the
 #    vaulted credential) OR the raw `content.inputs:[{inputId,inputPath}]`,
 #    exactly one of the two. A leading "/" on the path is stripped and echoed

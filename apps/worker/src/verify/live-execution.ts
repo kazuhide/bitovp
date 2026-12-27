@@ -233,6 +233,7 @@ export class LiveExecutionSession {
 		private readonly api: Api,
 		private readonly journal: LiveJournal,
 		reservation: LiveExecution,
+		readonly actor?: string,
 	) {
 		this.proof = reservation;
 	}
@@ -255,6 +256,7 @@ export class LiveExecutionSession {
 			version?: number;
 			verificationId?: string;
 			organizationId?: string;
+			actor?: string;
 			scenario?: string;
 		} | null;
 		if (
@@ -269,7 +271,14 @@ export class LiveExecutionSession {
 			throw new Error(
 				"UNKNOWN: Live verification v1 reservation unavailable or already in use",
 			);
-		return new LiveExecutionSession(api, journal, reservation);
+		// The authenticated actor is transient. Never persist it in the journal
+		// or recover an acknowledgement from a prior execution.
+		return new LiveExecutionSession(
+			api,
+			journal,
+			reservation,
+			typeof cap.actor === "string" && cap.actor.trim() ? cap.actor : undefined,
+		);
 	}
 	static async recover(
 		api: Api,

@@ -1844,7 +1844,7 @@ describe("POST /api/live-channels — the verification key (EV-01)", () => {
 		createdBy: verifiedActor,
 		verificationRequestSha256: sha,
 	});
-	const dispatchAuthority = (recovered = false) => {
+	const dispatchAuthority = (recovered = false, sha = SHA) => {
 		queryRaw.mockImplementation(async (strings: unknown) => {
 			const sql = Array.from(strings as readonly string[]).join("?");
 			if (sql.includes('FROM "VerificationRun"')) {
@@ -1864,7 +1864,7 @@ describe("POST /api/live-channels — the verification key (EV-01)", () => {
 						verificationRunId: DISPATCH.verificationRunId,
 						kind: "LIVE_CHANNEL",
 						verificationKey: KEY,
-						requestSha256: SHA,
+						requestSha256: sha,
 						state: recovered ? "TERMINAL" : "SUBMITTED",
 						cleanupState: recovered ? "NEVER_CREATED" : "PENDING",
 						recoveryOwner: recovered ? null : DISPATCH.token,
@@ -1875,6 +1875,46 @@ describe("POST /api/live-channels — the verification key (EV-01)", () => {
 			return [];
 		});
 	};
+
+	it("accepts only a bound v1 public mirror acknowledgement and preserves the inner replay identity", async () => {
+		const { POST: verify } = await import("./verification/v1/route");
+		const { confirmedLiveRequest, liveMirrorConfirmation } = await import(
+			"@/lib/live-mirror-confirmation"
+		);
+		const plan = liveChannelPlanSchema.parse(withAccount(rtmpPlanFixture()));
+		const origin = plan.outputs[0];
+		if (origin?.kind !== "S3") throw new Error("fixture");
+		plan.outputs.push({ ...origin, key: "copy", bucket: "other-bucket" });
+		plan.deliveryMirrors = [{ outputKey: "copy" }];
+		for (const site of [...plan.muxings, ...plan.liveManifests])
+			if (site.destination) site.destination.acl = "PUBLIC_READ";
+		const request = { plan, verificationKey: KEY };
+		const requestSha256 = verificationRequestSha256(request);
+		const body = { ...request, requestSha256, verificationDispatch: DISPATCH };
+		const send = (body: unknown, verificationId = DISPATCH.intentId) =>
+			verify(postRequest({ action: "create", verificationId, body }));
+		const token = liveMirrorConfirmation(plan, ["org", verifiedActor], {
+			action: "create",
+		});
+		const approved = confirmedLiveRequest(body, token);
+		dispatchAuthority(false, requestSha256);
+		expect((await send(body)).status).toBe(409);
+		expect((await send(approved, DISPATCH.verificationRunId)).status).toBe(409);
+		expect(
+			(await send(confirmedLiveRequest(body, "0".repeat(64)))).status,
+		).toBe(409);
+		expect(create).not.toHaveBeenCalled();
+		expect((await send(approved)).status).toBe(201);
+		expect(create.mock.calls[0]?.[0]?.data).toMatchObject({
+			verificationKey: KEY,
+			verificationRequestSha256: requestSha256,
+		});
+		vi.stubEnv("BITOVP_LIVE_MIRROR_WRITES", "closed");
+		findUnique.mockResolvedValueOnce(existingRow(requestSha256));
+		expect((await send(approved)).status).toBe(200);
+		expect(create).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
+	});
 
 	it("stamps the key and its request SHA in the SAME insert as the row", async () => {
 		dispatchAuthority();

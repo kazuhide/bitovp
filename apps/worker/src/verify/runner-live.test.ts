@@ -4,8 +4,11 @@ import {
 	compileExpectedLiveArtefacts,
 	compileLiveChannel,
 	createFeederSessionSchema,
+	LIVE_VERIFICATION_PATH,
 	liveChannelPlanSchema,
+	liveMirrorAccess,
 	validateLiveChannel,
+	verificationRequestSha256,
 } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
 import { outputs as wireOutputs } from "../orchestrator/ops/shared";
@@ -3457,6 +3460,86 @@ describe("the durable intent around the channel create (EV-01)", () => {
 
 	const posts = (events: string[]) =>
 		events.filter((e) => e === "POST /api/live-channels").length;
+
+	it.each([
+		{ publicRead: true, actor: "user:operator" },
+		{ publicRead: false, actor: "user:operator" },
+		{ publicRead: true, actor: undefined },
+	])("binds public S3 mirror approval to the final v1 request only with opt-in and an authenticated actor ($publicRead, $actor)", async ({
+		publicRead,
+		actor,
+	}) => {
+		const scenario = "live-rtmp-simple";
+		const fixture = liveChannelPlanSchema.parse(plan(scenario));
+		const origin = fixture.outputs[0];
+		if (origin?.kind !== "S3") throw new Error("S3 fixture");
+		fixture.outputs.push({ ...origin, key: "storage", bucket: "copy" });
+		fixture.deliveryMirrors = [{ outputKey: "storage" }];
+		for (const site of [...fixture.muxings, ...fixture.liveManifests])
+			if (site.destination) site.destination.acl = "PUBLIC_READ";
+		const { hooks, events, handle } = fakeIntent();
+		const deps = withVerificationServer(fakeProduct().deps, scenario, {
+			verificationId: DISPATCH_FENCE.intentId,
+		});
+		const api = deps.api;
+		const posted: unknown[] = [];
+		deps.api = async (path, init) => {
+			if (path.startsWith(`${LIVE_VERIFICATION_PATH}?`)) {
+				const res = await api(path, init);
+				return { status: res.status, json: { ...(res.json as object), actor } };
+			}
+			posted.push(init?.body);
+			return { status: 400, json: { error: "stop at create" } };
+		};
+		const result = await runScenario(deps, {
+			plan: fixture,
+			scenario,
+			feed: FEED,
+			feedSeconds: 30,
+			startTimeoutSec: 60,
+			rewrite: { ...REWRITE, publicRead },
+			intent: hooks,
+		});
+		if (publicRead && !actor) {
+			expect(posted).toHaveLength(0);
+			expect(events).not.toContain("submitted");
+			expect(events.some((event) => event.startsWith("neverSent:"))).toBe(true);
+			expect(result.invalid).toMatch(/mirror/i);
+			return;
+		}
+		expect(posted, result.invalid).toHaveLength(1);
+		const { body } = posted[0] as { body: Record<string, unknown> };
+		const request = (publicRead ? body.request : body) as Record<
+			string,
+			unknown
+		>;
+		expect(request).toMatchObject({
+			verificationKey: KEY,
+			verificationDispatch: DISPATCH_FENCE,
+			requestSha256: handle.requestSha256,
+		});
+		const finalPlan = liveChannelPlanSchema.parse(request.plan);
+		expect(handle.requestSha256).toBe(
+			verificationRequestSha256({ plan: finalPlan, verificationKey: KEY }),
+		);
+		const access = liveMirrorAccess(finalPlan);
+		expect(access.requiresConfirmation).toBe(publicRead);
+		if (publicRead) {
+			expect(body.mode).toBe("confirmPublicLiveMirrors");
+			expect(body.confirmation).toBe(
+				verificationRequestSha256([
+					"live-mirror-v4",
+					["org", actor],
+					{ action: "create" },
+					finalPlan,
+					access.writes,
+				]),
+			);
+		} else {
+			expect(body).not.toHaveProperty("confirmation");
+			expect(body).not.toHaveProperty("mode");
+		}
+	});
 
 	it("commits PREPARED then SUBMITTED BEFORE the POST, sends the key + SHA, confirms the id and closes CLEANED", async () => {
 		const { hooks, handle, events, terminalInputs } = fakeIntent();

@@ -132,8 +132,10 @@ const prisma = {
 		}
 	},
 };
+const tenant = { actor: "user:operator", isImpersonating: false };
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
+		tenant,
 		prisma,
 		credentials: { get: async () => ({ provider: "AWS_S3" }) },
 	}),
@@ -168,6 +170,7 @@ async function prepare(operation: "feed" | "record") {
 }
 beforeEach(async () => {
 	vi.clearAllMocks();
+	tenant.isImpersonating = false;
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 	events.length = 0;
 	status = "RUNNING";
@@ -184,14 +187,24 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 describe("Live verification v1", () => {
+	it("withholds the mirror confirmation actor during impersonation", async () => {
+		tenant.isImpersonating = true;
+		const cap = await GET(
+			new Request(`${url}?verificationId=${verificationId}`),
+		);
+		expect(cap.status).toBe(200);
+		expect(await cap.json()).not.toHaveProperty("actor");
+	});
 	it("requires a reservation and target and forwards the exact generation to Stop", async () => {
 		const cap = await GET(
 			new Request(`${url}?verificationId=${verificationId}`),
 		);
+		expect(cap.headers.get("Cache-Control")).toBe("no-store");
 		expect(await cap.json()).toMatchObject({
 			verificationId,
 			scenario: "scenario",
 			organizationId: "org",
+			actor: "user:operator",
 			version: 1,
 		});
 		expect((await post({ action: "stop", verificationId })).status).toBe(400);

@@ -75,6 +75,7 @@ export {
 export * from "./content-library/vod-clipping";
 export * from "./content-production/index";
 export { preparedShotFraming } from "./content-production/prepared-framing";
+export { canonicalJson, synchronousSha256 } from "./creation-submission-digest";
 export type { BucketAddressing } from "./credentials/addressing";
 export {
 	akamaiRegionFromHost,
@@ -569,6 +570,11 @@ export {
 	type LiveMirrorWrite,
 	liveMirrorAccess,
 } from "./live/mirror-access";
+export {
+	confirmedLiveRequest,
+	type LiveMirrorAction,
+	liveMirrorConfirmation,
+} from "./live/mirror-confirmation";
 export {
 	bindMoqPlaybackNamespace,
 	MOQ_PLAYBACK_NAMESPACE_MAX_LENGTH,

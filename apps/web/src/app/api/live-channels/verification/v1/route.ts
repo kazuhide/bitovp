@@ -18,6 +18,7 @@ import {
 	routeError,
 	validationError,
 } from "@/lib/server/http";
+import { liveWriteEnvelope } from "@/lib/server/live-mirror-gate";
 import { POST as feederAction } from "../../../feeder-sessions/[id]/actions/route";
 import { createFeeder } from "../../../feeder-sessions/handler";
 import { POST as channelAction } from "../../[id]/actions/route";
@@ -41,11 +42,12 @@ const submit = liveVerificationRequestSchema.extend({
 const create = z.strictObject({
 	action: z.literal("create"),
 	verificationId: z.uuid(),
-	body: z.looseObject({
-		verificationKey: z.string().min(1),
-		requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
-		verificationDispatch: z.looseObject({ intentId: z.uuid() }),
-	}),
+	body: z.record(z.string(), z.unknown()),
+});
+const dispatch = z.looseObject({
+	verificationKey: z.string().min(1),
+	requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
+	verificationDispatch: z.looseObject({ intentId: z.uuid() }),
 });
 const schema = z.union([stop, submit, create]);
 const conflict = () =>
@@ -64,7 +66,7 @@ export async function GET(req: Request) {
 	const id = z.uuid().safeParse(query.get("verificationId"));
 	if (!id.success) return validationError(id.error);
 	try {
-		const { prisma } = await getServerContext();
+		const { prisma, tenant } = await getServerContext();
 		const row = await prisma.verificationResourceIntent.findUnique({
 			where: { id: id.data },
 			select: {
@@ -94,12 +96,16 @@ export async function GET(req: Request) {
 				request,
 			});
 		}
-		return NextResponse.json({
-			version: 1,
-			verificationId: row.id,
-			organizationId: row.organizationId,
-			scenario: row.scenario,
-		});
+		return NextResponse.json(
+			{
+				version: 1,
+				verificationId: row.id,
+				organizationId: row.organizationId,
+				actor: tenant?.isImpersonating ? undefined : tenant?.actor,
+				scenario: row.scenario,
+			},
+			{ headers: { "Cache-Control": "no-store" } },
+		);
 	} catch (error) {
 		return routeError(error);
 	}
@@ -112,7 +118,11 @@ export async function POST(req: Request) {
 		const { prisma } = await getServerContext();
 		const data = body.data;
 		if ("action" in data && data.action === "create") {
-			if (data.body.verificationDispatch.intentId !== data.verificationId)
+			// Validate exactly the request the ordinary route will admit. Keep the
+			// outer acknowledgement intact for its separate actor and plan check.
+			const inner = dispatch.safeParse(liveWriteEnvelope(data.body).request);
+			if (!inner.success) return validationError(inner.error);
+			if (inner.data.verificationDispatch.intentId !== data.verificationId)
 				return conflict();
 			// Preserve the ordinary create session/dispatch fences. A v1 rollback
 			// must return 404 even before the first paid create.

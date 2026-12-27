@@ -33,6 +33,7 @@ import { storageObjectUrl } from "./hls-video-reference-binding";
 
 import {
 	compileExpectedLiveArtefacts,
+	confirmedLiveRequest,
 	type ExpectedLiveArtefacts,
 	edgeUrlPolicy,
 	LIVE_VERIFICATION_PATH,
@@ -40,6 +41,8 @@ import {
 	type LiveEvidenceLeg,
 	type LiveVerificationTarget,
 	liveChannelPlanSchema,
+	liveMirrorAccess,
+	liveMirrorConfirmation,
 	mapDestinations,
 	mslPlaybackEventPath,
 	redactUrl,
@@ -1797,12 +1800,34 @@ export async function runLiveScenario(
 	}
 
 	let session: LiveExecutionSession;
+	let confirmation: string | undefined;
 	try {
 		session = await LiveExecutionSession.open(
 			deps.api,
 			deps.journal,
 			options.scenario,
 		);
+		// Only --live-public-read authorizes public playback. A fixture ACL or a
+		// 409 from the server cannot grant consent. Bind the final rewritten plan
+		// (including its verification label) before marking the intent submitted.
+		const access = liveMirrorAccess(submitted);
+		if (access.requiresConfirmation) {
+			if (
+				options.rewrite.publicRead !== true ||
+				!session.actor ||
+				access.issues.length ||
+				access.writes.some((write) => write.acl === "UNRESOLVED")
+			)
+				throw new Error(
+					"Public Live mirror approval requires --live-public-read, resolved writes and a verified actor",
+				);
+			confirmation = liveMirrorConfirmation(
+				submitted,
+				[session.proof.organizationId, session.actor],
+				{ action: "create" },
+				access.writes,
+			);
+		}
 	} catch (error) {
 		const invalid =
 			error instanceof Error
@@ -2015,13 +2040,16 @@ export async function runLiveScenario(
 				body: {
 					action: "create",
 					verificationId: session.proof.verificationId,
-					body: intent
-						? {
-								...createBody,
-								requestSha256: intent.requestSha256,
-								verificationDispatch,
-							}
-						: createBody,
+					body: confirmedLiveRequest(
+						intent
+							? {
+									...createBody,
+									requestSha256: intent.requestSha256,
+									verificationDispatch,
+								}
+							: createBody,
+						confirmation,
+					),
 				},
 			});
 		} catch (err) {

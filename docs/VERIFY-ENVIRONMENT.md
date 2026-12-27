@@ -73,7 +73,13 @@ configured feeder and shutdown budget.
 
 The Live verifier requests `PRIVATE` for AWS S3 media and manifests. Use
 `--live-public-read` only for intentional public playback with non-sensitive
-test media. On S3, Live-to-VOD requests public access only if all recorded
+test media. This flag also approves public S3 mirrors in the selected plan.
+The verifier binds the [mirror acknowledgement](LIVE-MIRROR-ACCESS.md) to the
+final rewritten destinations and the actor and organization from its v1
+reservation. Without that identity, a public mirror run stops before creation.
+An explicit PRIVATE mirror stays private even with the flag.
+
+On S3, Live-to-VOD requests public access only if all recorded
 Live manifests for the same output and format explicitly requested it.
 Otherwise it requests `PRIVATE`. Check stored object ACLs separately.
 

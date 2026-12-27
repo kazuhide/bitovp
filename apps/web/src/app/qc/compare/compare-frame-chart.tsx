@@ -13,8 +13,8 @@ import {
 	YAxis,
 } from "recharts";
 import { useT } from "@/lib/i18n/context";
-import type { ChartFrame } from "@/lib/server/vmaf-frames";
-import { VMAF_AXIS_MAX } from "../vmaf-shared";
+import { frameAxis } from "../vmaf-frame-axis";
+import { VMAF_AXIS_MAX, type VmafResultDetail } from "../vmaf-shared";
 import type { CompareSeries } from "./compare-client";
 
 /**
@@ -25,17 +25,25 @@ import type { CompareSeries } from "./compare-client";
  */
 type MergedPoint = { frameNum: number } & Record<string, number | undefined>;
 
-/** Keep each sampled score on its original frame number on the shared axis. */
+type FrameSeries = {
+	key: string;
+	result: Pick<VmafResultDetail, "frames" | "live" | "comparison">;
+};
+
+/** Hidden series must not change the grid for those still visible. */
 export function mergeComparisonFrames(
-	series: readonly { key: string; result: { frames: ChartFrame[] } }[],
+	series: readonly FrameSeries[],
+	allSeries: readonly FrameSeries[] = series,
 ): MergedPoint[] {
+	const position = frameAxis(allSeries.map((item) => item.result));
 	const byFrame = new Map<number, MergedPoint>();
 	for (const item of series) {
 		for (const frame of item.result.frames) {
-			let point = byFrame.get(frame.frameNum);
+			const frameNum = position(item.result, frame.frameNum);
+			let point = byFrame.get(frameNum);
 			if (!point) {
-				point = { frameNum: frame.frameNum };
-				byFrame.set(frame.frameNum, point);
+				point = { frameNum };
+				byFrame.set(frameNum, point);
 			}
 			point[item.key] = frame.vmaf;
 		}
@@ -54,10 +62,12 @@ export function mergeComparisonFrames(
  */
 export function CompareFrameChart({
 	series,
+	allSeries = series,
 	selectedFrame,
 	onFrameSelect,
 }: {
 	series: CompareSeries[];
+	allSeries?: CompareSeries[];
 	selectedFrame?: number;
 	onFrameSelect?: (frame: number) => void;
 }) {
@@ -67,7 +77,10 @@ export function CompareFrameChart({
 		[series],
 	);
 
-	const data = useMemo(() => mergeComparisonFrames(withFrames), [withFrames]);
+	const data = useMemo(
+		() => mergeComparisonFrames(withFrames, allSeries),
+		[withFrames, allSeries],
+	);
 
 	if (series.length === 0) {
 		return (

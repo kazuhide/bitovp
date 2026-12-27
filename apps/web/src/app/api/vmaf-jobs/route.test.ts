@@ -5,6 +5,7 @@ import { liveScoreJob } from "@/test/vmaf-live-scoring";
 import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 const findMany = vi.fn();
+const liveDigests = vi.fn();
 const computeFindMany = vi.fn();
 const profileFindMany = vi.fn(async () => [] as unknown[]);
 const jobFindUnique = vi.fn();
@@ -47,6 +48,7 @@ let qcVmafEnabled = true;
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		prisma: {
+			$queryRaw: liveDigests,
 			$transaction: (fn: (value: typeof tx) => Promise<unknown>) => fn(tx),
 			vmafExecutionProfile: { findMany: profileFindMany },
 			vmafComputeTask: { findMany: computeFindMany },
@@ -304,7 +306,14 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("GET /api/vmaf-jobs", () => {
 	it("exposes only comparable Live scoring in legacy means and preserves each decision", async () => {
-		findMany.mockResolvedValueOnce([liveScoreJob()]);
+		const sample = liveScoreJob();
+		findMany.mockResolvedValueOnce([sample]);
+		liveDigests.mockResolvedValueOnce(
+			sample.results.map((row) => ({
+				id: row.id,
+				digest: row.pooled.live.framesGzipSha256,
+			})),
+		);
 		const res = await GET(new Request("http://test/api/vmaf-jobs"));
 		expect(res.status).toBe(200);
 		const [job] = (await res.json()).items;
@@ -321,6 +330,28 @@ describe("GET /api/vmaf-jobs", () => {
 			{ label: "unaligned", mean: null, scoring: { status: "unavailable" } },
 		]);
 		expect(JSON.stringify(job)).not.toMatch(/"runs"|framesGzip|provenance/);
+	});
+	it("keeps incomplete or changed Live blobs out of the list without loading their scores", async () => {
+		const sample = liveScoreJob();
+		findMany.mockResolvedValueOnce([sample]);
+		liveDigests.mockResolvedValueOnce([
+			{ id: "comparable", digest: "0".repeat(64) },
+			{ id: "reference", digest: null },
+		]);
+		const res = await GET(new Request("http://test/api/vmaf-jobs"));
+		expect(res.status).toBe(200);
+		const [job] = (await res.json()).items;
+		expect(job.renditionMeans).toEqual([]);
+		expect(
+			job.liveResults
+				.slice(0, 3)
+				.every(
+					(row: { mean: number | null; scoring: { status: string } }) =>
+						row.mean === null && row.scoring.status === "unknown",
+				),
+		).toBe(true);
+		expect(liveDigests.mock.calls.at(-1)?.[1]).toEqual([sample.id]);
+		expect(JSON.stringify(job)).not.toMatch(/Sha256|framesGzip/);
 	});
 	it("exposes current cloud pair progress in the list without private params", async () => {
 		const now = new Date("2026-09-25T00:00:00Z");

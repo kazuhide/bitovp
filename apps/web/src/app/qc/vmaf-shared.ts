@@ -261,7 +261,8 @@ export type LiveResultDetail = Omit<VmafResultDetail, "pooled"> & {
 	scoring: LiveScoreSummary;
 	pooled: PooledMetrics | null;
 	diagnosticPooled?: PooledMetrics;
-	diagnosticFrames: (ChartFrame & {
+	diagnosticFrames: (Omit<ChartFrame, "frameNum" | "reportedFrameNum"> & {
+		frameNum: number | null;
 		reason: LiveScoreReason | "unknown";
 		included: boolean | null;
 	})[];

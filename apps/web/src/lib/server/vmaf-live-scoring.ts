@@ -1,16 +1,19 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import {
-	type LiveScoring,
+	liveFrameDigest,
 	liveFrameReason,
 	liveScoringOf,
+	matchesLiveSummary,
 	type PooledMetrics,
+	publicLiveScoring,
 	type VmafFrame,
 } from "@bitovp/core";
 import { z } from "zod";
 import type { LiveReportMetadata } from "@/app/qc/vmaf-shared";
 
 export type LiveScoreSummary =
-	| Omit<LiveScoring, "runs">
+	| ReturnType<typeof publicLiveScoring>
 	| {
 			version: null;
 			status: "unknown" | "unavailable";
@@ -34,6 +37,7 @@ const captureTiming = z.object({
 	versionVerified: z.boolean(),
 	ptsStartSec: z.number().optional(),
 	ptsEndSec: z.number().optional(),
+	presentationShiftSec: z.number().optional(),
 	commonStartSec: z.number().optional(),
 	commonEndSec: z.number().optional(),
 	commonDurationSec: z.number().nonnegative(),
@@ -144,12 +148,19 @@ const metrics = values.extend({
 	psnr: values.optional(),
 });
 
-/** A job index only receives persisted evidence. Detail and export additionally
- * check every actual frame in order before exposing any membership decision. */
-export function liveScoreReader(raw: unknown) {
+/** The index gets a database digest. Detail and export check the compressed
+ * bytes and also stream every sample before publishing any scores. */
+export function liveScoreReader(
+	raw: unknown,
+	blob?: Uint8Array | string | null,
+) {
 	const meta = (
 		raw as {
-			live?: { pooledWithoutAlignment?: boolean; scoring?: unknown };
+			live?: {
+				pooledWithoutAlignment?: boolean;
+				scoring?: unknown;
+				framesGzipSha256?: unknown;
+			};
 		} | null
 	)?.live;
 	const historical = meta?.pooledWithoutAlignment === true;
@@ -164,6 +175,21 @@ export function liveScoreReader(raw: unknown) {
 		evidence = null;
 		issue = "inconsistent-scoring-evidence";
 	}
+	if (evidence && !matchesLiveSummary(evidence, stored)) invalidate();
+	if (evidence && blob !== undefined) {
+		const checksum =
+			typeof blob === "string" || blob === null
+				? blob
+				: createHash("sha256").update(blob).digest("hex");
+		// A full streaming reader can also verify a series by its ordered
+		// sample digest. An index without the bytes always needs the blob pin.
+		if (
+			!checksum ||
+			((typeof blob === "string" || meta?.framesGzipSha256 !== undefined) &&
+				meta?.framesGzipSha256 !== checksum)
+		)
+			invalidate();
+	}
 	if (
 		evidence?.included &&
 		(historical ||
@@ -172,6 +198,7 @@ export function liveScoreReader(raw: unknown) {
 			stored.worstFrame.vmaf !== stored.min)
 	)
 		invalidate();
+	const digest = liveFrameDigest();
 	let total = 0,
 		included = 0,
 		last = -1,
@@ -187,6 +214,7 @@ export function liveScoreReader(raw: unknown) {
 			throw new Error("Invalid persisted Live VMAF sample");
 		total++;
 		if (!evidence) return;
+		digest.observe(frame);
 		const reason = liveFrameReason(evidence, frame.frameNum);
 		if (frame.frameNum <= last || reason === "unknown") {
 			invalidate();
@@ -202,7 +230,8 @@ export function liveScoreReader(raw: unknown) {
 	function finish() {
 		if (
 			evidence &&
-			(total !== evidence.scored ||
+			(digest.finish() !== evidence.framesSha256 ||
+				total !== evidence.scored ||
 				included !== evidence.included ||
 				(included > 0 &&
 					(!stored ||
@@ -220,7 +249,7 @@ export function liveScoreReader(raw: unknown) {
 				status: historical ? "unavailable" : "unknown",
 				issues: [issue],
 			};
-		const { runs: _runs, ...summary } = evidence;
+		const summary = publicLiveScoring(evidence);
 		return {
 			...summary,
 			issues: summary.issues.map(issueCode),
@@ -235,7 +264,13 @@ export function liveScoreReader(raw: unknown) {
 	}
 	function diagnostic(frame: VmafFrame) {
 		return {
-			frameNum: frame.frameNum,
+			frameNum:
+				frame.reportedFrameNum === undefined
+					? frame.frameNum
+					: Number.isSafeInteger(frame.reportedFrameNum) &&
+							(frame.reportedFrameNum ?? -1) >= 0
+						? frame.reportedFrameNum
+						: null,
 			vmaf: frame.vmaf,
 			...(typeof frame.psnr === "number" && { psnr: frame.psnr }),
 			...decision(frame.frameNum),

@@ -22,6 +22,7 @@ import {
 	YAxis,
 } from "recharts";
 import { useT } from "@/lib/i18n/context";
+import { frameAxis } from "../vmaf-frame-axis";
 import {
 	anyHasPsnr,
 	renditionColor,
@@ -74,7 +75,8 @@ export function FrameChart({
 	const [showPsnr, setShowPsnr] = useState(false);
 	const psnrVisible = hasPsnr && showPsnr;
 
-	// Merge every rendition's frames onto a shared frameNum axis. Series are
+	const position = useMemo(() => frameAxis(results), [results]);
+	// Merge every rendition's frames onto a shared display axis. Series are
 	// downsampled independently, so union the x-values and leave gaps (undefined)
 	// where a rendition has no sample — Recharts connects across nulls per line.
 	const data = useMemo<MergedPoint[]>(() => {
@@ -83,10 +85,11 @@ export function FrameChart({
 			const vKey = seriesKey(r);
 			const pKey = psnrKey(r);
 			for (const f of r.frames) {
-				let point = byFrame.get(f.frameNum);
+				const frameNum = position(r, f.frameNum);
+				let point = byFrame.get(frameNum);
 				if (!point) {
-					point = { frameNum: f.frameNum };
-					byFrame.set(f.frameNum, point);
+					point = { frameNum };
+					byFrame.set(frameNum, point);
 				}
 				point[vKey] = f.vmaf;
 				if (typeof f.psnr === "number") {
@@ -95,7 +98,9 @@ export function FrameChart({
 			}
 		}
 		return [...byFrame.values()].sort((a, b) => a.frameNum - b.frameNum);
-	}, [results]);
+	}, [results, position]);
+	const fractional = data.some((point) => !Number.isInteger(point.frameNum));
+	const validPosition = fractional ? Number.isFinite : Number.isInteger;
 	const minFrame = data[0]?.frameNum ?? 0;
 	const maxFrame = data.at(-1)?.frameNum ?? minFrame;
 	const [startFrame, setStartFrame] = useState(() => String(minFrame));
@@ -121,8 +126,8 @@ export function FrameChart({
 		startFrame.trim() === "" ? Number.NaN : Number(startFrame);
 	const parsedEnd = endFrame.trim() === "" ? Number.NaN : Number(endFrame);
 	const outsideBounds =
-		!Number.isInteger(parsedStart) ||
-		!Number.isInteger(parsedEnd) ||
+		!validPosition(parsedStart) ||
+		!validPosition(parsedEnd) ||
 		parsedStart < minFrame ||
 		parsedStart > maxFrame ||
 		parsedEnd < minFrame ||
@@ -134,8 +139,8 @@ export function FrameChart({
 		const start = nextStart.trim() === "" ? Number.NaN : Number(nextStart);
 		const end = nextEnd.trim() === "" ? Number.NaN : Number(nextEnd);
 		if (
-			!Number.isInteger(start) ||
-			!Number.isInteger(end) ||
+			!validPosition(start) ||
+			!validPosition(end) ||
 			start < minFrame ||
 			start > maxFrame ||
 			end < minFrame ||
@@ -208,7 +213,7 @@ export function FrameChart({
 						type="number"
 						min={minFrame}
 						max={maxFrame}
-						step={1}
+						step={fractional ? "any" : 1}
 						value={startFrame}
 						aria-invalid={rangeInvalid}
 						aria-describedby={rangeStatusId}
@@ -227,7 +232,7 @@ export function FrameChart({
 						type="number"
 						min={minFrame}
 						max={maxFrame}
-						step={1}
+						step={fractional ? "any" : 1}
 						value={endFrame}
 						aria-invalid={rangeInvalid}
 						aria-describedby={rangeStatusId}
@@ -396,7 +401,7 @@ export function FrameChart({
 								<ReferenceDot
 									key={`worst-${r.id}`}
 									yAxisId="vmaf"
-									x={worst.frameNum}
+									x={position(r, worst.frameNum)}
 									y={worst.vmaf}
 									r={4}
 									fill={renditionColor(idx)}

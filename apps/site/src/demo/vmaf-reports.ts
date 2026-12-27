@@ -6,6 +6,7 @@ import {
 	HDR_VMAF_SCORING_VERSION,
 	hdrMeasurementSchema,
 	isHdrVmafModel,
+	publicLiveScoring,
 	scoreLiveFrames,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	vmafExecutionSchema,
@@ -304,9 +305,7 @@ export function reportDetail(job: ReportJob, stage: 0 | 1 | 2): QcJobDetail {
 	if (!vod)
 		detail.liveResults = detail.results.map((row) => {
 			const all = row.frames.map(() => true);
-			const {
-				scoring: { runs: _, ...scoring },
-			} = scoreLiveFrames({
+			const { scoring } = scoreLiveFrames({
 				frames: row.frames,
 				stride: 1,
 				masked: row.frames.map(() => false),
@@ -321,7 +320,7 @@ export function reportDetail(job: ReportJob, stage: 0 | 1 | 2): QcJobDetail {
 			});
 			return {
 				...row,
-				scoring,
+				scoring: publicLiveScoring(scoring),
 				diagnosticFrameCount: row.frameCount,
 				diagnosticFrames: row.frames.map((frame) => ({
 					...frame,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { computePooled, type LiveScoring, scoreLiveFrames } from "@bitovp/core";
 
@@ -23,15 +24,17 @@ export function liveScoreRow(
 			reasons: [],
 		},
 	});
+	const framesGzip = gzipSync(JSON.stringify(frames));
 	const unknown = status === "unknown" || status === "unaligned";
 	return {
 		id: status,
 		renditionRef: { label: status },
-		framesGzip: gzipSync(JSON.stringify(frames)),
+		framesGzip,
 		pooled: {
 			...(unknown ? computePooled(frames) : pooled),
-			...(pooled && !unknown && { psnr: { min: 30, max: 32, mean: 31 } }),
+
 			live: {
+				framesGzipSha256: createHash("sha256").update(framesGzip).digest("hex"),
 				offset: 0,
 				confidence: 0.95,
 				lowConfidence: false,

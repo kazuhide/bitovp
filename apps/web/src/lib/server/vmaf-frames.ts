@@ -375,6 +375,9 @@ export async function readVmafChartData(
 		const sample = live
 			? {
 					frameNum: frame.frameNum,
+					...(frame.reportedFrameNum !== undefined && {
+						reportedFrameNum: frame.reportedFrameNum,
+					}),
 					vmaf: frame.vmaf,
 					...(typeof frame.psnr === "number" && { psnr: frame.psnr }),
 				}

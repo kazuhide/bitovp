@@ -1,5 +1,5 @@
 import { gzipSync } from "node:zlib";
-import { scoreLiveFrames, type VmafFrame } from "@bitovp/core";
+import { parseVmafJson, scoreLiveFrames, type VmafFrame } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import { liveScoreRow } from "@/test/vmaf-live-scoring";
 import { vmafExportStream } from "./vmaf-export";
@@ -77,6 +77,7 @@ describe("Live scoring evidence", () => {
 			versionVerified: true,
 			ptsStartSec: 9.9,
 			ptsEndSec: 10.1,
+			presentationShiftSec: -0.05,
 			commonStartSec: 10,
 			commonEndSec: 10.1,
 			commonDurationSec: 0.1,
@@ -197,6 +198,117 @@ describe("Live scoring evidence", () => {
 			csv.every(
 				(row) => row[2] === "" && row[5] === "" && row[6] === "unknown",
 			),
+		).toBe(true);
+	});
+	it.each([
+		"equal sum",
+		"permutation",
+		"psnr",
+		"pooled",
+		"decision",
+	])("withholds an inconsistent Live series when simple statistics still agree (%s)", async (scenario) => {
+		const frames = [70, 80, 90, 100].map((vmaf, frameNum) => ({
+			vmaf,
+			frameNum,
+			psnr: 31 + frameNum,
+		}));
+		const { scoring, pooled } = scoreLiveFrames({
+			frames,
+			stride: 1,
+			masked: frames.map(() => false),
+			aligned: frames.map(() => true),
+			window: {
+				comparable: true,
+				disjoint: false,
+				include: frames.map(() => true),
+				commonSeconds: 1,
+				reasons: [],
+			},
+		});
+		if (!pooled) throw Error("Expected accepted fixture");
+		expect(pooled.percentiles.p25).toBe(77.5);
+		const raw = { ...pooled, live: { scoring } };
+		const changed = frames.map((f) => ({ ...f }));
+		if (!changed[1] || !changed[2]) throw Error("Incomplete fixture");
+		if (scenario === "equal sum") {
+			changed[1].vmaf = 85;
+			changed[2].vmaf = 85;
+		}
+		if (scenario === "permutation") {
+			changed[1].vmaf = 90;
+			changed[2].vmaf = 80;
+		}
+		if (scenario === "psnr") changed[1].psnr = 8;
+		if (scenario === "pooled") raw.percentiles.p25 = 81.25;
+		if (scenario === "decision") scoring.commonSeconds = 2;
+		const { reader, chart, json, csv } = await inspect(raw, changed);
+		expect(reader.summary().status).toBe("unknown");
+		expect(reader.pooled).toBeNull();
+		expect(chart.frames).toHaveLength(0);
+		expect(json.frames).toHaveLength(0);
+		expect(json.diagnosticFrames).toHaveLength(4);
+		expect(csv.every((row) => row[2] === "" && row[6] === "unknown")).toBe(
+			true,
+		);
+	});
+	it.each([
+		true,
+		false,
+	])("retains diagnostics without inventing sampled or missing counts for ambiguous positions (mixed %s)", async (mixed) => {
+		const positions = mixed
+			? [0, 2, undefined, 6]
+			: [undefined, undefined, undefined, undefined];
+		const raw = {
+			frames: positions.map((frameNum, i) => ({
+				frameNum,
+				metrics: { vmaf: 90 + i },
+			})),
+		};
+		const parsed = parseVmafJson(raw, { livePositions: true });
+		const { scoring, pooled } = scoreLiveFrames({
+			...parsed,
+			stride: 2,
+			masked: Array(8).fill(false),
+			aligned: Array(8).fill(true),
+			window: {
+				comparable: true,
+				disjoint: false,
+				include: Array(8).fill(true),
+				commonSeconds: 1,
+				reasons: [],
+			},
+		});
+		expect(pooled).toBeUndefined();
+		expect(scoring).toMatchObject({
+			status: "unavailable",
+			scored: 4,
+			included: 0,
+			missing: null,
+			sampledOut: null,
+			counts: { "unknown-position": 4 },
+		});
+		const { reader, chart, json, csv } = await inspect(
+			{ live: { scoring } },
+			parsed.frames,
+		);
+		expect(reader.summary()).toMatchObject({
+			status: "unavailable",
+			missing: null,
+			sampledOut: null,
+		});
+		expect(chart.frames).toHaveLength(0);
+		expect(
+			chart.diagnosticFrames?.map(reader.diagnostic).map((f) => f.frameNum),
+		).toEqual(positions.map((n) => n ?? null));
+		expect(
+			json.diagnosticFrames.map((f: { frameNum: number | null }) => f.frameNum),
+		).toEqual(positions.map((n) => n ?? null));
+		expect(csv.map((row) => row[1])).toEqual(
+			positions.map((n) => (n === undefined ? "" : String(n))),
+		);
+		expect(csv.map((row) => row[7])).toEqual(["90", "91", "92", "93"]);
+		expect(
+			csv.every((row) => row[2] === "" && row[6] === "unknown-position"),
 		).toBe(true);
 	});
 	it("preserves an accepted zero and never writes a zero for a missing score", async () => {

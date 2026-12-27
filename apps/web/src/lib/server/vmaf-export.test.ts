@@ -6,6 +6,89 @@ import { referencePreparationEvidence } from "@/test/vmaf-reference-preparation"
 import { vmafExportStream } from "./vmaf-export";
 
 describe("streamed VMAF export bytes", () => {
+	it("does not export a comparable Live score for an unpinned replacement blob", async () => {
+		const source = liveScoreJob();
+		const row = source.results[0];
+		if (!row) throw Error("Expected a Live result");
+		const result = {
+			...row,
+			pooled: {
+				...row.pooled,
+				live: { ...row.pooled.live, framesGzipSha256: "0".repeat(64) },
+			},
+		};
+		const csv = await new Response(
+			vmafExportStream(
+				{ ...source, results: [result] },
+				"csv",
+				async () => row.framesGzip,
+				new AbortController().signal,
+			),
+		).text();
+		const [header, ...lines] = csv.split("\n");
+		const fields = header?.split(",") ?? [];
+		expect(lines).toHaveLength(3);
+		for (const line of lines) {
+			const values = line.split(",");
+			expect(values[fields.indexOf("status")]).toBe("unknown");
+			expect(values[fields.indexOf("vmaf")]).toBe("");
+		}
+	});
+
+	it("appends a stable Live result ID for equal rendition labels including empty diagnostics", async () => {
+		const source = liveScoreJob();
+		const results = source.results.slice(0, 3).map((r, i) => ({
+			...r,
+			id: `result-${i}`,
+			renditionRef: {
+				height: 720,
+				bitrate: 2_000_000,
+				codec: ["H264", "H265", "AV1"][i],
+			},
+		}));
+		const csv = await new Response(
+			vmafExportStream(
+				{ ...source, results },
+				"csv",
+				async (id) =>
+					id === "result-2"
+						? null
+						: (results.find((r) => r.id === id)?.framesGzip ?? null),
+				new AbortController().signal,
+			),
+		).text();
+		const [header, ...lines] = csv.split("\n");
+		const fields = header?.split(",") ?? [];
+		expect(fields.slice(-2)).toEqual(["issues", "resultId"]);
+		const rows = lines.map((line) => {
+			const values = line.split(",");
+			expect(values).toHaveLength(fields.length);
+			return Object.fromEntries(
+				values.map((value, index) => [fields[index], value]),
+			);
+		});
+		expect(new Set(rows.map((r) => r.rendition))).toEqual(
+			new Set(["720p · 2000k"]),
+		);
+		expect(
+			rows
+				.filter((r) => r.included === "true")
+				.map((r) => [r.resultId, r.frameNum]),
+		).toEqual([
+			["result-0", "0"],
+			["result-0", "1"],
+			["result-0", "2"],
+			["result-1", "0"],
+			["result-1", "2"],
+		]);
+		expect(rows[4]).toMatchObject({ resultId: "result-1", included: "false" });
+		expect(rows.at(-1)).toMatchObject({
+			resultId: "result-2",
+			frameNum: "",
+			vmaf: "",
+		});
+	});
+
 	it("exports Live scoring as accepted rows plus all diagnostic values with reasons", async () => {
 		const job = liveScoreJob();
 		const download = (format: "json" | "csv") =>

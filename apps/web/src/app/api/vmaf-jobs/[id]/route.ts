@@ -249,7 +249,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			const check = sampleCheck(evidence);
 			const reader =
 				job.mode === "LIVE" && !bandingOnly
-					? liveScoreReader(r.pooled)
+					? liveScoreReader(r.pooled, stored.framesGzip)
 					: undefined;
 			if (!stored.framesGzip) reader?.finish();
 			const series =

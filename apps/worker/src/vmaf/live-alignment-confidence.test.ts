@@ -556,3 +556,41 @@ it("keeps the original sample floor when the first difference is excluded", () =
 		comparableFrames: 25,
 	});
 });
+
+it("preserves a direct luma match and drift when a weak window needs no isolated retry", () => {
+	const y = new Map([
+		[10, 130],
+		[15, 110],
+		[29, 16],
+		[45, 150],
+	]);
+	const motion = new Map([
+		[10, 35],
+		[15, 45],
+		[29, 104],
+		[30, 104],
+	]);
+	const source = Array.from({ length: 60 }, (_, i) => ({
+		yavg: y.get(i) ?? 120,
+		ydif: motion.get(i) ?? 40,
+	}));
+	const capture = [
+		...source.slice(0, 30),
+		...source.slice(32),
+		...source.slice(0, 2),
+	].map((frame, i) => ({
+		yavg: i === 31 ? 121 : frame.yavg,
+		ydif: motion.get(i) ?? 40,
+	}));
+	// Both fits identify zero for the first segment. Its enriched
+	// signature would be flat without the final transition.
+	const result = align(source, capture, 30);
+	expect(result.includedFrames).toBe(60);
+	expect(result.segments.map((s) => s.offset)).toEqual([0, 2]);
+	expect(result.segments.every((s) => s.isolatedFrame === undefined)).toBe(
+		true,
+	);
+	expect(result.confidence).toBeLessThan(LOW_CONFIDENCE_THRESHOLD);
+	expect(result.agreeingSegments).toBe(1);
+	expect(result.drift.maxDriftFrames).toBe(2);
+});

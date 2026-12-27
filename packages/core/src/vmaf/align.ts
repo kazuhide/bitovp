@@ -675,7 +675,7 @@ export type SegmentAlignOptions = {
 	recoverIsolatedFrame?: boolean;
 	/** Optional frame differences for confirming a noisy isolated-frame retry. */
 	isolatedMotion?: { source: number[]; distorted: number[] };
-	/** Use only within-segment differences. Optionally cross-check a luma retry. */
+	/** Use only within-segment differences. Optionally cross-check a luma fit. */
 	enriched?: {
 		outputLuma: readonly number[];
 		verifyLuma?: readonly SegmentAlignment[];
@@ -975,7 +975,10 @@ export function alignLoopedSegments(
 		throw Error("Only the luma pass can retry isolated pictures");
 	if (options.enriched && options.enriched.outputLuma.length !== w)
 		throw Error("Mismatched luma timeline");
-	if (check && mask?.some(Boolean))
+	if (
+		mask?.some(Boolean) &&
+		check?.some((s) => s.isolatedFrame !== undefined || s.motionConflict)
+	)
 		throw Error("Luma retries require an unmasked enriched pass");
 	const motion = options.isolatedMotion;
 	const usableMotion =

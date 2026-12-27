@@ -441,8 +441,8 @@ function renditionRef(target: LiveCaptureTarget): Record<string, unknown> {
  * re-blending the already-extracted raw stats (no extra ffmpeg run). The luma
  * signal is encode-stable and discriminative for typical content (measured at
  * 0.997 confidence in the acceptance harness even on a low-variance clip), so it
- * is the default. After an isolated retry, reconcile the two signatures
- * per segment before computing the window confidence and drift.
+ * is the default. When both fits are needed, reconcile them per segment
+ * before computing the window confidence and drift.
  */
 export function alignWithFallback(
 	sourceStats: FrameStats[],
@@ -481,33 +481,25 @@ export function alignWithFallback(
 	if (!retried && lumaAlignment.confidence >= options.includeThreshold) {
 		return { alignment: lumaAlignment, signatureMode: "luma" };
 	}
-	// Fit differences only between pictures belonging to the same segment.
-	const enrichedAlignment = alignLoopedSegments(
+	// A weak window can contain strong individual luma matches at
+	// different offsets. Keep that evidence even without a retry.
+	const alignment = alignLoopedSegments(
 		statsToSignature(sourceStats, { enrich: true }),
 		statsToSignature(distortedStatsArr, { enrich: true }),
 		{
 			...options,
-			enriched: {
-				outputLuma,
-				...(retried && { verifyLuma: lumaAlignment.segments }),
-			},
+			enriched: { outputLuma, verifyLuma: lumaAlignment.segments },
 		},
 	);
-	if (retried) {
-		const conflict = enrichedAlignment.segments.some((s) => s.motionConflict);
-		const usedEnriched = enrichedAlignment.segments.some(
-			(s) => s.included && !lumaAlignment.segments[s.index]?.included,
-		);
-		return {
-			alignment: enrichedAlignment,
-			signatureMode: usedEnriched ? "enriched" : "luma",
-			...(conflict && { signatureConflict: true }),
-		};
-	}
-	return lumaAlignment.confidence < options.includeThreshold &&
-		enrichedAlignment.confidence > lumaAlignment.confidence
-		? { alignment: enrichedAlignment, signatureMode: "enriched" }
-		: { alignment: lumaAlignment, signatureMode: "luma" };
+	const conflict = alignment.segments.some((s) => s.motionConflict);
+	const usedEnriched = alignment.segments.some(
+		(s) => s.included && !lumaAlignment.segments[s.index]?.included,
+	);
+	return {
+		alignment,
+		signatureMode: usedEnriched ? "enriched" : "luma",
+		...(conflict && { signatureConflict: true }),
+	};
 }
 
 /**

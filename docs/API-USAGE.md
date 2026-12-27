@@ -1049,7 +1049,7 @@ those samples. Use the export for exact frame-level analysis.
   luma and motion each uniquely select the same offset and at least one
   signal rules out each alternative at the usual threshold. The opposite
   half still needs a strong motion match on its own.
-  In a window with a retry, the two fits are checked per segment before
+  When both fits run, their offsets are checked per segment before
   calculating window confidence and drift. When the fits disagree on a
   segment's offset, `signature-conflict` excludes that segment from scoring
   and keeps the row out of comparisons. A verified neighbouring segment

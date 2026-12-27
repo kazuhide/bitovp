@@ -84,6 +84,7 @@ import {
 } from "./live-evidence-assembly";
 import {
 	airingAttribution,
+	isStoppedFeederConflict,
 	LiveExecutionSession,
 	readVerifiedFeeders,
 	recordingAttribution,
@@ -3366,6 +3367,7 @@ export async function teardownAdoptedChannel(
 	providerId?: string;
 }> {
 	const stopFailures: string[] = [];
+	let pendingFeederConflict: string | undefined;
 	const session = await LiveExecutionSession.recover(
 		deps.api,
 		deps.journal,
@@ -3399,6 +3401,13 @@ export async function teardownAdoptedChannel(
 					session.stop(feederId),
 					`feeder ${feederId}`,
 					stopFailures,
+					async (body) => {
+						if (!isStoppedFeederConflict(body)) return false;
+						// An accepted START can still be draining. Defer only this
+						// specific refusal to the complete scan after channel stop.
+						pendingFeederConflict = feederId;
+						return true;
+					},
 				);
 		}
 		const prior = await deps
@@ -3411,9 +3420,19 @@ export async function teardownAdoptedChannel(
 		)
 			await stopChannelConfirmed(deps, channelId, stopFailures, session);
 	}
+	const cleanup = await sealCleanup(deps, channelId, undefined, session);
+	if (
+		pendingFeederConflict &&
+		(!cleanup.localClean ||
+			!cleanup.execution?.scan?.ids.includes(pendingFeederConflict))
+	) {
+		stopFailures.push(
+			`feeder ${pendingFeederConflict} refused the stop: HTTP 409`,
+		);
+	}
 	return {
 		stopFailures,
-		cleanup: await sealCleanup(deps, channelId, undefined, session),
+		cleanup,
 		...(target ? { providerId: target.encodingId } : {}),
 	};
 }

@@ -4854,7 +4854,14 @@ describe("Live verification v1 transport", () => {
 		expect(id).toBeTruthy();
 		expect(stopped).toEqual([expect.objectContaining({ feederId: id })]);
 	});
-	it("recovers an unclaimed stopped feeder without reissuing stop or claiming playback", async () => {
+	it.each([
+		"drained",
+		"draining",
+		"still queued",
+		"other conflict",
+		"terminal error",
+		"missing evidence",
+	])("reconciles a stopped, unclaimed feeder only after proving queue and process cleanup (%s)", async (mode) => {
 		const server = withVerificationServer(fakeProduct().deps, options.scenario);
 		const result = await runScenario(
 			{
@@ -4880,21 +4887,39 @@ describe("Live verification v1 transport", () => {
 		const feederId = saved?.feed?.issuedId;
 		expect(feederId).toBeTruthy();
 		const posted: string[] = [];
+		let scans = 0;
 		const replay = await teardownAdoptedChannel(
 			{
 				...server,
 				api: async (url, init) => {
 					if (init?.method === "POST") posted.push(url);
+					if (envelope(init?.body)?.action === "stop-feeder") {
+						return {
+							status: 409,
+							json: {
+								details: {
+									code:
+										mode === "other conflict"
+											? "UNATTRIBUTED"
+											: "FEEDER_STOP_NOT_NEEDED",
+									status: mode === "terminal error" ? "ERROR" : "STOPPED",
+								},
+							},
+						};
+					}
 					const response = await server.api(url, init);
 					const retired = {
+						queued:
+							mode === "still queued" || (mode !== "drained" && scans < 2),
 						startedAt: null,
 						processGoneAt: null,
-						stoppedBeforeClaim: true,
+						stoppedBeforeClaim: mode !== "missing evidence",
 						stoppedAt: "2026-01-01T00:00:01Z",
 					};
 					if (url === `/api/feeder-sessions/${feederId}`)
 						return { status: 200, json: { id: feederId, status: "STOPPED" } };
 					if (url.startsWith("/api/feeder-sessions?")) {
+						scans += 1;
 						const json = response.json as { items: { id: string }[] };
 						return {
 							...response,
@@ -4911,9 +4936,14 @@ describe("Live verification v1 transport", () => {
 			},
 			saved?.target?.channelId ?? "",
 		);
-		expect(posted).toEqual([]);
-		expect(replay.cleanup.localClean).toBe(true);
-		expect(replay.stopFailures).toEqual([]);
+		if (mode === "drained") expect(posted).toEqual([]);
+		else expect(posted.length).toBeGreaterThan(0);
+		expect(replay.cleanup.localClean).toBe(
+			!["still queued", "missing evidence"].includes(mode),
+		);
+		if (mode === "drained" || mode === "draining")
+			expect(replay.stopFailures).toEqual([]);
+		else expect(replay.stopFailures.join(" ")).toMatch(/409/);
 	});
 
 	it("retains A's target after a lost stop, never rolling B or stopping its feeder", async () => {

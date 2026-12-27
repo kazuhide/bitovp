@@ -59,6 +59,16 @@ export function airingAttribution(
 		: "UNATTRIBUTED";
 }
 
+/** A reason to verify a terminal snapshot, never itself proof of cleanup. */
+export function isStoppedFeederConflict(body: unknown) {
+	const details = (
+		body as { details?: { code?: unknown; status?: unknown } } | null
+	)?.details;
+	return (
+		details?.code === "FEEDER_STOP_NOT_NEEDED" && details.status === "STOPPED"
+	);
+}
+
 const feeder = z.object({
 	id: z.string().min(1),
 	liveChannelId: z.string(),

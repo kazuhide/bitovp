@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { MIN_SAMPLE_GAP_SEC } from "./engine-live";
-import type { OnceProof } from "./live-execution";
+import { isStoppedFeederConflict, type OnceProof } from "./live-execution";
 import type { LiveRunnerDeps, LiveRunOptions } from "./runner-live";
 
 const packets = z.object({
@@ -215,13 +215,8 @@ export function observeOnce(
 			return proof;
 		},
 		async alreadyStopped(body: unknown) {
-			const details = (
-				body as { details?: { code?: unknown; status?: unknown } } | null
-			)?.details;
 			return (
-				details?.code === "FEEDER_STOP_NOT_NEEDED" &&
-				details.status === "STOPPED" &&
-				typeof (await poll()) === "number"
+				isStoppedFeederConflict(body) && typeof (await poll()) === "number"
 			);
 		},
 		async fedSeconds(firstCompletedAt: number, secondCompletedAt: number) {

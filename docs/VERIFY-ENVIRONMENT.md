@@ -93,6 +93,11 @@ upgrade, lookup uses the original request, even if it omitted the ACL.
 
 ### Live execution and recovery
 
+The runner uses one native S3 test bucket. It rejects mirror plans that map
+two destinations to the same bucket after rewriting. A single stored object
+cannot establish two independent deliveries. Choose a supported scenario
+with separate storage destinations.
+
 Deploy the web and worker services with the same Live verification protocol.
 The runner confirms its tenant and scenario reservation with
 `GET /api/live-channels/verification/v1?verificationId=<intent-id>` before

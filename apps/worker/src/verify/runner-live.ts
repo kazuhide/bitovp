@@ -1695,6 +1695,33 @@ export function prepareLiveScenarioForRun(input: {
 			},
 		};
 	}
+	// Every copy of a muxing writes the same object path. Repointing
+	// distinct fixtures at the harness bucket can collapse two logical
+	// destinations to one. A single object cannot prove both deliveries.
+	if (submitted.deliveryMirrors?.length) {
+		const buckets = new Map(
+			submitted.outputs.flatMap((o) =>
+				o.kind === "S3" || o.kind === "GENERIC_S3"
+					? [[o.key, o.bucket.trim().toLowerCase()] as const]
+					: [],
+			),
+		);
+		const mirrors = submitted.deliveryMirrors.map((m) => m.outputKey);
+		mapDestinations(submitted, (dest) => {
+			const keys = new Set([dest.outputKey, ...mirrors]);
+			const seen = new Set<string>();
+			for (const key of keys) {
+				const bucket = buckets.get(key);
+				if (!bucket) continue;
+				if (seen.has(bucket))
+					throw new Error(
+						"Live mirror verification requires separate storage destinations after rewriting the plan",
+					);
+				seen.add(bucket);
+			}
+			return dest;
+		});
+	}
 	const expected = compileExpectedLiveArtefacts(submitted);
 	if (
 		input.feedOnce &&

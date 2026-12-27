@@ -3462,6 +3462,40 @@ describe("the durable intent around the channel create (EV-01)", () => {
 		events.filter((e) => e === "POST /api/live-channels").length;
 
 	it.each([
+		true,
+		false,
+	])("rejects a verification rewrite that collapses two S3 destinations into one (publicRead=%s)", async (publicRead) => {
+		const scenario = "live-rtmp-simple";
+		const fixture = liveChannelPlanSchema.parse(plan(scenario));
+		const origin = fixture.outputs[0];
+		if (origin?.kind !== "S3") throw new Error("S3 fixture");
+		fixture.outputs.push({
+			...origin,
+			key: "storage",
+			bucket: "distinct-copy",
+		});
+		fixture.deliveryMirrors = [{ outputKey: "storage" }];
+		const args = {
+			plan: fixture,
+			rewrite: { ...REWRITE, publicRead },
+			startTimeoutSec: 60,
+			feedSeconds: 30,
+		};
+		expect(() => prepareLiveScenarioForRun(args)).toThrow(/mirror.*storage/i);
+		const { hooks, events } = fakeIntent();
+		const result = await runLiveScenario(
+			{
+				...fakeProduct().deps,
+				api: async () => {
+					throw new Error("must not dispatch");
+				},
+			},
+			{ ...args, scenario, feed: FEED, intent: hooks },
+		);
+		expect(events).toEqual([]);
+		expect(result.invalid).toMatch(/mirror.*storage/i);
+	});
+	it.each([
 		{ publicRead: true, actor: "user:operator" },
 		{ publicRead: false, actor: "user:operator" },
 		{ publicRead: true, actor: undefined },
@@ -3473,6 +3507,15 @@ describe("the durable intent around the channel create (EV-01)", () => {
 		const fixture = liveChannelPlanSchema.parse(plan(scenario));
 		const origin = fixture.outputs[0];
 		if (origin?.kind !== "S3") throw new Error("S3 fixture");
+		// The harness has a single native S3 bucket. Use a separate storage
+		// family for the source so both verification legs remain observable.
+		fixture.outputs[0] = {
+			kind: "GENERIC_S3",
+			key: origin.key,
+			credentialId: "66666666-6666-4666-8666-666666666666",
+			bucket: "primary-storage",
+			name: "Storage origin",
+		};
 		fixture.outputs.push({ ...origin, key: "storage", bucket: "copy" });
 		fixture.deliveryMirrors = [{ outputKey: "storage" }];
 		for (const site of [...fixture.muxings, ...fixture.liveManifests])

@@ -25,6 +25,8 @@ export type CaptureTiming = {
 	decodedFrames?: number;
 	/** A source PTS does not occupy its original ordinal on that grid. */
 	cadenceChanged?: boolean;
+	/** Bounds of whole original pictures inside the shared interval. */
+	completePictures?: { start: number; end: number };
 	ptsStartSec?: number;
 	ptsEndSec?: number;
 	/** Translate raw media PTS into the shared presentation clock. */
@@ -95,6 +97,7 @@ export async function measurePresentation(
 	let end: number | undefined;
 	let first: number | undefined;
 	let cadenceChanged = false;
+	const intervals = new Float64Array(2 * frames.length);
 	for (const [ordinal, frame] of frames.entries()) {
 		const start = numeric(frame?.pts_time);
 		const duration = numeric(frame?.duration_time ?? frame?.pkt_duration_time);
@@ -140,6 +143,8 @@ export async function measurePresentation(
 			cadenceChanged = true;
 		previous = start;
 		end = start + duration;
+		intervals[2 * ordinal] = start;
+		intervals[2 * ordinal + 1] = end;
 		part.ptsStartSec ??= start;
 		part.ptsEndSec = end;
 	}
@@ -151,6 +156,7 @@ export async function measurePresentation(
 	timing.ptsStartSec = media[0]?.ptsStartSec;
 	timing.ptsEndSec = end;
 	timing.decodedFrames = frames.length;
+	clip.decodedIntervals = intervals;
 	if (cadenceChanged) timing.cadenceChanged = true;
 }
 
@@ -230,10 +236,38 @@ export function sealCaptureTiming(
 	for (const clip of results.values()) {
 		if (clip instanceof Error) continue;
 		const t = clip.selection.timing;
+		const intervals = clip.decodedIntervals;
+		delete clip.decodedIntervals;
 		t.reasons = [...reasons];
 		t.disjoint = disjoint;
 		if (!disjoint && t.ptsStartSec !== undefined && t.ptsEndSec !== undefined) {
 			clip.alignmentWindow = { start, end };
+			// After frame-rate conversion a slot inside the admitted interval
+			// may still show a picture that began before it (or ends after it).
+			// Restrict both alignment and scoring on the original timeline too.
+			if (intervals) {
+				const shift = t.presentationShiftSec ?? 0;
+				let left = 0;
+				let right = intervals.length;
+				while (
+					left < right &&
+					(intervals[left] as number) + shift < start - 0.000002
+				)
+					left += 2;
+				while (
+					right > left &&
+					(intervals[right - 1] as number) + shift > end + 0.000002
+				)
+					right -= 2;
+				if (left > 0 || right < intervals.length)
+					t.completePictures =
+						left === right
+							? { start: end, end }
+							: {
+									start: (intervals[left] as number) + shift,
+									end: (intervals[right - 1] as number) + shift,
+								};
+			}
 		}
 		if (
 			!reasons.size &&
@@ -271,10 +305,12 @@ function gridRange(
 	)
 		return null;
 	const origin = t.ptsStartSec + (t.presentationShiftSec ?? 0);
+	const start = Math.max(startSec, t.completePictures?.start ?? startSec);
+	const end = Math.min(endSec, t.completePictures?.end ?? endSec);
 	// Only absorb the six decimal places of ffprobe timestamps.
 	return {
-		start: Math.max(0, Math.ceil((startSec - origin - 0.000002) * fps)),
-		end: Math.min(frames, Math.floor((endSec - origin + 0.000002) * fps)),
+		start: Math.max(0, Math.ceil((start - origin - 0.000002) * fps)),
+		end: Math.min(frames, Math.floor((end - origin + 0.000002) * fps)),
 	};
 }
 

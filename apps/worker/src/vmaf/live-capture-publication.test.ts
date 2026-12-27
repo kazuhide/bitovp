@@ -97,6 +97,8 @@ describe("Live publication evidence", () => {
 		["s1.m4s", "versionId=frozen&versionId=other", false],
 		["s1.m4s", "versionid=frozen&VersionId=frozen", false],
 		["s1.m4s", "generation=55", false],
+		["s1.m4s", "partNumber=2", false],
+		["init.mp4", "versionId=frozen&part%4eumber=1", false],
 		["init.mp4", "snapshot=frozen", false],
 		["s1.m4s", "versionId=", false],
 		["s1.m4s", "versionId=frozen&signature=token", true],
@@ -135,6 +137,27 @@ describe("Live publication evidence", () => {
 		expect(liveCaptureMask(clip.selection, 1, 3).comparable).toBe(valid);
 	});
 
+	it.each([
+		"s1.m4s",
+		"init.mp4",
+	])("withholds an unresolved HLS variable on %s", async (name) => {
+		const t = datedHls();
+		const playlist = t.data.get(hlsKey)?.toString() ?? "";
+		t.data.set(
+			hlsKey,
+			Buffer.from(
+				playlist
+					.replace(
+						"#EXTM3U",
+						'#EXTM3U\n#EXT-X-DEFINE:NAME="v",VALUE="versionId=old"',
+					)
+					.replace(name, `${name}?{$v}`),
+			),
+		);
+		const clip = clipOf(await t.capture(attempt), "a");
+		expect(clip.selection.timing.reasons).toContain("capture-hls-unmapped");
+		expect(liveCaptureMask(clip.selection, 1, 3).disjoint).toBe(true);
+	});
 	it("checks a renewed MAP selector even when the initialization key stays unchanged", async () => {
 		const t = datedHls();
 		const playlist = t.data.get(hlsKey)?.toString() ?? "";
@@ -172,6 +195,8 @@ describe("Live publication evidence", () => {
 
 	it.each([
 		["?versionId=old", "", false],
+		["?partNumber=2", "", false],
+		["", "?versionId=frozen&amp;partNumber=1", false],
 		["", "?versionId=old", false],
 		["?signature=token&amp;generation=99", "", false],
 		["?signature=token&amp;versionId=frozen", "?versionId=frozen", true],

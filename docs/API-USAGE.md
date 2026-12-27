@@ -1041,6 +1041,8 @@ those samples. Use the export for exact frame-level analysis.
   without that picture, `isolated-frame-alignment` marks a reference estimate.
   The zero-based `live.segments[].isolatedFrame` is omitted only from alignment.
   Its actual score still counts if sampled and inside the verified interval.
+  If an intact motion match contradicts the retry, `signature-conflict`
+  excludes that segment from scoring and keeps the row out of comparisons.
 - `live.captureSelection.timing.decodedFrames` counts decoded output pictures
   before conversion to the scoring frame rate. `capture-frame-rate-conversion`
   means a dropped or repeated frame is possible, even if totals agree.

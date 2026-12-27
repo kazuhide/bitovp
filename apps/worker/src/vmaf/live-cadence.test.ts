@@ -1,7 +1,7 @@
 import { scoreLiveFrames } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
-import { liveCaptureMask } from "./live-capture";
-import { clipOf, fixture } from "./live-capture-set.fixture";
+import { liveAlignmentGrid, liveCaptureMask } from "./live-capture";
+import { clipOf, fixture, NOW } from "./live-capture-set.fixture";
 
 async function result(durationMs: number[], fps: number) {
 	const t = fixture("FMP4", "HLS", ["a"]);
@@ -47,6 +47,55 @@ async function result(durationMs: number[], fps: number) {
 }
 
 describe("Live cadence before the fps filter", () => {
+	it("excludes partial original pictures from alignment and scoring at both ends after 25 to 30 fps conversion", async () => {
+		const t = fixture("FMP4", "HLS", ["a"]);
+		const key = "out/video_500000.m3u8";
+		const epoch = NOW - 2875;
+		for (let i = 0; i < 3; i++)
+			t.listedTimes.set(
+				`out/a/s${i}.m4s`,
+				new Date(NOW - 1650 + 750 * i).toISOString(),
+			);
+		const playlist = t.data.get(key)?.toString() ?? "";
+		t.data.set(
+			key,
+			Buffer.from(
+				playlist.replace(
+					"#EXTINF:",
+					`#EXT-X-PROGRAM-DATE-TIME:${new Date(epoch).toISOString()}\n#EXTINF:`,
+				),
+			),
+		);
+		const frames = Array.from({ length: 75 }, (_, i) => ({
+			pts_time: String(15 + i / 25),
+			duration_time: "0.04",
+			pkt_pos: String(10 * (1 + Math.floor(i / 25))),
+		}));
+		t.deps.probe = {
+			ffprobePath: "ffprobe",
+			signatureFps: 30,
+			runner: {
+				run: async () => ({
+					code: 0,
+					stderr: "",
+					stdout: JSON.stringify({ frames }),
+				}),
+			},
+		};
+		const clip = clipOf(
+			await t.capture({ runStartedAt: NOW - 50000, connectedAt: epoch + 125 }),
+			"a",
+		);
+		// Original picture [120 ms,160 ms) appears at 4/30. The picture
+		// [2840 ms,2880 ms) at 85/30 crosses the upper cut at 2875 ms.
+		expect(liveAlignmentGrid(clip, 30, 90).activeRange).toEqual({
+			start: 5,
+			end: 85,
+		});
+		expect(liveCaptureMask(clip.selection, 30, 90).include).toEqual(
+			Array.from({ length: 90 }, (_, i) => i >= 5 && i < 85),
+		);
+	});
 	it.each([
 		[[250, 250, 250, 250], 2],
 		[[500, 500], 4],

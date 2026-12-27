@@ -435,8 +435,8 @@ function renditionRef(target: LiveCaptureTarget): Record<string, unknown> {
 }
 
 /**
- * Aligns source→distorted on the LUMA signature first, and only falls back to
- * the EDGE-enriched signature when luma confidence is below threshold —
+ * Aligns source→distorted on the LUMA signature first. Cross-check with
+ * motion when luma is weak or an isolated picture was omitted from the fit,
  * re-blending the already-extracted raw stats (no extra ffmpeg run). The luma
  * signal is encode-stable and discriminative for typical content (measured at
  * 0.997 confidence in the acceptance harness even on a low-variance clip), so it
@@ -453,14 +453,24 @@ export function alignWithFallback(
 		mask: readonly boolean[];
 		includeThreshold: number;
 	},
-): { alignment: SegmentAlignmentResult; signatureMode: SignatureMode } {
-	// : per encoder segment over the FULL period — no feeder anchor.
-	const lumaAlignment = alignLoopedSegments(
-		statsToSignature(sourceStats, {}),
-		statsToSignature(distortedStatsArr, {}),
-		{ ...options, recoverIsolatedFrame: true },
+): {
+	alignment: SegmentAlignmentResult;
+	signatureMode: SignatureMode;
+	signatureConflict?: boolean;
+} {
+	const sourceLuma = statsToSignature(sourceStats, {});
+	const outputLuma = statsToSignature(distortedStatsArr, {});
+	const lumaAlignment = alignLoopedSegments(sourceLuma, outputLuma, {
+		...options,
+		recoverIsolatedFrame: true,
+	});
+	const recovered = lumaAlignment.segments.filter(
+		(seg) => seg.isolatedFrame !== undefined,
 	);
-	if (lumaAlignment.confidence >= options.includeThreshold) {
+	if (
+		!recovered.length &&
+		lumaAlignment.confidence >= options.includeThreshold
+	) {
 		return { alignment: lumaAlignment, signatureMode: "luma" };
 	}
 	// Luma was weak — try the edge-enriched signature for flat-luma content.
@@ -475,7 +485,27 @@ export function alignWithFallback(
 		enriched,
 		options,
 	);
-	return enrichedAlignment.confidence > lumaAlignment.confidence
+	// Excluding a real cut can make a different phase with similar luma
+	// look perfect. Conflicting phases cannot be used to choose a
+	// reference, vote on the window offset or enter the pooled score.
+	const conflicts = new Set<number>();
+	for (const seg of recovered) {
+		const direct = enrichedAlignment.segments[seg.index];
+		if (direct?.included && direct.offset !== seg.offset)
+			conflicts.add(seg.index);
+	}
+	if (conflicts.size)
+		return {
+			alignment: alignLoopedSegments(sourceLuma, outputLuma, {
+				...options,
+				recoverIsolatedFrame: true,
+				excludedSegments: conflicts,
+			}),
+			signatureMode: "luma",
+			signatureConflict: true,
+		};
+	return lumaAlignment.confidence < options.includeThreshold &&
+		enrichedAlignment.confidence > lumaAlignment.confidence
 		? { alignment: enrichedAlignment, signatureMode: "enriched" }
 		: { alignment: lumaAlignment, signatureMode: "luma" };
 }
@@ -1062,7 +1092,7 @@ function createLiveVmafProcessorRun(
 				Math.round(target.segmentLengthSec * fps),
 			);
 			const grid = liveAlignmentGrid(clip, fps, distortedRaw.length);
-			const { alignment, signatureMode } = alignWithFallback(
+			const { alignment, signatureMode, signatureConflict } = alignWithFallback(
 				args.sourceStats,
 				distortedRaw,
 				{
@@ -1085,6 +1115,7 @@ function createLiveVmafProcessorRun(
 				alignment.confidence < LOW_CONFIDENCE_THRESHOLD || !agreeingMajority;
 			const warnings: string[] = [...args.inheritedWarnings];
 			const cautions: string[] = [];
+			if (signatureConflict) cautions.push("signature-conflict");
 			// The estimate can still expose the observed minimum. Do not put
 			// a recovered alignment on the same footing as a direct match.
 			if (alignment.segments.some((seg) => seg.isolatedFrame !== undefined))

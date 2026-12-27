@@ -167,8 +167,9 @@ for a label change. Do not override native service endpoints on the worker.
 
 Keep the media and initialization files available through the final
 version check after all manifests have been read. Version selectors on
-manifest URLs must identify the objects the worker fetched. Snapshots
-that cannot be verified and conflicting selectors prevent comparison.
+manifest URLs must identify the objects the worker fetched. Unresolved
+HLS media variables, multipart selectors, unverifiable snapshots and
+conflicting selectors prevent comparison.
 HLS program dates support both `+0900` and `+09:00` offsets.
 
 Allow the worker to run ffprobe and FFmpeg with the FFV1 encoder and NUT
@@ -189,7 +190,8 @@ Use full sampling for this investigation. An explicit `VMAF_SUBSAMPLE`
 greater than one can skip a one-frame defect.
 
 For brief defects, also compare the decoded cadence with the scoring
-cadence. For example, a 60 fps rendition converted to a 30 fps reference
+cadence. Both the original picture and its scoring slot must fit inside
+the verified interval. A 60 fps rendition converted to a 30 fps reference
 grid can lose a black frame before sampling. The worker marks this row
 as a reference estimate. Keep the source and rendition frame rates aligned
 when every delivered picture matters. The common 10-bit luma format used

@@ -52,9 +52,9 @@ function matchesObjectVersion(search: string, object: CapturedObject) {
 	let selected = false;
 	for (const [name, value] of new URLSearchParams(search)) {
 		const key = name.toLowerCase();
-		// Azure snapshots are distinct from blob version IDs. The reader
-		// cannot attest to a snapshot by fetching the current blob.
-		if (key === "snapshot") return false;
+		// A full object read cannot attest to an Azure snapshot or just
+		// one part of a multipart S3 upload, even with a matching version.
+		if (key === "snapshot" || key === "partnumber") return false;
 		if (key !== "versionid" && key !== "generation") continue;
 		const pinned = key === "versionid" ? object.versionId : object.generation;
 		if (selected || !pinned || value !== pinned) return false;
@@ -103,6 +103,15 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 		}
 	>();
 	for (const line of lines) {
+		// An HLS variable can expand to a different path or an entire
+		// version selector. Do not interpret an unresolved URI as current.
+		if (
+			line.includes("{$") &&
+			(!line.startsWith("#") || line.startsWith("#EXT-X-MAP:"))
+		) {
+			clip.selection.timing.reasons.push("capture-hls-unmapped");
+			throw Error("Unresolved HLS object variable");
+		}
 		if (
 			line.startsWith("#EXT-X-BYTERANGE:") ||
 			(line.startsWith("#EXT-X-MAP:") && /[:,]\s*BYTERANGE\s*=/.test(line))

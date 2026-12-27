@@ -414,6 +414,8 @@ async function downloadObject(
 
 /** Result of capturing one rendition's window. */
 export type CapturedClip = {
+	/** Transient decoded [start,end) pairs, discarded once all clocks are known. */
+	decodedIntervals?: Float64Array;
 	/** Known coverage still constrains alignment on a reference-only ladder. */
 	alignmentWindow?: { start: number; end: number };
 	bucket: string;

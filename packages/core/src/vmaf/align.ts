@@ -655,6 +655,8 @@ export type SegmentAlignment = {
 export type SegmentAlignOptions = {
 	/** Live luma only. Require independent phase agreement around a single extreme. */
 	recoverIsolatedFrame?: boolean;
+	/** Do not fit or pool segments with contradictory independent evidence. */
+	excludedSegments?: ReadonlySet<number>;
 	/** Only this half-open portion can contribute offsets, drift and confidence. */
 	activeRange?: { start: number; end: number };
 	/** Measured media cuts replace the nominal segment length when known. */
@@ -832,7 +834,10 @@ export function alignLoopedSegments(
 			throw Error("Invalid alignment boundary");
 	}
 	for (let start = 0, index = 0; start < w; index++) {
-		const eligible = start >= active.start && start < active.end;
+		const eligible =
+			start >= active.start &&
+			start < active.end &&
+			!options.excludedSegments?.has(index);
 		let end = options.boundaries ? w : Math.min(w, start + segmentFrames);
 		for (let i = start + 1; i < end; i++) {
 			if (cuts.has(i)) {

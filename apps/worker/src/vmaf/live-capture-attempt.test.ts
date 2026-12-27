@@ -5,7 +5,26 @@ import { clipOf, fixture, NOW } from "./live-capture-set.fixture";
 const attempt = { runStartedAt: NOW - 50_000, connectedAt: NOW - 10_000 };
 
 describe("Live media time after a verified connection", () => {
+	it("passes a single quoted ETag with an opaque comma to the conditional read", async () => {
+		const t = fixture("TS", "HLS", ["a"]);
+		const key = "out/a/s1.ts";
+		t.versions.set(key, "rev,1");
+		const head = t.browser.headObject;
+		if (!head) throw Error("Missing fixture HEAD");
+		t.browser.headObject = async (input) => {
+			const row = await head(input);
+			return row ? { ...row, versionId: undefined } : row;
+		};
+		clipOf(await t.capture(attempt), "a");
+		expect(t.gets.find((r) => r.key === key)?.expect).toEqual({
+			etag: '"rev,1"',
+		});
+	});
 	it.each([
+		'"rev","other"',
+		"rev,other",
+		'"incomplete',
+		'",", *',
 		"*",
 		" * ",
 		'W/"ambiguous"',

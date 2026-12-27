@@ -32,10 +32,17 @@ export function pinObject(head: ObjectIdentity): PinnedRead | undefined {
 			throw Error("Live capture object generation is not exactly addressable");
 		expect.generation = head.generation;
 	}
-	// If-Match: * is an existence test and a weak tag cannot pin bytes.
-	const etag = head.etag?.trim();
-	if (etag && etag !== "*" && !etag.startsWith("W/") && !etag.includes(","))
-		expect.etag = head.etag;
+	// A single strong tag can contain commas within its quotes. Some
+	// providers return bare tokens. Reject lists and wildcard conditions.
+	const etag = head.etag;
+	if (
+		etag &&
+		(/^"[\x21\x23-\x7e\x80-\xff]*"(?![\s\S])/u.test(etag) ||
+			(etag !== "*" &&
+				!etag.startsWith("W/") &&
+				/^[\x21\x23-\x2b\x2d-\x7e\x80-\xff]+(?![\s\S])/u.test(etag)))
+	)
+		expect.etag = etag;
 	if (head.versionId?.trim() && head.versionId !== "null")
 		expect.versionId = head.versionId;
 	if (!Object.keys(expect).length) return undefined;

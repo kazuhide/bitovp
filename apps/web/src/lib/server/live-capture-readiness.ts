@@ -35,10 +35,12 @@ export async function checkLiveCaptureReadiness(
 	total: number;
 	checkedAt: number;
 	expiresAt: number;
+	readyAt: (admittedAt: number) => boolean;
 }> {
 	const checkedAt = now();
 	const deadline = checkedAt + BUDGET_MS;
 	let expiresAt = deadline;
+	const targetsReadyAt: ((at: number) => boolean)[] = [];
 	const targets = enumerateLiveCaptureTargets(plan);
 	const total = targets.length;
 	const start = airing.createdAt.getTime();
@@ -46,6 +48,7 @@ export async function checkLiveCaptureReadiness(
 	const { windowSeconds } = airing;
 	const unknown = {
 		kind: "unobservable" as const,
+		readyAt: () => false,
 		ready: 0,
 		total,
 		checkedAt,
@@ -99,7 +102,8 @@ export async function checkLiveCaptureReadiness(
 			if (now() >= deadline) return "unobservable";
 			browser = await resolveBrowser(source.credentialId);
 			if (!browser?.getObject || !browser.headObject) return "unobservable";
-			const media: { number: number; modified: number }[] = [];
+			const media: { number: number; modified: number; nonempty: boolean }[] =
+				[];
 			const names = new Set<string>();
 			// An initialization may predate the confirmed feed, but must be
 			// from this airing and cannot postdate the selected media.
@@ -146,36 +150,49 @@ export async function checkLiveCaptureReadiness(
 						if (initNames.size > 1) return "unobservable";
 					}
 					if (!isSegment && !isInit) continue;
-					if (!Number.isFinite(object.size) || object.size <= 0) continue;
+					const nonempty = Number.isSafeInteger(object.size) && object.size > 0;
 					const modified = Date.parse(object.lastModified ?? "");
 					const observedAt = now();
-					if (!Number.isFinite(modified) || modified > observedAt) {
+					if (!Number.isFinite(modified)) {
 						uncertain = true;
 						continue;
 					}
 					if (modified < start) continue;
-					if (isInit && beforeLiveAdmission(modified, observedAt))
+					if (modified > observedAt) uncertain = true;
+					if (isInit && nonempty && beforeLiveAdmission(modified, observedAt))
 						initAt = modified;
-					if (isSegment) media.push({ number, modified });
+					// Keep every dated row. Dropping an empty or currently
+					// ineligible object can fabricate a gap in the final run.
+					if (isSegment) media.push({ number, modified, nonempty });
 				}
 				if (!result.nextCursor) {
-					// Lexicographic pages can put an earlier contiguous segment
-					// after the literal init and an apparently usable suffix.
-					const at = now();
-					const run = newestContiguousRun(
-						media
-							.filter(({ modified }) =>
+					media.sort((a, b) => a.number - b.number);
+					const segmentLengthSec = target.segmentLengthSec;
+					function usableRun(at: number) {
+						const run = newestContiguousRun(
+							media.filter(({ modified }) =>
 								eligibleLiveSegment(modified, {
 									now: at,
 									windowSeconds,
 									connectedAt,
-									segmentLengthSec: target.segmentLengthSec,
+									segmentLengthSec,
 								}),
-							)
-							.sort((a, b) => a.number - b.number),
-					);
-					if (!run[0] || initAt > run[0].modified)
-						return uncertain ? "unobservable" : "awaiting";
+							),
+						);
+						if (
+							!run[0] ||
+							initAt > run[0].modified ||
+							run.some((item) => !item.nonempty)
+						)
+							return null;
+						return run;
+					}
+					const run = usableRun(now());
+					if (!run) return uncertain ? "unobservable" : "awaiting";
+					// Only in-memory metadata is revisited under the locks.
+					// Time passing can reconnect a segment excluded in the
+					// original second or remove a previous boundary.
+					targetsReadyAt.push((at) => usableRun(at) !== null);
 					// A slow sibling listing or lock can age the last known segment
 					// out of this request. The lower window bound is inclusive.
 					const latestMedia = Math.max(...run.map((item) => item.modified));
@@ -210,9 +227,16 @@ export async function checkLiveCaptureReadiness(
 	);
 	const ready = results.filter((state) => state === "ready").length;
 	const finished = now();
+	const readyAt = (at: number) =>
+		at >= finished &&
+		at < expiresAt &&
+		targetsReadyAt.length === total &&
+		targetsReadyAt.every((check) => check(at));
 	return {
 		kind:
-			finished >= expiresAt || results.includes("unobservable")
+			finished >= expiresAt ||
+			results.includes("unobservable") ||
+			(ready === total && !readyAt(finished))
 				? "unobservable"
 				: ready === total
 					? "ready"
@@ -220,6 +244,7 @@ export async function checkLiveCaptureReadiness(
 		ready,
 		total,
 		checkedAt: finished,
+		readyAt,
 		expiresAt,
 	};
 }

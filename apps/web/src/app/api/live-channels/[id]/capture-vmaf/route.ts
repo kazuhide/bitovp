@@ -306,8 +306,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 			if (
 				!lockedSource ||
 				lockedSource.receipt.proofSha256 !== source.receipt.proofSha256 ||
-				admittedAt < readiness.checkedAt ||
-				admittedAt >= readiness.expiresAt
+				!readiness.readyAt(admittedAt)
 			)
 				return null;
 			return tx.vmafJob.create({

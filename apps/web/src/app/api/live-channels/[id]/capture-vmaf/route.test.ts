@@ -559,6 +559,71 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		}
 	});
 
+	it.each([
+		["empty middle segment", -12_000, 0, 0, 409],
+		["ambiguous last second", -500, 188, 499, 201],
+		["same second becomes eligible", -500, 188, 500, 409],
+		["future object becomes eligible", 200, 188, 201, 409],
+		["empty new tail after a gap", -500, 0, 500, 409],
+	] as const)("revalidates the contiguous run at exact admission (%s)", async (_name, offset, size, delay, status) => {
+		const checked = Math.floor(Date.now() / 1000) * 1000 + 500;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(checked);
+		const plan = liveChannelPlanSchema.parse({
+			...PLAN,
+			muxings: PLAN.muxings.map((m) => ({
+				...m,
+				kind: "FMP4",
+				segmentNaming: "segment_%number%.m4s",
+				initSegmentName: "init.mp4",
+			})),
+		});
+		channelFindUnique.mockResolvedValue({
+			id: CHANNEL_ID,
+			organizationId: ORG,
+			status: "RUNNING",
+			bitmovinEncodingId: RUN.bitmovinEncodingId,
+			plan,
+		});
+		attemptFindMany.mockResolvedValue([
+			{ ...ATTEMPT, providerAcceptedAt: new Date(checked - 30_000) },
+		]);
+		listObjects.mockImplementation(async ({ prefix }) => {
+			const media = (name: string, ms: number, bytes = 188) => ({
+				key: `${prefix}${name}`,
+				lastModified: new Date(checked + ms).toISOString(),
+				size: bytes,
+			});
+			return {
+				prefixes: [],
+				objects: [
+					media("segment_1.m4s", -21_000),
+					media("init.mp4", -16_000),
+					media(
+						_name === "empty new tail after a gap"
+							? "segment_6.m4s"
+							: "segment_2.m4s",
+						offset,
+						size,
+					),
+					media("segment_3.m4s", -9_000),
+					media("segment_4.m4s", -3_000),
+				],
+			};
+		});
+		locks.mockImplementation(async () => {
+			clock.mockReturnValue(checked + delay);
+			return [{ id: CHANNEL_ID }];
+		});
+		try {
+			const res = await postCapture({ windowSeconds: 60 });
+			expect(res.status).toBe(status);
+			expect(listObjects).toHaveBeenCalledTimes(1);
+			expect(vmafCreate).toHaveBeenCalledTimes(status === 201 ? 1 : 0);
+			expect(queueAdd).toHaveBeenCalledTimes(status === 201 ? 1 : 0);
+		} finally {
+			clock.mockRestore();
+		}
+	});
 	it("does not queue capture when current-run readiness has never been observed", async () => {
 		runFindFirst.mockResolvedValueOnce({ ...RUN, originObservation: null });
 		listObjects.mockResolvedValue({ prefixes: [], objects: [] });

@@ -6,6 +6,131 @@ const attempt = { runStartedAt: NOW - 50_000, connectedAt: NOW - 10_000 };
 
 describe("Live media time after a verified connection", () => {
 	it.each([
+		"*",
+		" * ",
+		'W/"ambiguous"',
+		' W/"weak"',
+	])("refuses an unpinnable ETag %s before reading", async (etag) => {
+		const t = fixture("TS", "HLS", ["a"]);
+		const head = t.browser.headObject;
+		if (!head) throw Error("Missing fixture HEAD");
+		t.browser.headObject = async (input) => {
+			const row = await head(input);
+			return row ? { ...row, etag, versionId: undefined } : row;
+		};
+		const list = t.browser.listObjects;
+		t.browser.listObjects = async (input) => {
+			const page = await list(input);
+			return { ...page, objects: page.objects.map((o) => ({ ...o, etag })) };
+		};
+		expect((await t.capture(attempt)).get("a")).toBeInstanceOf(Error);
+		expect(t.gets).toHaveLength(0);
+	});
+	it.each([
+		"drift",
+		"media range",
+		"init range",
+		"submillisecond",
+	])("withholds scores for HLS %s that full objects cannot prove", async (variant) => {
+		const t = fixture(variant === "init range" ? "FMP4" : "TS", "HLS", ["a"]);
+		const key = "out/video_500000.m3u8";
+		let i = 0;
+		let text = (t.data.get(key)?.toString() ?? "").replaceAll(
+			"#EXTINF:",
+			() => {
+				const date = new Date(
+					attempt.connectedAt + i++ * (variant === "drift" ? 1001 : 1000),
+				).toISOString();
+				const at =
+					variant === "submillisecond" ? date.replace("Z", "900Z") : date;
+				return `#EXT-X-PROGRAM-DATE-TIME:${at}\n#EXTINF:`;
+			},
+		);
+		if (variant === "media range")
+			text = text.replace("a/s0.ts", "#EXT-X-BYTERANGE:5@5\na/s0.ts");
+		if (variant === "init range")
+			text = text.replace(
+				'URI="a/init.mp4"',
+				'URI="a/init.mp4",BYTERANGE="5@0"',
+			);
+		t.data.set(key, Buffer.from(text));
+		const clip = clipOf(await t.capture(attempt), "a");
+		expect(liveCaptureMask(clip.selection, 1, 3)).toMatchObject({
+			comparable: false,
+			disjoint: true,
+		});
+	});
+	it("does not round a DASH publication before the admission deadline", async () => {
+		const t = fixture("FMP4", "DASH", ["a"]);
+		const ast = new Date(NOW - 3000).toISOString().replace("Z", "900Z");
+		t.data.set(
+			"out/stream.mpd",
+			Buffer.from(`<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="${ast}">
+        <Period id="1" start="PT0S"><AdaptationSet mimeType="video/mp4">
+        <SegmentTemplate media="$RepresentationID$/s$Number$.m4s" initialization="$RepresentationID$/init.mp4" startNumber="0" duration="1"/>
+        <Representation id="a" bandwidth="500000"/></AdaptationSet></Period></MPD>`),
+		);
+		const clip = clipOf(await t.capture(attempt), "a");
+		expect(liveCaptureMask(clip.selection, 1, 3).include[2]).toBe(false);
+	});
+	it("rejects a second LIST page that binds a selected key to a newer object", async () => {
+		const t = fixture("TS", "HLS", ["a"]);
+		const key = "out/a/s1.ts";
+		const list = t.browser.listObjects;
+		t.browser.listObjects = async (input) => {
+			if (input.cursor) {
+				t.versions.set(key, "replaced");
+				t.listedTimes.set(key, new Date(NOW + 2000).toISOString());
+			}
+			const page = await list(input);
+			return input.cursor
+				? { ...page, objects: page.objects.filter((o) => o.key === key) }
+				: { ...page, nextCursor: "second" };
+		};
+		expect((await t.capture(attempt)).get("a")).toBeInstanceOf(Error);
+		expect(t.gets).toEqual([]);
+	});
+	it.each([
+		"ambiguous date",
+		"unresolved URI",
+		"unmatched init",
+	])("honors HLS exclusions despite %s and a valid DASH sibling", async (issue) => {
+		const t = fixture("FMP4", "DASH", ["a"]);
+		const hls = fixture("FMP4", "HLS", ["a"]).plan.liveManifests[0];
+		if (!hls) throw Error("Missing fixture HLS");
+		t.plan.liveManifests.push({ ...hls, key: "sibling" });
+		t.data.set(
+			"out/stream.mpd",
+			Buffer.from(`<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="${new Date(attempt.connectedAt).toISOString()}">
+            <Period id="1" start="PT0S"><AdaptationSet mimeType="video/mp4">
+            <SegmentTemplate media="$RepresentationID$/s$Number$.m4s" initialization="$RepresentationID$/init.mp4" startNumber="0" duration="1"/>
+            <Representation id="a" bandwidth="500000"/></AdaptationSet></Period></MPD>`),
+		);
+		const key = "out/video_500000.m3u8";
+		const gaps = (t.data.get(key)?.toString() ?? "").replaceAll(
+			"#EXTINF:",
+			"#EXT-X-PROGRAM-DATE-TIME:2026-06-18T11:59:50\n#EXT-X-GAP\n#EXTINF:",
+		);
+		const text =
+			issue === "unresolved URI"
+				? gaps.replace("a/s0.m4s", "https://other.invalid/a/s0.m4s")
+				: issue === "unmatched init"
+					? gaps
+							.replace("a/init.mp4", "a/other-init.mp4")
+							.replaceAll("#EXT-X-GAP\n", "")
+					: gaps;
+		t.data.set(key, Buffer.from(text));
+		const clip = clipOf(await t.capture(attempt), "a");
+		expect(liveCaptureMask(clip.selection, 1, 3)).toMatchObject({
+			disjoint: true,
+		});
+		expect(clip.selection.timing.reasons).toContain(
+			issue === "ambiguous date"
+				? "capture-hls-gap"
+				: "capture-manifest-unmapped",
+		);
+	});
+	it.each([
 		"init.mp4",
 		"s1.m4s",
 	])("never starts an unconditional read of %s after admission", async (name) => {

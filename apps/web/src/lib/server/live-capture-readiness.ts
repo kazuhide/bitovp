@@ -5,6 +5,7 @@ import {
 	initSegmentCandidates,
 	type LiveCaptureTarget,
 	type LiveChannelPlan,
+	newestContiguousRun,
 	segmentNamePattern,
 	vmafSourceFor,
 } from "@bitovp/core";
@@ -98,8 +99,8 @@ export async function checkLiveCaptureReadiness(
 			if (now() >= deadline) return "unobservable";
 			browser = await resolveBrowser(source.credentialId);
 			if (!browser?.getObject || !browser.headObject) return "unobservable";
-			let oldestMedia = Infinity;
-			let latestMedia = -Infinity;
+			const media: { number: number; modified: number }[] = [];
+			const names = new Set<string>();
 			// An initialization may predate the confirmed feed, but must be
 			// from this airing and cannot postdate the selected media.
 			let initAt = target.kind === "TS" ? -Infinity : Infinity;
@@ -123,11 +124,14 @@ export async function checkLiveCaptureReadiness(
 				for (const object of result.objects) {
 					if (!object.key.startsWith(prefix)) continue;
 					const name = object.key.slice(prefix.length);
+					// A second LIST entry for the same direct child cannot be
+					// bound to a single version, even on a later page.
+					if (!name || /[\\/]/.test(name)) continue;
+					if (names.has(name)) return "unobservable";
+					names.add(name);
 					if (!safeName(name)) continue;
-					const match = pattern.exec(name);
-					const isSegment =
-						!!match &&
-						Number.isSafeInteger(Number.parseInt(match[1] ?? "", 10));
+					const number = Number.parseInt(pattern.exec(name)?.[1] ?? "", 10);
+					const isSegment = Number.isSafeInteger(number);
 					const isInit =
 						target.kind === "FMP4" &&
 						(target.initSegmentNameTemplate
@@ -152,33 +156,35 @@ export async function checkLiveCaptureReadiness(
 					if (modified < start) continue;
 					if (isInit && beforeLiveAdmission(modified, observedAt))
 						initAt = modified;
-					if (
-						isSegment &&
-						eligibleLiveSegment(modified, {
-							now: observedAt,
-							windowSeconds,
-							connectedAt,
-							segmentLengthSec: target.segmentLengthSec,
-						})
-					) {
-						oldestMedia = Math.min(oldestMedia, modified);
-						latestMedia = Math.max(latestMedia, modified);
-					}
+					if (isSegment) media.push({ number, modified });
 				}
-				if (
-					Number.isFinite(latestMedia) &&
-					initAt <= oldestMedia &&
-					(!result.nextCursor || !target.initSegmentNameTemplate)
-				) {
+				if (!result.nextCursor) {
+					// Lexicographic pages can put an earlier contiguous segment
+					// after the literal init and an apparently usable suffix.
+					const at = now();
+					const run = newestContiguousRun(
+						media
+							.filter(({ modified }) =>
+								eligibleLiveSegment(modified, {
+									now: at,
+									windowSeconds,
+									connectedAt,
+									segmentLengthSec: target.segmentLengthSec,
+								}),
+							)
+							.sort((a, b) => a.number - b.number),
+					);
+					if (!run[0] || initAt > run[0].modified)
+						return uncertain ? "unobservable" : "awaiting";
 					// A slow sibling listing or lock can age the last known segment
 					// out of this request. The lower window bound is inclusive.
+					const latestMedia = Math.max(...run.map((item) => item.modified));
 					expiresAt = Math.min(
 						expiresAt,
 						latestMedia + windowSeconds * 1000 + 1,
 					);
 					return "ready";
 				}
-				if (!result.nextCursor) return uncertain ? "unobservable" : "awaiting";
 				if (cursors.has(result.nextCursor)) return "unobservable";
 				cursors.add(result.nextCursor);
 				cursor = result.nextCursor;

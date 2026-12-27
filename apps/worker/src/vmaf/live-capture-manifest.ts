@@ -14,6 +14,9 @@ import { pinObject } from "./live-capture-version";
 
 const manifestInstant = z.iso
 	.datetime({ offset: true })
+	// Date.parse truncates significant fractions beyond milliseconds.
+	// Trailing zeroes in a high-precision representation are harmless.
+	.refine((value) => !/\.\d{3}0*[1-9]/.test(value))
 	.transform((value) => Date.parse(value))
 	.pipe(z.number());
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -76,6 +79,15 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 		}
 	>();
 	for (const line of lines) {
+		if (
+			line.startsWith("#EXT-X-BYTERANGE:") ||
+			(line.startsWith("#EXT-X-MAP:") && /[:,]\s*BYTERANGE\s*=/.test(line))
+		) {
+			// This reader downloads whole objects. No byte offset can be
+			// mapped to the first decoded picture of a partial object.
+			clip.selection.timing.reasons.push("capture-hls-unmapped");
+			throw Error("Unsupported HLS byte range");
+		}
 		if (line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) {
 			const value = line.slice("#EXT-X-DISCONTINUITY-SEQUENCE:".length);
 			if (
@@ -87,10 +99,12 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 			epoch = Number(value);
 		} else if (line === "#EXT-X-DISCONTINUITY") epoch++;
 		else if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
-			if (dateTime !== undefined) throw Error("Ambiguous HLS program time");
-			dateTime = manifestInstant.parse(
+			// A bad date invalidates the clock, not the GAP flags, epoch or
+			// membership. Another rendition or DASH timeline cannot waive these.
+			const tag = manifestInstant.safeParse(
 				line.slice("#EXT-X-PROGRAM-DATE-TIME:".length),
 			);
+			dateTime = dateTime === undefined && tag.success ? tag.data : Number.NaN;
 		} else if (line.startsWith("#EXTINF:")) {
 			const duration = Number(line.slice("#EXTINF:".length).split(",")[0]);
 			if (!Number.isFinite(duration) || duration <= 0 || media)
@@ -137,7 +151,7 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 	let end: number | undefined;
 	let latest: number | undefined;
 	let programOriginMs: number | undefined;
-	let conflict = false;
+	let latestProgramOriginMs: number | undefined;
 	let next: number | undefined;
 	const initKey = clip.container === "FMP4" ? clip.objects[0]?.key : undefined;
 	for (const object of clip.objects.toReversed()) {
@@ -156,12 +170,11 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 		// Upload timestamps and playlist durations cannot anchor an airing.
 		if (entry.dateTime !== undefined && object.ptsStartSec !== undefined) {
 			const anchor = entry.dateTime - object.ptsStartSec * 1000;
-			if (
-				programOriginMs !== undefined &&
-				Math.abs(programOriginMs - anchor) > 1
-			)
-				conflict = true;
 			programOriginMs = Math.min(programOriginMs ?? Infinity, anchor);
+			latestProgramOriginMs = Math.max(
+				latestProgramOriginMs ?? -Infinity,
+				anchor,
+			);
 		}
 		latest = entry.epoch;
 		next = entry.order;
@@ -174,7 +187,8 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 		start,
 		end,
 		epoch: String(latest),
-		programOriginMs: conflict ? Number.NaN : programOriginMs,
+		programOriginMs,
+		latestProgramOriginMs,
 	};
 }
 
@@ -547,6 +561,7 @@ export async function captureManifestBounds(
 	browser: ObjectStorageBrowser,
 ) {
 	const bounds: CaptureCoverage = { epochs: new Map() };
+	let unresolved = false;
 	const mirror = plan.deliveryMirrors?.some(
 		(leg) => leg.outputKey === target.outputKey,
 	);
@@ -578,6 +593,7 @@ export async function captureManifestBounds(
 				end: number;
 				shift?: number;
 				programOriginMs?: number;
+				latestProgramOriginMs?: number;
 			} | null =
 				manifest.kind === "DASH"
 					? await dashBounds(text, key, clip)
@@ -595,26 +611,30 @@ export async function captureManifestBounds(
 			}
 			const anchor = range.programOriginMs;
 			if (anchor !== undefined) {
-				const previous = bounds.programOriginMs;
-				bounds.programOriginMs =
-					previous === undefined
-						? anchor
-						: Math.abs(previous - anchor) > 1
-							? Number.NaN
-							: Math.min(previous, anchor);
+				// Compare the complete span, not consecutive differences. A
+				// one-millisecond drift per fragment accumulates over a run.
+				bounds.programOriginMs = Math.min(
+					bounds.programOriginMs ?? Infinity,
+					anchor,
+				);
+				bounds.latestProgramOriginMs = Math.max(
+					bounds.latestProgramOriginMs ?? -Infinity,
+					range.latestProgramOriginMs ?? anchor,
+				);
 			}
 			bounds.epochs.set(manifest.key, range.epoch);
 			bounds.start = Math.max(bounds.start ?? -Infinity, range.start);
 			bounds.end = Math.min(bounds.end ?? Infinity, range.end);
 		} catch {
-			// A malformed sibling must not erase known exclusions.
+			unresolved = true;
 			clip.selection.timing.reasons.push("capture-manifest-unknown");
 		}
 	}
-	if (
-		!bounds.epochs.size &&
-		!clip.selection.timing.reasons.includes("capture-manifest-unknown")
-	)
+	// A verified clock from one protocol says nothing about exclusions
+	// in an unresolved sibling. Keep proved trims but withhold its scores.
+	if (unresolved && bounds.epochs.size)
+		clip.selection.timing.reasons.push("capture-manifest-unmapped");
+	if (!bounds.epochs.size && !unresolved)
 		throw Error("Unknown capture manifest");
 	return bounds;
 }

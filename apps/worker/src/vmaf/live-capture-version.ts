@@ -32,7 +32,10 @@ export function pinObject(head: ObjectIdentity): PinnedRead | undefined {
 			throw Error("Live capture object generation is not exactly addressable");
 		expect.generation = head.generation;
 	}
-	if (head.etag?.trim() && !head.etag.startsWith("W/")) expect.etag = head.etag;
+	// If-Match: * is an existence test and a weak tag cannot pin bytes.
+	const etag = head.etag?.trim();
+	if (etag && etag !== "*" && !etag.startsWith("W/") && !etag.includes(","))
+		expect.etag = head.etag;
 	if (head.versionId?.trim() && head.versionId !== "null")
 		expect.versionId = head.versionId;
 	if (!Object.keys(expect).length) return undefined;
@@ -54,8 +57,7 @@ export async function freezeObject(
 	// Otherwise a replacement after LIST can inherit the older timestamp.
 	if (
 		admitted &&
-		(!pinned ||
-			(!head?.lastModified && (!listed?.etag || listed.etag.startsWith("W/"))))
+		(!pinned || (!head?.lastModified && (!listed?.etag || !pinned.expect.etag)))
 	)
 		throw Error("Live capture cannot pin the admitted object for reading");
 	if (

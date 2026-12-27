@@ -225,6 +225,118 @@ describe("Live capture readiness at the request boundary", () => {
 		).toBe(kind);
 	});
 
+	it.each([
+		["isolated old segment", 1, "ready"],
+		["earlier contiguous segment on page two", 2, "awaiting"],
+	] as const)("checks the literal init against the first segment of the newest run (%s)", async (_name, earlier, kind) => {
+		const fmp4 = {
+			...plan,
+			muxings: plan.muxings.map((mux) => ({
+				...mux,
+				kind: "FMP4",
+				segmentNaming: "segment_%number%.m4s",
+				initSegmentName: "init.mp4",
+			})),
+		} as LiveChannelPlan;
+		const list = vi.fn(
+			async ({ prefix, cursor }: { prefix?: string; cursor?: string }) => ({
+				prefixes: [],
+				objects: cursor
+					? [object(`${prefix}segment_${earlier}.m4s`, now - 20_000)]
+					: [
+							object(`${prefix}init.mp4`, now - 15_000),
+							object(`${prefix}segment_4.m4s`, now - 2_000),
+							object(`${prefix}segment_3.m4s`, now - 8_000),
+						],
+				...(cursor ? {} : { nextCursor: "more" }),
+			}),
+		);
+		expect(
+			(
+				await checkLiveCaptureReadiness(
+					fmp4,
+					airing,
+					async () => browser(list),
+					() => now,
+				)
+			).kind,
+		).toBe(kind);
+		expect(list).toHaveBeenCalledTimes(4);
+	});
+	it("ignores a disconnected prefix before a replacement init in one page", async () => {
+		const cmaf = structuredClone(plan);
+		cmaf.muxings = cmaf.muxings.map((m) => ({
+			key: m.key,
+			streamKey: m.streamKey,
+			destination: m.destination,
+			kind: "CMAF",
+			segmentLength: 6,
+			segmentNaming: "segment_%number%.m4s",
+			initSegmentName: "init.mp4",
+		}));
+		const driver = browser(async ({ prefix }) => ({
+			prefixes: [],
+			objects: [
+				object(`${prefix}segment_1.m4s`, now - 20_000),
+				object(`${prefix}init.mp4`, now - 15_000),
+				object(`${prefix}segment_3.m4s`, now - 8_000),
+				object(`${prefix}segment_4.m4s`, now - 2_000),
+			],
+		}));
+		expect(
+			(
+				await checkLiveCaptureReadiness(
+					cmaf,
+					airing,
+					async () => driver,
+					() => now,
+				)
+			).kind,
+		).toBe("ready");
+	});
+	it.each([
+		["segment_1.ts", "unobservable"],
+		["metadata.json", "unobservable"],
+		["nested/segment_1.ts", "ready"],
+	] as const)("mirrors the worker's duplicate-key boundary across listing pages (%s)", async (key, kind) => {
+		const driver = browser(async ({ prefix, cursor }) => ({
+			prefixes: [],
+			objects: cursor
+				? [object(`${prefix}${key}`, now + 5000)]
+				: [object(`${prefix}segment_2.ts`), object(`${prefix}${key}`)],
+			...(cursor ? {} : { nextCursor: "more" }),
+		}));
+		expect(
+			(
+				await checkLiveCaptureReadiness(
+					plan,
+					airing,
+					async () => driver,
+					() => now,
+				)
+			).kind,
+		).toBe(kind);
+	});
+	it("withholds a partial listing at the page cap even when an early media object is current", async () => {
+		const list = vi.fn(
+			async ({ prefix, cursor }: { prefix?: string; cursor?: string }) => ({
+				prefixes: [],
+				objects: cursor ? [] : [object(`${prefix}segment_1.ts`)],
+				nextCursor: String(Number(cursor ?? 0) + 1),
+			}),
+		);
+		expect(
+			(
+				await checkLiveCaptureReadiness(
+					plan,
+					airing,
+					async () => browser(list),
+					() => now,
+				)
+			).kind,
+		).toBe("unobservable");
+		expect(list).toHaveBeenCalledTimes(20);
+	});
 	it("keeps paging when all current-run media on the first page predate the confirmed push", async () => {
 		const list = vi.fn(
 			async ({ prefix, cursor }: { prefix?: string; cursor?: string }) => ({

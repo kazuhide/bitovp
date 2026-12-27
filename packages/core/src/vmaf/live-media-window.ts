@@ -29,3 +29,17 @@ export function eligibleLiveSegment(
 		modified - window.segmentLengthSec * 1000 >= window.connectedAt
 	);
 }
+
+/** Longest consecutive suffix of the eligible media, sorted by segment number.
+ * Earlier runs before a gap cannot contribute to the selected capture. */
+export function newestContiguousRun<T extends { number: number }>(
+	sorted: readonly T[],
+): T[] {
+	for (let i = sorted.length - 1; i > 0; i--) {
+		const current = sorted[i];
+		const previous = sorted[i - 1];
+		if (!current || !previous || current.number !== previous.number + 1)
+			return sorted.slice(i);
+	}
+	return sorted.slice();
+}

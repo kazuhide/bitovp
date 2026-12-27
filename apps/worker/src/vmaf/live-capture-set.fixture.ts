@@ -167,6 +167,7 @@ export function fixture(
 			fallbackCount: 5,
 		});
 	return {
+		plan,
 		jobDir,
 		capture,
 		data,

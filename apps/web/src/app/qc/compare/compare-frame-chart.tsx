@@ -25,6 +25,17 @@ import type { CompareSeries } from "./compare-client";
  */
 type MergedPoint = { frameNum: number } & Record<string, number | undefined>;
 
+/** A Live sample can start inside a VOD frame. Keep the chart's fractional
+ * position and seek the player to the frame containing that instant. */
+export function comparisonSeekFrame(label: unknown) {
+	if (typeof label !== "number" && (typeof label !== "string" || !label.trim()))
+		return undefined;
+	const position = Number(label);
+	return Number.isFinite(position) && position >= 0
+		? Math.floor(position)
+		: undefined;
+}
+
 type FrameSeries = {
 	key: string;
 	result: Pick<VmafResultDetail, "frames" | "live" | "comparison">;
@@ -110,10 +121,8 @@ export function CompareFrameChart({
 				<LineChart
 					data={data}
 					onClick={(state) => {
-						if (state?.activeLabel === undefined || state.activeLabel === null)
-							return;
-						const frame = Number(state.activeLabel);
-						if (Number.isInteger(frame) && frame >= 0) onFrameSelect?.(frame);
+						const frame = comparisonSeekFrame(state?.activeLabel);
+						if (frame !== undefined) onFrameSelect?.(frame);
 					}}
 					margin={{ top: 8, right: 16, bottom: 8, left: 0 }}
 				>

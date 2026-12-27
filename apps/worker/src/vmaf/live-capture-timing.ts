@@ -139,6 +139,7 @@ export async function measurePresentation(
 export type CaptureCoverage = {
 	/** Wall time of raw PTS zero. Derived from the selected manifest epoch. */
 	programOriginMs?: number;
+	latestProgramOriginMs?: number;
 	empty?: boolean;
 	start?: number;
 	end?: number;
@@ -204,6 +205,7 @@ export function sealCaptureTiming(
 		reasons.has("capture-hls-gap") ||
 		reasons.has("capture-hls-unmapped") ||
 		reasons.has("capture-dash-unmapped") ||
+		reasons.has("capture-manifest-unmapped") ||
 		end <= start;
 	if (disjoint) reasons.add("capture-disjoint");
 	for (const clip of results.values()) {

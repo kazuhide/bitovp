@@ -9,6 +9,7 @@ import {
 	eligibleLiveSegment,
 	type LiveCaptureTarget,
 	type LiveChannelPlan,
+	newestContiguousRun,
 	vmafSourceFor,
 } from "@bitovp/core";
 import {
@@ -124,19 +125,6 @@ export type WindowSelection = {
 	segments: DiscoveredSegment[];
 	selection: CaptureSelection;
 };
-
-/** The longest run of consecutive numbers ending at the LAST segment. */
-function newestContiguousRun(sorted: DiscoveredSegment[]): DiscoveredSegment[] {
-	let start = sorted.length - 1;
-	while (
-		start > 0 &&
-		(sorted[start - 1] as DiscoveredSegment).number ===
-			(sorted[start] as DiscoveredSegment).number - 1
-	) {
-		start -= 1;
-	}
-	return sorted.slice(Math.max(0, start));
-}
 
 function isContiguous(sorted: DiscoveredSegment[]): boolean {
 	for (let i = 1; i < sorted.length; i++) {
@@ -523,6 +511,12 @@ async function freezeRendition(
 		wanted.unshift({ key: candidates[0] });
 	}
 	const byKey = new Map(listed.map((item) => [item.key, item]));
+	// A paginated listing can straddle a rewrite. A last-wins lookup could
+	// otherwise pin a different row than the one admitted by its write time.
+	if (args.attempt && byKey.size !== listed.length)
+		throw Error(
+			"Live capture found a repeated object key across listing pages",
+		);
 	const objects: FrozenObject[] = [];
 	const reasons: string[] = [];
 	if (uncertainSequence) reasons.push("capture-ambiguous-sequence");
@@ -751,11 +745,15 @@ async function captureAll(
 					// to media actually presented within the admitted attempt.
 					const range = coverage.get(target.renditionKey);
 					const origin = range?.programOriginMs;
+					const latestOrigin = range?.latestProgramOriginMs;
 					const timing = clip.selection.timing;
 					if (
 						!range ||
 						origin === undefined ||
 						!Number.isFinite(origin) ||
+						latestOrigin === undefined ||
+						!Number.isFinite(latestOrigin) ||
+						latestOrigin - origin > 1 ||
 						timing.ptsStartSec === undefined
 					) {
 						timing.reasons.push("capture-attempt-clock-unknown");
@@ -771,7 +769,7 @@ async function captureAll(
 						);
 						range.end = Math.min(
 							range.end ?? Infinity,
-							(args.now - origin) / 1000,
+							(args.now - latestOrigin) / 1000,
 						);
 					}
 				}

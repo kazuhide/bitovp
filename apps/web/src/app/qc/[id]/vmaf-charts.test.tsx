@@ -3,7 +3,10 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { cloneElement, isValidElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderLocalized as renderL } from "@/test/render";
-import { mergeComparisonFrames } from "../compare/compare-frame-chart";
+import {
+	comparisonSeekFrame,
+	mergeComparisonFrames,
+} from "../compare/compare-frame-chart";
 import {
 	renditionColor,
 	sortedRenditions,
@@ -393,6 +396,16 @@ describe("FrameChart", () => {
 		expect(
 			mergeComparisonFrames(series.slice(1)).map((p) => p.frameNum),
 		).toEqual([12, 30]);
+	});
+	it("seeks the active VOD frame containing a fractional Live point", () => {
+		const live = timedResult("a", 30, [0, 16, 30], 5);
+		const series = [{ key: "live", result: live }];
+		const x = mergeComparisonFrames(series, series, 24)[1]?.frameNum;
+		expect(x).toBe(12.8);
+		expect(comparisonSeekFrame(x)).toBe(12);
+		expect(comparisonSeekFrame("24")).toBe(24);
+		for (const invalid of [null, undefined, -1, NaN, Infinity, ""])
+			expect(comparisonSeekFrame(invalid)).toBeUndefined();
 	});
 	it("preserves the VOD playback frame on mixed Live and VOD charts", () => {
 		const live = timedResult("a", 30, [0, 1, 15], 5);

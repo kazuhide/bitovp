@@ -106,6 +106,7 @@ const stateSchema = z.object({
 type SubmissionState = z.infer<typeof stateSchema>;
 type PendingCreation = z.infer<typeof pendingSchema>;
 const inFlight = new WeakMap<object, Map<string, Promise<unknown>>>();
+const freshBase = () => ({ id: crypto.randomUUID(), createdAt: Date.now() });
 
 /** Persist only request digests and random seed metadata, never plans or credentials.
  * Each browser tab owns its session storage; independent tabs create independent intents.
@@ -520,10 +521,13 @@ export function createSubmissionClient(
 		},
 		getSeed(): CreationSeed {
 			const state = read();
-			if (!state.formSeed) {
-				const source = state.pending[0] ??
-					state.base ?? { id: crypto.randomUUID(), createdAt: Date.now() };
-				state.formSeed = { id: source.id, createdAt: source.createdAt };
+			if (!state.formSeed || (template && !state.base)) {
+				// A successful launch retires its base even if another receipt
+				// keeps the form's name and date. Never derive a new preview
+				// from that retired base. Exact retries use their stored nonce.
+				if (template) state.base ??= freshBase();
+				const source = state.pending[0] ?? state.base ?? freshBase();
+				state.formSeed ??= { id: source.id, createdAt: source.createdAt };
 				if (!state.base && state.pending.length === 0)
 					state.base = state.formSeed;
 				write(state);
@@ -550,7 +554,7 @@ export function createSubmissionClient(
 				if (active) return active as Promise<T>;
 				const initial = read();
 				if (!initial.base) {
-					initial.base = { id: crypto.randomUUID(), createdAt: Date.now() };
+					initial.base = freshBase();
 					write(initial);
 				}
 				const base = initial.base;

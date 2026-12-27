@@ -1839,6 +1839,7 @@ export {
 } from "./vmaf/command";
 export * from "./vmaf/hdr";
 export * from "./vmaf/hls-source";
+export * from "./vmaf/live-scoring";
 export type {
 	LiveCaptureTarget,
 	LiveSegmentKind,

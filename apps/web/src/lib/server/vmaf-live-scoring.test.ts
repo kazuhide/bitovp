@@ -20,11 +20,14 @@ it("rejects the wrong compressed series even if its matching checksum travels wi
 		},
 	};
 	expect(
-		liveScoreReader(a.pooled, a.pooled.live.scoring.framesGzipSha256).summary()
-			.status,
+		liveScoreReader(
+			a.pooled,
+			a.pooled.live.scoring.framesGzipSha256,
+			"FINISHED",
+		).summary().status,
 	).toBe("comparable");
 	for (const blob of [checksum, b.framesGzip]) {
-		const reader = liveScoreReader(mixed, blob);
+		const reader = liveScoreReader(mixed, blob, "FINISHED");
 		expect(reader.summary().status).toBe("unknown");
 		expect(reader.pooled).toBeNull();
 	}
@@ -57,7 +60,7 @@ function fixture(
 }
 async function inspect(raw: unknown, frames: VmafFrame[], cap = 1500) {
 	const blob = gzipSync(JSON.stringify(frames));
-	const reader = liveScoreReader(raw);
+	const reader = liveScoreReader(raw, blob, "FINISHED");
 	const chart = await readVmafChartData(
 		blob,
 		cap,
@@ -68,6 +71,7 @@ async function inspect(raw: unknown, frames: VmafFrame[], cap = 1500) {
 	const job = {
 		id: "job",
 		mode: "LIVE",
+		status: "FINISHED",
 		model: "model",
 		results: [{ id: "r", renditionRef: {}, pooled: raw }],
 	};
@@ -98,6 +102,7 @@ describe("Live scoring evidence", () => {
 			startedAt: "2026-12-27T00:00:01.000Z",
 			completedAt: "2026-12-27T00:00:02.000Z",
 			versionVerified: true,
+			decodedFrames: 6,
 			ptsStartSec: 9.9,
 			ptsEndSec: 10.1,
 			presentationShiftSec: -0.05,
@@ -111,6 +116,19 @@ describe("Live scoring evidence", () => {
 		};
 		const live = {
 			...liveScoreRow().pooled.live,
+			segments: [
+				{
+					index: 0,
+					frameStart: 0,
+					frameEnd: 3,
+					offset: 0,
+					confidence: 1,
+					comparableFrames: 2,
+					included: true,
+					isolatedFrame: valid ? 0 : -1,
+					internal: "private-object",
+				},
+			],
 			captureSelection: {
 				mode: "window",
 				contiguous: true,
@@ -131,6 +149,20 @@ describe("Live scoring evidence", () => {
 		);
 		expect(json.live?.captureSelection?.timing).toEqual(
 			valid ? timing : undefined,
+		);
+		expect(json.live?.segments[0].isolatedFrame).toBe(valid ? 0 : undefined);
+		const invalidDecoded = publicLiveAlignment({
+			...live,
+			captureSelection: {
+				...live.captureSelection,
+				timing: { ...timing, decodedFrames: 0 },
+			},
+		});
+		expect(
+			invalidDecoded?.captureSelection?.timing?.decodedFrames,
+		).toBeUndefined();
+		expect(invalidDecoded?.captureSelection?.timing?.versionVerified).toBe(
+			true,
 		);
 		expect(JSON.stringify([alignment, json])).not.toContain("private-object");
 	});

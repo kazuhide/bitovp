@@ -1032,6 +1032,24 @@ response, `frames`, `frameCount`, the distribution and the worst frame
 refer to samples accepted for aggregation. The chart may downsample
 those samples. Use the export for exact frame-level analysis.
 
+- Check `jobStatus` at the top level of a Live JSON export or in the last
+  column of its CSV. Only a `FINISHED` capture can publish a pooled score.
+  For other states, `job-not-finished` keeps candidate readings in diagnostics.
+  Only compare finished rows with `scoring.status=comparable` (CSV `status`).
+- A single extreme picture can obscure an otherwise clear match. When
+  both halves and the full segment independently confirm the same phase
+  without that picture, `isolated-frame-alignment` marks a reference estimate.
+  The zero-based `live.segments[].isolatedFrame` is omitted only from alignment.
+  Its actual score still counts if sampled and inside the verified interval.
+- `live.captureSelection.timing.decodedFrames` counts decoded output pictures
+  before conversion to the scoring frame rate. `capture-frame-rate-conversion`
+  means a dropped or repeated frame is possible, even if totals agree.
+  The row is reference-only. The normal sampling counts below use the
+  scoring grid after conversion.
+- Missing or unreadable stored readings affect only that rendition.
+  In detail and JSON exports, `diagnosticFrameCount` is null for such rows.
+  In CSV, a row with no frame number or scores carries the issue
+  `missing-frame-data` or `invalid-frame-data`. No partial series is published.
 - `scoring.status` is `comparable` for verified samples, `reference` for
   estimates with limitations, `unavailable` when no score can be reported
   or `unknown` for historical decisions without sufficient evidence.

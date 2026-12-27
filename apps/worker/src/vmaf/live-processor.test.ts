@@ -100,10 +100,13 @@ function livePlan(presetConfiguration?: string): Record<string, unknown> {
 	};
 }
 
-/** Canned signalstats stdout: one block per signature value (as YAVG, no YDIF). */
+/** Canned signalstats stdout: one complete block per signature value. */
 function signalstats(values: number[]): string {
 	return `${values
-		.map((v, i) => `frame:${i}\nlavfi.signalstats.YAVG=${v}`)
+		.map(
+			(v, i) =>
+				`frame:${i} pts:${i} pts_time:${i / 30}\nlavfi.signalstats.YAVG=${v}\nlavfi.signalstats.YDIF=0`,
+		)
 		.join("\n")}\n`;
 }
 
@@ -1245,6 +1248,37 @@ describe("createLiveVmafProcessor", () => {
 		expect(raw).toHaveLength(5);
 	});
 
+	it("keeps a single black frame in the observed minimum when both halves independently confirm its phase", async () => {
+		const src = Array.from(
+			{ length: 72 },
+			(_, i) => 90 + Math.sin(i * i + 7 * i),
+		);
+		const t = setup({
+			sourceSig: src,
+			distortedSig: src.with(24, 16),
+			clockedSegmentFrames: 24,
+			vmafScores: src.map((_, i) => (i === 24 ? 0 : 96)),
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		expect(t.results[0]?.pooled).toMatchObject({
+			min: 0,
+			worstFrame: { frameNum: 24 },
+			live: {
+				segments: expect.arrayContaining([
+					expect.objectContaining({
+						isolatedFrame: 24,
+						offset: 0,
+						included: true,
+					}),
+				]),
+				scoring: {
+					included: 72,
+					status: "reference",
+					issues: expect.arrayContaining(["isolated-frame-alignment"]),
+				},
+			},
+		});
+	});
 	it("retains a rejected black segment for diagnosis, excluding it from all pooled metrics", async () => {
 		const sourceSig = [
 			10, 80, 30, 60, 20, 70, 40, 50, 32, 86, 55, 1, 69, 75, 41, 84, 28, 6,

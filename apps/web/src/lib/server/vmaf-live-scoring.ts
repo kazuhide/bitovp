@@ -10,7 +10,10 @@ import {
 	type VmafFrame,
 } from "@bitovp/core";
 import { z } from "zod";
-import type { LiveReportMetadata } from "@/app/qc/vmaf-shared";
+import {
+	type LiveReportMetadata,
+	unsealedLiveScoring,
+} from "@/app/qc/vmaf-shared";
 
 export type LiveScoreSummary =
 	| ReturnType<typeof publicLiveScoring>
@@ -35,6 +38,7 @@ const captureTiming = z.object({
 	startedAt: captureInstant,
 	completedAt: captureInstant,
 	versionVerified: z.boolean(),
+	decodedFrames: z.int().positive().optional().catch(undefined),
 	ptsStartSec: z.number().optional(),
 	ptsEndSec: z.number().optional(),
 	presentationShiftSec: z.number().optional(),
@@ -88,6 +92,7 @@ const alignment = z.object({
 				confidence: z.number(),
 				comparableFrames: z.number(),
 				comparableAtWindowOffset: z.number().optional(),
+				isolatedFrame: z.int().nonnegative().optional().catch(undefined),
 				included: z.boolean(),
 			}),
 		)
@@ -100,8 +105,6 @@ const alignment = z.object({
 		.object({ segments: z.array(z.number()), frames: z.number() })
 		.optional(),
 	pooledWithoutAlignment: z.boolean().optional(),
-	includedFrames: z.number().optional(),
-	unscoredFrames: z.number().optional(),
 	referenceRuns: z.array(offsetRange).optional(),
 	measuredPeriodFrames: z.number().nullable().optional(),
 	captureSelection: z
@@ -152,8 +155,10 @@ const metrics = values.extend({
  * bytes and also stream every sample before publishing any scores. */
 export function liveScoreReader(
 	raw: unknown,
-	blob?: Uint8Array | string | null,
+	blob: Uint8Array | string | null | undefined,
+	jobStatus: string | undefined,
 ) {
+	const sealed = jobStatus === "FINISHED";
 	const meta = (
 		raw as {
 			live?: {
@@ -165,6 +170,7 @@ export function liveScoreReader(
 	const historical = meta?.pooledWithoutAlignment === true;
 	const stored: PooledMetrics | undefined = metrics.safeParse(raw).data;
 	let evidence = liveScoringOf(raw);
+	let frameIssue = blob === null ? "missing-frame-data" : undefined;
 	let issue = historical
 		? "pooled-without-alignment"
 		: meta?.scoring == null
@@ -175,9 +181,9 @@ export function liveScoreReader(
 		issue = "inconsistent-scoring-evidence";
 	}
 	if (evidence && !matchesLiveSummary(evidence, stored)) invalidate();
-	if (evidence && blob !== undefined) {
+	if (evidence) {
 		const checksum =
-			typeof blob === "string" || blob === null
+			typeof blob === "string" || blob == null
 				? blob
 				: createHash("sha256").update(blob).digest("hex");
 		// A full streaming reader can also verify a series by its ordered
@@ -206,7 +212,8 @@ export function liveScoreReader(
 	let max = Number.NEGATIVE_INFINITY;
 	function observe(frame: VmafFrame) {
 		if (
-			!Number.isFinite(frame.vmaf) ||
+			!Number.isFinite(frame?.vmaf) ||
+			(frame.psnr !== undefined && !Number.isFinite(frame.psnr)) ||
 			!Number.isSafeInteger(frame.frameNum) ||
 			frame.frameNum < 0
 		)
@@ -241,7 +248,9 @@ export function liveScoreReader(
 		)
 			invalidate();
 	}
-	function summary(): LiveScoreSummary {
+	function rowSummary(): LiveScoreSummary {
+		if (frameIssue)
+			return { version: null, status: "unknown", issues: [frameIssue] };
 		if (!evidence)
 			return {
 				version: null,
@@ -254,8 +263,13 @@ export function liveScoreReader(
 			issues: summary.issues.map(issueCode),
 		};
 	}
+	function summary() {
+		const row = rowSummary();
+		return sealed ? row : unsealedLiveScoring(row);
+	}
 	function decision(frameNum: number) {
-		const reason = liveFrameReason(evidence, frameNum);
+		const raw = liveFrameReason(evidence, frameNum);
+		const reason = !sealed && raw === "included" ? "unknown" : raw;
 		return {
 			reason,
 			included: reason === "unknown" ? null : reason === "included",
@@ -281,14 +295,29 @@ export function liveScoreReader(
 		summary,
 		decision,
 		diagnostic,
+		unreadable() {
+			invalidate();
+			frameIssue = "invalid-frame-data";
+		},
+		get diagnosticFrameCount() {
+			return frameIssue ? null : total;
+		},
 		get alignment() {
-			return publicLiveAlignment(meta);
+			// The old alignment block duplicates the scoring counts. Never let
+			// stale or unsealed values bypass the public decision.
+			const alignment = publicLiveAlignment(meta);
+			if (!alignment || !sealed || !evidence) return alignment;
+			return {
+				...alignment,
+				includedFrames: evidence.included,
+				unscoredFrames: evidence.total - evidence.scored,
+			};
 		},
 		get pooled() {
-			return evidence?.included && stored ? stored : null;
+			return sealed && evidence?.included && stored ? stored : null;
 		},
 		get diagnosticPooled() {
-			return !evidence?.included ? stored : undefined;
+			return !sealed || !evidence?.included ? stored : undefined;
 		},
 	};
 }

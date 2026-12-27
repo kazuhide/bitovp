@@ -34,6 +34,26 @@ export async function* iterateFrames(
 		yield value as VmafFrame;
 }
 
+/** First pass only. Never publish a prefix if a Live series fails to decode.
+ * Keep storage reads and response writes outside this per-blob boundary. */
+export async function* scanVmafFrames(
+	blob: Uint8Array,
+	signal?: AbortSignal,
+	live?: LiveScoreReader,
+): AsyncGenerator<VmafFrame> {
+	if (!live) return yield* iterateFrames(blob, signal);
+	try {
+		for await (const frame of iterateFrames(blob, signal)) {
+			live.observe(frame);
+			yield frame;
+		}
+	} catch (error) {
+		signal?.throwIfAborted();
+		if (error instanceof Error && error.name === "AbortError") throw error;
+		live.unreadable();
+	}
+}
+
 export async function* iterateBandingFrames(
 	blob: Uint8Array,
 	signal?: AbortSignal,
@@ -294,7 +314,7 @@ export async function readVmafChartData(
 	frameCount: number;
 	distribution: VmafScoreDistribution | null;
 	diagnosticFrames?: ChartFrame[];
-	diagnosticFrameCount?: number;
+	diagnosticFrameCount?: number | null;
 }> {
 	if (cap < 1) throw new Error("downsampleFrames cap must be >= 1");
 	let frameCount = 0;
@@ -302,13 +322,12 @@ export async function readVmafChartData(
 	let min = Number.POSITIVE_INFINITY;
 	let max = Number.NEGATIVE_INFINITY;
 	let mean = 0;
-	for await (const frame of iterateFrames(blob, signal)) {
+	for await (const frame of scanVmafFrames(blob, signal, live)) {
 		if (typeof frame.vmaf !== "number" || !Number.isFinite(frame.vmaf))
 			throw new Error("Invalid persisted VMAF score");
 		observePosition?.(frame.frameNum);
 		if (live) {
 			diagnosticFrameCount++;
-			live.observe(frame);
 			if (!live.decision(frame.frameNum).included) continue;
 		}
 		frameCount++;
@@ -321,6 +340,14 @@ export async function readVmafChartData(
 	}
 	if (live) {
 		live.finish();
+		if (live.diagnosticFrameCount === null)
+			return {
+				frames: [],
+				frameCount: 0,
+				distribution: null,
+				diagnosticFrames: [],
+				diagnosticFrameCount: null,
+			};
 		if (!live.pooled) frameCount = 0;
 		// The first pass checked the same ordered sum used by computePooled.
 		else mean = live.pooled.mean;

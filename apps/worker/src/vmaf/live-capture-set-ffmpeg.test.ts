@@ -97,6 +97,13 @@ describe.skipIf(!hasMediaTools())(
 			expect(liveCaptureMask(b.selection, 25, 75).include).toEqual(
 				Array.from({ length: 75 }, (_, i) => i < 25),
 			);
+			expect(b.selection.timing.decodedFrames).toBe(75);
+			expect(liveCaptureMask(b.selection, 25, 75).reasons).not.toContain(
+				"capture-frame-rate-conversion",
+			);
+			expect(liveCaptureMask(b.selection, 15, 45).reasons).toContain(
+				"capture-frame-rate-conversion",
+			);
 			t.data.set(`out/b/s4.${ext}`, readFileSync(join(jobDir, `s0.${ext}`)));
 			const replayed = await t.capture();
 			expect(

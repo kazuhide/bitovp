@@ -46,7 +46,9 @@ vi.mock("recharts", async () => {
 import { VmafReport } from "./[id]/vmaf-report";
 import { VmafLabClient } from "./vmaf-lab-client";
 import {
+	comparableMeans,
 	comparableRows,
+	reportRows,
 	sortedRenditions,
 	type VmafJobDetail,
 	type VmafJobListItem,
@@ -144,6 +146,28 @@ describe("VmafReport", () => {
 		expect(sortedRenditions(comparableRows(job))).toMatchObject([
 			{ index: 1, result: { id: "b" } },
 		]);
+		// A cached response from an older server may publish unsealed rows.
+		for (const status of ["RUNNING", "ERROR"] as const) {
+			const partial = { ...job, status };
+			expect(comparableRows(partial)).toEqual([]);
+			expect(reportRows(partial)[1]).toMatchObject({
+				pooled: null,
+				frames: [],
+				scoring: { status: "unavailable" },
+			});
+			expect(
+				comparableMeans({
+					...partial,
+					kind: undefined,
+					renditionMeans: [{ label: "cached", mean: 95 }],
+					liveResults: job.liveResults.map((r) => ({
+						label: r.id,
+						mean: r.pooled?.mean ?? null,
+						scoring: r.scoring,
+					})),
+				}),
+			).toEqual([]);
+		}
 	});
 	it.each([
 		"legacy",

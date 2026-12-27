@@ -266,7 +266,8 @@ export type LiveResultDetail = Omit<VmafResultDetail, "pooled"> & {
 		reason: LiveScoreReason | "unknown";
 		included: boolean | null;
 	})[];
-	diagnosticFrameCount: number;
+	/** Null when the stored series is missing or unreadable. */
+	diagnosticFrameCount: number | null;
 };
 
 /** Full detail payload for /qc/[id]. */
@@ -505,12 +506,47 @@ export function jobShortLabel(
 
 export type ReportRow = VmafResultDetail | LiveResultDetail;
 
+/** Workers persist each row before verifying the complete Live capture.
+ * Withhold membership until the job is sealed, including cached responses. */
+export function unsealedLiveScoring(
+	scoring: LiveScoreSummary,
+): LiveScoreSummary {
+	return {
+		version: null,
+		status: scoring.status === "unknown" ? "unknown" : "unavailable",
+		issues: [...new Set([...scoring.issues, "job-not-finished"])],
+	};
+}
+
 /** Old API responses have no reliable Live membership proof. Preserve the
  * alignment evidence but never infer a score, histogram or ranking from it. */
 export function reportRows(job: VmafJobDetail): ReportRow[] {
 	if (job.mode !== "LIVE") return job.results;
 	if (job.liveResults)
-		return job.liveResults.map((row, reportIndex) => ({ ...row, reportIndex }));
+		return job.liveResults.map((row, reportIndex) => {
+			if (job.status === "FINISHED" || !row.pooled)
+				return { ...row, reportIndex };
+			return {
+				...row,
+				reportIndex,
+				scoring: unsealedLiveScoring(row.scoring),
+				live: row.live && {
+					...row.live,
+					includedFrames: undefined,
+					unscoredFrames: undefined,
+				},
+				diagnosticPooled: row.pooled,
+				pooled: null,
+				frames: [],
+				frameCount: 0,
+				distribution: null,
+				diagnosticFrames: row.diagnosticFrames.map((frame) =>
+					frame.included
+						? { ...frame, included: null, reason: "unknown" as const }
+						: frame,
+				),
+			};
+		});
 	return job.results.map(
 		(r): LiveResultDetail => ({
 			...r,
@@ -530,6 +566,7 @@ export function reportRows(job: VmafJobDetail): ReportRow[] {
 }
 export function comparableRows(job: VmafJobDetail): VmafResultDetail[] {
 	if (job.mode !== "LIVE") return job.results;
+	if (job.status !== "FINISHED") return [];
 	return (
 		job.liveResults?.flatMap((row, reportIndex) =>
 			row.scoring.status === "comparable" && row.pooled
@@ -539,9 +576,8 @@ export function comparableRows(job: VmafJobDetail): VmafResultDetail[] {
 	);
 }
 export function comparableMeans(job: VmafJobListItem) {
-	return job.mode === "LIVE"
-		? liveComparableMeans(job.liveResults)
-		: job.renditionMeans;
+	if (job.mode !== "LIVE") return job.renditionMeans;
+	return job.status === "FINISHED" ? liveComparableMeans(job.liveResults) : [];
 }
 
 export function liveComparableMeans(rows: VmafJobListItem["liveResults"]) {

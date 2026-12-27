@@ -1,7 +1,12 @@
+// signalstats reports YAVG and YDIF in native code values. Measure both
+// signatures on the same grid, retaining Main 10 detail. The reference cuts
+// and libvmaf still read the original decoded pictures.
+export const LIVE_SIGNATURE_FORMAT = "format=yuv420p10le";
+
 // Matroska/TS with early audio can start the video a fraction of a slot
 // from zero. The scoring graph rebases video before its fps filter too.
 export function liveSignatureFilter(fps: number) {
-	return `setpts=PTS-STARTPTS,fps=${fps},signalstats,metadata=print:file=-`;
+	return `setpts=PTS-STARTPTS,${LIVE_SIGNATURE_FORMAT},fps=${fps},signalstats,metadata=print:file=-`;
 }
 
 // The fps filter sets a time base of exactly 1/fps. Integer N in that

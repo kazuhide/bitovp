@@ -662,7 +662,7 @@ function joinKey(prefix: string, name: string): string {
 /**
  * No rendition is scored while another is still being selected. The first
  * barrier fixes every ordered object list and selector. The second rechecks
- * current versions after *all* downloads, including earlier rungs' init files.
+ * media and init versions after every rendition's manifest has been pinned.
  * One failed rung leaves diagnostic scores available but invalidates comparison.
  */
 async function captureAll(
@@ -719,14 +719,11 @@ async function captureAll(
 				fail(rendition.target, error);
 			}
 		}
-		for (const { target, objects, browser, bucket } of frozen) {
+		for (const { target, browser } of frozen) {
 			const clip = results.get(target.renditionKey);
 			if (!clip || clip instanceof Error) continue;
 			try {
-				for (const object of objects) {
-					args.deps.signal?.throwIfAborted();
-					await verifyCurrent(browser, bucket, object);
-				}
+				args.deps.signal?.throwIfAborted();
 				if (args.deps.probe) await measurePresentation(clip, args.deps.probe);
 				if (args.plan && browser.headObject) {
 					try {
@@ -772,6 +769,20 @@ async function captureAll(
 							(args.now - latestOrigin) / 1000,
 						);
 					}
+				}
+			} catch (error) {
+				fail(target, error);
+			}
+		}
+		// A key can be reused while probing or fetching a sibling's playlist.
+		// Check the bytes against the complete set of pinned publication
+		// snapshots. The playlists themselves are allowed to keep rolling.
+		for (const { target, objects, browser, bucket } of frozen) {
+			if (results.get(target.renditionKey) instanceof Error) continue;
+			try {
+				for (const object of objects) {
+					args.deps.signal?.throwIfAborted();
+					await verifyCurrent(browser, bucket, object);
 				}
 			} catch (error) {
 				fail(target, error);

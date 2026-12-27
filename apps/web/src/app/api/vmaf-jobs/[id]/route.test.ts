@@ -101,6 +101,99 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 	it.each([
 		true,
 		false,
+	])("keeps an unsealed Live result out of both legacy results and accepted samples (v2=%s)", async (v2) => {
+		findUnique.mockResolvedValueOnce({
+			...liveScoreJob(),
+			status: v2 ? "RUNNING" : "ERROR",
+		});
+		const res = await GET(req(v2), params(JOB_ID));
+		expect(res.status).toBe(200);
+		const { results, liveResults } = await res.json();
+		expect(results).toEqual([]);
+		expect(liveResults[0].live.includedFrames).toBeUndefined();
+		expect(liveResults[0]).toMatchObject({
+			pooled: null,
+			frames: [],
+			frameCount: 0,
+			distribution: null,
+			diagnosticPooled: { mean: 95 },
+			diagnosticFrameCount: 3,
+			scoring: {
+				version: null,
+				status: "unavailable",
+				issues: ["job-not-finished"],
+			},
+		});
+		expect(liveResults[0].diagnosticFrames[0]).toMatchObject({
+			included: null,
+			reason: "unknown",
+			vmaf: 96,
+		});
+		expect(liveResults[1].diagnosticFrames[1]).toMatchObject({
+			included: false,
+			reason: "reference-hole",
+		});
+	});
+	it.each([
+		["truncated", gz(frames([98, 97, 96])).subarray(0, -3)],
+		[
+			"invalid score",
+			gzipSync('[{"frameNum":0,"vmaf":90},{"frameNum":1,"vmaf":null}]'),
+		],
+		["invalid JSON", gzipSync('[{"frameNum":0,"vmaf":90}')],
+		["missing", null],
+	] as const)("isolates a %s Live frame blob and keeps both healthy rows", async (_kind, blob) => {
+		const job = liveScoreJob();
+		const good = job.results[0];
+		if (!good) throw Error("Expected a comparable row");
+		findUnique.mockResolvedValueOnce({
+			...job,
+			results: [
+				good,
+				{ ...good, id: "bad", framesGzip: blob },
+				{ ...good, id: "next" },
+			],
+		});
+		const res = await GET(req(true), params(JOB_ID));
+		expect(res.status).toBe(200);
+		const { results, liveResults } = await res.json();
+		expect(results.map((r: { id: string }) => r.id)).toEqual([
+			"comparable",
+			"next",
+		]);
+		expect(liveResults[1]).toMatchObject({
+			id: "bad",
+			pooled: null,
+			frames: [],
+			frameCount: 0,
+			distribution: null,
+			diagnosticFrameCount: null,
+			diagnosticFrames: [],
+			scoring: {
+				version: null,
+				status: "unknown",
+				issues: [blob ? "invalid-frame-data" : "missing-frame-data"],
+			},
+			comparison: { clock: null },
+		});
+		expect(liveResults[2]).toMatchObject({
+			pooled: { mean: 95 },
+			diagnosticFrameCount: 3,
+			live: { includedFrames: 3, unscoredFrames: 0 },
+		});
+		expect(liveResults[1].live.includedFrames).toBeUndefined();
+		expect(liveResults[1].live.unscoredFrames).toBeUndefined();
+	});
+	it("does not turn a Live database failure into a missing sample", async () => {
+		findUnique.mockResolvedValueOnce(liveScoreJob());
+		resultFindFirst.mockRejectedValueOnce(new Error("failed query"));
+		const res = await GET(req(), params(JOB_ID));
+		expect(res.status).toBe(500);
+		expect(resultFindFirst).toHaveBeenCalledOnce();
+	});
+	it.each([
+		true,
+		false,
 	])("uses the same Live scoring population for every chart and the stored metrics (v2=%s)", async (v2) => {
 		findUnique.mockResolvedValueOnce(liveScoreJob());
 		const res = await GET(req(v2), params(JOB_ID));

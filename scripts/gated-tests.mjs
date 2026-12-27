@@ -76,7 +76,7 @@ export const NATIVE_MEDIA = [
 			"src/file-qc/scan.ffmpeg.test.ts": 38,
 			"src/file-qc/scene-meter.ffmpeg.test.ts": 1,
 			"src/file-qc/channel-meter.ffmpeg.test.ts": 2,
-			"src/vmaf/live-accuracy.ffmpeg.test.ts": 3,
+			"src/vmaf/live-accuracy.ffmpeg.test.ts": 4,
 			"src/vmaf/live-capture-ffmpeg.test.ts": 1,
 			"src/vmaf/live-capture-set-ffmpeg.test.ts": 2,
 			"src/vmaf/live-loop-period-ffmpeg.test.ts": 1,

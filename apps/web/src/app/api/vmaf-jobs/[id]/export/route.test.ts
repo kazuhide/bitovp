@@ -68,6 +68,29 @@ beforeEach(() => {
 });
 
 describe("GET /api/vmaf-jobs/[id]/export", () => {
+	it("selects the job status even for a single Live result and keeps partial errors diagnostic", async () => {
+		const job = liveScoreJob();
+		const id = "00000000-0000-4000-8000-0000000000d1";
+		findUnique.mockResolvedValueOnce({
+			...job,
+			id: JOB_ID,
+			status: "ERROR",
+			results: [{ ...job.results[0], id }],
+		});
+		const res = await GET(
+			new Request(`http://test/api/vmaf-jobs/${JOB_ID}/export?result=${id}`),
+			params(),
+		);
+		const body = await res.json();
+		expect(findUnique.mock.calls[0]?.[0].select.status).toBe(true);
+		expect(body.jobStatus).toBe("ERROR");
+		expect(body.renditions[0]).toMatchObject({
+			pooled: null,
+			frames: [],
+			diagnosticPooled: { mean: 95 },
+			scoring: { status: "unavailable", issues: ["job-not-finished"] },
+		});
+	});
 	it("selects job mode for Live scoring even when legacy rows have no live evidence", async () => {
 		findUnique.mockResolvedValueOnce({
 			...liveScoreJob(),

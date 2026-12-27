@@ -21,6 +21,10 @@ export type CaptureTiming = {
 	startedAt: string;
 	completedAt: string;
 	versionVerified: boolean;
+	/** Picture count before conforming the decoded clip to the scoring grid. */
+	decodedFrames?: number;
+	/** A source PTS does not occupy its original ordinal on that grid. */
+	cadenceChanged?: boolean;
 	ptsStartSec?: number;
 	ptsEndSec?: number;
 	/** Translate raw media PTS into the shared presentation clock. */
@@ -37,6 +41,7 @@ export type CaptureTiming = {
 export type CaptureProbe = {
 	runner: Pick<ProcessRunner, "run">;
 	ffprobePath: string;
+	signatureFps?: number;
 };
 
 function numeric(value: unknown) {
@@ -88,7 +93,9 @@ export async function measurePresentation(
 	let offset = 0;
 	let previous: number | undefined;
 	let end: number | undefined;
-	for (const frame of frames) {
+	let first: number | undefined;
+	let cadenceChanged = false;
+	for (const [ordinal, frame] of frames.entries()) {
 		const start = numeric(frame?.pts_time);
 		const duration = numeric(frame?.duration_time ?? frame?.pkt_duration_time);
 		const pos = numeric(frame?.pkt_pos);
@@ -121,6 +128,16 @@ export async function measurePresentation(
 			timing.reasons.push("capture-pts-gap");
 			return;
 		}
+		// FFmpeg rebases PTS before rounding to the nearest output slot.
+		// A drop and a repeat can cancel out in the total frame count.
+		// Treat a tie within ffprobe's decimal precision as uncertain.
+		first ??= start;
+		const fps = probe.signatureFps;
+		if (
+			fps !== undefined &&
+			Math.abs((start - first) * fps - ordinal) >= 0.5 - 0.000002 * fps
+		)
+			cadenceChanged = true;
 		previous = start;
 		end = start + duration;
 		part.ptsStartSec ??= start;
@@ -133,6 +150,8 @@ export async function measurePresentation(
 	}
 	timing.ptsStartSec = media[0]?.ptsStartSec;
 	timing.ptsEndSec = end;
+	timing.decodedFrames = frames.length;
+	if (cadenceChanged) timing.cadenceChanged = true;
 }
 
 /** A manifest can further restrict the contiguous, measured video run. */
@@ -268,6 +287,13 @@ export function liveCaptureMask(
 	const t = selection.timing;
 	const include = new Array<boolean>(distortedFrames).fill(false);
 	const reasons = t ? [...t.reasons] : ["capture-timing-unknown"];
+	// Keep the verified media interval. Conforming this particular row
+	// can still conceal defects, so it is a reference value only.
+	if (
+		t?.cadenceChanged ||
+		(t?.decodedFrames !== undefined && t.decodedFrames !== distortedFrames)
+	)
+		reasons.push("capture-frame-rate-conversion");
 	if (
 		t?.comparable &&
 		t.commonStartSec !== undefined &&

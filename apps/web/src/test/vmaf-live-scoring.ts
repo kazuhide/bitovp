@@ -46,7 +46,11 @@ export function liveScoreRow(
 				drift: { detected: false, maxDriftFrames: 0, perSegmentOffsets: [] },
 				loopMap: [],
 				...(status === "unaligned" && { pooledWithoutAlignment: true }),
-				...(!unknown && { scoring }),
+				...(!unknown && {
+					scoring,
+					includedFrames: scoring.included,
+					unscoredFrames: scoring.total - scoring.scored,
+				}),
 			},
 		},
 	};

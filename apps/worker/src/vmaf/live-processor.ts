@@ -335,6 +335,8 @@ export type LiveSegmentRecord = {
 	comparableFrames: number;
 	/** Frames with a reference at the window offset — the number that explains an exclusion. */
 	comparableAtWindowOffset: number;
+	/** Absolute frame index omitted only from phase estimation. */
+	isolatedFrame?: number;
 	included: boolean;
 };
 
@@ -456,7 +458,7 @@ export function alignWithFallback(
 	const lumaAlignment = alignLoopedSegments(
 		statsToSignature(sourceStats, {}),
 		statsToSignature(distortedStatsArr, {}),
-		options,
+		{ ...options, recoverIsolatedFrame: true },
 	);
 	if (lumaAlignment.confidence >= options.includeThreshold) {
 		return { alignment: lumaAlignment, signatureMode: "luma" };
@@ -923,7 +925,7 @@ function createLiveVmafProcessorRun(
 				`distorted signalstats extraction failed (code ${run.code}): ${stderrTail(run.stderr)}`,
 			);
 		}
-		return parseSignalstats(run.stdout);
+		return parseSignalstats(run.stdout, { live: true });
 	}
 
 	/** The feeder's copy loop, reproduced: `-stream_loop (plays−1) -i source -c copy -f mpegts`. */
@@ -1083,6 +1085,10 @@ function createLiveVmafProcessorRun(
 				alignment.confidence < LOW_CONFIDENCE_THRESHOLD || !agreeingMajority;
 			const warnings: string[] = [...args.inheritedWarnings];
 			const cautions: string[] = [];
+			// The estimate can still expose the observed minimum. Do not put
+			// a recovered alignment on the same footing as a direct match.
+			if (alignment.segments.some((seg) => seg.isolatedFrame !== undefined))
+				cautions.push("isolated-frame-alignment");
 			if (args.inheritedWarnings.length) cautions.push("reference-period");
 			if (lowConfidence) cautions.push("low-confidence");
 			if (alignment.drift.detected) cautions.push("drift");
@@ -1339,6 +1345,9 @@ function createLiveVmafProcessorRun(
 							confidence: seg.confidence,
 							comparableFrames: seg.comparableFrames,
 							comparableAtWindowOffset: seg.comparableAtWindowOffset,
+							...(seg.isolatedFrame !== undefined && {
+								isolatedFrame: seg.isolatedFrame,
+							}),
 							included: seg.included,
 						})),
 						masked: {
@@ -1788,7 +1797,7 @@ function createLiveVmafProcessorRun(
 						runner: deps.runner,
 						ffmpegPath: deps.ffmpegPath,
 						path: pushedPath,
-						options: { fps },
+						options: { fps, live: true },
 					});
 					// The period the ENCODER sees, read off the decode itself; the probe's
 					// container span (or the feeder profile) is the anchor of the search.
@@ -1843,7 +1852,11 @@ function createLiveVmafProcessorRun(
 
 					const captureDeps: CaptureDeps = {
 						signal,
-						probe: { runner: deps.runner, ffprobePath: deps.ffprobePath },
+						probe: {
+							runner: deps.runner,
+							ffprobePath: deps.ffprobePath,
+							signatureFps: fps,
+						},
 						// Use only the credential snapshot that matches the admitted
 						// destination. A same-ID edit after the database read must not move
 						// even one rendition to a different endpoint.

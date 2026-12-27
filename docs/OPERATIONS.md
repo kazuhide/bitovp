@@ -165,6 +165,12 @@ video to the confirmed feed interval, only diagnostic readings remain.
 A Generic S3 credential edit during the run requires a new airing, even
 for a label change. Do not override native service endpoints on the worker.
 
+Keep the media and initialization files available through the final
+version check after all manifests have been read. Version selectors on
+manifest URLs must identify the objects the worker fetched. Snapshots
+that cannot be verified and conflicting selectors prevent comparison.
+HLS program dates support both `+0900` and `+09:00` offsets.
+
 Allow the worker to run ffprobe and FFmpeg with the FFV1 encoder and NUT
 muxer. Check free space on the worker scratch volume before long captures.
 The lossless reference can be substantially larger than a delivery encode.
@@ -181,6 +187,13 @@ estimate. Inspect excluded intervals before using
 a high score to draw conclusions about brief freezes or black frames.
 Use full sampling for this investigation. An explicit `VMAF_SUBSAMPLE`
 greater than one can skip a one-frame defect.
+
+For brief defects, also compare the decoded cadence with the scoring
+cadence. For example, a 60 fps rendition converted to a 30 fps reference
+grid can lose a black frame before sampling. The worker marks this row
+as a reference estimate. Keep the source and rendition frame rates aligned
+when every delivered picture matters. The common 10-bit luma format used
+to find corresponding frames does not modify the pictures sent for scoring.
 
 ### Post-deployment smoke
 

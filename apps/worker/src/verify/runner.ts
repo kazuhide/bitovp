@@ -1633,8 +1633,20 @@ export async function resolveLiveVerificationIntent(
 	}
 	const journal = liveJournal(config.prisma, options.verificationKey);
 	let product = options.product;
-	let expected: LiveVerificationTarget | undefined =
-		product?.cleanup.execution?.target;
+	let reservation = product?.cleanup.execution;
+	const loadReservation = async () => {
+		const snapshot = await journal.load();
+		if (
+			reservation &&
+			(snapshot.verificationId !== reservation.verificationId ||
+				snapshot.organizationId !== reservation.organizationId ||
+				snapshot.scenario !== reservation.scenario)
+		)
+			throw new LiveVerificationConflict();
+		reservation ??= snapshot;
+		return snapshot;
+	};
+	let expected = reservation?.target;
 	let stabilityBudgetMs = LIVE_PROVIDER_DISCOVERY_BUDGET_MS;
 	if (!expected) {
 		// A lost create response may race CREATE_ENCODING. Use both the discovery
@@ -1643,6 +1655,11 @@ export async function resolveLiveVerificationIntent(
 		const deadline = options.now() + 2 * LIVE_PROVIDER_DISCOVERY_BUDGET_MS;
 		let candidate = initialProvider;
 		let observed: ReturnType<typeof firstAiringMarker>;
+		const readOriginal = async () => {
+			const { target } = await loadReservation();
+			checkOriginalAiring(channelId, target, observed, product);
+			return target;
+		};
 		for (;;) {
 			if (candidate)
 				initialProvider = mergeLiveProviderEvidence(initialProvider, candidate);
@@ -1653,8 +1670,7 @@ export async function resolveLiveVerificationIntent(
 				observed ??= marker;
 				// A timeout can follow a committed bind. Check for a durable event
 				// before every attempt. Never follow a different airing on retry.
-				const { target } = await journal.load();
-				checkOriginalAiring(channelId, target, observed, product);
+				const target = await readOriginal();
 				if (target) {
 					expected = target;
 				} else if (
@@ -1668,6 +1684,11 @@ export async function resolveLiveVerificationIntent(
 						channelId,
 						...observed,
 						claim: options.claim,
+					}).catch((error: unknown) => {
+						if (error instanceof LiveVerificationConflict) throw error;
+						// COMMIT may be durable even when the last discovery poll loses
+						// its reply. Recheck this reservation before testing the deadline.
+						return readOriginal();
 					});
 				}
 			} catch (error) {
@@ -1677,8 +1698,7 @@ export async function resolveLiveVerificationIntent(
 					);
 					break;
 				}
-				// Ambiguous read/write failure. The next pass re-reads the journal
-				// and, if still unbound, checks the live reservation under lock again.
+				// Only retry unreadable evidence within the discovery window.
 			}
 			if (expected) {
 				if (initialProvider?.ids.includes(expected.encodingId)) {
@@ -1739,7 +1759,7 @@ export async function resolveLiveVerificationIntent(
 				? {
 						...journal,
 						load: async () => {
-							const snapshot = await journal.load();
+							const snapshot = await loadReservation();
 							if (!isDeepStrictEqual(snapshot.target, expected))
 								throw new LiveVerificationConflict();
 							return snapshot;

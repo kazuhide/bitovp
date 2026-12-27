@@ -430,6 +430,72 @@ describe("recovering the first airing before LIVE_BOUND", () => {
 		});
 		expect(result.terminal).toBe(false);
 	});
+	it.each([
+		"committed",
+		"not committed",
+		"unreadable",
+		"other intent",
+		"other organization",
+		"other scenario",
+		"other channel",
+		"other airing",
+		"other encoding",
+		"lost lease",
+	])("reconciles a lost LIVE_BOUND reply at the discovery deadline (%s)", async (issue) => {
+		const h = setup();
+		h.load.mockImplementation(async () => {
+			if (h.now() < 120_000) throw new Error("index not ready");
+			return h.provider;
+		});
+		if (issue === "committed" || issue === "unreadable") {
+			h.commit.mockImplementationOnce(async () => {
+				if (issue === "unreadable")
+					h.readIntent.mockRejectedValue(new Error("read timeout"));
+				throw new Error("connection reset after COMMIT");
+			});
+		} else if (issue === "lost lease") {
+			h.row.recoveryGeneration++;
+		} else {
+			h.begin.mockImplementationOnce(async () => {
+				if (issue === "other intent") h.row.id = "another intent";
+				if (issue === "other organization") h.row.organizationId = "other";
+				if (issue === "other scenario") h.row.scenario = "other";
+				if (issue !== "not committed")
+					h.events.push({
+						eventType: "LIVE_BOUND",
+						details: {
+							...target,
+							...(issue === "other channel" && { channelId: "another" }),
+							...(issue === "other airing" && { runId: "second" }),
+							...(issue === "other encoding" && { encodingId: "B" }),
+						},
+					});
+				throw new Error("uncertain transaction result");
+			});
+		}
+		const result = await h.resolve();
+		expect(h.begin).toHaveBeenCalledTimes(1);
+		expect(result.terminal).toBe(false);
+		if (issue === "committed") {
+			expect(h.events).toHaveLength(1);
+			expect(h.stops[0]).toMatchObject({
+				id: "A",
+				at: 120_000,
+				locked: false,
+				bound: { eventType: "LIVE_BOUND", details: target },
+			});
+			expect(h.stops.every((entry) => entry.id === "A" && !entry.locked)).toBe(
+				true,
+			);
+			expect(h.actions).toEqual([
+				{ action: "stop", verificationId: "intent", target },
+			]);
+		} else {
+			expect(h.stop).not.toHaveBeenCalled();
+			expect(h.actions).toEqual([]);
+			expect(h.now()).toBe(120_000);
+		}
+	});
 	it("stops the proven provider even if the worker died before either pointer was committed, retaining an unresolved closure", async () => {
 		const h = setup();
 		h.channel.bitmovinEncodingId =

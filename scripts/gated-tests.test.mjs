@@ -59,7 +59,7 @@ const paths = (groups) =>
 	);
 
 // Includes both channel measurements and the scene meter in native File QC.
-const EXPECTED_PLAIN_WORKER_SKIPS = 435;
+const EXPECTED_PLAIN_WORKER_SKIPS = 437;
 
 test("the native deploy runner disables subnet routes after joining Tailscale", () => {
 	const workflow = parseYaml(
@@ -217,7 +217,7 @@ test("every listed file exists once, and every FFmpeg, Redis or script test file
 		WORKER_SCRIPTS.files.map((file) => file.slice("scripts/".length)).sort(),
 	);
 	// A changed count is a decision: it moves a test into or out of a job.
-	assert.equal(total(NATIVE_MEDIA), 103);
+	assert.equal(total(NATIVE_MEDIA), 105);
 	assert.equal(total([CLIP_RECOVERY]), 2);
 	assert.equal(total([FILE_QC_ROUND_TRIP]), 6);
 	assert.equal(WORKER_SCRIPTS.tests, 43);
@@ -475,7 +475,7 @@ test("a native media run passes only when every listed test ran and passed", asy
 	assert.equal(passed.lines, undefined);
 	assert.deepEqual(passed.notes, [
 		"@bitovp/core: 25 tests that need FFmpeg passed, 0 skipped",
-		"@bitovp/worker: 78 tests that need FFmpeg passed, 0 skipped",
+		"@bitovp/worker: 80 tests that need FFmpeg passed, 0 skipped",
 		"Worker scripts: 43 tests in 3 files passed, 0 skipped",
 	]);
 	assert.deepEqual(
@@ -764,7 +764,7 @@ test("a failed command with an incomplete report or totals names what is lacking
 		"  - Vitest reported a failed run",
 		"  - failed tests: 1, required 0",
 		"  - failed suites: 1, required 0",
-		"  - tests passed: 77, required 78",
+		"  - tests passed: 79, required 80",
 		`  - ${file}: 2 of 3 tests passed, 3 required; file status "failed"`,
 		`  - "failed": ${join(worker.directory, file)} > test 1`,
 		...output,

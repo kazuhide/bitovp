@@ -135,6 +135,57 @@ describe("Live alignment under isolated corruption", () => {
 			.map((v, i) => (i === 0 ? 16 : i >= 30 ? v + 8 : v));
 		expect(match(src, out).includedSegments).toBe(0);
 	});
+	it.each([
+		0, 59,
+	])("checks the same rival in both signals for an isolated edge picture at %i", (edge) => {
+		const src = signal(180);
+		const motion = signal(360).slice(180);
+		const out = src.slice(0, 60);
+		const differences = motion.slice(0, 60);
+		const [start, end] = edge === 0 ? ([0, 30] as const) : ([29, 60] as const);
+		// The two plausible rivals are 60 and 120 pictures away. Each
+		// resembles the target on just one signal in the damaged half.
+		for (let i = start; i < end; i++) {
+			const noise = i % 2 === 0 ? 0.075 : -0.075;
+			out[i] = (src[i] as number) + noise;
+			differences[i] = (motion[i] as number) + noise;
+			src[i + 60] = (src[i] as number) - noise / 5;
+			motion[i + 120] = (motion[i] as number) - noise / 5;
+		}
+		out[edge] = edge === 0 ? 16 : 235;
+		differences[edge] = 448;
+		if (edge === 0) differences[1] = 448;
+		const fit = (
+			source: number[],
+			distorted = differences,
+			includeThreshold = 0.5,
+		) =>
+			alignLoopedSegments(src, out, {
+				segmentFrames: 60,
+				includeThreshold,
+				recoverIsolatedFrame: true,
+				isolatedMotion: { source, distorted },
+			}).segments[0];
+		expect(match(src, out).includedFrames).toBe(0);
+		expect(fit(motion)).toMatchObject({
+			offset: 0,
+			isolatedFrame: edge,
+			included: true,
+		});
+		// The same rival is close in both signals. No other candidate may
+		// be substituted to make this comparison look decisive.
+		const sameRival = motion.slice();
+		for (let i = start; i < end; i++)
+			sameRival[i + 60] = motion[i + 120] as number;
+		expect(fit(sameRival)?.included).toBe(false);
+		expect(
+			fit(motion, differences.with(start + 10, Number.NaN))?.included,
+		).toBe(false);
+		expect(fit(motion, differences, 1)?.included).toBe(false);
+		const tie = motion.slice();
+		for (let i = start; i < end; i++) tie[i + 120] = motion[i] as number;
+		expect(fit(tie)?.included).toBe(false);
+	});
 	it("keeps the original frame coordinates inside the measured interval", () => {
 		const src = signal(245);
 		const out = src.slice(18, 138).with(65, 16);
@@ -152,5 +203,47 @@ describe("Live alignment under isolated corruption", () => {
 			false,
 		]);
 		expect(r.segments[3]).toMatchObject({ offset: 18, isolatedFrame: 65 });
+	});
+	it("counts the first picture only when its reference exists in an enriched fit", () => {
+		const src = signal(180);
+		const out = src.slice(17, 77).with(0, 0);
+		for (const hole of [false, true]) {
+			const result = alignLoopedSegments(src, out, {
+				segmentFrames: 60,
+				mask: src.map((_, i) => hole && i === 17),
+				enriched: { outputLuma: out.map(() => 82) },
+			});
+			expect(result.segments[0]).toMatchObject({
+				included: true,
+				offset: 17,
+				comparableFrames: hole ? 59 : 60,
+				comparableAtWindowOffset: hole ? 59 : 60,
+			});
+		}
+	});
+	it("reports only unmasked references in tails too short to align", () => {
+		const src = signal(62);
+		for (const [tail, available] of [
+			[3, 2],
+			[4, 2],
+			[5, 3],
+		] as const) {
+			const result = alignLoopedSegments(
+				src,
+				[...src, ...src.slice(0, tail - 2)],
+				{
+					segmentFrames: 60,
+					mask: src.map((_, i) => i < 2),
+					enriched: { outputLuma: Array(60 + tail).fill(82) },
+				},
+			);
+			expect(result.offset).toBe(0);
+			expect(result.segments[1]).toMatchObject({
+				offset: 0,
+				included: false,
+				comparableFrames: available,
+				comparableAtWindowOffset: available,
+			});
+		}
 	});
 });

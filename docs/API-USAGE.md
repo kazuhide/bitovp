@@ -1042,11 +1042,29 @@ those samples. Use the export for exact frame-level analysis.
   The zero-based `live.segments[].isolatedFrame` is omitted only from alignment.
   Its actual score still counts if sampled and inside the verified interval.
   When one half has weak luma evidence, both halves must still select the
-  same offset. Motion must independently confirm it in each half and across
-  the segment without using either transition touching the isolated picture.
-  The full luma match must also pass the usual confidence threshold.
-  If an intact motion match contradicts the retry, `signature-conflict`
-  excludes that segment from scoring and keeps the row out of comparisons.
+  same offset. The full segment must pass the usual confidence threshold
+  separately for luma and motion, excluding both transitions touching the
+  isolated picture. Each half normally needs a strong motion match.
+  If the first or last picture is isolated, its half can also qualify when
+  luma and motion each uniquely select the same offset and at least one
+  signal rules out each alternative at the usual threshold. The opposite
+  half still needs a strong motion match on its own.
+  When both fits run, their offsets are checked per segment before
+  calculating window confidence and drift. When the fits disagree on a
+  segment's offset, `signature-conflict` excludes that segment from scoring
+  and keeps the row out of comparisons. A verified neighbouring segment
+  can still contribute, including when only motion distinguishes it.
+  The enriched fit uses only differences between pictures within the same
+  segment. The first picture remains eligible for scoring. This prevents a
+  missing initial difference from determining the offset. An enriched-only
+  match at an isolated edge extreme must also hold without the transition
+  touching that picture. If a conflict disappears when that transition
+  is removed, the retained position still needs independent support.
+  Neither fit may confidently indicate a different position without the
+  disputed picture.
+  The minimum sample count still uses the full
+  segment length. `live.signatureMode` is `enriched` when the fallback
+  supplies a match. Confirmed retries retain their `isolatedFrame` marker.
 - `live.captureSelection.timing.decodedFrames` counts decoded output pictures
   before conversion to the scoring frame rate. `capture-frame-rate-conversion`
   means a dropped or repeated frame is possible, even if totals agree.

@@ -487,7 +487,10 @@ export function alignWithFallback(
 		statsToSignature(distortedStatsArr, { enrich: true }),
 		{
 			...options,
-			enriched: retried ? { verifyLuma: lumaAlignment.segments } : {},
+			enriched: {
+				outputLuma,
+				...(retried && { verifyLuma: lumaAlignment.segments }),
+			},
 		},
 	);
 	if (retried) {

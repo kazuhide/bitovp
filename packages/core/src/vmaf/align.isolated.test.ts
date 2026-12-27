@@ -211,13 +211,38 @@ describe("Live alignment under isolated corruption", () => {
 			const result = alignLoopedSegments(src, out, {
 				segmentFrames: 60,
 				mask: src.map((_, i) => hole && i === 17),
-				enriched: {},
+				enriched: { outputLuma: out.map(() => 82) },
 			});
 			expect(result.segments[0]).toMatchObject({
 				included: true,
 				offset: 17,
 				comparableFrames: hole ? 59 : 60,
 				comparableAtWindowOffset: hole ? 59 : 60,
+			});
+		}
+	});
+	it("reports only unmasked references in tails too short to align", () => {
+		const src = signal(62);
+		for (const [tail, available] of [
+			[3, 2],
+			[4, 2],
+			[5, 3],
+		] as const) {
+			const result = alignLoopedSegments(
+				src,
+				[...src, ...src.slice(0, tail - 2)],
+				{
+					segmentFrames: 60,
+					mask: src.map((_, i) => i < 2),
+					enriched: { outputLuma: Array(60 + tail).fill(82) },
+				},
+			);
+			expect(result.offset).toBe(0);
+			expect(result.segments[1]).toMatchObject({
+				offset: 0,
+				included: false,
+				comparableFrames: available,
+				comparableAtWindowOffset: available,
 			});
 		}
 	});

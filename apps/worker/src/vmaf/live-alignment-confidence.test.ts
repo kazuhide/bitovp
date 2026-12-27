@@ -522,3 +522,37 @@ it.each([
 	});
 	expect(alone.alignment.includedFrames).toBe(0);
 });
+
+it("does not place a freeze using only the transition out of a black first picture", () => {
+	const source = Array.from({ length: 60 }, (_, i) => ({
+		yavg: 120,
+		ydif: i === 10 || i === 11 ? 104 : 0,
+	}));
+	const capture = source
+		.slice(20, 50)
+		.with(0, { yavg: 16, ydif: 0 })
+		.with(1, { yavg: 120, ydif: 104 });
+	expect(align(source, capture, 30).includedFrames).toBe(0);
+	const end = source.slice(20, 50).with(29, { yavg: 16, ydif: 104 });
+	expect(align(source, end, 30).includedFrames).toBe(0);
+});
+
+it("keeps the original sample floor when the first difference is excluded", () => {
+	const source = Array.from({ length: 50 }, (_, i) => ({
+		yavg: 120,
+		ydif: [19, 20, 44, 45].includes(i) ? 104 : 0,
+	}));
+	const capture = source
+		.slice(25)
+		.map((s, i) => (i === 17 || i === 18 ? { ...s, ydif: 1 } : s));
+	const result = alignWithFallback(source, capture, {
+		segmentFrames: 25,
+		mask: source.map((_, i) => i < 19),
+		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+	});
+	expect(result.alignment.segments[0]).toMatchObject({
+		offset: 25,
+		included: true,
+		comparableFrames: 25,
+	});
+});

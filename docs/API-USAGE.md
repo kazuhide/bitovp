@@ -1056,8 +1056,10 @@ those samples. Use the export for exact frame-level analysis.
   can still contribute, including when only motion distinguishes it.
   The enriched fit uses only differences between pictures within the same
   segment. The first picture remains eligible for scoring. This prevents a
-  missing initial difference or a transition out of a damaged picture from
-  determining the offset. `live.signatureMode` is `enriched` when the fallback
+  missing initial difference from determining the offset. An enriched-only
+  match at an isolated edge extreme must also hold without the transition
+  touching that picture. The minimum sample count still uses the full
+  segment length. `live.signatureMode` is `enriched` when the fallback
   supplies a match. Confirmed retries retain their `isolatedFrame` marker.
 - `live.captureSelection.timing.decodedFrames` counts decoded output pictures
   before conversion to the scoring frame rate. `capture-frame-rate-conversion`

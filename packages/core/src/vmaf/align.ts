@@ -186,7 +186,7 @@ function scoreOffset(
 	alsoOmit?: number,
 ): { dist: number; ncc: number; comparable: number } {
 	const f = source.length;
-	if (!mask && omit === undefined) {
+	if (!mask && omit === undefined && alsoOmit === undefined) {
 		// No floor here: this branch is the legacy `alignLoopedSignatures` path
 		// too, whose drift chunks may be a few frames on a sub-second window.
 		// The segment aligner applies MIN_COMPARABLE_FRAMES to its own slices.
@@ -342,7 +342,7 @@ function bestOffsetOverSlice(
 	end: number,
 	mask?: readonly boolean[],
 	omit?: number,
-	byMotion = false,
+	mode: "luma" | "motion" | "enriched" = "luma",
 ): {
 	offset: number;
 	dist: number;
@@ -353,7 +353,13 @@ function bestOffsetOverSlice(
 } {
 	const f = source.length;
 	// YDIF[i] compares i-1 and i. A damaged picture affects both transitions.
-	const alsoOmit = byMotion && omit !== undefined ? omit + 1 : undefined;
+	const byMotion = mode === "motion";
+	const alsoOmit =
+		mode === "enriched"
+			? start
+			: byMotion && omit !== undefined
+				? omit + 1
+				: undefined;
 	// Score every candidate once; the rival pass reads the cache (rev427 O1).
 	const scores = offsets.map((off) =>
 		scoreOffset(distorted, source, off, start, end, mask, omit, alsoOmit),
@@ -670,7 +676,10 @@ export type SegmentAlignOptions = {
 	/** Optional frame differences for confirming a noisy isolated-frame retry. */
 	isolatedMotion?: { source: number[]; distorted: number[] };
 	/** Use only within-segment differences. Optionally cross-check a luma retry. */
-	enriched?: { verifyLuma?: readonly SegmentAlignment[] };
+	enriched?: {
+		outputLuma: readonly number[];
+		verifyLuma?: readonly SegmentAlignment[];
+	};
 	/** Do not fit or pool segments with contradictory independent evidence. */
 	excludedSegments?: ReadonlySet<number>;
 	/** Only this half-open portion can contribute offsets, drift and confidence. */
@@ -841,7 +850,7 @@ function matchAroundExtreme(
 			to,
 			undefined,
 			omit,
-			true,
+			"motion",
 		);
 		if (best.comparable < minimum) return;
 		let confidence = computeConfidence(best.ncc, best.secondNcc);
@@ -894,6 +903,29 @@ function matchAroundExtreme(
 	};
 }
 
+/** The difference next to a lone extreme at either edge can mimic a cut. */
+function suspectEdgeDifference(
+	values: readonly number[],
+	start: number,
+	end: number,
+) {
+	let lo = Number.POSITIVE_INFINITY;
+	let hi = Number.NEGATIVE_INFINITY;
+	for (let i = start + 1; i < end - 1; i++) {
+		lo = Math.min(lo, values[i] as number);
+		hi = Math.max(hi, values[i] as number);
+	}
+	const first = values[start] as number;
+	const last = values[end - 1] as number;
+	function isolated(v: number, other: number) {
+		const lower = Math.min(lo, other);
+		const upper = Math.max(hi, other);
+		return Math.max(lower - v, v - upper) > upper - lower;
+	}
+	if (isolated(first, last)) return start + 1;
+	if (isolated(last, first)) return end - 1;
+}
+
 /**
  * Aligns a captured window SEGMENT BY SEGMENT, each over the FULL period
  * [0, F) — no anchor, so a wrong coarse estimate cannot push the true offset
@@ -941,6 +973,8 @@ export function alignLoopedSegments(
 	const check = options.enriched?.verifyLuma;
 	if (options.enriched && options.recoverIsolatedFrame)
 		throw Error("Only the luma pass can retry isolated pictures");
+	if (options.enriched && options.enriched.outputLuma.length !== w)
+		throw Error("Mismatched luma timeline");
 	if (check && mask?.some(Boolean))
 		throw Error("Luma retries require an unmasked enriched pass");
 	const motion = options.isolatedMotion;
@@ -953,6 +987,16 @@ export function alignLoopedSegments(
 	const offsets = candidateOffsets(f, undefined, 0);
 
 	const segments: SegmentAlignment[] = [];
+	// Count references on the original grid even when the fit skips a
+	// boundary transition or a short tail cannot be fitted at all.
+	function comparableAt(start: number, end: number, offset: number) {
+		if (!mask) return end - start;
+		let count = 0;
+		for (let i = start; i < end; i++) {
+			if (!mask[mod(i + offset, f)]) count += 1;
+		}
+		return count;
+	}
 	const active = options.activeRange ?? { start: 0, end: w };
 	const cuts = new Set([
 		active.start,
@@ -986,29 +1030,57 @@ export function alignLoopedSegments(
 		// YDIF[start] is either a decoder placeholder or depends on a
 		// picture outside this segment. Replacing it with zero still
 		// creates a distinctive edge in an otherwise constant signal.
-		const fitStart = options.enriched && eligible ? start + 1 : start;
+		// Omit it inside the original slice so even masked candidates
+		// must still cover at least a quarter of the entire segment.
+		const enriched = options.enriched;
 		// A slice shorter than the absolute floor (a 3-frame tail) never
 		// aligns on its own, masked or not — see MIN_COMPARABLE_FRAMES.
 		const best =
-			!eligible || end - fitStart < MIN_COMPARABLE_FRAMES
+			!eligible || end - start < MIN_COMPARABLE_FRAMES
 				? {
 						offset: 0,
 						dist: Number.POSITIVE_INFINITY,
 						ncc: 0,
 						secondNcc: Number.NEGATIVE_INFINITY,
-						comparable: eligible ? end - fitStart : 0,
 					}
 				: bestOffsetOverSlice(
 						distortedSignatures,
 						sourceSignatures,
 						offsets,
-						fitStart,
+						start,
 						end,
 						mask,
+						undefined,
+						enriched ? "enriched" : "luma",
 					);
-		const confidence = Number.isFinite(best.dist)
+		let confidence = Number.isFinite(best.dist)
 			? computeConfidence(best.ncc, best.secondNcc)
 			: 0;
+		// An unverified boundary picture can produce a unique peak on
+		// its own. Accept an enriched-only placement only if the same
+		// phase is still independently supported without that transition.
+		if (enriched && !luma?.included && confidence >= threshold) {
+			const suspect = suspectEdgeDifference(enriched.outputLuma, start, end);
+			if (suspect !== undefined) {
+				const clean = bestOffsetOverSlice(
+					distortedSignatures,
+					sourceSignatures,
+					offsets,
+					start,
+					end,
+					mask,
+					suspect,
+					"enriched",
+				);
+				confidence =
+					clean.offset === best.offset && Number.isFinite(clean.dist)
+						? Math.min(
+								confidence,
+								computeConfidence(clean.ncc, clean.secondNcc),
+							)
+						: 0;
+			}
+		}
 		const recovered =
 			allowRecovery && eligible && confidence < threshold
 				? matchAroundExtreme(
@@ -1027,11 +1099,7 @@ export function alignLoopedSegments(
 			frameEnd: end,
 			offset: mod(best.offset, f),
 			confidence,
-			// Only the fit loses the transition. An unmasked first picture
-			// remains comparable and is scored on the original grid.
-			comparableFrames:
-				best.comparable +
-				Number(fitStart > start && !mask?.[mod(start + best.offset, f)]),
+			comparableFrames: eligible ? comparableAt(start, end, best.offset) : 0,
 			comparableAtWindowOffset: 0, // filled once the window offset is known
 			...recovered,
 			included:
@@ -1099,11 +1167,11 @@ export function alignLoopedSegments(
 	}
 	// Frames with a reference at the WINDOW offset, per segment.
 	for (const seg of segments) {
-		let n = 0;
-		for (let i = seg.frameStart; i < seg.frameEnd; i++) {
-			if (!mask?.[mod(i + offset, f)]) n += 1;
-		}
-		seg.comparableAtWindowOffset = n;
+		seg.comparableAtWindowOffset = comparableAt(
+			seg.frameStart,
+			seg.frameEnd,
+			offset,
+		);
 	}
 	// Agreement: included segments within the drift threshold of the window
 	// offset. A confident bimodal window is not a confident window.

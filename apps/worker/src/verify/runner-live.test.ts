@@ -3902,7 +3902,7 @@ describe("the durable intent around the channel create (EV-01)", () => {
 		});
 		const result = await run(deps, hooks);
 		expect(result.invalid).toMatch(
-			/found by its verification key and torn down/,
+			/found by its verification key and sent for cleanup/,
 		);
 		expect(result.channelId).toBe(ADOPTED);
 		// The mutation "make AMBIGUOUS a retry" goes red HERE: exactly one POST.
@@ -3914,6 +3914,56 @@ describe("the durable intent around the channel create (EV-01)", () => {
 		expect(base.calls).toContain("POST /api/live-channels/<id>/actions");
 	});
 
+	it("hands a lost create with an unassigned first airing to marker recovery immediately, without repeating create or stopping by channel", async () => {
+		const { hooks, events } = fakeIntent({
+			resolveWith: {
+				adopted: true,
+				localId: ADOPTED,
+				providerId: null,
+				candidates: [],
+			},
+		});
+		const base = fakeProduct();
+		const { deps } = observed(base.deps, events, async () => {
+			throw new Error("socket hang up");
+		});
+		const api = deps.api;
+		deps.api = async (path, init) =>
+			path === `/api/live-channels/${ADOPTED}`
+				? {
+						status: 200,
+						json: {
+							id: ADOPTED,
+							status: "PROVISIONING",
+							bitmovinEncodingId: null,
+							currentRun: {
+								seq: 1,
+								id: ROLL_RUN_ID,
+								status: "PROVISIONING",
+								bitmovinEncodingId: null,
+							},
+						},
+					}
+				: api(path, init);
+		const resolve = vi.fn(hooks.resolveTerminal);
+		const start = deps.now();
+		const result = await run(deps, { ...hooks, resolveTerminal: resolve });
+		expect(posts(events)).toBe(1);
+		expect(result.channelId).toBe(ADOPTED);
+		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(
+			resolve.mock.calls[0]?.[1].cleanup.execution?.target,
+		).toBeUndefined();
+		expect(resolve.mock.calls[0]?.[1].cleanup.liveChannelRunId).toBe(
+			ROLL_RUN_ID,
+		);
+		expect(resolve.mock.calls[0]?.[1].stopFailures).toContain(
+			`UNKNOWN: no owned airing for channel ${ADOPTED}`,
+		);
+		expect(deps.now() - start).toBeLessThan(5000);
+		expect(events.at(-1)).toBe("terminal:UNRESOLVED");
+		expect(base.calls.some((c) => c.includes("/actions"))).toBe(false);
+	});
 	it("a lost response with NO candidate stays UNRESOLVED — nothing is stopped and the intent is not closed as clean", async () => {
 		const { hooks, events } = fakeIntent();
 		const base = fakeProduct();

@@ -261,6 +261,7 @@ export {
 } from "./live-to-vod-state";
 export {
 	acceptLiveVerification,
+	bindRecoveredLiveAiring,
 	type LiveJournal,
 	LiveVerificationConflict,
 	liveJournal,

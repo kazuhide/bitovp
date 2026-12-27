@@ -6,6 +6,10 @@ import {
 	type LiveVerificationTarget,
 	liveVerificationOperationSchema,
 	liveVerificationTargetSchema,
+	type StepLogEntry,
+	type VerificationEncodingIdentity,
+	verificationKeyFor,
+	verificationKeyLabel,
 } from "@bitovp/core";
 import type { AppPrismaClient, AppTransactionClient } from "./client";
 
@@ -69,6 +73,10 @@ const projection = {
 	eventSeq: true,
 	kind: true,
 	recoveryOwner: true,
+	recoveryGeneration: true,
+	recoveryLeaseUntil: true,
+	cleanupState: true,
+	providerIds: true,
 	events: {
 		where: { eventType: { in: steps } },
 		select: { eventType: true, details: true },
@@ -197,11 +205,19 @@ async function append(
 		eventType: string;
 		details: LiveVerificationTarget | LiveVerificationOperation;
 	},
+	recovered?: LiveVerificationTarget,
 ) {
 	readExecutionEvents([...row.events, event]);
 	const won = await tx.verificationResourceIntent.updateMany({
 		where: { id: row.id, eventSeq: row.eventSeq },
-		data: { eventSeq: { increment: 1 } },
+		data: {
+			eventSeq: { increment: 1 },
+			...(recovered && {
+				localId: recovered.channelId,
+				providerId: recovered.encodingId,
+				providerIds: [recovered.encodingId],
+			}),
+		},
 	});
 	check(won.count === 1);
 	await tx.verificationResourceIntentEvent.create({
@@ -211,6 +227,171 @@ async function append(
 			eventType: event.eventType,
 			details: event.details,
 		},
+	});
+}
+
+/** Only for an unbound original airing. An eventually consistent marker
+ * lookup happens outside this transaction. Recheck its exact coordinates
+ * after locking the reservation, intent, channel and latest airing, in order.
+ * Never invent a channel or run pointer after a provider-side crash. */
+export async function bindRecoveredLiveAiring(
+	prisma: AppPrismaClient,
+	input: {
+		verificationKey: string;
+		channelId: string;
+		runId: string;
+		bitmovinAccountId: string;
+		identity: VerificationEncodingIdentity;
+		claim?: { recoveryOwner: string | null; recoveryGeneration: number };
+	},
+) {
+	const { verificationKey, channelId, identity, claim } = input;
+	return prisma.$transaction(async (tx) => {
+		const [parent] = await tx.$queryRaw<
+			{
+				id: string;
+				runId: string;
+				status: string;
+				organizationId: string;
+				bitmovinAccountId: string | null;
+				recoveryOwner: string | null;
+				recoveryLeaseUntil: Date | null;
+			}[]
+		>`
+ SELECT r."id",r."runId",r."organizationId",r."bitmovinAccountId",r."status",r."recoveryOwner",r."recoveryLeaseUntil"
+ FROM "VerificationRun" r JOIN "VerificationResourceIntent" i
+ ON i."verificationRunId"=r."id" AND i."organizationId"=r."organizationId"
+ WHERE i."verificationKey"=${verificationKey} FOR UPDATE OF r`;
+		check(
+			parent &&
+				(parent.bitmovinAccountId === null ||
+					parent.bitmovinAccountId === input.bitmovinAccountId),
+		);
+		await tx.$queryRaw`SELECT id FROM "VerificationResourceIntent" WHERE "verificationKey"=${verificationKey} FOR UPDATE`;
+		const locked = await read(tx, { verificationKey });
+		const { row } = locked;
+		check(
+			row.organizationId === parent.organizationId &&
+				row.verificationRunId === parent.id &&
+				row.verificationKey === verificationKey &&
+				verificationKeyFor(parent.runId, row.scenario, "LIVE_CHANNEL") ===
+					verificationKey,
+		);
+		check(
+			!locked.execution.target &&
+				row.cleanupState !== "NEVER_CREATED" &&
+				row.cleanupState !== "CLEANED",
+		);
+		check(row.localId === null || row.localId === channelId);
+		check(
+			identity.jobId === channelId &&
+				identity.verificationKey === verificationKey &&
+				identity.label === verificationKeyLabel(verificationKey) &&
+				identity.requestSha256 === row.requestSha256 &&
+				/^[a-f0-9]{64}$/.test(row.requestSha256),
+		);
+		check(
+			(row.providerId === null || row.providerId === identity.encodingId) &&
+				row.providerIds.every((id) => id === identity.encodingId),
+		);
+		await tx.$queryRaw`SELECT id FROM "LiveChannel" WHERE id=${channelId}::uuid FOR UPDATE`;
+		await tx.$queryRaw`SELECT id FROM "LiveChannelRun" WHERE "liveChannelId"=${channelId}::uuid ORDER BY seq DESC LIMIT 1 FOR UPDATE`;
+		const channel = await tx.liveChannel.findUnique({
+			where: { id: channelId },
+			select: {
+				id: true,
+				organizationId: true,
+				verificationKey: true,
+				verificationRequestSha256: true,
+				bitmovinAccountId: true,
+				bitmovinEncodingId: true,
+				stepLog: true,
+				liveEffectFenceVersion: true,
+				runs: {
+					orderBy: { seq: "desc" },
+					take: 1,
+					select: {
+						id: true,
+						seq: true,
+						bitmovinEncodingId: true,
+						stepLog: true,
+					},
+				},
+			},
+		});
+		const first = channel?.runs[0];
+		check(
+			channel &&
+				channel.id === channelId &&
+				channel.organizationId === row.organizationId &&
+				channel.verificationKey === verificationKey &&
+				channel.verificationRequestSha256 === row.requestSha256 &&
+				channel.bitmovinAccountId === input.bitmovinAccountId &&
+				first?.seq === 1 &&
+				first.id === input.runId,
+		);
+		for (const item of [channel, first]) {
+			check(
+				item.bitmovinEncodingId === null ||
+					item.bitmovinEncodingId === identity.encodingId,
+			);
+			check(Array.isArray(item.stepLog));
+			const creates = (item.stepLog as StepLogEntry[]).filter(
+				(step) => step?.kind === "CREATE_ENCODING",
+			);
+			const step = creates[0];
+			check(
+				creates.length === 1 &&
+					step &&
+					step.payload?.name === identity.name &&
+					(step.attempt ? `${step.step}#${step.attempt}` : step.step) ===
+						identity.step &&
+					(!step.resourceId || step.resourceId === identity.encodingId),
+			);
+		}
+		// Recheck leases after waiting for every lock. A restart owns both
+		// leases. Normal run-level teardown owns the child on a RUNNING parent.
+		const now = new Date();
+		check(
+			(parent.status === "RUNNING" &&
+				parent.recoveryOwner === null &&
+				parent.recoveryLeaseUntil === null) ||
+				(parent.status === "INCOMPLETE" &&
+					claim?.recoveryOwner &&
+					parent.recoveryOwner === claim.recoveryOwner &&
+					parent.recoveryLeaseUntil &&
+					parent.recoveryLeaseUntil > now),
+		);
+		if (claim)
+			check(
+				claim.recoveryOwner &&
+					row.recoveryOwner === claim.recoveryOwner &&
+					row.recoveryGeneration === claim.recoveryGeneration &&
+					row.recoveryLeaseUntil &&
+					row.recoveryLeaseUntil > now &&
+					(["CONFIRMED", "SUBMITTED", "AMBIGUOUS"].includes(row.state) ||
+						(row.state === "TERMINAL" && row.cleanupState === "UNRESOLVED")),
+			);
+		else
+			check(
+				row.state === "CONFIRMED" &&
+					row.localId === channelId &&
+					row.recoveryOwner === null &&
+					row.recoveryLeaseUntil === null,
+			);
+		const target = liveVerificationTargetSchema.parse({
+			channelId,
+			runId: first.id,
+			encodingId: identity.encodingId,
+			generation: channel.liveEffectFenceVersion,
+		});
+		await append(
+			tx,
+			locked,
+			{ eventType: "LIVE_BOUND", details: target },
+			target,
+		);
+		return target;
 	});
 }
 

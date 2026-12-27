@@ -1580,7 +1580,9 @@ async function sealCleanup(
 	let seal = liveCleanupSeal(
 		await readCleanupFacts(deps, channelId, temporaryStreamKey, session),
 	);
-	while (!seal.localClean && deps.now() < deadline) {
+	// A missing binding cannot be repaired by a feeder scan. Hand control
+	// to the bounded provider marker resolver immediately.
+	while (session?.proof.target && !seal.localClean && deps.now() < deadline) {
 		await deps.sleep(POLL_MS);
 		seal = liveCleanupSeal(
 			await readCleanupFacts(deps, channelId, temporaryStreamKey, session),
@@ -2082,7 +2084,7 @@ export async function runLiveScenario(
 			return {
 				scenario: options.scenario,
 				channelId,
-				invalid: `the create response was lost (${message}); channel ${channelId} was found by its verification key and torn down`,
+				invalid: `the create response was lost (${message}); channel ${channelId} was found by its verification key and sent for cleanup`,
 			};
 		}
 		const createdId = (created.json as { id?: string } | null)?.id;
@@ -2124,7 +2126,7 @@ export async function runLiveScenario(
 			return {
 				scenario: options.scenario,
 				channelId,
-				invalid: `could not create the channel cleanly (${refusal}); channel ${channelId} was found by its verification key and torn down`,
+				invalid: `could not create the channel cleanly (${refusal}); channel ${channelId} was found by its verification key and sent for cleanup`,
 			};
 		}
 		channelId = createdId;

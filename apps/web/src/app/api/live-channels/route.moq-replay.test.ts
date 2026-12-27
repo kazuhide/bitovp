@@ -5,6 +5,7 @@ import {
 	verificationRequestSha256,
 } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ACTOR_HEADER } from "@/lib/auth/api-token-gate";
 import { createRequestIdentity } from "@/lib/server/create-request";
 
 const mocks = vi.hoisted(() => ({
@@ -126,7 +127,10 @@ function moqPlan() {
 function request(body: unknown, ordinary: boolean) {
 	return new Request("http://test/api/live-channels", {
 		method: "POST",
-		headers: ordinary ? { "Idempotency-Key": KEY } : {},
+		headers: {
+			[ACTOR_HEADER]: "user:operator",
+			...(ordinary ? { "Idempotency-Key": KEY } : {}),
+		},
 		body: JSON.stringify(body),
 	});
 }
@@ -147,11 +151,15 @@ function arrangeReplay(mode: Mode, race = false) {
 			mocks.receiptFind.mockResolvedValueOnce(null);
 			mocks.receiptCreate.mockRejectedValueOnce({ code: "P2002" });
 		}
-		mocks.findUnique.mockResolvedValue(retainedRow);
+		mocks.findUnique.mockResolvedValue({
+			...retainedRow,
+			createdBy: "user:operator",
+		});
 		return request(body, true);
 	}
 	mocks.findUnique.mockResolvedValue({
 		...retainedRow,
+		createdBy: "user:operator",
 		verificationRequestSha256: sha,
 	});
 	if (race) {

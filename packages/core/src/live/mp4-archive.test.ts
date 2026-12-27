@@ -196,6 +196,12 @@ describe("Live progressive MP4 archive", () => {
 		const p = parse();
 		p.outputs.push({ ...required(p.outputs[0]), key: "second" });
 		p.deliveryMirrors = [{ outputKey: "origin" }, { outputKey: "second" }];
+		expect(validateLiveChannel(p).map((i) => i.code)).toContain(
+			"LIVE_MIRROR_ACL_OVERLAP",
+		);
+		const second = required(p.outputs[1]);
+		if (second.kind !== "S3") throw new Error("Missing secondary S3 fixture");
+		second.bucket = "other-storage";
 		expect(validateLiveChannel(p).filter((i) => i.level === "error")).toEqual(
 			[],
 		);

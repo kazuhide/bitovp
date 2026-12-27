@@ -6,12 +6,18 @@ import {
 	canonicalCreateRequestJson,
 	creationErrorCode,
 } from "./creation-submission-contract";
-import { canonicalJson, sha256 } from "./creation-submission-digest";
+import {
+	canonicalJson,
+	sha256,
+	synchronousSha256,
+} from "./creation-submission-digest";
+import { confirmedLiveRequest } from "./live-mirror-confirmation";
 
 type SubmissionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type CreationSeed = { createdAt: number; nonce: string };
 export type CreationBody = (seed: CreationSeed, snapshot: unknown) => unknown;
 export type CreationCompatibility = {
+	liveMirrorConfirmation?: string;
 	currentLiveWizard?: true;
 	/** A normal Live wizard creation must be recoverable even without a reserved key. */
 	protectWizard?: true;
@@ -144,6 +150,7 @@ export function createSubmissionClient(
 		body: unknown,
 		replayOnly = false,
 		freshWizard = false,
+		confirmation?: string,
 	) {
 		const digest = replayOnly
 			? await sha256(canonicalCreateRequestJson(body))
@@ -163,7 +170,13 @@ export function createSubmissionClient(
 				"Idempotency-Key": receipt.requestKey,
 				...(digest && { [CREATE_REQUEST_DIGEST_HEADER]: digest }),
 			},
-			...(replayOnly ? { cache: "no-store" } : { body: JSON.stringify(body) }),
+			...(replayOnly
+				? { cache: "no-store" }
+				: {
+						body: JSON.stringify(
+							live ? confirmedLiveRequest(body, confirmation) : body,
+						),
+					}),
 		});
 	}
 	const live = scope[2] === "live";
@@ -489,6 +502,22 @@ export function createSubmissionClient(
 				(receipt) => !receipt.spent && !receipt.currentLiveWizard,
 			);
 		},
+		// The preview must show the final nonce, which is derived from the
+		// entire intent. Reading this preview never allocates a paid receipt.
+		previewLiveTemplate(intent: unknown, build: CreationBody) {
+			if (!template) return;
+			const { base, pending } = read();
+			const wire = canonicalJson(intent);
+			const digest = synchronousSha256(wire);
+			const stored = pending.find((item) => item.digest === digest);
+			const seed =
+				stored ??
+				(base && {
+					createdAt: base.createdAt,
+					nonce: synchronousSha256(base.id + ":" + digest).slice(0, 32),
+				});
+			return seed ? build(seed, JSON.parse(wire)) : undefined;
+		},
 		getSeed(): CreationSeed {
 			const state = read();
 			if (!state.formSeed) {
@@ -782,6 +811,7 @@ export function createSubmissionClient(
 								payload,
 								replayOnly,
 								fresh && wizard,
+								compatibility?.liveMirrorConfirmation,
 							);
 						} catch (error) {
 							if (reserved || relayRetry || protect)

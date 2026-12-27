@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { verificationRequestSha256 } from "@bitovp/core";
+import { liveChannelPlanSchema, verificationRequestSha256 } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const create = vi.fn();
@@ -246,7 +246,11 @@ function managedAisaPlan() {
 	};
 }
 
-function postRequest(body: unknown, actor?: string): Request {
+const verifiedActor = "user:" + aisaOwnerId;
+function postRequest(
+	body: unknown,
+	actor: string | null = verifiedActor,
+): Request {
 	return new Request("http://test/api/live-channels", {
 		method: "POST",
 		headers: actor ? { [ACTOR_HEADER]: actor } : {},
@@ -1688,7 +1692,7 @@ describe("createdBy attribution (#32 §5)", () => {
 	});
 
 	it("no verified actor ⇒ null", async () => {
-		await POST(postRequest({ plan: withAccount() }));
+		await POST(postRequest({ plan: withAccount() }, null));
 		expect(create.mock.calls[0]?.[0].data.createdBy).toBeNull();
 	});
 });
@@ -1837,6 +1841,7 @@ describe("POST /api/live-channels — the verification key (EV-01)", () => {
 		programStartAt: null,
 		programEndAt: null,
 		maxRunMinutes: null,
+		createdBy: verifiedActor,
 		verificationRequestSha256: sha,
 	});
 	const dispatchAuthority = (recovered = false) => {
@@ -2066,10 +2071,93 @@ describe("ordinary GUI create retries", () => {
 	function keyedRequest(body: unknown, key = "gui-request-1") {
 		return new Request("http://test/api/live-channels", {
 			method: "POST",
-			headers: { "Idempotency-Key": key },
+			headers: { "Idempotency-Key": key, [ACTOR_HEADER]: verifiedActor },
 			body: JSON.stringify(body),
 		});
 	}
+	it("blocks old, changed and foreign public mirror submissions and recovers just the accepted id while writes are closed", async () => {
+		const { confirmedLiveRequest, liveMirrorConfirmation } = await import(
+			"@/lib/live-mirror-confirmation"
+		);
+		const candidate = liveChannelPlanSchema.parse(
+			withAccount(rtmpPlanFixture()),
+		);
+		const origin = candidate.outputs[0];
+		if (origin?.kind !== "S3") throw new Error("fixture");
+		const mirror = { ...origin, key: "copy", bucket: "other-bucket" };
+		candidate.outputs.push(mirror);
+		candidate.deliveryMirrors = [{ outputKey: "copy" }];
+		for (const site of [...candidate.muxings, ...candidate.liveManifests])
+			if (site.destination) site.destination.acl = "PUBLIC_READ";
+		const actor = "user:" + aisaOwnerId;
+		const body = { plan: candidate };
+		const send = (raw: unknown, id = "public-key", who = actor) => {
+			const request = keyedRequest(raw, id);
+			request.headers.set(ACTOR_HEADER, who);
+			return POST(request);
+		};
+		const token = liveMirrorConfirmation(candidate, ["org", actor], {
+			action: "create",
+		});
+		const approved = confirmedLiveRequest(body, token);
+		expect((await send(body)).status).toBe(409);
+		mirror.bucket = "swapped";
+		expect((await send(approved)).status).toBe(409);
+		mirror.bucket = "other-bucket";
+		for (const bad of [
+			liveMirrorConfirmation(candidate, ["other", actor], { action: "create" }),
+			liveMirrorConfirmation(candidate, ["org", "user:different"], {
+				action: "create",
+			}),
+			liveMirrorConfirmation(candidate, ["org", actor], { action: "save" }),
+		])
+			expect((await send(confirmedLiveRequest(body, bad))).status).toBe(409);
+		expect(create).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+		expect((await send(approved)).status).toBe(201);
+		expect(create.mock.calls[0]?.[0].data.plan).not.toHaveProperty(
+			"confirmation",
+		);
+		vi.stubEnv("BITOVP_LIVE_MIRROR_WRITES", "private-only");
+		findUnique.mockResolvedValue({
+			id: CHANNEL_ID,
+			createdBy: actor,
+			plan: candidate,
+		});
+		expect((await send(approved, "other-key")).status).toBe(503);
+		expect((await send(body)).status).toBe(200);
+		expect((await send(body, "public-key", "user:different")).status).toBe(409);
+		const { canonicalCreateRequestJson } = await import(
+			"@/lib/creation-submission-contract"
+		);
+		const { createHash } = await import("node:crypto");
+		const inspect = {
+			mode: "inspectLiveCreation",
+			requestDigest: createHash("sha256")
+				.update(canonicalCreateRequestJson(body))
+				.digest("hex"),
+		};
+		expect(await (await send(inspect)).json()).toEqual({ id: CHANNEL_ID });
+		findUnique.mockResolvedValueOnce({
+			id: CHANNEL_ID,
+			createdBy: null,
+			plan: candidate,
+		});
+		const missingActor = keyedRequest(inspect, "public-key");
+		missingActor.headers.delete(ACTOR_HEADER);
+		expect((await POST(missingActor)).status).toBe(409);
+		expect((await send(inspect, "public-key", "user:different")).status).toBe(
+			409,
+		);
+		expect(
+			(await send({ ...inspect, requestDigest: "0".repeat(64) })).status,
+		).toBe(409);
+		vi.stubEnv("BITOVP_LIVE_MIRROR_WRITES", "closed");
+		expect((await send({ plan: withAccount() }, "new-key")).status).toBe(503);
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(queueAdd).toHaveBeenCalledTimes(1);
+		expect(createRequestCreate).toHaveBeenCalledTimes(1);
+	});
 	it("inspects the accepted digest without checking or creating a second input", async () => {
 		const body = { plan: assignedPlan(PRESET_ID) };
 		const { canonicalCreateRequestJson } = await import(
@@ -2095,7 +2183,11 @@ describe("ordinary GUI create retries", () => {
 		});
 		queryRaw.mockResolvedValueOnce([{ id: ACCOUNT_ID }]);
 		expect((await POST(keyedRequest(body))).status).toBe(201);
-		findUnique.mockResolvedValue({ id: CHANNEL_ID, plan: body.plan });
+		findUnique.mockResolvedValue({
+			id: CHANNEL_ID,
+			plan: body.plan,
+			createdBy: verifiedActor,
+		});
 		const confirmed = await POST(keyedRequest(probe));
 		expect(confirmed.status).toBe(200);
 		expect(await confirmed.json()).toEqual({ id: CHANNEL_ID });
@@ -2129,6 +2221,7 @@ describe("ordinary GUI create retries", () => {
 		expect(JSON.stringify(inserted)).not.toContain("synthetic-secret");
 		findUnique.mockResolvedValue({
 			id: CHANNEL_ID,
+			createdBy: verifiedActor,
 			status: "CREATED",
 			name: "existing",
 		});
@@ -2179,6 +2272,7 @@ describe("ordinary GUI create retries", () => {
 		const body = { plan: withAccount() };
 		expect((await POST(keyedRequest(body))).status).toBe(201);
 		findUnique.mockResolvedValue({
+			createdBy: verifiedActor,
 			id: CHANNEL_ID,
 			name: "created",
 			status: "CREATED",
@@ -2237,6 +2331,7 @@ describe("ordinary GUI create retries", () => {
 		});
 		findUnique.mockResolvedValue({
 			id: "00000000-0000-4000-8000-0000000000cc",
+			createdBy: verifiedActor,
 			name: "winner",
 			status: "CREATED",
 		});
@@ -2255,6 +2350,7 @@ describe("ordinary GUI create retries", () => {
 		const first = await POST(keyedRequest(body));
 		expect(first.status).toBe(500);
 		findUnique.mockResolvedValue({
+			createdBy: verifiedActor,
 			id: CHANNEL_ID,
 			name: "created",
 			status: "ERROR",

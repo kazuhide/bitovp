@@ -137,6 +137,9 @@ export function useCreationSubmission(
 	}
 	return {
 		...reservationState(),
+		previewLiveTemplate(intent: unknown, build: CreationBody) {
+			return reservationClient()?.previewLiveTemplate(intent, build);
+		},
 		liveWizardRequests(target = context) {
 			try {
 				return wizardClient(target).liveWizardRequests();

@@ -3,6 +3,7 @@
 import { liveChannelPlanSchema } from "@bitovp/core";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { useLiveMirrorReview } from "@/app/live/new/live-mirror-review";
 import {
 	reservations,
 	withoutReservations,
@@ -17,6 +18,7 @@ import {
 } from "@/components/withheld-source-inputs";
 import { ApiError, apiFetch } from "@/lib/api";
 import { useT } from "@/lib/i18n/context";
+import { confirmedLiveRequest } from "@/lib/live-mirror-confirmation";
 
 /* Save a job or channel plan as a named FULL_PLAN or LIVE_PLAN template. The route validates that its wizard can open it. Name conflicts retain the 409 response; duplication remains a separate recovery action. */
 export function SaveAsTemplateButton({
@@ -49,7 +51,14 @@ export function SaveAsTemplateButton({
 	const keep = scope === consent;
 	const savedPlan =
 		live && keys.length && !keep ? withoutReservations(live) : plan;
+	const checked =
+		live && savedPlan ? liveChannelPlanSchema.safeParse(savedPlan) : null;
+	const mirrorReview = useLiveMirrorReview(
+		checked?.success ? checked.data : null,
+		{ action: "save" },
+	);
 	const close = () => {
+		mirrorReview.reset();
 		setConsent("");
 		setOpen(false);
 		replacement.clear();
@@ -60,7 +69,10 @@ export function SaveAsTemplateButton({
 				method: "POST",
 				body: JSON.stringify(
 					kind === "LIVE_PLAN"
-						? { kind, name, plan: savedPlan }
+						? confirmedLiveRequest(
+								{ kind, name, plan: savedPlan },
+								mirrorReview.confirmation,
+							)
 						: { name, plan: publicBody },
 				),
 			}),
@@ -117,6 +129,7 @@ export function SaveAsTemplateButton({
 							{!savedPlan ? <p role="alert">{t("liveKeys.invalid")}</p> : null}
 						</section>
 					) : null}
+					{mirrorReview.panel}
 					{open && replacement.pending ? (
 						<WithheldSourceInputs
 							key={sourceId}
@@ -138,6 +151,7 @@ export function SaveAsTemplateButton({
 						<Button
 							disabled={
 								save.isPending ||
+								!mirrorReview.ready ||
 								name.trim() === "" ||
 								!publicBody ||
 								(kind === "LIVE_PLAN" && !savedPlan)

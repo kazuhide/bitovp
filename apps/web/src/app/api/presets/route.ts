@@ -18,6 +18,10 @@ import {
 	validationError,
 } from "@/lib/server/http";
 import {
+	liveMirrorWriteGate,
+	liveWriteEnvelope,
+} from "@/lib/server/live-mirror-gate";
+import {
 	resolveAzureDeliveryPlan,
 	serverPlanValidationOptions,
 } from "@/lib/server/plan-validation";
@@ -81,7 +85,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-	const raw = await readJson(req);
+	const { request: raw, confirmation } = liveWriteEnvelope(await readJson(req));
 	// Kind peek : LIVE_PLAN saves come from the channel
 	// detail; everything else is the original FULL_PLAN contract, untouched.
 	const kindPeek = (raw as { kind?: unknown } | null)?.kind;
@@ -109,6 +113,13 @@ export async function POST(req: Request) {
 				!aisaLiveAccessAllowed(ctx.tenant)
 			)
 				return jsonError(404, "Not found");
+			const blocked = liveMirrorWriteGate(
+				ctx.tenant,
+				parsedLive.data.plan,
+				{ action: "save" },
+				confirmation,
+			);
+			if (blocked) return blocked;
 			const preset = await ctx.prisma.preset.create({
 				data: {
 					kind: "LIVE_PLAN",

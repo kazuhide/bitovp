@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { CustomLiveNotice } from "@/app/live/custom-live-notice";
+import { useLiveMirrorReview } from "@/app/live/new/live-mirror-review";
 import { useReservationReview } from "@/app/live/new/reservation-review";
 import { reservations } from "@/app/live/new/static-key-choice";
 import { Button } from "@/components/ui/button";
@@ -177,6 +178,32 @@ export function LiveLaunchDialog({
 		return { intent, build: build(false), legacyBuild: build(true) };
 	}
 
+	// Template prefixes use the idempotency nonce of the final request.
+	// The placeholder shown in the prefix hint cannot authorize a real write.
+	const needsReview = !!plan?.deliveryMirrors?.some((m) =>
+		plan.outputs.some((o) => o.kind === "S3" && o.key === m.outputKey),
+	);
+	function reviewPlan() {
+		if (!needsReview || !creation.seed || !name.trim()) return null;
+		try {
+			const { intent, build } = prepareRequest();
+			const expanded = creation.previewLiveTemplate(intent, build) as
+				| { plan?: unknown }
+				| undefined;
+			const parsed = liveChannelPlanSchema.safeParse(expanded?.plan);
+			return parsed.success ? parsed.data : null;
+		} catch {
+			// The form reports invalid schedules/prefixes separately.
+			return null;
+		}
+	}
+	const reviewedPlan = reviewPlan();
+	const mirrorReview = useLiveMirrorReview(reviewedPlan, {
+		action: "create",
+		presetId: detail.data?.id,
+		presetRevision: detail.data?.revision,
+	});
+	const mirrorBlocked = needsReview && (!reviewedPlan || !mirrorReview.ready);
 	const recovery = useWizardSubmission(
 		() => {
 			if (!legacyTemplate) return () => creation.recoverReservedLive();
@@ -197,7 +224,7 @@ export function LiveLaunchDialog({
 	);
 	const launch = useWizardSubmission(
 		() => {
-			if (!keyReview.ready || (legacyRelay && !canRetryRelay))
+			if (mirrorBlocked || !keyReview.ready || (legacyRelay && !canRetryRelay))
 				throw new Error("not loaded");
 			// Storage paths must be isolated per launch. A dedicated relay
 			// retains the same publishing root on every broadcast.
@@ -216,7 +243,12 @@ export function LiveLaunchDialog({
 								? "retry"
 								: "launch",
 					}),
-					...(keyReview.required && { reservedLive: true }),
+					...(mirrorReview.confirmation && {
+						liveMirrorConfirmation: mirrorReview.confirmation,
+					}),
+					...((keyReview.required || mirrorReview.confirmation) && {
+						reservedLive: true,
+					}),
 				});
 		},
 		() => undefined,
@@ -313,6 +345,7 @@ export function LiveLaunchDialog({
 
 					<CustomLiveNotice plan={plan} />
 					{keyReview.panel}
+					{mirrorReview.panel}
 					{canRetryRelay && (
 						<p className="text-amber-300 text-sm">
 							{t("liveKeys.retryRelayHint")}
@@ -359,6 +392,7 @@ export function LiveLaunchDialog({
 									disabled={
 										recovery.isPending ||
 										!keyReview.ready ||
+										mirrorBlocked ||
 										launch.isPending ||
 										name.trim() === "" ||
 										!creation.seed

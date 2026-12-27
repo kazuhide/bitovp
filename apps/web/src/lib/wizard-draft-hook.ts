@@ -14,6 +14,7 @@ import {
 	readWizardDraftRecord,
 	type WizardDraft,
 	type WizardDraftKind,
+	wizardDraftReadSlot,
 	writeWizardDraft,
 } from "./wizard-draft";
 
@@ -30,7 +31,7 @@ function matchesDraft(
 	expected: string | null | undefined,
 ): boolean {
 	try {
-		return localStorage.getItem(slot) === expected;
+		return localStorage.getItem(wizardDraftReadSlot(slot)) === expected;
 	} catch {
 		return false;
 	}

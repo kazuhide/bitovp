@@ -1,3 +1,10 @@
+import { sha256 as digest } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+
+export function synchronousSha256(value: string) {
+	return bytesToHex(digest(new TextEncoder().encode(value)));
+}
+
 export function canonicalJson(value: unknown): string {
 	const normalized: unknown = JSON.parse(JSON.stringify(value));
 	const sort = (node: unknown): unknown => {

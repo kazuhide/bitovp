@@ -565,6 +565,11 @@ export {
 	type VideoAttributes,
 } from "./live/media-attributes";
 export {
+	type LiveMirrorAccess,
+	type LiveMirrorWrite,
+	liveMirrorAccess,
+} from "./live/mirror-access";
+export {
 	bindMoqPlaybackNamespace,
 	MOQ_PLAYBACK_NAMESPACE_MAX_LENGTH,
 	moqRunNamespaceSuffix,

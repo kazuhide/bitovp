@@ -48,6 +48,8 @@ schema, receipts and outstanding external requests have been reconciled.
 
 ## Upgrades
 
+For Live channels, follow the [mirror access rollout and rollback steps](./LIVE-MIRROR-ACCESS.md) before replacing the web service.
+
 For an existing database, read [Database upgrades](./DATABASE-UPGRADES.md) before
 applying pending migrations. Some older schemas require a writer pause, data
 checks, or explicit backfill decisions. Fresh installations apply all migrations

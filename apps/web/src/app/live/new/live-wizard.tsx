@@ -109,8 +109,10 @@ import { isEvaluationPreset, isStorageLivePreset } from "./evaluation-presets";
 import { LiveFallbackRegions } from "./fallback-regions-section";
 import { InputSection } from "./input-section";
 import { LiveLadderSection } from "./ladder-section";
+import { useLiveMirrorReview } from "./live-mirror-review";
 import {
 	clearUnsupportedLiveDrmAcls,
+	liveMirrorEntries,
 	syncArchivePath,
 } from "./live-output-model";
 import {
@@ -306,6 +308,7 @@ function chooseLiveEditor(
 }
 
 type LiveWizardProps = {
+	draftsPaused?: boolean;
 	initialPreset?: LivePreset;
 	initialRelayPrefix?: string;
 	initialOutputPrefix?: string;
@@ -337,6 +340,7 @@ export function LiveWizard(props: LiveWizardProps = {}) {
 function LiveWizardForm({
 	history,
 	demo = false,
+	draftsPaused = false,
 	initialPreset,
 	initialRelayPrefix,
 	initialOutputPrefix,
@@ -774,6 +778,20 @@ function LiveWizardForm({
 					),
 				}
 			: rawEvaluation;
+	const importedSubmission =
+		imported && evaluation.ok && evaluation.plan.deliveryMirrors?.length
+			? liveChannelPlanSchema.safeParse(
+					buildSubmissionPlan(imported, state.accountId),
+				)
+			: null;
+	const mirrorReview = useLiveMirrorReview(
+		importedSubmission?.success
+			? importedSubmission.data
+			: evaluation.ok
+				? evaluation.plan
+				: null,
+		{ action: "create" },
+	);
 	const validDestinations =
 		!storagePreset ||
 		(credentials.isSuccess && validEvaluationStorage(state, allCredentials));
@@ -879,8 +897,11 @@ function LiveWizardForm({
 	const draft = useWizardDraft({
 		livePreset: normalWizard ? livePresetDraft.current : undefined,
 		kind: "live",
-		context: imported || importLoadedForEditing ? null : liveDraftContext,
-		liveRecoveryContext: liveDraftContext,
+		context:
+			draftsPaused || imported || importLoadedForEditing
+				? null
+				: liveDraftContext,
+		liveRecoveryContext: draftsPaused ? null : liveDraftContext,
 		value: { ...state, schedule: scheduleDraft },
 		step,
 		onRestore: (saved) => {
@@ -889,6 +910,15 @@ function LiveWizardForm({
 				saved,
 			);
 			if (!aisaPreviewEnabled && restored.aisaLive?.enabled) return;
+			const mirrors = liveMirrorEntries(restored);
+			if (restored.invalidMirrorDraft || mirrors.length) {
+				const status = restored.invalidMirrorDraft
+					? "invalid"
+					: mirrors.some(({ output }) => output.mirrorReview === "required")
+						? "review"
+						: "ready";
+				performance.mark?.(`bitovp.live.mirror.restore.${status}`);
+			}
 			setSavedPin(undefined);
 			setState(restored);
 			setRestoredDraft(true);
@@ -925,6 +955,7 @@ function LiveWizardForm({
 				)
 			: undefined;
 	const switching = useLivePresetSwitch({
+		draftsPaused,
 		restoredIntent,
 		enabled: normalWizard,
 		history,
@@ -980,6 +1011,8 @@ function LiveWizardForm({
 	);
 	const submit = useWizardSubmission(
 		() => {
+			if (!mirrorReview.ready)
+				throw new LocalizedWizardError(t("liveMirror.confirm"));
 			if (!keyReview.ready)
 				throw new LocalizedWizardError(t("liveKeys.unavailable"));
 			if (fileToLoad)
@@ -1061,16 +1094,23 @@ function LiveWizardForm({
 				const channel = await creation.submit<{ id: string }>(
 					request,
 					undefined,
-					imported?.rawNoticeKey && !keyReview.required
+					imported?.rawNoticeKey &&
+						!keyReview.required &&
+						!mirrorReview.confirmation
 						? undefined
 						: {
+								liveMirrorConfirmation: mirrorReview.confirmation,
 								...(!imported?.rawNoticeKey && {
 									currentLiveWizard: true as const,
 								}),
 								...(equivalentLiveRequest && { equivalentLiveRequest }),
 								...(normalWizard && { protectWizard: true as const }),
-								...((normalWizard || keyReview.required) && {
-									reservedLive: keyReview.required,
+								...((normalWizard ||
+									keyReview.required ||
+									mirrorReview.confirmation) && {
+									reservedLive:
+										keyReview.required ||
+										(!normalWizard && !!mirrorReview.confirmation),
 									generatedParent: parent,
 									draftDigest: await draft.liveSubmissionDigest(),
 								}),
@@ -1296,6 +1336,7 @@ function LiveWizardForm({
 		poisBlocked ||
 		!rtmp.valid ||
 		!keyReview.ready ||
+		!mirrorReview.ready ||
 		!validDestinations ||
 		confirmationPending ||
 		reuse ||
@@ -1604,6 +1645,11 @@ function LiveWizardForm({
 					) : null}
 				</header>
 				{switching.notice}
+				{draftsPaused ? (
+					<p role="status" className="text-xs text-amber-300">
+						{t("liveMirror.paused")}
+					</p>
+				) : null}
 				<WizardDraftOffer
 					{...draft}
 					{...(history.current &&
@@ -1770,6 +1816,7 @@ function LiveWizardForm({
 						) : null}
 						{moqOutput ? <MoqPreviewReadiness {...moqReadiness} /> : null}
 						{evaluation.ok ? <CustomLiveNotice plan={evaluation.plan} /> : null}
+						{mirrorReview.panel}
 						<div className="flex flex-wrap gap-2">
 							{keyReview.panel}
 							{submitButton(t("ui.createChannelImportedPlan"))}
@@ -2500,6 +2547,7 @@ function LiveWizardForm({
 					) : null}
 					{step === 3 && !aisaEnabled && (!isMoq || hasStorageMirrors) ? (
 						<LiveMirrorListSection
+							writes={mirrorReview.writes}
 							state={state}
 							credentials={currentStorageCredentials}
 							onPatch={patch}
@@ -2715,6 +2763,7 @@ function LiveWizardForm({
 									{wizardSubmitError(t, submit.error)}
 								</p>
 							) : null}
+							{mirrorReview.panel}
 							<div className="flex flex-wrap items-center gap-2">
 								{keyReview.panel}
 								{submitButton(t("ui.createLiveChannel"))}

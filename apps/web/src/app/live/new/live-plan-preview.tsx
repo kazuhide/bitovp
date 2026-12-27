@@ -26,6 +26,7 @@ import { zodIssueMessage } from "@/lib/i18n/zod-issue-message";
 import { aisaWizardProblem } from "./aisa-settings-model";
 import type { LiveWizardState } from "./build-live-plan";
 import { buildLiveChannelPlan } from "./build-live-plan";
+import { liveMirrorEntries } from "./live-output-model";
 import { liveRenditionOptionsProblem } from "./live-rendition-options";
 import { liveMirrorProblem } from "./mirror-model";
 
@@ -47,6 +48,24 @@ export function evaluateLiveWizardState(
 	credentials?: Pick<CredentialSummaryWire, "id" | "provider">[],
 	options: PlanValidationOptions = {},
 ): LivePlanEvaluation {
+	if (state.invalidMirrorDraft)
+		return {
+			ok: false,
+			zodMessage: translate
+				? translate("liveMirror.invalidDraft")
+				: "liveMirror.invalidDraft",
+		};
+	const pending = liveMirrorEntries(state)
+		.filter(({ output }) => output.mirrorReview === "required")
+		.map(({ key }) => key)
+		.join(", ");
+	if (pending)
+		return {
+			ok: false,
+			zodMessage: translate
+				? translate("liveMirror.review", { keys: pending })
+				: "liveMirror.review " + pending,
+		};
 	const aisaProblem = aisaWizardProblem(state);
 	if (aisaProblem)
 		return {

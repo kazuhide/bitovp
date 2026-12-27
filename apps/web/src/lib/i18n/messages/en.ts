@@ -2595,7 +2595,23 @@ export const en = {
 	liveMirror: {
 		title: "Storage mirror",
 		enable: "Also deliver to storage",
-		help: "Copies segments and manifests to storage using the primary paths and public-read setting. MP4 archive access is set separately.",
+		help: "Copies segments and manifests at their original paths. For each S3 mirror, choose private access or inherit each source grant.",
+		access: "S3 mirror access",
+		choose: "Choose access",
+		private: "Private",
+		inherit: "Inherit from each source",
+		confirmTarget: "Confirm destination",
+		effective: "Effective access · {access}",
+		review: "Review the destination and access for {keys} before continuing.",
+		invalidDraft:
+			"The saved mirror list is incomplete or has conflicting keys. Re-enter all mirror destinations.",
+		restart: "Reset mirror list",
+		details: "S3 access by destination",
+		copy: "Copy",
+		direct: "Direct",
+		confirm: "I confirm public read access for the listed S3 mirror writes.",
+		paused:
+			"Live draft restore and autosave are paused. Stored drafts are unchanged.",
 		unsupported:
 			"Choose a storage destination for the mirror, not MSL or a delivery server.",
 		sameDestination:

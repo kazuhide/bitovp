@@ -16,9 +16,13 @@ export function addLiveMirror(
 	]);
 	let n = 1;
 	while (used.has(`mirror-${n}`)) n++;
-	const output = { ...DEFAULT_LIVE_WIZARD_STATE.output, basePath: "" };
+	const output = {
+		...DEFAULT_LIVE_WIZARD_STATE.output,
+		basePath: "",
+		mirrorReview: "required" as const,
+	};
 	return liveMirrorEntries(state).length === 0 && n === 1
-		? { mirror: output }
+		? { mirror: output, mirrorKey: "mirror-1" }
 		: {
 				additionalMirrors: [
 					...(state.additionalMirrors ?? []),

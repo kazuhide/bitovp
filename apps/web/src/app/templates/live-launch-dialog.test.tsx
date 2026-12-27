@@ -83,6 +83,60 @@ function collectDestinations(node: unknown, out: string[] = []): string[] {
 }
 
 describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
+	it("reviews the final expanded S3 paths, invalidates edits and binds the launched revision", async () => {
+		const body = liveChannelPlanSchema.parse(LIVE_BODY);
+		const primary = body.outputs[0];
+		if (primary?.kind !== "S3") throw new Error("fixture");
+		body.outputs.push({
+			...primary,
+			key: "secondary",
+			bucket: "second-bucket",
+		});
+		body.deliveryMirrors = [{ outputKey: "secondary" }];
+		for (const m of body.liveManifests) m.destination.acl = "PUBLIC_READ";
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === "/api/presets/" + ID)
+				return { id: ID, name: "demo", body, revision: 3 };
+			if (init?.method === "POST") return { id: ID };
+			return [];
+		});
+		renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const submit = await screen.findByRole("button", {
+			name: /Create channel/i,
+		});
+		expect(submit).toBeDisabled();
+		const confirm = await screen.findByRole("checkbox", {
+			name: /confirm public read/i,
+		});
+		fireEvent.click(confirm);
+		expect(submit).toBeEnabled();
+		fireEvent.change(screen.getByLabelText(/Output prefix/i), {
+			target: { value: "other/{uuid}" },
+		});
+		expect(submit).toBeDisabled();
+		expect(confirm).not.toBeChecked();
+		fireEvent.click(confirm);
+		fireEvent.click(submit);
+		await waitFor(() => expect(routerPush).toHaveBeenCalled());
+		const post = apiFetch.mock.calls.find(
+			([, init]) => init?.method === "POST",
+		);
+		const submitted = JSON.parse(post?.[1].body);
+		const { liveMirrorConfirmation } = await import(
+			"@/lib/live-mirror-confirmation"
+		);
+		expect(submitted.mode).toBe("confirmPublicLiveMirrors");
+		expect(submitted.request.plan.muxings[0].destination.path).toContain(
+			"other/",
+		);
+		expect(submitted.confirmation).toBe(
+			liveMirrorConfirmation(
+				liveChannelPlanSchema.parse(submitted.request.plan),
+				["org", "user:user"],
+				{ action: "create", presetId: ID, presetRevision: 3 },
+			),
+		);
+	});
 	it("explains a saved template's Custom settings inline before the create action", async () => {
 		apiFetch.mockResolvedValue({
 			id: ID,

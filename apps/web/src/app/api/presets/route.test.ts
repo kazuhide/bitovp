@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodingPlanSchema } from "@bitovp/core";
+import { encodingPlanSchema, liveChannelPlanSchema } from "@bitovp/core";
 import { samplePresetPlan } from "@bitovp/core/presets";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +9,7 @@ const create = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
+		tenant: { organizationId: "main", actor: "none" },
 		prisma: { preset: { findMany, create } },
 	}),
 }));
@@ -299,6 +300,37 @@ describe("LIVE_PLAN templates (ledger #109 PR4)", () => {
 		expect(res.status).toBe(400);
 	});
 
+	it("requires a save-specific confirmation for public S3 mirrors and honors the independent stop switch", async () => {
+		const plan = liveChannelPlanSchema.parse(LIVE_PLAN_BODY);
+		const primary = plan.outputs[0];
+		if (primary?.kind !== "S3") throw new Error("fixture");
+		plan.outputs.push({
+			...primary,
+			key: "secondary",
+			bucket: "second-bucket",
+		});
+		plan.deliveryMirrors = [{ outputKey: "secondary" }];
+		for (const m of plan.liveManifests) m.destination.acl = "PUBLIC_READ";
+		const body = { kind: "LIVE_PLAN", name: "Copy", plan };
+		expect((await POST(postRequest(body))).status).toBe(409);
+		const { liveMirrorConfirmation, confirmedLiveRequest } = await import(
+			"@/lib/live-mirror-confirmation"
+		);
+		const raw = confirmedLiveRequest(
+			body,
+			liveMirrorConfirmation(plan, ["main", "none"], { action: "save" }),
+		);
+		vi.stubEnv("BITOVP_LIVE_MIRROR_WRITES", "closed");
+		try {
+			expect((await POST(postRequest(raw))).status).toBe(503);
+			expect(create).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllEnvs();
+		}
+		create.mockResolvedValueOnce({ id: "saved" });
+		expect((await POST(postRequest(raw))).status).toBe(201);
+		expect(create.mock.calls[0]?.[0].data.body).toEqual(plan);
+	});
 	it("POST kind=LIVE_PLAN validates the LIVE schema and stores the kind", async () => {
 		create.mockResolvedValueOnce({ id: "lp1", name: "ch", createdAt: "x" });
 		const res = await POST(

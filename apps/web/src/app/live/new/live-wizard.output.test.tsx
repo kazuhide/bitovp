@@ -498,6 +498,33 @@ it("estimates each copied HLS manifest using its selected muxings", () => {
 });
 
 describe("live wizard — output destinations (owner, 2026-08-21)", () => {
+	it("requires each changed S3 target to choose private or inherited access", async () => {
+		await outputCredentialSelect();
+		await userEvent.click(
+			screen.getByRole("button", { name: /Add storage mirror/ }),
+		);
+		const region = within(
+			screen.getByRole("region", { name: "Storage mirror 1" }),
+		);
+		await userEvent.selectOptions(
+			region.getByLabelText("Credential"),
+			"cred-s3",
+		);
+		await userEvent.type(region.getByLabelText("Bucket"), "private-copy");
+		const access = region.getByLabelText("S3 mirror access");
+		expect(access).toHaveValue("");
+		await userEvent.selectOptions(access, "PRIVATE");
+		expect(access).toHaveValue("PRIVATE");
+		await userEvent.type(region.getByLabelText("Bucket"), "-2");
+		expect(access).toHaveValue("");
+		await userEvent.selectOptions(access, "INHERIT");
+		expect(access).toHaveValue("INHERIT");
+		await userEvent.selectOptions(
+			region.getByLabelText("Credential"),
+			"cred-aos",
+		);
+		expect(region.queryByLabelText("S3 mirror access")).toBeNull();
+	});
 	it("adds and removes later mirrors without changing the first destination", async () => {
 		await outputCredentialSelect();
 		await userEvent.click(

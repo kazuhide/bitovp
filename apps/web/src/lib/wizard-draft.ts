@@ -49,6 +49,7 @@ import {
 } from "@/app/live/new/live-output-model";
 import type { WizardState } from "@/app/vod/new/build-plan";
 import type { SessionDto } from "./auth/dto";
+import { projectLiveMirrors, restoreLiveMirrors } from "./live-mirror-draft";
 import type { ProtectedVodCopyReplacements } from "./protected-vod-copy";
 import {
 	defaultFileNames,
@@ -92,7 +93,7 @@ export function draftKey(
 	kind: WizardDraftKind,
 	context: string,
 ) {
-	return `bitovp.wizard-draft:${JSON.stringify([...identity, kind, context])}`;
+	return `bitovp.wizard-draft:${kind === "live" ? "v4:" : ""}${JSON.stringify([...identity, kind, context])}`;
 }
 
 /** A local cache discriminator, never an authorization token or stored source document. */
@@ -1387,7 +1388,7 @@ const liveDrm = z.discriminatedUnion("kind", [
 	}),
 ]);
 const live = fields(
-	"name accountId cloudRegion encoderVersion staticIpId inputKind inputKey mirrorKey",
+	"name accountId cloudRegion encoderVersion staticIpId inputKind inputKey",
 	"",
 	"scte35AdMarkers",
 	{
@@ -1431,13 +1432,6 @@ const live = fields(
 		unencryptedMuxingKeys: strings,
 		videos: rows(liveRendition),
 		audios: rows(liveRendition),
-		mirror: group(location),
-		additionalMirrors: rows(
-			fields("key", "", "", { output: group(location) }).required({
-				key: true,
-				output: true,
-			}),
-		),
 		outputOrder: strings,
 		ingestOrder: strings,
 		manifestOrder: strings,
@@ -1660,6 +1654,7 @@ function retainGeneratedFileOutputs(source: unknown, projected: DraftValue) {
 export function projectWizardDraft(
 	kind: WizardDraftKind,
 	value: unknown,
+	liveVersion?: number,
 ): DraftValue {
 	let source = value;
 	// A row reused by the audio selector can still carry its original artwork role.
@@ -1679,6 +1674,22 @@ export function projectWizardDraft(
 		};
 	}
 	const projected = (kind === "vod" ? vod : live).parse(source);
+	if (kind === "live" && draftRecord(source)) {
+		const legacy = liveVersion !== undefined && liveVersion < 4;
+		if (
+			source.mirror !== undefined ||
+			source.additionalMirrors !== undefined ||
+			source.mirrorSet !== undefined ||
+			source.invalidMirrorDraft ||
+			source.inputKind !== undefined ||
+			liveVersion === 4
+		) {
+			projected.mirrorSet =
+				liveVersion === 4 && source.mirrorSet === undefined
+					? { invalid: true }
+					: projectLiveMirrors(source, legacy);
+		}
+	}
 	if (kind === "vod") {
 		retainGeneratedFileOutputs(value, projected);
 		const filters = vodFilterDrafts.parse(projected.filters) ?? [];
@@ -1801,10 +1812,7 @@ export function mergeWizardDraft<T>(
 		],
 		output: outputFields,
 		"output.moq": ["key", "draftVersion", "trackNamespace"],
-		mirror: outputFields,
 		"additionalOutputs.*": outputFields,
-		"additionalMirrors.*": ["key", "output"],
-		"additionalMirrors.*.output": outputFields,
 		"archive.output": outputFields,
 		"inputFiles.*": [
 			"key",
@@ -2090,6 +2098,26 @@ export function mergeWizardDraft<T>(
 					draftRecord(base) ? base.copiedPictureSource : undefined,
 				)
 			: snapshot;
+	if (kind === "live" && draftRecord(base)) {
+		// Do not let the generic array merger see any mirror. Its fallback
+		// deliberately uses the previous row at the same index for other forms.
+		const { mirrorSet, mirror, mirrorKey, additionalMirrors, ...fields } =
+			restored;
+		const {
+			mirror: _first,
+			mirrorKey: _firstKey,
+			additionalMirrors: _other,
+			invalidMirrorDraft: _invalid,
+			...fresh
+		} = base;
+		const saved =
+			mirrorSet ??
+			projectLiveMirrors({ mirror, mirrorKey, additionalMirrors }, true);
+		return Object.assign(
+			merge(fresh, fields, baseDraft) as object,
+			restoreLiveMirrors(base as unknown as LiveWizardState, saved),
+		) as T;
+	}
 	return merge(base, restored, baseDraft) as T;
 }
 
@@ -2341,6 +2369,21 @@ export function restoreLiveWizardDraft<T extends LiveWizardState>(
 					undefined,
 					draft.legacyAdvancedOptions,
 				);
+	if (value === null) {
+		// A metadata-only fallback must not silently reintroduce base mirrors.
+		const mirrors = projectLiveMirrors(draft.value);
+		if (
+			base.mirror ||
+			base.additionalMirrors?.length ||
+			"invalid" in mirrors ||
+			mirrors.rows.length
+		) {
+			delete restored.mirror;
+			delete restored.mirrorKey;
+			delete restored.additionalMirrors;
+			restored.invalidMirrorDraft = true;
+		}
+	}
 	return clearUnsupportedLiveDrmAcls(syncArchivePath(restored));
 }
 
@@ -2555,7 +2598,7 @@ export function restoreVodWizardDraft(
 }
 const envelope = z
 	.object({
-		version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+		version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
 		vodInputOrder: z.literal("authored").optional(),
 		renditionSettings: z.literal("complete").optional(),
 		advancedOptions: z.literal("complete").optional(),
@@ -2569,9 +2612,9 @@ const envelope = z
 		value: z.unknown(),
 	})
 	.refine((record) =>
-		record.version === 2
-			? record.kind === "live"
-			: record.step <= 7 && (record.version === 1 || record.kind === "vod"),
+		record.kind === "live"
+			? record.version !== 1 || record.step <= 7
+			: record.step <= 7 && (record.version === 1 || record.version === 3),
 	);
 
 /** A protected projection changes the old plan fingerprint. The copied job
@@ -2625,9 +2668,19 @@ export function copiedJobDraftSlot(
 }
 // Version 2 separates packaging from manifests in the Live navigation only.
 const LEGACY_LIVE_STEPS = [0, 1, 2, 3, 6, 5, 7, 8] as const;
+/** V4 owns a separate slot. Only consult a released slot before its first V4 save. */
+export function wizardDraftReadSlot(
+	key: string,
+	storage: DraftStorage = localStorage,
+) {
+	const prefix = "bitovp.wizard-draft:v4:";
+	if (!key.startsWith(prefix) || storage.getItem(key) !== null) return key;
+	const legacy = "bitovp.wizard-draft:" + key.slice(prefix.length);
+	return storage.getItem(legacy) !== null ? legacy : key;
+}
 export function discardWizardDraft(key: string, storage?: DraftStorage) {
 	try {
-		(storage ?? localStorage).removeItem(key);
+		(storage ?? localStorage).removeItem(wizardDraftReadSlot(key, storage));
 	} catch {
 		/* Browser storage is best effort. */
 	}
@@ -2645,9 +2698,11 @@ export function writeWizardDraft(
 			kind,
 			publicHdrSourceProjection(value, "draft"),
 		);
+		if (kind === "live" && !projected.mirrorSet)
+			projected.mirrorSet = projectLiveMirrors({});
 		const hasInputOrder = kind === "vod" && Array.isArray(projected.inputFiles);
 		const record = envelope.parse({
-			version: kind === "live" ? 2 : 3,
+			version: kind === "live" ? 4 : 3,
 			renditionSettings: "complete",
 			advancedOptions: "complete",
 			...(kind === "vod"
@@ -2709,7 +2764,8 @@ export function readWizardDraftRecord(
 	now = Date.now(),
 ): { draft: WizardDraft; serialized: string; savedAt: number } | null {
 	try {
-		let serialized = (storage ?? localStorage).getItem(key);
+		const slot = wizardDraftReadSlot(key, storage);
+		let serialized = (storage ?? localStorage).getItem(slot);
 		if (!serialized) return null;
 		if (serialized.length > WIZARD_DRAFT_MAX_SIZE) throw new Error("size");
 		const record = envelope.parse(JSON.parse(serialized));
@@ -2729,7 +2785,7 @@ export function readWizardDraftRecord(
 			kind === "vod"
 				? scrubStoredTextFilterExpressions(safeLocations)
 				: safeLocations;
-		const value = projectWizardDraft(kind, safeValue);
+		const value = projectWizardDraft(kind, safeValue, record.version);
 		if (
 			kind === "live" &&
 			draftRecord(safeValue) &&
@@ -2743,7 +2799,7 @@ export function readWizardDraftRecord(
 		}
 		if (safeValue !== record.value) {
 			serialized = JSON.stringify({ ...record, value: safeValue });
-			(storage ?? localStorage).setItem(key, serialized);
+			(storage ?? localStorage).setItem(slot, serialized);
 		}
 		return {
 			serialized,

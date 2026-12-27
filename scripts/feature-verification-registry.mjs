@@ -42,7 +42,7 @@ export const FEATURES = Object.freeze(
 				"Report measurement contexts, stored frame scores and banding",
 			files: {
 				"src/app/qc/compare/comparison.property.test.ts": 10,
-				"src/app/qc/compare/compare-views.test.tsx": 36,
+				"src/app/qc/compare/compare-views.test.tsx": 37,
 				"src/app/qc/compare/report-frame-comparison.test.tsx": 6,
 				"src/app/qc/compare/banding-report-comparison.test.tsx": 2,
 				"src/app/qc/[id]/presentation-origin.test.ts": 6,

@@ -204,4 +204,21 @@ describe("Live alignment under isolated corruption", () => {
 		]);
 		expect(r.segments[3]).toMatchObject({ offset: 18, isolatedFrame: 65 });
 	});
+	it("counts the first picture only when its reference exists in an enriched fit", () => {
+		const src = signal(180);
+		const out = src.slice(17, 77).with(0, 0);
+		for (const hole of [false, true]) {
+			const result = alignLoopedSegments(src, out, {
+				segmentFrames: 60,
+				mask: src.map((_, i) => hole && i === 17),
+				enriched: {},
+			});
+			expect(result.segments[0]).toMatchObject({
+				included: true,
+				offset: 17,
+				comparableFrames: hole ? 59 : 60,
+				comparableAtWindowOffset: hole ? 59 : 60,
+			});
+		}
+	});
 });

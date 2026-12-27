@@ -1054,8 +1054,10 @@ those samples. Use the export for exact frame-level analysis.
   segment's offset, `signature-conflict` excludes that segment from scoring
   and keeps the row out of comparisons. A verified neighbouring segment
   can still contribute, including when only motion distinguishes it.
-  A transition out of a damaged last picture cannot establish the next
-  segment's offset. `live.signatureMode` is `enriched` when the fallback
+  The enriched fit uses only differences between pictures within the same
+  segment. The first picture remains eligible for scoring. This prevents a
+  missing initial difference or a transition out of a damaged picture from
+  determining the offset. `live.signatureMode` is `enriched` when the fallback
   supplies a match. Confirmed retries retain their `isolatedFrame` marker.
 - `live.captureSelection.timing.decodedFrames` counts decoded output pictures
   before conversion to the scoring frame rate. `capture-frame-rate-conversion`

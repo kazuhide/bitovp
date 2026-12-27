@@ -447,6 +447,24 @@ it("does not let the transition out of a damaged last picture align its neighbou
 	expect(frozen.includedFrames).toBe(60);
 	expect(frozen.segments[0]).toMatchObject({ isolatedFrame: 59, offset: 0 });
 	expect(frozen.segments[1]?.included).toBe(false);
+	// A short intervening segment is too small to diagnose on its own.
+	// Its last picture must not supply a phase to the freeze either.
+	const short = alignWithFallback(
+		source,
+		[...first.with(0, { yavg: 16, ydif: 0 }), { yavg: 16, ydif: 66 }, ...flat],
+		{
+			segmentFrames: 60,
+			boundaries: [60, 61],
+			mask: source.map(() => false),
+			includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+		},
+	);
+	expect(short.alignment.segments.map((s) => s.included)).toEqual([
+		true,
+		false,
+		false,
+	]);
+	expect(short.alignment.segments[0]?.isolatedFrame).toBe(0);
 	const moving = fit(next.map((s, i) => (i ? s : { ...s, ydif: 66 })));
 	expect(moving.includedFrames).toBe(120);
 	expect(moving.drift.detected).toBe(false);
@@ -459,4 +477,48 @@ it("does not let the transition out of a damaged last picture align its neighbou
 		offset: 120,
 		comparableFrames: 60,
 	});
+});
+
+it.each([
+	0, 5,
+])("ignores an unknown initial difference at retained frame %i", (start) => {
+	const flat = Array.from({ length: 30 }, () => ({ yavg: 512, ydif: 224 }));
+	const scene = flat.map((_, i) => ({
+		yavg: [3, 8, 18, 26].includes(i) ? 516 : 512,
+		ydif: i === 15 ? 448 : 224,
+	}));
+	const decoy = flat.with(0, { yavg: 512, ydif: 0 });
+	const source = [...flat, ...scene, ...decoy];
+	const observed = scene.with(14, { yavg: 64, ydif: 448 });
+	// The first decoded difference is zero. After clipping, the previous
+	// picture is outside the epoch and that difference may be anything.
+	const leading = start ? flat.with(0, { yavg: 512, ydif: 901 }) : decoy;
+	const prefix = scene.slice(0, start);
+	const opts = {
+		segmentFrames: 30,
+		mask: source.map(() => false),
+		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+	};
+	const { alignment } = alignWithFallback(
+		source,
+		[...prefix, ...leading, ...observed],
+		{
+			...opts,
+			activeRange: { start, end: start + 60 },
+			boundaries: [start + 30],
+		},
+	);
+	expect(alignment.includedFrames).toBe(30);
+	expect(alignment.segments.at(-2)?.included).toBe(false);
+	expect(alignment.segments.at(-1)).toMatchObject({
+		isolatedFrame: start + 44,
+		offset: (90 - start) % 90,
+		included: true,
+	});
+	expect(alignment.drift.detected).toBe(false);
+	const alone = alignWithFallback(source, [...prefix, ...leading], {
+		...opts,
+		activeRange: { start, end: start + 30 },
+	});
+	expect(alone.alignment.includedFrames).toBe(0);
 });

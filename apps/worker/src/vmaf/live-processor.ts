@@ -481,17 +481,14 @@ export function alignWithFallback(
 	if (!retried && lumaAlignment.confidence >= options.includeThreshold) {
 		return { alignment: lumaAlignment, signatureMode: "luma" };
 	}
-	// Luma was weak — try the edge-enriched signature for flat-luma content.
-	const enriched = statsToSignature(distortedStatsArr, { enrich: true });
-	// YDIF spans two consecutive frames. At a retained boundary the
-	// preceding frame belongs to the excluded epoch.
-	const first = options.activeRange?.start;
-	if (first && first < enriched.length)
-		enriched[first] = distortedStatsArr[first]?.yavg ?? 0;
+	// Fit differences only between pictures belonging to the same segment.
 	const enrichedAlignment = alignLoopedSegments(
 		statsToSignature(sourceStats, { enrich: true }),
-		enriched,
-		retried ? { ...options, verifyLuma: lumaAlignment.segments } : options,
+		statsToSignature(distortedStatsArr, { enrich: true }),
+		{
+			...options,
+			enriched: retried ? { verifyLuma: lumaAlignment.segments } : {},
+		},
 	);
 	if (retried) {
 		const conflict = enrichedAlignment.segments.some((s) => s.motionConflict);

@@ -669,8 +669,8 @@ export type SegmentAlignOptions = {
 	recoverIsolatedFrame?: boolean;
 	/** Optional frame differences for confirming a noisy isolated-frame retry. */
 	isolatedMotion?: { source: number[]; distorted: number[] };
-	/** Live enriched pass only. Cross-check luma retries on the same grid. */
-	verifyLuma?: readonly SegmentAlignment[];
+	/** Use only within-segment differences. Optionally cross-check a luma retry. */
+	enriched?: { verifyLuma?: readonly SegmentAlignment[] };
 	/** Do not fit or pool segments with contradictory independent evidence. */
 	excludedSegments?: ReadonlySet<number>;
 	/** Only this half-open portion can contribute offsets, drift and confidence. */
@@ -938,8 +938,10 @@ export function alignLoopedSegments(
 	}
 	const threshold = options.includeThreshold ?? DEFAULT_INCLUDE_CONFIDENCE;
 	const allowRecovery = options.recoverIsolatedFrame && !mask?.some(Boolean);
-	const check = options.verifyLuma;
-	if (check && (options.recoverIsolatedFrame || mask?.some(Boolean)))
+	const check = options.enriched?.verifyLuma;
+	if (options.enriched && options.recoverIsolatedFrame)
+		throw Error("Only the luma pass can retry isolated pictures");
+	if (check && mask?.some(Boolean))
 		throw Error("Luma retries require an unmasked enriched pass");
 	const motion = options.isolatedMotion;
 	const usableMotion =
@@ -981,13 +983,10 @@ export function alignLoopedSegments(
 		const luma = check?.[index];
 		if (check && (luma?.frameStart !== start || luma.frameEnd !== end))
 			throw Error("Mismatched luma segment boundaries");
-		// The difference at this cut includes the previous picture. Never
-		// align a frozen neighbour on a single transition out of a defect.
-		const previous = check?.[index - 1];
-		const fitStart =
-			previous?.isolatedFrame === start - 1 || previous?.motionConflict
-				? start + 1
-				: start;
+		// YDIF[start] is either a decoder placeholder or depends on a
+		// picture outside this segment. Replacing it with zero still
+		// creates a distinctive edge in an otherwise constant signal.
+		const fitStart = options.enriched && eligible ? start + 1 : start;
 		// A slice shorter than the absolute floor (a 3-frame tail) never
 		// aligns on its own, masked or not — see MIN_COMPARABLE_FRAMES.
 		const best =
@@ -1028,9 +1027,11 @@ export function alignLoopedSegments(
 			frameEnd: end,
 			offset: mod(best.offset, f),
 			confidence,
-			// Only the fit loses the transition. Its picture still has a
-			// reference on this unmasked timeline and is scored as usual.
-			comparableFrames: best.comparable + (eligible ? fitStart - start : 0),
+			// Only the fit loses the transition. An unmasked first picture
+			// remains comparable and is scored on the original grid.
+			comparableFrames:
+				best.comparable +
+				Number(fitStart > start && !mask?.[mod(start + best.offset, f)]),
 			comparableAtWindowOffset: 0, // filled once the window offset is known
 			...recovered,
 			included:

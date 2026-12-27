@@ -30,14 +30,11 @@ function liveDraftValue(record: string | undefined) {
 function matchesDraft(
 	slot: string,
 	expected: string | null | undefined,
-	source?: string,
+	mode: "visible" | "physical" = "visible",
 ): boolean {
 	try {
-		const current = wizardDraftReadSlot(slot);
-		return (
-			(!source || current === source) &&
-			localStorage.getItem(current) === expected
-		);
+		const current = mode === "physical" ? slot : wizardDraftReadSlot(slot);
+		return localStorage.getItem(current) === expected;
 	} catch {
 		return false;
 	}
@@ -339,58 +336,72 @@ export function useWizardDraft({
 		digest: string,
 		ownerKey = recoveryKey,
 	) {
-		// Freeze both records before any asynchronous receipt check. Even a
-		// sibling save with identical fields can belong to a different step.
-		const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => ({
-			slot,
-			existing: readWizardDraftRecord(
-				slot,
-				kind,
-				undefined,
-				Date.now(),
-				"snapshot",
-			),
-		}));
+		// Snapshot both generations of the original and working copies before
+		// awaiting a digest. A newer draft can hide a separate submission
+		// from an older tab, even though both share the same lock.
+		const now = Date.now();
+		const snapshot = (slot: string) =>
+			readWizardDraftRecord(slot, kind, undefined, now, "snapshot");
+		const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => {
+			const existing = snapshot(slot);
+			const legacySlot = previousLiveSlot(slot);
+			const legacy =
+				legacySlot && (existing?.legacySlot ? existing : snapshot(legacySlot));
+			return { slot, existing, legacySlot, legacy };
+		});
 		const activeOffer =
 			latest.current?.key === recoveryKey ? latest.current : null;
 		const offered = activeOffer?.pending;
 		const legacyKey = previousLiveSlot(recoveryKey);
-		const matchesReceipt = async (value: unknown, legacyRevision?: string) => {
-			if ((await creationIntentDigest([recoveryKey, value])) === digest)
-				return true;
+		const matchesReceipt = async (value: unknown) =>
+			(await creationIntentDigest([recoveryKey, value])) === digest;
+		const matchesLegacyReceipt = async (revision?: string) => {
 			// Pre-v4 receipts used the old root key (also for :working) and
 			// the stored projection before conversion to mirrorSet.
-			if (!legacyKey || !legacyRevision) return false;
-			const original = JSON.parse(legacyRevision).value;
-			return (await creationIntentDigest([legacyKey, original])) === digest;
+			if (!legacyKey || !revision) return false;
+			const original = JSON.parse(revision);
+			return (
+				original.version < 4 &&
+				(await creationIntentDigest([legacyKey, original.value])) === digest
+			);
 		};
 		// The offered revision may have been replaced before lookup began.
 		// Match it independently so a sibling edit can replace a stale offer.
 		const matchesOffer =
 			offered &&
-			(await matchesReceipt(offered.value, activeOffer.pendingLegacyRevision));
+			((await matchesReceipt(offered.value)) ||
+				(await matchesLegacyReceipt(activeOffer.pendingLegacyRevision)));
 		let submittedValue = matchesOffer ? canonicalJson(offered.value) : null;
-		const copies = new Map<
-			string,
-			{ serialized: string; legacySlot?: string }
-		>();
-		for (const { slot, existing } of slots) {
-			if (!existing) continue;
-			const legacyRevision = existing.legacySlot
-				? existing.serialized
-				: undefined;
-			if (await matchesReceipt(existing.draft.value, legacyRevision)) {
+		const copies: { slot: string; source: string; serialized: string }[] = [];
+		for (const { slot, existing, legacySlot, legacy } of slots) {
+			if (existing && (await matchesReceipt(existing.draft.value))) {
 				submittedValue ??= canonicalJson(existing.draft.value);
-				copies.set(slot, existing);
+				copies.push({
+					slot,
+					source: existing.legacySlot ?? slot,
+					serialized: existing.serialized,
+				});
+			} else if (
+				legacySlot &&
+				legacy &&
+				(await matchesLegacyReceipt(legacy.serialized))
+			) {
+				// A hidden legacy copy has no authority over the visible v4 form.
+				if (existing?.legacySlot)
+					submittedValue ??= canonicalJson(legacy.draft.value);
+				copies.push({
+					slot,
+					source: legacySlot,
+					serialized: legacy.serialized,
+				});
 			}
 		}
 		const reconcile = () => {
-			// Recheck the exact record under the lock. A sibling tab may
-			// have replaced it while the receipt was being verified.
-			for (const [slot, original] of copies) {
-				if (!matchesDraft(slot, original.serialized, original.legacySlot))
-					continue;
-				discardWizardDraft(slot);
+			// Recheck and remove only the exact physical record under the lock.
+			for (const { slot, source, serialized } of copies) {
+				if (!matchesDraft(source, serialized, "physical")) continue;
+				discardWizardDraft(source);
+				if (observed.current.get(slot) !== serialized) continue;
 				observed.current.set(slot, null);
 				accepted.current.delete(slot);
 				lastWritten.current.delete(slot);

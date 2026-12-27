@@ -128,6 +128,76 @@ it.each([
 });
 
 it.each([
+	"",
+	":working",
+])("retires a submitted pre-v4 Live draft hidden behind a newer editor's '%s' slot", async (suffix) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const current = liveDraftKey + suffix;
+		const previous = legacyLiveKey + suffix;
+		const saved = writeWizardDraft(
+			current,
+			"live",
+			{ name: "Other editor" },
+			1,
+		);
+		localStorage.setItem(previous, oldLiveRecord());
+		const hook = mountLiveDraft();
+		expect(hook.result.current.pending?.value.name).toBe("Other editor");
+		const digest = await creationIntentDigest([legacyLiveKey, legacyValue]);
+		await act(async () => hook.result.current.finishRecoveredLive(digest));
+		expect(hook.result.current.pending?.value.name).toBe("Other editor");
+		expect(localStorage.getItem(current)).toBe(saved);
+		expect(localStorage.getItem(previous)).toBeNull();
+		// The visible v4 draft is still the same revision, and removing it
+		// must not resurrect a submission from the old tab.
+		act(() => hook.result.current.discard());
+		expect(localStorage.getItem(current)).toBeNull();
+		hook.unmount();
+		expect(mountLiveDraft().result.current.available).toBe(false);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"before lookup",
+	"during lookup",
+	"v4 arrives",
+	"v4 changes",
+])("preserves independent edits while checking physical Live slots (%s)", async (scenario) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const saveCurrent = (name: string) =>
+			writeWizardDraft(liveDraftKey, "live", { name }, 2);
+		let current = scenario === "v4 arrives" ? null : saveCurrent("New editor");
+		const replacement = oldLiveRecord({ ...legacyValue, name: "Later edit" });
+		localStorage.setItem(
+			legacyLiveKey,
+			scenario === "before lookup" ? replacement : oldLiveRecord(),
+		);
+		const hook = mountLiveDraft();
+		const digest = await creationIntentDigest([legacyLiveKey, legacyValue]);
+		let older = scenario === "before lookup" ? replacement : null;
+		await act(async () => {
+			const pending = hook.result.current.finishRecoveredLive(digest);
+			if (scenario === "during lookup") {
+				older = oldLiveRecord(legacyValue, 4);
+				localStorage.setItem(legacyLiveKey, older);
+			}
+			if (scenario.startsWith("v4 ")) current = saveCurrent("Updated");
+			await pending;
+		});
+		expect(localStorage.getItem(liveDraftKey)).toBe(current);
+		expect(localStorage.getItem(legacyLiveKey)).toBe(older);
+		if (scenario === "v4 arrives")
+			expect(hook.result.current.pending?.value.name).toBe("Updated");
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
 	"other scope",
 	"other edit",
 	"concurrent step",

@@ -12,6 +12,7 @@ import {
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import { verifyReportSeal } from "./harness-rails";
+import { liveExecutionGate } from "./live-execution";
 import type { CapabilityState } from "./preflight";
 import {
 	assessReleaseAcceptance,
@@ -1230,6 +1231,24 @@ function liveEvidenceMatches(
 			typeof raw === "object" && raw !== null && "evidence" in raw
 				? (raw as { evidence?: unknown }).evidence
 				: undefined;
+		const isLive =
+			durable.length > 0 ||
+			fileEvidence !== undefined ||
+			outcome.liveEvidence !== undefined ||
+			outcome.liveCleanup !== undefined ||
+			row.intents.some(
+				(i) => i.kind === "LIVE_CHANNEL" && i.scenario === outcome.scenario,
+			);
+		if (!isLive) continue;
+		if (outcome.verdict === "PASS" || outcome.verdict === "WARN") {
+			if (
+				liveExecutionGate(outcome, durable, row.intents) !== "MATCH" ||
+				!isRecord(raw) ||
+				!isRecord(outcome.liveCleanup) ||
+				!evidenceValuesEqual(raw.execution, outcome.liveCleanup.execution)
+			)
+				return false;
+		}
 		if (durable.length === 0 && fileEvidence === undefined) continue;
 		if (!Array.isArray(fileEvidence)) return false;
 		if (fileEvidence.some((tuple) => !isCurrentLiveTuple(tuple))) return false;
@@ -1377,7 +1396,7 @@ export async function loadResumeEvidence(
 	if (!liveEvidenceMatches(row, report, scenarioFiles)) {
 		return fail(
 			"LIVE_EVIDENCE_MISMATCH",
-			"scenario files and durable live evidence tuples differ",
+			"scenario files and durable live evidence tuples differ, or legacy Live execution evidence cannot be re-evaluated",
 			baseAudit,
 		);
 	}

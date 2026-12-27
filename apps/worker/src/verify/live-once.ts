@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { MIN_SAMPLE_GAP_SEC } from "./engine-live";
+import type { OnceProof } from "./live-execution";
 import type { LiveRunnerDeps, LiveRunOptions } from "./runner-live";
 
 const packets = z.object({
@@ -22,6 +24,10 @@ const detail = z.object({
 	id: z.string(),
 	liveChannelId: z.string(),
 	playbackMode: z.literal("ONCE"),
+	sourceEtag: z.string().nullish(),
+	sourceVersionId: z.string().nullish(),
+	sourceGeneration: z.string().nullish(),
+	sourceSize: z.string().regex(/^\d+$/).nullish(),
 	sourceKey: z.string(),
 	sourceBucket: z.string(),
 	sourceSha256: z
@@ -50,6 +56,8 @@ export function observeOnce(
 	let started: number | undefined;
 	let dispatch: number | undefined;
 	let digest: string | undefined;
+	let confirmedSource: OnceProof["source"] | undefined;
+	let proof: OnceProof | undefined;
 	let naturalEnd: number | undefined;
 	const gap = MIN_SAMPLE_GAP_SEC * 1000;
 	// All observations race one independent timer. Expiry unwinds the runner
@@ -106,6 +114,17 @@ export function observeOnce(
 					digest !== sourceSha256))
 		)
 			throw new Error("ONCE dispatch or source evidence is missing or changed");
+		const observedSource = {
+			location: `${row.sourceBucket}/${row.sourceKey}`,
+			sha256: sourceSha256,
+			...(row.sourceEtag ? { etag: row.sourceEtag } : {}),
+			...(row.sourceGeneration ? { generation: row.sourceGeneration } : {}),
+			...(row.sourceVersionId ? { versionId: row.sourceVersionId } : {}),
+			...(row.sourceSize != null ? { size: Number(row.sourceSize) } : {}),
+		};
+		if (confirmedSource && !isDeepStrictEqual(confirmedSource, observedSource))
+			throw new Error("UNATTRIBUTED: ONCE source changed");
+		confirmedSource = observedSource;
 		started = startedAt;
 		dispatch = playbackDispatchedAt;
 		digest = sourceSha256;
@@ -191,6 +210,10 @@ export function observeOnce(
 			}
 			throw new Error("ONCE playback did not start in time for two samples");
 		},
+		evidence() {
+			if (!proof) throw new Error("UNKNOWN: ONCE incomplete observation");
+			return proof;
+		},
 		async alreadyStopped(body: unknown) {
 			const details = (
 				body as { details?: { code?: unknown; status?: unknown } } | null
@@ -210,13 +233,22 @@ export function observeOnce(
 				// The EOF receipt may predate the poll returning it. Neither a
 				// slow poll nor a slow second read may count as playback.
 				end < secondCompletedAt ||
-				end - firstCompletedAt < gap
+				secondCompletedAt - firstCompletedAt < gap ||
+				secondCompletedAt > deadline ||
+				!confirmedSource
 			)
 				throw new Error("ONCE playback did not cover both samples");
 			if (end > deadline + 5_000)
 				throw new Error(
 					"ONCE stop exceeded the five-second confirmation allowance",
 				);
+			proof = {
+				first: firstCompletedAt,
+				second: secondCompletedAt,
+				end,
+				deadline,
+				source: confirmedSource,
+			};
 			return (end - started) / 1000;
 		},
 	};

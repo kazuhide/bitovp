@@ -1,6 +1,6 @@
 import { type LiveToVodRecord, normalizeLiveToVodRecord } from "@bitovp/core";
 import type { Prisma } from "../generated/client";
-import type { AppPrismaClient } from "./client";
+import type { AppPrismaClient, AppTransactionClient } from "./client";
 
 /** A lost fence is a stale delivery, never a reason to overwrite a newer run. */
 export class LiveToVodFenceError extends Error {
@@ -28,6 +28,15 @@ export async function claimLiveToVodAttempt(
 	prisma: AppPrismaClient,
 	args: AttemptCoordinates & { updatedAt: Date; record: LiveToVodRecord },
 ): Promise<boolean> {
+	return prisma.$transaction((tx) =>
+		claimLiveToVodAttemptInTransaction(tx, args),
+	);
+}
+
+export async function claimLiveToVodAttemptInTransaction(
+	tx: AppTransactionClient,
+	args: Parameters<typeof claimLiveToVodAttempt>[1],
+): Promise<boolean> {
 	if (
 		args.record.attemptId !== args.attemptId ||
 		args.record.liveChannelRunId !== args.liveChannelRunId ||
@@ -37,34 +46,32 @@ export async function claimLiveToVodAttempt(
 			"live-to-VOD claim record does not carry the exact attempt/run at revision 0",
 		);
 	}
-	return prisma.$transaction(async (tx) => {
-		const channel = await tx.liveChannel.updateMany({
-			where: {
-				id: args.liveChannelId,
-				status: "STOPPED",
-				bitmovinEncodingId: args.encodingId,
-				updatedAt: args.updatedAt,
-			},
-			data: { liveToVod: json(args.record) },
-		});
-		if (channel.count === 0) {
-			return false;
-		}
-		const run = await tx.liveChannelRun.updateMany({
-			where: {
-				id: args.liveChannelRunId,
-				liveChannelId: args.liveChannelId,
-				bitmovinEncodingId: args.encodingId,
-			},
-			data: { liveToVod: json(args.record) },
-		});
-		if (run.count !== 1) {
-			throw new LiveToVodFenceError(
-				`live-to-VOD run ${args.liveChannelRunId} is no longer the channel's exact encoding run`,
-			);
-		}
-		return true;
+	const channel = await tx.liveChannel.updateMany({
+		where: {
+			id: args.liveChannelId,
+			status: "STOPPED",
+			bitmovinEncodingId: args.encodingId,
+			updatedAt: args.updatedAt,
+		},
+		data: { liveToVod: json(args.record) },
 	});
+	if (channel.count === 0) {
+		return false;
+	}
+	const run = await tx.liveChannelRun.updateMany({
+		where: {
+			id: args.liveChannelRunId,
+			liveChannelId: args.liveChannelId,
+			bitmovinEncodingId: args.encodingId,
+		},
+		data: { liveToVod: json(args.record) },
+	});
+	if (run.count !== 1) {
+		throw new LiveToVodFenceError(
+			`live-to-VOD run ${args.liveChannelRunId} is no longer the channel's exact encoding run`,
+		);
+	}
+	return true;
 }
 
 /**

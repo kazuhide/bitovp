@@ -156,9 +156,70 @@ export function formatRunReport(report: RunReport): string {
 		"would open it; an INVALID is a harness fault and is never product-green.",
 	);
 	lines.push(...leastTrustworthyGreens(report));
+	lines.push(...liveExecutionReview(report));
 	lines.push(...originLatency(report));
 	lines.push(...wizardPaths(report));
 	return `${lines.join("\n")}\n`;
+}
+
+/** Keep operational IDs visible without printing source contents or credentials. */
+function liveExecutionReview(report: RunReport): string[] {
+	const intents = (report.resourceIntents ?? []).filter(
+		(i) => i.kind === "LIVE_CHANNEL",
+	);
+	const outcomes = report.outcomes.filter((o) => o.liveCleanup);
+	if (!intents.length && !outcomes.length) return [];
+	const unresolved = new Set(
+		intents
+			.filter(
+				(i) => i.cleanupState === "PENDING" || i.cleanupState === "UNRESOLVED",
+			)
+			.map((i) => i.scenario),
+	);
+	const details: string[] = [];
+	for (const outcome of outcomes) {
+		const {
+			scenario,
+			liveCleanup: seal,
+			liveExecutionReview: review,
+		} = outcome;
+		if (!seal?.clean) unresolved.add(scenario);
+		const proof = seal?.execution;
+		const comparison = review
+			? `${review.reportVerdict} → ${outcome.verdict} (${review.attribution})`
+			: "legacy evidence cannot be re-evaluated";
+		details.push(
+			`- ${scenario} · ${comparison} · verification ${proof?.verificationId ?? "unknown"} · channel ${seal?.channelId ?? "unknown"} · run ${proof?.target?.runId ?? "unknown"} · encoding ${proof?.target?.encodingId ?? "unknown"}`,
+		);
+		for (const request of [proof?.feed, proof?.record])
+			if (request)
+				details.push(
+					`  - ${request.operation} ${request.requestId} → ${request.issuedId ?? "pending"}`,
+				);
+	}
+	for (const i of intents)
+		if (
+			unresolved.has(i.scenario) &&
+			!outcomes.some((o) => o.scenario === i.scenario)
+		)
+			details.push(
+				`- ${i.scenario} · verification ${i.id} · ${i.cleanupState}`,
+			);
+	return [
+		"",
+		"## Live verification",
+		"",
+		`Unresolved Live cleanups: ${unresolved.size}`,
+		"Report verdict → final verdict (execution evidence)",
+		"",
+		...details,
+		...(unresolved.size
+			? [
+					"",
+					"Look up the original verificationId and requestId via GET /api/live-channels/verification/v1 before any manual cleanup.",
+				]
+			: []),
+	];
 }
 
 /**

@@ -1719,6 +1719,16 @@ export {
 	summarizeLiveEvidence,
 } from "./verify/live-evidence";
 export {
+	LIVE_VERIFICATION_PATH,
+	type LiveExecution,
+	type LiveVerificationOperation,
+	type LiveVerificationRequest,
+	type LiveVerificationTarget,
+	liveVerificationOperationSchema,
+	liveVerificationRequestSchema,
+	liveVerificationTargetSchema,
+} from "./verify/live-execution";
+export {
 	referencedObjectKey,
 	storageObjectUrl,
 } from "./verify/object-reference";

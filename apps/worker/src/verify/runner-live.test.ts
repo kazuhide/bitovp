@@ -9,6 +9,7 @@ import {
 } from "@bitovp/core";
 import { describe, expect, it, vi } from "vitest";
 import { outputs as wireOutputs } from "../orchestrator/ops/shared";
+import { withVerificationServer } from "./live-execution-fixture";
 import type { IntentHandle, IntentResolution } from "./resource-intent";
 import {
 	canaryCompletionError,
@@ -24,7 +25,7 @@ import {
 	prepareLiveScenarioForRun,
 	readLivePlaylist,
 	rewriteLiveForRun,
-	runLiveScenario,
+	runLiveScenario as runScenario,
 	teardownAdoptedChannel,
 } from "./runner-live";
 
@@ -42,12 +43,14 @@ import {
  * express order.
  */
 
+const runLiveScenario: typeof runScenario = (deps, options) =>
+	runScenario(withVerificationServer(deps, options.scenario), options);
 const FIXTURES = join(
 	import.meta.dirname,
 	"../../../../packages/core/src/live/__fixtures__",
 );
 const ROLL_ATTEMPT_ID = "33333333-3333-4333-8333-333333333333";
-const ROLL_RUN_ID = "55555555-5555-4555-8555-555555555555";
+const ROLL_RUN_ID = "run-1";
 
 function plan(name: string): unknown {
 	return JSON.parse(readFileSync(join(FIXTURES, `${name}.plan.json`), "utf8"));
@@ -131,6 +134,8 @@ function fakeProduct(
 		return true;
 	};
 	const feederRow = () => ({
+		liveChannelId: "11111111-1111-4111-8111-111111111111",
+		liveChannelRunId: ROLL_RUN_ID,
 		id: feederId,
 		status: "STOPPED",
 		pid: opts.feederPid ?? null,
@@ -197,7 +202,11 @@ function fakeProduct(
 				feederListReads += 1;
 				return {
 					status: 200,
-					json: { items: feederId ? [feederRow()] : [] },
+					json: {
+						generation: "1",
+						total: feederId ? 1 : 0,
+						items: feederId ? [feederRow()] : [],
+					},
 				};
 			}
 			if (
@@ -272,8 +281,10 @@ function fakeProduct(
 					// The airing and the provider encoding the evidence tuple binds
 					// to — the detail route's shape: the
 					// channel columns dual-written, `currentRun` canonical.
+					liveEffectFenceVersion: 1,
 					currentRun: {
-						id: "run-1",
+						seq: 1,
+						id: ROLL_RUN_ID,
 						encoderIp: "10.1.2.3",
 						status,
 						error: stopped ? (opts.channelStopError ?? null) : null,
@@ -640,6 +651,26 @@ describe("ONCE feeder observations", () => {
 			rewrite: REWRITE,
 		});
 	it.each([
+		0, 1,
+	])("requires both sample reads to finish by EOF, second delayed by %d ms", async (delay) => {
+		const { deps } = onceProduct({ eof: 24 });
+		const api = deps.api;
+		let samples = 0;
+		deps.api = async (url, init) => {
+			const result = await api(url, init);
+			if (url.endsWith("/heartbeats") && ++samples === 2)
+				await deps.sleep(delay);
+			return result;
+		};
+		const result = await run(deps);
+		expect(samples).toBe(2);
+		if (delay === 0) {
+			expect(result.invalid).toBeUndefined();
+			const proof = result.cleanup?.execution?.once;
+			expect(proof?.second).toBe(proof?.end);
+		} else expect(result.invalid).toMatch(/cover both samples/);
+	});
+	it.each([
 		{ prepare: 21 },
 		{ eof: 24 },
 	])("uses playback duration for a 24-second push, case %#", async (opts) => {
@@ -683,7 +714,7 @@ describe("ONCE feeder observations", () => {
 		expect(liveToVodRequests).toHaveLength(0);
 		expect(
 			calls.filter((c) => c === "POST /api/live-channels/<id>/actions"),
-		).toHaveLength(2);
+		).toHaveLength(1);
 		expect(stoppedAfter()).toBeLessThanOrEqual(
 			opts.fail === undefined ? 45 : opts.fail + 1,
 		);
@@ -731,7 +762,7 @@ describe("ONCE feeder observations", () => {
 			}
 			expect(
 				calls.filter((c) => c === "POST /api/live-channels/<id>/actions"),
-			).toHaveLength(2);
+			).toHaveLength(1);
 			expect(
 				calls.filter((c) => c === "POST /api/feeder-sessions/<id>/actions"),
 			).toHaveLength(1);
@@ -1437,11 +1468,13 @@ describe("runLiveScenario — the happy path", () => {
 		// The ORDER is the contract: the feeder must not be created before the channel is
 		// RUNNING, and the roll must come after the stop.
 		const feeder = calls.indexOf("POST /api/feeder-sessions");
-		const start = calls.indexOf("POST /api/live-channels/<id>/actions");
+		const start = calls.indexOf("POST /api/live-channels");
+		const stop = calls.indexOf("POST /api/live-channels/<id>/actions");
 		const roll = calls.indexOf("POST /api/live-channels/<id>/live-to-vod");
 		expect(start).toBeGreaterThanOrEqual(0);
 		expect(feeder).toBeGreaterThan(start);
-		expect(roll).toBeGreaterThan(feeder);
+		expect(stop).toBeGreaterThan(feeder);
+		expect(roll).toBeGreaterThan(stop);
 	});
 
 	it.each([
@@ -1450,10 +1483,11 @@ describe("runLiveScenario — the happy path", () => {
 	] as const)("sends the %s feeder request without inferring publication from creation", async (mode) => {
 		const { deps } =
 			mode === "ONCE" ? onceProduct({ prepare: 21, eof: 110 }) : fakeProduct();
-		const api = vi.fn(deps.api);
+		const server = withVerificationServer(deps, "live-rtmp-hd");
+		const api = vi.fn(server.api);
 		const log = vi.fn();
-		const result = await runLiveScenario(
-			{ ...deps, api, log },
+		const result = await runScenario(
+			{ ...server, api, log },
 			{
 				plan: plan("live-rtmp-hd"),
 				scenario: "live-rtmp-hd",
@@ -1465,15 +1499,24 @@ describe("runLiveScenario — the happy path", () => {
 			},
 		);
 		const creates = api.mock.calls.filter(
-			([path]) => path === "/api/feeder-sessions",
+			([path, init]) =>
+				path === "/api/live-channels/verification/v1" &&
+				(init?.body as { request?: { operation?: string } })?.request
+					?.operation === "feed",
 		);
 		expect(creates).toHaveLength(1);
 		const [create] = creates;
 		if (!create) throw new Error("missing Feeder POST");
 		const [path, init] = create;
-		const body = createFeederSessionSchema.parse(init?.body);
+		const envelope = init?.body as {
+			body: object;
+			request: { requestId: string };
+		};
+		const body = createFeederSessionSchema.parse(envelope.body);
+		expect(envelope.request.requestId).toMatch(/^[a-f0-9-]{36}$/);
 		expect(body.playbackMode).toBe(mode);
-		if (mode === "LOOP") expect(init?.body).not.toHaveProperty("playbackMode");
+		if (mode === "LOOP")
+			expect(envelope.body).not.toHaveProperty("playbackMode");
 		const wire = vi
 			.spyOn(globalThis, "fetch")
 			.mockResolvedValue(new Response("{}", { status: 201 }));
@@ -1485,9 +1528,7 @@ describe("runLiveScenario — the happy path", () => {
 			const request = wire.mock.calls[0]?.[1];
 			if (mode === "ONCE") expect(request?.signal).toBeInstanceOf(AbortSignal);
 			else expect(request?.signal).toBeUndefined();
-			expect(new Headers(request?.headers).get("Idempotency-Key")).toBe(
-				mode === "ONCE" ? `verify-feeder-once:${body.liveChannelId}` : null,
-			);
+			expect(new Headers(request?.headers).get("Idempotency-Key")).toBe(null);
 			expect(JSON.parse(String(request?.body))).toEqual(init?.body);
 		} finally {
 			wire.mockRestore();
@@ -1542,8 +1583,8 @@ describe("runLiveScenario — the happy path", () => {
 		});
 		expect(
 			calls.filter((c) => c === "POST /api/live-channels/<id>/actions").length,
-			"start and stop",
-		).toBeGreaterThanOrEqual(2);
+			"automatic provision followed by one stop",
+		).toBe(1);
 	});
 });
 
@@ -2612,6 +2653,14 @@ describe("static-GENERATE feed resolution (the night's most-burned seam)", () =>
 				return {
 					status: 200,
 					json: {
+						id: "11111111-1111-4111-8111-111111111111",
+						liveEffectFenceVersion: 1,
+						currentRun: {
+							id: ROLL_RUN_ID,
+							seq: 1,
+							status: poll < 2 ? "STARTING" : "RUNNING",
+							bitmovinEncodingId: "enc-1",
+						},
 						status: poll < 2 ? "STARTING" : "RUNNING",
 						streamKey: "myStreamKey",
 						encoderIp: "10.1.2.3",
@@ -2934,15 +2983,13 @@ describe("the durable cleanup seal", () => {
 		expect(result.cleanup?.feederProcessGone.established).toBe(true);
 	});
 
-	it("a run that created no feeder seals locally clean on the channel elements alone", async () => {
-		// The feeder POST is refused, so nothing pushed — the three feeder-derived
-		// elements are vacuously established and the channel stop still seals clean.
+	it("never treats an ambiguous feeder 500 as no feeder", async () => {
 		const { deps } = fakeProduct({ feederStatus: 500 });
 		const result = await run(deps);
-		expect(result.cleanup?.localClean).toBe(true);
+		expect(result.cleanup?.localClean).toBe(false);
 		expect(result.cleanup?.clean).toBe(false);
-		expect(result.cleanup?.feederProcessGone.established).toBe(true);
-		expect(result.cleanup?.hostProcessGone.established).toBe(true);
+		expect(result.cleanup?.feederProcessGone.established).toBe(false);
+		expect(result.cleanup?.hostProcessGone.established).toBe(false);
 	});
 });
 
@@ -3574,20 +3621,17 @@ describe("the durable intent around the channel create (EV-01)", () => {
 			base.calls.filter(
 				(call) => call === "POST /api/live-channels/<id>/actions",
 			),
-		).toHaveLength(2);
+		).toHaveLength(0);
 		expect(canaryCompletionError(canary)).toMatch(
 			/not the successfully created/,
 		);
 		expect(terminalInputs.at(-1)).toMatchObject({
-			cleanupState: "CLEANED",
+			cleanupState: "UNRESOLVED",
 			possiblyCreatedKeys: expect.arrayContaining([
 				`local:LIVE_CHANNEL:${createdId}`,
 				`local:LIVE_CHANNEL:${ADOPTED}`,
 			]),
-			cleanedResourceKeys: expect.arrayContaining([
-				`local:LIVE_CHANNEL:${createdId}`,
-				`local:LIVE_CHANNEL:${ADOPTED}`,
-			]),
+			cleanedResourceKeys: [],
 		});
 	});
 
@@ -3904,21 +3948,19 @@ describe("the durable intent around the channel create (EV-01)", () => {
 		const { hooks, events } = fakeIntent();
 		const base = fakeProduct();
 		const { deps } = observed(base.deps, events);
+		let fail = true;
 		const throwing: LiveRunnerDeps = {
 			...deps,
 			api: async (path, init) => {
-				if (
-					init?.method === "POST" &&
-					path.endsWith("/actions") &&
-					(init.body as { action?: string } | undefined)?.action === "start"
-				) {
-					throw new Error("start POST reset");
+				if (fail && path === `/api/live-channels/${ADOPTED}`) {
+					fail = false;
+					throw new Error("initial poll reset");
 				}
 				return deps.api(path, init);
 			},
 		};
 		const result = await run(throwing, hooks);
-		expect(result.invalid).toMatch(/harness error: start POST reset/);
+		expect(result.invalid).toMatch(/harness error: initial poll reset/);
 		expect(events).toContain(`confirmed:${ADOPTED}`);
 		expect(events.at(-1)).toMatch(/^terminal:/);
 		expect(base.calls).toContain("POST /api/live-channels/<id>/actions");
@@ -3945,10 +3987,32 @@ describe("the durable intent around the channel create (EV-01)", () => {
 
 describe("teardownAdoptedChannel — the run-level teardown of a channel adopted by its key (EV-01)", () => {
 	const CHANNEL = "11111111-1111-4111-8111-111111111111";
+	const recover = (deps: LiveRunnerDeps, owned = false) =>
+		teardownAdoptedChannel(
+			withVerificationServer(deps, "s", {
+				target: {
+					channelId: CHANNEL,
+					runId: ROLL_RUN_ID,
+					encodingId: "enc-live-1",
+					generation: 1,
+				},
+				...(owned
+					? {
+							feed: {
+								operation: "feed",
+								requestId: "r",
+								bodySha256: "0".repeat(64),
+								issuedId: "f1",
+							},
+						}
+					: {}),
+			}),
+			CHANNEL,
+		);
 
 	it("stops the channel and returns a locally clean seal awaiting EV-01 readback", async () => {
 		const { deps, calls } = fakeProduct();
-		const torn = await teardownAdoptedChannel(deps, CHANNEL);
+		const torn = await recover(deps);
 		expect(calls).toContain("POST /api/live-channels/<id>/actions");
 		expect(torn.stopFailures).toEqual([]);
 		expect(torn.cleanup.localClean).toBe(true);
@@ -3957,7 +4021,7 @@ describe("teardownAdoptedChannel — the run-level teardown of a channel adopted
 		expect(torn.providerId).toBe("enc-live-1");
 	});
 
-	it("stops a feeder the product lists as still pushing BEFORE the channel", async () => {
+	it("stops only the owned pushing feeder BEFORE the channel", async () => {
 		const { deps, calls } = fakeProduct();
 		const withFeeder: LiveRunnerDeps = {
 			...deps,
@@ -3985,7 +4049,7 @@ describe("teardownAdoptedChannel — the run-level teardown of a channel adopted
 				return deps.api(path, init);
 			},
 		};
-		await teardownAdoptedChannel(withFeeder, CHANNEL);
+		await recover(withFeeder, true);
 		const feederStop = calls.indexOf("POST /api/feeder-sessions/f1/actions");
 		const channelStop = calls.indexOf("POST /api/live-channels/<id>/actions");
 		expect(feederStop).toBeGreaterThan(-1);
@@ -3994,7 +4058,7 @@ describe("teardownAdoptedChannel — the run-level teardown of a channel adopted
 
 	it("a stop the product never confirms is a recorded failure, and the seal is NOT clean", async () => {
 		const { deps } = fakeProduct({ stoppedStatus: "STOPPING" });
-		const torn = await teardownAdoptedChannel(deps, CHANNEL);
+		const torn = await recover(deps);
 		expect(torn.stopFailures.join(" ")).toMatch(/never CONFIRMED/);
 		expect(torn.cleanup.clean).toBe(false);
 	});
@@ -4444,5 +4508,212 @@ describe("encrypted edge topology", () => {
 		);
 		expect(closures).toHaveLength(1);
 		expect(closures[0]?.closed).toBe(true);
+	});
+});
+
+describe("Live verification v1 transport", () => {
+	const path = "/api/live-channels/verification/v1";
+	const options = {
+		plan: plan("live-rtmp-simple"),
+		scenario: "live-rtmp-simple",
+		feed: FEED,
+		feedSeconds: 45,
+		startTimeoutSec: 60,
+		rewrite: REWRITE,
+	};
+	const envelope = (v: unknown) =>
+		v as {
+			action?: string;
+			target?: {
+				channelId: string;
+				runId: string;
+				encodingId: string;
+				generation: number;
+			};
+			request?: { operation: string; requestId: string };
+		};
+	it.each([
+		"probe",
+		"create",
+		"feed",
+		"record",
+		"stop",
+	])("never downgrades if the server disappears at %s", async (step) => {
+		const server = withVerificationServer(fakeProduct().deps, options.scenario);
+		const wire: string[] = [];
+		const operations: string[] = [];
+		const result = await runScenario(
+			{
+				...server,
+				api: async (url, init) => {
+					if (!init?.method && url.startsWith(`${path}?`) && step === "probe")
+						return { status: 404, json: null };
+					if (init?.method === "POST") {
+						wire.push(url);
+						const body = envelope(init.body);
+						const op = body.action ?? body.request?.operation ?? "invalid";
+						operations.push(op);
+						if (op === step) return { status: 404, json: null };
+					}
+					return server.api(url, init);
+				},
+			},
+			options,
+		);
+		expect(wire.every((url) => url === path)).toBe(true);
+		if (step === "probe") expect(wire).toEqual([]);
+		else expect(operations).toContain(step);
+		if (step === "feed") {
+			expect(result.liveFeed?.status).toBe("UNCONFIRMED");
+			expect(operations).not.toContain("record");
+		}
+		expect(result.invalid || !result.cleanup?.localClean).toBeTruthy();
+	});
+	it.each([
+		"feed",
+		"record",
+	])("recovers %s after losing the reply and sends it once", async (operation) => {
+		const server = withVerificationServer(fakeProduct().deps, options.scenario);
+		let count = 0;
+		const result = await runScenario(
+			{
+				...server,
+				api: async (url, init) => {
+					const response = await server.api(url, init);
+					if (envelope(init?.body)?.request?.operation === operation) {
+						count++;
+						throw new Error("response lost after commit");
+					}
+					return response;
+				},
+			},
+			options,
+		);
+		expect(count).toBe(1);
+		expect(result.invalid).toBeUndefined();
+		expect(result.cleanup?.localClean).toBe(true);
+		expect(result.cleanup?.execution?.record?.issuedId).toBe(ROLL_ATTEMPT_ID);
+		const replay = await teardownAdoptedChannel(
+			{
+				...server,
+				api: async (url, init) => {
+					if (init?.method === "POST")
+						throw new Error("no replay is needed for a terminal channel");
+					return server.api(url, init);
+				},
+			},
+			result.channelId ?? "",
+		);
+		expect(replay.stopFailures).toEqual([]);
+		expect(replay.cleanup.execution?.record?.issuedId).toBe(ROLL_ATTEMPT_ID);
+		expect(replay.cleanup.execution?.feed?.issuedId).toBe(
+			result.cleanup?.execution?.feed?.issuedId,
+		);
+	});
+	it("retains A's target after a lost stop, never rolling B or stopping its feeder", async () => {
+		const server = withVerificationServer(fakeProduct().deps, options.scenario);
+		const stops: unknown[] = [];
+		let records = 0;
+		const result = await runScenario(
+			{
+				...server,
+				api: async (url, init) => {
+					const body = envelope(init?.body);
+					if (body?.action === "stop") {
+						stops.push(body.target);
+						if (stops.length === 1) throw new Error("reset");
+						return { status: 409, json: {} };
+					}
+					if (body?.request?.operation === "record") records++;
+					const res = await server.api(url, init);
+					if (
+						stops.length &&
+						url.startsWith("/api/live-channels/") &&
+						!init?.method
+					) {
+						return {
+							status: 200,
+							json: {
+								...(res.json as object),
+								status: "STOPPED",
+								bitmovinEncodingId: "B",
+								currentRun: {
+									id: "B",
+									bitmovinEncodingId: "B",
+									status: "STOPPED",
+								},
+							},
+						};
+					}
+					return res;
+				},
+			},
+			options,
+		);
+		expect(stops).toEqual(
+			Array(2).fill({
+				channelId: result.channelId,
+				runId: ROLL_RUN_ID,
+				encodingId: "enc-live-1",
+				generation: 1,
+			}),
+		);
+		expect(records).toBe(0);
+		expect(result.cleanup?.localClean).toBe(false);
+	});
+	it.each([
+		["B", "B", ROLL_ATTEMPT_ID, "UNATTRIBUTED"],
+		[ROLL_RUN_ID, "B", ROLL_ATTEMPT_ID, "UNATTRIBUTED"],
+		[ROLL_RUN_ID, ROLL_RUN_ID, "different", "UNATTRIBUTED"],
+		[undefined, ROLL_RUN_ID, ROLL_ATTEMPT_ID, "UNKNOWN"],
+	] as const)("refuses recording acceptance %s and terminal %s/%s", async (accepted, terminal, attempt, reason) => {
+		const base = fakeProduct({
+			vodRecord: { liveChannelRunId: terminal, attemptId: attempt },
+		});
+		const server = withVerificationServer(base.deps, options.scenario);
+		const result = await runScenario(
+			{
+				...server,
+				api: async (url, init) => {
+					const response = await server.api(url, init);
+					return envelope(init?.body)?.request?.operation === "record"
+						? {
+								...response,
+								json: {
+									...(response.json as object),
+									liveChannelRunId: accepted,
+								},
+							}
+						: response;
+				},
+			},
+			options,
+		);
+		const checks = result.report?.checks ?? [];
+		expect(checks.find((c) => c.id === "live:to-vod")?.verdict).toBe("FAIL");
+		expect(JSON.stringify(checks)).toContain(reason);
+	});
+	it("compares final object metadata after ONCE observations and cleanup", async () => {
+		const base = onceProduct({ eof: 24 });
+		let cleanup = false;
+		const server = withVerificationServer(base.deps, options.scenario);
+		const result = await runScenario(
+			{
+				...server,
+				api: async (url, init) => {
+					const response = await server.api(url, init);
+					if (url.startsWith("/api/feeder-sessions?")) cleanup = true;
+					if (cleanup && url.startsWith("/api/feeder-sessions/"))
+						return {
+							...response,
+							json: { ...(response.json as object), sourceVersionId: "v2" },
+						};
+					return response;
+				},
+			},
+			{ ...options, feedOnce: true },
+		);
+		expect(result.invalid).toContain("UNATTRIBUTED");
+		expect(result.cleanup?.execution?.once?.source.versionId).toBe("source-v1");
 	});
 });

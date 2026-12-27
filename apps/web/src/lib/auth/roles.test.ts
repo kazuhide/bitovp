@@ -635,7 +635,12 @@ describe("every on-disk route×method is matched by a rule (from disk)", () => {
 			expect(evaluateRole("ADMIN", discard, method).allowed).toBe(true);
 		}
 		// Queue discard review adds GET. Activity also accepts HEAD.
-		expect(guarded.length).toBe(257);
-		expect(methods.length).toBe(360);
+		for (const method of ["GET", "POST"] as const) {
+			const path = "/api/live-channels/verification/v1";
+			expect(evaluateRole("VIEWER", path, method).allowed).toBe(false);
+			expect(evaluateRole("OPERATOR", path, method).allowed).toBe(true);
+		}
+		expect(guarded.length).toBe(258);
+		expect(methods.length).toBe(362);
 	});
 });

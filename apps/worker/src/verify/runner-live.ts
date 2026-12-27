@@ -35,8 +35,10 @@ import {
 	compileExpectedLiveArtefacts,
 	type ExpectedLiveArtefacts,
 	edgeUrlPolicy,
+	LIVE_VERIFICATION_PATH,
 	type LiveChannelPlan,
 	type LiveEvidenceLeg,
+	type LiveVerificationTarget,
 	liveChannelPlanSchema,
 	mapDestinations,
 	mslPlaybackEventPath,
@@ -49,6 +51,7 @@ import {
 	verificationKeyLabel,
 	verificationRequestSha256,
 } from "@bitovp/core";
+import type { LiveJournal } from "@bitovp/db";
 import {
 	type EdgeRead,
 	type LiveEdgeClosure,
@@ -76,6 +79,13 @@ import {
 	assembleLiveEvidence,
 	providerTerminalFromIntentDossier,
 } from "./live-evidence-assembly";
+import {
+	airingAttribution,
+	LiveExecutionSession,
+	readVerifiedFeeders,
+	recordingAttribution,
+	validateExecutionProof,
+} from "./live-execution";
 import { observeOnce } from "./live-once";
 import { liveStorageObjects } from "./live-storage-objects";
 import { sampleLiveStorageObjects } from "./live-storage-sample";
@@ -103,6 +113,7 @@ import type { LiveFeedReceipt } from "./runner-contracts";
 
 /** Everything the runner needs from the outside world. */
 export type LiveRunnerDeps = {
+	journal?: LiveJournal;
 	verifyArchives?: (input: ArchiveCheckInput) => Promise<Check[]>;
 	/** Authenticated fetch against the product, as an operator would. */
 	api: (
@@ -144,7 +155,10 @@ export type LiveRunnerDeps = {
  * readers — so the run-level intent teardown (EV-01) can stop and seal an
  * adopted channel without constructing artefact readers it will never use.
  */
-export type LiveApiDeps = Pick<LiveRunnerDeps, "api" | "sleep" | "now" | "log">;
+export type LiveApiDeps = Pick<
+	LiveRunnerDeps,
+	"api" | "sleep" | "now" | "log" | "journal"
+>;
 
 export type LiveRunOptions = {
 	/** The plan to run, as authored in a fixture. */
@@ -754,7 +768,7 @@ export async function collectManifestFiles(
 			if (m.kind === "DASH") {
 				const { parseDashText } = await import("./adapters");
 				const manifestUri = new URL(
-					"./" + key.split("/").map(encodeURIComponent).join("/"),
+					`./${key.split("/").map(encodeURIComponent).join("/")}`,
 					"https://origin.invalid/",
 				).href;
 				const parsed = await parseDashText(
@@ -1120,9 +1134,15 @@ async function sample(
 	channelId: string,
 	mslOutputs: readonly BoundLiveMslOutput[],
 	currentRunPrefix: string,
+	target: LiveVerificationTarget,
 ): Promise<LiveSample> {
 	const at = deps.now();
 	const channel = await deps.api(`/api/live-channels/${channelId}`);
+	if (
+		channel.status !== 200 ||
+		airingAttribution(target, channel.json) !== "MATCH"
+	)
+		throw new Error("UNATTRIBUTED: movement sample changed airing");
 	const channelBody =
 		typeof channel.json === "object" && channel.json !== null
 			? (channel.json as {
@@ -1288,6 +1308,8 @@ async function sample(
 }
 
 type LiveProjection = {
+	seq?: number;
+	liveEffectFenceVersion?: number;
 	id?: string;
 	status?: string;
 	bitmovinEncodingId?: string;
@@ -1321,7 +1343,11 @@ function runningAiring(row: LiveReadback | undefined, channelId: string) {
 
 // Binding survives a timeout, a rejected projection and recovery reads.
 // Remember identifiers independently: either may become available first.
-type OnceIdentity = { airingId?: string; encodingId?: string };
+type OnceIdentity = {
+	airingId?: string;
+	encodingId?: string;
+	first?: LiveReadback;
+};
 
 // Check the response identity before attributing a product failure.
 // Provisioning can predate either the airing or its provider id.
@@ -1347,6 +1373,15 @@ function onceReadback(
 		throw new Error("ONCE channel readback changed airing or encoder");
 	if (run) identity.airingId = run.id;
 	if (provider) identity.encodingId = provider;
+	if (
+		!identity.first &&
+		run?.seq === 1 &&
+		provider &&
+		run.bitmovinEncodingId === provider &&
+		row.bitmovinEncodingId === provider &&
+		row.liveEffectFenceVersion !== undefined
+	)
+		identity.first = row;
 	return row;
 }
 
@@ -1376,7 +1411,7 @@ async function awaitRunning(
 		}
 		await deps.sleep(POLL_MS);
 	}
-	return { status: last };
+	return { status: last, readback: identity?.first };
 }
 
 /**
@@ -1396,6 +1431,7 @@ async function readCleanupFacts(
 	deps: LiveApiDeps,
 	channelId: string,
 	temporaryStreamKey: { id: string; bitmovinAccountId: string } | undefined,
+	session: LiveExecutionSession | undefined,
 ): Promise<{
 	channelId: string;
 	liveChannelRunId?: string;
@@ -1424,7 +1460,7 @@ async function readCleanupFacts(
 		} | null;
 	};
 	const run = channel.currentRun ?? undefined;
-	const channelStatus = run?.status ?? channel.status;
+	let channelStatus = run?.status ?? channel.status;
 	const channelError = run ? run.error : channel.error;
 	// The airing and the provider encoding, for the evidence tuple (EV-02):
 	// currentRun-first (the canonical reader), the dual-written column as the
@@ -1442,32 +1478,46 @@ async function readCleanupFacts(
 	const providerStreamIds = resources.streamIds;
 	const providerOutputIds = resources.outputIds;
 
-	const list = await deps
-		.api(`/api/feeder-sessions?liveChannelId=${channelId}&queue=1`)
-		.catch(() => undefined);
+	const target = session?.proof.target;
+	const sameAiring =
+		!!target &&
+		target.channelId === channelId &&
+		detail?.status === 200 &&
+		airingAttribution(target, channel) === "MATCH";
+	const bound =
+		sameAiring &&
+		channel.status === "STOPPED" &&
+		channel.error === null &&
+		run?.status === "STOPPED" &&
+		run.error === null;
+	if (!sameAiring) channelStatus = undefined;
+	const resolved = await session?.refresh().catch(() => false);
 	const items =
-		list && list.status < 300
-			? ((list.json as { items?: unknown } | null)?.items ?? undefined)
+		target && resolved
+			? await readVerifiedFeeders(
+					deps.api,
+					target,
+					session?.proof.feed?.issuedId,
+					(scan) => {
+						if (session) session.proof.scan = scan;
+					},
+				)
 			: undefined;
-	const feederListRead = Array.isArray(items);
-	const feeders: LiveCleanupFeeder[] = feederListRead
-		? (items as Record<string, unknown>[]).map((row) => ({
-				id: String(row.id),
-				pid: typeof row.pid === "number" ? row.pid : null,
-				processGoneAt:
-					typeof row.processGoneAt === "string" ||
-					row.processGoneAt instanceof Date
-						? (row.processGoneAt as string | Date)
-						: null,
-				startedAt:
-					typeof row.startedAt === "string" || row.startedAt instanceof Date
-						? (row.startedAt as string | Date)
-						: null,
-				// A missing `queued` is UNKNOWN, not drained — the route omits it
-				// only when the queue could not be read, which cannot prove 0 jobs.
-				queued: typeof row.queued === "boolean" ? row.queued : null,
-			}))
-		: [];
+	const record = session?.proof.record;
+	const terminal = (channel as { liveToVod?: TerminalVodRecord }).liveToVod;
+	const recordingSettled =
+		!record ||
+		(target &&
+			record.issuedId &&
+			terminal?.status &&
+			["ERROR", "FINISHED", "PARTIAL"].includes(terminal.status) &&
+			recordingAttribution(
+				target,
+				{ liveChannelRunId: target.runId, attemptId: record.issuedId },
+				terminal,
+			) === "MATCH");
+	const feederListRead = bound && !!items && !!recordingSettled;
+	const feeders = items ?? [];
 	let tokenCleanup = {
 		required: false,
 		confirmed: true,
@@ -1521,24 +1571,26 @@ async function sealCleanup(
 	deps: LiveApiDeps,
 	channelId: string,
 	temporaryStreamKey: { id: string; bitmovinAccountId: string } | undefined,
+	session: LiveExecutionSession | undefined,
 ): Promise<LiveCleanupSeal> {
 	const deadline = deps.now() + CLEANUP_SEAL_BUDGET_MS;
 	let seal = liveCleanupSeal(
-		await readCleanupFacts(deps, channelId, temporaryStreamKey),
+		await readCleanupFacts(deps, channelId, temporaryStreamKey, session),
 	);
 	while (!seal.localClean && deps.now() < deadline) {
 		await deps.sleep(POLL_MS);
 		seal = liveCleanupSeal(
-			await readCleanupFacts(deps, channelId, temporaryStreamKey),
+			await readCleanupFacts(deps, channelId, temporaryStreamKey, session),
 		);
 	}
-	return seal;
+	return { ...seal, ...(session ? { execution: session.proof } : {}) };
 }
 
 async function readFedSourceEvidence(
 	deps: LiveRunnerDeps,
 	feederId: string | undefined,
 	feed: LiveRunOptions["feed"],
+	onceChannel?: string,
 ): Promise<
 	| {
 			location: string;
@@ -1564,6 +1616,15 @@ async function readFedSourceEvidence(
 		return source;
 	}
 	const row = detail.json as Record<string, unknown>;
+	if (
+		onceChannel &&
+		(row?.id !== feederId ||
+			row.liveChannelId !== onceChannel ||
+			row.sourceKey !== feed.key ||
+			row.sourceBucket !== feed.bucket ||
+			row.playbackMode !== "ONCE")
+	)
+		throw new Error("UNATTRIBUTED: final ONCE session or source changed");
 	const size =
 		typeof row.sourceSize === "string" && /^\d+$/.test(row.sourceSize)
 			? Number(row.sourceSize)
@@ -1735,9 +1796,25 @@ export async function runLiveScenario(
 		}
 	}
 
+	let session: LiveExecutionSession;
+	try {
+		session = await LiveExecutionSession.open(
+			deps.api,
+			deps.journal,
+			options.scenario,
+		);
+	} catch (error) {
+		const invalid =
+			error instanceof Error
+				? error.message
+				: "UNKNOWN: Live verification v1 unavailable";
+		await intent?.neverSent(invalid);
+		return { scenario: options.scenario, invalid };
+	}
+
 	let channelId: string | undefined;
 	let providerId: string | undefined;
-	const identity: OnceIdentity | undefined = options.feedOnce ? {} : undefined;
+	const identity: OnceIdentity = {};
 	let stopped = false;
 	let feederId: string | undefined;
 	let once: ReturnType<typeof observeOnce> | undefined;
@@ -1754,28 +1831,79 @@ export async function runLiveScenario(
 	let intentTerminal: Parameters<IntentHandle["terminal"]>[0] | undefined;
 	const additionalCanaryClosures: IntentTerminalInput[] = [];
 
+	const bindOwnedAiring = async (id: string, row: LiveReadback | undefined) => {
+		const current = row?.currentRun;
+		if (
+			!row ||
+			row.id !== id ||
+			current?.seq !== 1 ||
+			!current.id ||
+			!current.bitmovinEncodingId ||
+			current.bitmovinEncodingId !== row.bitmovinEncodingId ||
+			row.liveEffectFenceVersion === undefined
+		)
+			throw new Error(
+				"UNKNOWN: no original " +
+					(options.feedOnce ? "ONCE " : "") +
+					"Live airing and generation",
+			);
+		const target = {
+			channelId: id,
+			runId: current.id,
+			encodingId: current.bitmovinEncodingId,
+			generation: row.liveEffectFenceVersion,
+		};
+		providerId = target.encodingId;
+		await intent?.confirmed(id, providerId).catch(() => {
+			stopFailures.push(
+				"UNKNOWN: could not persist provider identity before teardown",
+			);
+		});
+		await session.bind(target);
+		return target;
+	};
+
 	const stopEverything = async () => {
-		if (stopped || !channelId) {
-			return;
-		}
+		if (stopped || !channelId) return;
 		stopped = true;
 		once?.disarm();
-		// The FEEDER first, and in the same place as the channel. It used to be stopped
-		// inside the `try`, so an exception between the feed and the stop left a live ffmpeg
-		// push process running (review catch, reproduced).
-		if (feederId) {
+		// An exception, a lost channel response or a failed poll may precede
+		// the normal bind. Never adopt a new run in order to stop the old one.
+		if (!session.proof.target) {
+			try {
+				const row =
+					identity.first ??
+					onceReadback(
+						await deps.api(`/api/live-channels/${channelId}`),
+						channelId,
+						identity,
+					);
+				await bindOwnedAiring(channelId, row);
+			} catch {
+				stopFailures.push(`UNKNOWN: no owned airing for channel ${channelId}`);
+				return;
+			}
+		}
+		// The child ID is authoritative even if the HTTP response never arrived.
+		const resolved = await session.refresh().catch(() => false);
+		if (!resolved)
+			stopFailures.push("UNKNOWN: unconfirmed verification request");
+		feederId = session.proof.feed?.issuedId;
+		if (feederId)
 			await stopWithRetry(
 				deps,
-				`/api/feeder-sessions/${feederId}/actions`,
+				session.stop(feederId),
 				`feeder ${feederId}`,
 				stopFailures,
 				once?.alreadyStopped,
 			);
-		}
-		// A channel left RUNNING costs money, so this runs even when the run failed. The
-		// OUTPUT is deliberately left in place: the artefacts are the evidence, and deleting
-		// them on failure would make the report unreproducible.
-		await stopChannelConfirmed(deps, channelId, stopFailures, Boolean(once));
+		await stopChannelConfirmed(
+			deps,
+			channelId,
+			stopFailures,
+			session,
+			Boolean(once),
+		);
 	};
 
 	const closeIntent = async (
@@ -1827,7 +1955,12 @@ export async function runLiveScenario(
 		// First read the local half of the durable teardown seal:
 		// local projection, feeder `processGoneAt`, host
 		// process and queue. Provider proof is joined only after EV-01 below.
-		const localCleanup = await sealCleanup(deps, channelId, temporaryStreamKey);
+		const localCleanup = await sealCleanup(
+			deps,
+			channelId,
+			temporaryStreamKey,
+			session,
+		);
 		// EV-01 owns provider discovery, exact-set teardown and terminal
 		// readback. Close it now, after product teardown, before EV-02 assembles
 		// any tuple. The local STOPPED projection is never provider evidence.
@@ -1877,15 +2010,19 @@ export async function runLiveScenario(
 				"LIVE_CHANNEL",
 				options.scenario,
 			);
-			created = await deps.api("/api/live-channels", {
+			created = await deps.api(LIVE_VERIFICATION_PATH, {
 				method: "POST",
-				body: intent
-					? {
-							...createBody,
-							requestSha256: intent.requestSha256,
-							verificationDispatch,
-						}
-					: createBody,
+				body: {
+					action: "create",
+					verificationId: session.proof.verificationId,
+					body: intent
+						? {
+								...createBody,
+								requestSha256: intent.requestSha256,
+								verificationDispatch,
+							}
+						: createBody,
+				},
 			});
 		} catch (err) {
 			if (!intent) {
@@ -2055,10 +2192,8 @@ export async function runLiveScenario(
 		}
 		log(`${options.scenario}: channel ${channelId} created`);
 
-		await deps.api(`/api/live-channels/${channelId}/actions`, {
-			method: "POST",
-			body: { action: "start" },
-		});
+		// Channel creation already enqueues the initial provision. A manual
+		// start here could create a second airing after a fast stop.
 		const { status, readback } = await awaitRunning(
 			deps,
 			channelId,
@@ -2066,6 +2201,7 @@ export async function runLiveScenario(
 			identity,
 		);
 		log(`${options.scenario}: channel is ${status}`);
+		const targetAiring = await bindOwnedAiring(channelId, readback);
 
 		// A confirmed poll failure is terminal. Do not let a later response
 		// (or a failed second request) supersede the observed product error.
@@ -2073,17 +2209,17 @@ export async function runLiveScenario(
 			options.feedOnce && status === "ERROR"
 				? { status: 200, json: readback }
 				: await deps.api(`/api/live-channels/${channelId}`);
-		const channel = identity
-			? onceReadback(detail, channelId, identity)
-			: ((detail.json ?? {}) as LiveReadback);
-		const initial = identity ? runningAiring(readback, channelId) : undefined;
-		providerId = identity ? identity.encodingId : channel.bitmovinEncodingId;
-		if (providerId) {
-			// The create response contains only the local id. Persist the provider
-			// identity as soon as the product exposes it; a later process death can
-			// then recover by exact id rather than by a name heuristic.
-			await intent?.confirmed(channelId, providerId);
-		}
+		const channel = onceReadback(detail, channelId, identity);
+		const initial = runningAiring(readback, channelId);
+		if (
+			airingAttribution(targetAiring, channel) !== "MATCH" ||
+			channel.liveEffectFenceVersion !== targetAiring.generation
+		)
+			throw new Error(
+				"UNATTRIBUTED: " +
+					(options.feedOnce ? "ONCE " : "") +
+					"Live airing changed before feeder admission",
+			);
 		const coordinates = {
 			...(channel.streamKey ? { streamKey: channel.streamKey } : {}),
 			...(channel.encoderIp ? { encoderIp: channel.encoderIp } : {}),
@@ -2237,15 +2373,9 @@ export async function runLiveScenario(
 						requestedAt,
 						requestedAt + options.feedSeconds * 1000,
 					);
-				const request = deps.api("/api/feeder-sessions", {
-					method: "POST",
-					...(once
-						? {
-								idempotencyKey: `verify-feeder-once:${channelId}`,
-								signal: once.createSignal,
-							}
-						: {}),
-					body: {
+				const request = session.submit(
+					"feed",
+					{
 						liveChannelId: channelId,
 						source: options.feed,
 						protocol:
@@ -2253,7 +2383,8 @@ export async function runLiveScenario(
 						target,
 						...(options.feedOnce ? { playbackMode: "ONCE" } : {}),
 					},
-				});
+					once?.createSignal,
+				);
 				// The channel owns any Feeder created behind a lost acknowledgement.
 				// Never repeat a create or let a late reply re-enter this scenario.
 				const feeder = once ? await once.observe(request) : await request;
@@ -2265,6 +2396,7 @@ export async function runLiveScenario(
 				else if (
 					feeder.status >= 400 &&
 					feeder.status < 500 &&
+					feeder.status !== 404 &&
 					feeder.status !== 408 &&
 					feeder.status !== 409
 				)
@@ -2351,6 +2483,7 @@ export async function runLiveScenario(
 				channelId,
 				mslOutputs,
 				options.rewrite.prefix,
+				targetAiring,
 			),
 		);
 		const firstCompletedAt = deps.now();
@@ -2374,6 +2507,7 @@ export async function runLiveScenario(
 				channelId,
 				mslOutputs,
 				options.rewrite.prefix,
+				targetAiring,
 			),
 		);
 		const secondCompletedAt = deps.now();
@@ -2395,18 +2529,32 @@ export async function runLiveScenario(
 				)
 			)
 				throw new Error("ONCE playback or media evidence was insufficient");
+			session.proof.once = once.evidence();
 			liveFeed.fedSeconds = fedSeconds;
 			fed = true;
 		}
 
 		const liveToVod = liveToVodApplicability(submitted);
 		const afterStop =
-			"outputKey" in liveToVod
-				? await rollToVod(deps, channelId, fedSeconds, liveToVod.outputKey)
-				: {
-						liveToVodNotApplicable: liveToVod.reason,
+			liveFeed.status === "UNCONFIRMED"
+				? {
+						liveToVodStatus: "UNKNOWN",
+						readError: "Unconfirmed feeder request",
 						fedSeconds,
-					};
+					}
+				: "outputKey" in liveToVod
+					? await rollToVod(
+							deps,
+							channelId,
+							fedSeconds,
+							liveToVod.outputKey,
+							session,
+							targetAiring,
+						)
+					: {
+							liveToVodNotApplicable: liveToVod.reason,
+							fedSeconds,
+						};
 
 		// Collected BEFORE the teardown, while the channel is still writing them.
 		const manifestFiles = await collectManifestFiles(deps, expectedForRun);
@@ -2446,7 +2594,24 @@ export async function runLiveScenario(
 			...(afterStop ? { afterStop } : {}),
 		});
 		const { cleanup, terminalDossier } = await finishCleanup(channelId);
-		const source = await readFedSourceEvidence(deps, feederId, options.feed);
+		const source = await readFedSourceEvidence(
+			deps,
+			feederId,
+			options.feed,
+			once ? channelId : undefined,
+		);
+		if (
+			once &&
+			(!source ||
+				validateExecutionProof(session.proof, {
+					scenario: options.scenario,
+					channelId,
+					liveChannelRunId: targetAiring.runId,
+					providerEncodingId: targetAiring.encodingId,
+					source,
+				}) !== "MATCH")
+		)
+			throw new Error("UNATTRIBUTED: final ONCE source or execution changed");
 		// The evidence TUPLE: everything this
 		// PASS would be a pass OF, one leg per (manifest, delivery target),
 		// sealed by core's completeness rule — assembled here because only this
@@ -2517,38 +2682,10 @@ export async function runLiveScenario(
 			scenario: options.scenario,
 			liveFeed,
 			...(channelId ? { channelId } : {}),
+			...(sealedCleanup ? { cleanup: sealedCleanup } : {}),
 			invalid: `harness error: ${err instanceof Error ? err.message : String(err)}`,
 		};
 	} finally {
-		// A timed-out origin read cannot delay stopping behind another read.
-		if (once) await stopEverything();
-		if (intent && channelId && !providerId) {
-			// Ambiguous-create paths return before the normal detail read. Recover
-			// the exact provider id from the adopted local row before stopping it.
-			let observed: unknown = identity?.encodingId;
-			if (!observed) {
-				try {
-					const detail = await deps.api(`/api/live-channels/${channelId}`);
-					if (identity) {
-						onceReadback(detail, channelId, identity);
-						observed = identity.encodingId;
-					} else if (detail.status < 300) {
-						observed = (detail.json as LiveReadback | null)?.bitmovinEncodingId;
-					}
-				} catch {
-					// Recovery is best effort. Never let an unavailable or unrelated
-					// projection prevent stopping the owned channel and sealing cleanup.
-				}
-			}
-			if (typeof observed === "string") {
-				providerId = observed;
-				await intent.confirmed(channelId, providerId).catch((err) => {
-					stopFailures.push(
-						`could not persist provider identity before teardown: ${err instanceof Error ? err.message : String(err)}`,
-					);
-				});
-			}
-		}
 		await stopEverything();
 		if (intent && channelId && !intentClosed) {
 			// EV-01: close the intent from EVERY exit — the happy path, the
@@ -2558,7 +2695,7 @@ export async function runLiveScenario(
 			// will not seal. Read after the stop so the seal sees the teardown.
 			const seal =
 				sealedCleanup ??
-				(await sealCleanup(deps, channelId, temporaryStreamKey));
+				(await sealCleanup(deps, channelId, temporaryStreamKey, session));
 			await closeIntent(seal);
 		}
 	}
@@ -3060,16 +3197,16 @@ export async function collectVodClosures(
  */
 async function stopWithRetry(
 	deps: LiveApiDeps,
-	path: string,
+	body: ReturnType<LiveExecutionSession["stop"]>,
 	what: string,
 	stopFailures: string[],
 	alreadyStopped?: (body: unknown) => Promise<boolean>,
 ): Promise<boolean> {
 	for (let attempt = 1; attempt <= 2; attempt++) {
 		try {
-			const res = await deps.api(path, {
+			const res = await deps.api(LIVE_VERIFICATION_PATH, {
 				method: "POST",
-				body: { action: "stop" },
+				body,
 			});
 			if (
 				res.status < 300 ||
@@ -3097,11 +3234,12 @@ async function stopChannelConfirmed(
 	deps: LiveApiDeps,
 	channelId: string,
 	stopFailures: string[],
+	session: LiveExecutionSession,
 	requireCleanProjection = false,
 ): Promise<void> {
 	const acknowledged = await stopWithRetry(
 		deps,
-		`/api/live-channels/${channelId}/actions`,
+		session.stop(),
 		`channel ${channelId}`,
 		stopFailures,
 	);
@@ -3116,6 +3254,14 @@ async function stopChannelConfirmed(
 	const confirmed = await awaitStatus({
 		read: async () => {
 			const res = await deps.api(`/api/live-channels/${channelId}`);
+			if (
+				!session.proof.target ||
+				res.status !== 200 ||
+				airingAttribution(session.proof.target, res.json) !== "MATCH"
+			) {
+				stopFailures.push("UNATTRIBUTED: stop confirmation changed airing");
+				return "ERROR";
+			}
 			type Projection = { status?: string; error?: unknown };
 			const row = res.json as
 				| (Projection & { currentRun?: Projection | null })
@@ -3150,11 +3296,9 @@ async function stopChannelConfirmed(
 
 /**
  * EV-01: the run-level teardown of a live intent the scenario loop did not
- * close — a channel adopted by its key after this process lost the response,
- * or a CONFIRMED channel whose TERMINAL write never landed. Stops every
- * active feeder the product lists for the channel, stops the channel,
- * waits for the confirmation, and reads the durable cleanup seal. The
- * caller decides CLEANED vs UNRESOLVED from what comes back.
+ * close. Only an append-only binding and an accepted child receipt authorize
+ * a stop. An obsolete server, missing receipt or lost target keeps the
+ * original intent open for reconciliation.
  */
 export async function teardownAdoptedChannel(
 	deps: LiveApiDeps,
@@ -3165,72 +3309,96 @@ export async function teardownAdoptedChannel(
 	providerId?: string;
 }> {
 	const stopFailures: string[] = [];
-	// Identity readback happens before STOP. A channel can remain locally
-	// addressable after stop, but recovery must not depend on that provider
-	// projection surviving provider teardown or a later reset.
-	const detail = await deps
-		.api(`/api/live-channels/${channelId}`)
-		.catch(() => undefined);
-	const providerId =
-		detail && detail.status < 300
-			? (detail.json as { bitmovinEncodingId?: unknown } | null)
-					?.bitmovinEncodingId
-			: undefined;
-	const list = await deps
-		.api(`/api/feeder-sessions?liveChannelId=${channelId}&queue=1`)
-		.catch(() => undefined);
-	const items =
-		list && list.status < 300
-			? ((list.json as { items?: unknown } | null)?.items ?? [])
-			: [];
-	for (const row of Array.isArray(items) ? items : []) {
-		const feeder = row as { id?: unknown; status?: unknown };
-		if (
-			typeof feeder.id === "string" &&
-			(feeder.status === "CREATED" ||
-				feeder.status === "DOWNLOADING" ||
-				feeder.status === "PUSHING")
-		) {
-			await stopWithRetry(
-				deps,
-				`/api/feeder-sessions/${feeder.id}/actions`,
-				`feeder ${feeder.id}`,
-				stopFailures,
-			);
+	const session = await LiveExecutionSession.recover(
+		deps.api,
+		deps.journal,
+		channelId,
+	).catch(() => undefined);
+	const target = session?.proof.target;
+	if (!session || !target)
+		stopFailures.push(`UNKNOWN: no owned airing for channel ${channelId}`);
+	else {
+		const feederId = session.proof.feed?.issuedId;
+		if (feederId) {
+			const detail = await deps
+				.api(`/api/feeder-sessions/${feederId}`)
+				.catch(() => undefined);
+			const row = detail?.json as {
+				id?: string;
+				status?: string;
+				processGoneAt?: string;
+			} | null;
+			if (
+				detail?.status !== 200 ||
+				row?.id !== feederId ||
+				row.status !== "STOPPED" ||
+				!row.processGoneAt
+			)
+				await stopWithRetry(
+					deps,
+					session.stop(feederId),
+					`feeder ${feederId}`,
+					stopFailures,
+				);
 		}
+		const prior = await deps
+			.api(`/api/live-channels/${channelId}`)
+			.catch(() => undefined);
+		if (
+			prior?.status !== 200 ||
+			airingAttribution(target, prior.json) !== "MATCH" ||
+			(prior.json as LiveReadback).status !== "STOPPED"
+		)
+			await stopChannelConfirmed(deps, channelId, stopFailures, session);
 	}
-	await stopChannelConfirmed(deps, channelId, stopFailures);
 	return {
 		stopFailures,
-		cleanup: await sealCleanup(deps, channelId, undefined),
-		...(typeof providerId === "string" ? { providerId } : {}),
+		cleanup: await sealCleanup(deps, channelId, undefined, session),
+		...(target ? { providerId: target.encodingId } : {}),
 	};
 }
 
 /**
  * Roll the stopped channel to VOD and read back what it produced.
  *
- * Returns `undefined` rather than a half-filled object when the roll could not even be
- * requested, so the engine SKIPs the post-stop checks with its own reason instead of
- * failing them on our behalf.
+ * Never convert an unknown receipt or a refused request to a skipped check.
  */
 async function rollToVod(
 	deps: LiveRunnerDeps,
 	channelId: string,
 	fedSeconds: number,
 	outputKey: string,
+	session: LiveExecutionSession,
+	target: LiveVerificationTarget,
 ): Promise<LiveAfterStop | undefined> {
-	const requested = await deps
-		.api(`/api/live-channels/${channelId}/live-to-vod`, {
-			method: "POST",
-			body: { outputKey },
-		})
+	const before = await deps
+		.api(`/api/live-channels/${channelId}`)
+		.catch(() => undefined);
+	const attribution =
+		before?.status === 200 ? airingAttribution(target, before.json) : "UNKNOWN";
+	if (
+		attribution !== "MATCH" ||
+		(before?.json as LiveReadback)?.status !== "STOPPED" ||
+		(before?.json as LiveReadback)?.currentRun?.status !== "STOPPED"
+	)
+		return {
+			liveToVodStatus: attribution === "MATCH" ? "UNKNOWN" : attribution,
+			readError: "Recording requires the original stopped airing",
+			fedSeconds,
+		};
+	const requested = await session
+		.submit("record", { outputKey })
 		.catch((err: unknown) => ({
 			threw: err instanceof Error ? err.message : String(err),
 		}));
 	if ("threw" in requested) {
-		// A harness-side fault: the request never reached the product.
-		return { readError: `live-to-VOD request threw: ${requested.threw}` };
+		// The durable request stays pending if the response and receipt are missing.
+		return {
+			liveToVodStatus: requested.threw.includes("UNATTRIBUTED")
+				? "UNATTRIBUTED"
+				: "UNKNOWN",
+			readError: `live-to-VOD request threw: ${requested.threw}`,
+		};
 	}
 	if (requested.status >= 300) {
 		// The PRODUCT refused the roll. Returning `undefined` here made the
@@ -3252,9 +3420,14 @@ async function rollToVod(
 		typeof requestedIdentity?.liveChannelRunId === "string"
 			? requestedIdentity.liveChannelRunId
 			: "";
-	if (requestedAttemptId === "" || requestedRunId === "") {
+	if (
+		requestedAttemptId === "" ||
+		requestedRunId === "" ||
+		requestedRunId !== target.runId
+	) {
 		return {
-			liveToVodStatus: "UNATTRIBUTED",
+			liveToVodStatus:
+				requestedAttemptId && requestedRunId ? "UNATTRIBUTED" : "UNKNOWN",
 			vodClosures: [],
 			readError:
 				"live-to-VOD request succeeded without an exact attemptId/liveChannelRunId identity, so no terminal record can be attributed to this run",
@@ -3263,7 +3436,7 @@ async function rollToVod(
 	}
 
 	// Bitmovin has no live-to-VOD API — this is our own workflow — so the terminal state
-	// is ours to poll. The request above carries NO body on purpose: the product's
+	// is ours to poll. The request supplies only the output key so that the product's
 	// default is "every family the recorded muxings support" ( — a TS-only
 	// recording rolls HLS alone, never a DASH the provider refuses), and the harness
 	// must exercise that default rather than name families itself. PARTIAL is
@@ -3285,13 +3458,20 @@ async function rollToVod(
 			liveToVodStatus === "PARTIAL" ||
 			liveToVodStatus === "ERROR"
 		) {
-			if (
-				record?.attemptId !== requestedAttemptId ||
-				record.liveChannelRunId !== requestedRunId
-			) {
+			const sameAiring =
+				res?.status === 200 ? airingAttribution(target, res.json) : "UNKNOWN";
+			const decision =
+				sameAiring === "MATCH"
+					? recordingAttribution(target, requestedIdentity, record)
+					: sameAiring;
+			if (decision !== "MATCH") {
 				terminalIdentityError = `terminal live-to-VOD identity ${record?.attemptId ?? "missing"}/${record?.liveChannelRunId ?? "missing"} does not match requested ${requestedAttemptId}/${requestedRunId}`;
-				liveToVodStatus = `UNATTRIBUTED ${liveToVodStatus}`;
+				liveToVodStatus = `${decision} ${liveToVodStatus}`;
 			} else {
+				session.proof.terminal = {
+					attemptId: requestedAttemptId,
+					liveChannelRunId: requestedRunId,
+				};
 				terminalRecord = record;
 			}
 			break;

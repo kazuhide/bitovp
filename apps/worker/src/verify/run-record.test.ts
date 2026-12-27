@@ -11,6 +11,7 @@ import {
 import type { AppPrismaClient } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import { sealReport } from "./harness-rails";
+import { verifiedExecution } from "./live-execution-fixture";
 import {
 	type ResumeEvidenceRow,
 	validateSealedReportAuthority,
@@ -141,6 +142,7 @@ function makeSealInput(
 	outcomes: RunSealInput["outcomes"] = [
 		{ scenario: "a", verdict: "PASS", reason: "verified" },
 	],
+	resourceIntents: readonly unknown[] = [],
 ): RunSealInput {
 	const counts = Object.fromEntries(
 		VERDICTS.map((verdict) => [
@@ -178,7 +180,7 @@ function makeSealInput(
 				.update(REPORT_MARKDOWN)
 				.digest("hex"),
 		},
-		resourceIntents: [],
+		resourceIntents,
 	})}\n`;
 	return {
 		reportJson,
@@ -191,7 +193,7 @@ function makeSealInput(
 		retentionUntil: RETENTION_UNTIL,
 		outcomes,
 		counts,
-		resourceIntents: [],
+		resourceIntents,
 		finishedAt: FINISHED_AT,
 	};
 }
@@ -1632,6 +1634,8 @@ describe("the live evidence tuple and the seal gate", () => {
 
 	it("seals when every green live outcome is backed by a complete tuple — from the outcome's summary, or from the legs the recorder itself wrote", async () => {
 		const { store, state } = evidenceStore();
+		const first = verifiedExecution("live-rtmp-simple");
+		const second = verifiedExecution("live-b");
 		const recorder = createRunRecorder(store);
 		await recorder.reserve(RESERVE);
 		await recorder.liveEvidence({
@@ -1639,26 +1643,47 @@ describe("the live evidence tuple and the seal gate", () => {
 			legs: [leg()],
 		});
 		// Scenario B's outcome carries no summary of its own; the recorder wrote its legs.
-		await recorder.liveEvidence({ scenario: "live-b", legs: [leg()] });
+		await recorder.liveEvidence({
+			scenario: "live-b",
+			legs: [{ ...leg(), scenario: "live-b" }],
+		});
 		await recorder.sealed(
-			makeSealInput([
-				{
-					scenario: "live-rtmp-simple",
-					verdict: "PASS",
-					reason: "verified",
-					liveEvidence: summarizeLiveEvidence([leg()]),
-				},
-				{
-					scenario: "live-b",
-					verdict: "PASS",
-					reason: "verified",
-					liveCleanup: cleanSeal,
-				},
-			]),
+			makeSealInput(
+				[
+					{
+						scenario: "live-rtmp-simple",
+						verdict: "PASS",
+						reason: "verified",
+						liveEvidence: summarizeLiveEvidence([leg()]),
+						liveCleanup: first.cleanup,
+					},
+					{
+						scenario: "live-b",
+						verdict: "PASS",
+						reason: "verified",
+						liveCleanup: second.cleanup,
+					},
+				],
+				[first.intent, second.intent],
+			),
 		);
 		expect(state.row.status).toBe("SEALED");
 	});
 
+	it("refuses a complete Live tuple from another airing at both seal boundaries", async () => {
+		const { store } = evidenceStore();
+		const recorder = createRunRecorder(store);
+		await recorder.reserve(RESERVE);
+		const scenario = "live-rtmp-simple";
+		const { cleanup, intent } = verifiedExecution(scenario);
+		await recorder.liveEvidence({ scenario, legs: [leg({ airing: "B" })] });
+		const input = makeSealInput(
+			[{ scenario, verdict: "PASS", reason: "ok", liveCleanup: cleanup }],
+			[intent],
+		);
+		await expect(recorder.preseal(input)).rejects.toThrow(/UNATTRIBUTED/);
+		await expect(recorder.sealed(input)).rejects.toThrow(/UNATTRIBUTED/);
+	});
 	it("leaves VOD outcomes alone but REFUSES any persisted incomplete live tuple even when the delivery verdict is FAIL", async () => {
 		const { store, state } = evidenceStore();
 		const recorder = createRunRecorder(store);

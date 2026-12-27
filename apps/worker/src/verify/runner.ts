@@ -45,6 +45,7 @@ import {
 	createBitmovinAccountStore,
 	createCredentialStore,
 	createPrismaClient,
+	liveJournal,
 } from "@bitovp/db";
 import { createBrowserForCredential } from "@bitovp/storage";
 import { makeWorkerSdk } from "../orchestrator/make-sdk";
@@ -87,6 +88,7 @@ import {
 	resolveLiveMslEdgeAllowedRoots,
 	resolveLiveMslEdgeBaseUrl,
 } from "./live-evidence-options";
+import { liveExecutionGate } from "./live-execution";
 import type { Capability, ScenarioPlan } from "./preflight";
 import {
 	bucketFromLabel,
@@ -474,6 +476,7 @@ async function runLive(
 	);
 	const result = await runLiveScenario(
 		{
+			journal: liveJournal(config.prisma, intentKey),
 			verifyArchives: (input) => verifyLiveArchives(config.prisma, input),
 			api,
 			readText: async (outputKey, key) =>
@@ -569,7 +572,7 @@ async function runLive(
 	if (result.report) {
 		await writeFile(
 			join(config.runDir, `${scenario.name}.report.json`),
-			`${JSON.stringify({ scenario: scenario.name, channelId: result.channelId, firstPublish: result.firstPublish, report: result.report, evidence: result.evidence }, null, "\t")}\n`,
+			`${JSON.stringify({ scenario: scenario.name, channelId: result.channelId, firstPublish: result.firstPublish, report: result.report, evidence: result.evidence, execution: result.cleanup?.execution }, null, "\t")}\n`,
 		);
 	}
 	// The evidence TUPLE, durably, per scenario as it completes,
@@ -1179,7 +1182,11 @@ const LIVE_PROVIDER_DISCOVERY_BUDGET_MS = 60_000;
 async function stabilizeLiveVerificationProviderContext(
 	load: () => Promise<LiveVerificationProviderContext>,
 	initial: LiveVerificationProviderContext | undefined,
-	options: { now: () => number; sleep: (ms: number) => Promise<void> },
+	options: {
+		now: () => number;
+		sleep: (ms: number) => Promise<void>;
+		ownedEncodingId?: string | null;
+	},
 ): Promise<LiveVerificationProviderContext> {
 	const stability = verificationProviderDiscoveryStability(options.now);
 	const deadline = options.now() + LIVE_PROVIDER_DISCOVERY_BUDGET_MS;
@@ -1221,7 +1228,13 @@ async function stabilizeLiveVerificationProviderContext(
 				: current;
 			const known = aggregate;
 			await Promise.allSettled(
-				known.ids.map((id) => known.sdk.stopLiveEncoding(id)),
+				known.ids
+					.filter(
+						(id) =>
+							options.ownedEncodingId === undefined ||
+							id === options.ownedEncodingId,
+					)
+					.map((id) => known.sdk.stopLiveEncoding(id)),
 			);
 			const stable = stability.observe(current.ids);
 			if (
@@ -1259,6 +1272,7 @@ export async function stopAndReadLiveVerificationProviders(
 		requireGoneIds?: readonly string[];
 		identityConflict?: boolean;
 		identityComplete?: boolean;
+		ownedEncodingId?: string | null;
 	},
 ): Promise<ProviderEncodingStatus[]> {
 	const deadline = options.now() + ABANDON_CLEANUP_BUDGET_MS;
@@ -1269,7 +1283,15 @@ export async function stopAndReadLiveVerificationProviders(
 	for (;;) {
 		// Stop is idempotent and retried with each status poll. A transient
 		// provider failure must not consume the only cost-safety attempt.
-		await Promise.allSettled(ids.map((id) => sdk.stopLiveEncoding(id)));
+		await Promise.allSettled(
+			ids
+				.filter(
+					(id) =>
+						options.ownedEncodingId === undefined ||
+						id === options.ownedEncodingId,
+				)
+				.map((id) => sdk.stopLiveEncoding(id)),
+		);
 		statuses = [];
 		for (const encodingId of ids) {
 			try {
@@ -1319,7 +1341,7 @@ export async function stopAndReadLiveVerificationProviders(
 type LiveProductCleanup = Awaited<ReturnType<typeof teardownAdoptedChannel>>;
 
 const redundantLiveStopConflict = (failure: string): boolean =>
-	/^(?:channel|feeder) .+ refused the stop: HTTP 409$/.test(failure);
+	/^channel .+ refused the stop: HTTP 409$/.test(failure);
 
 const exactResourceSet = (
 	possible: readonly string[],
@@ -1331,12 +1353,13 @@ const exactResourceSet = (
 /**
  * One closure algorithm for every Live intent exit (normal scenario finally,
  * run-level teardown, and process-death recovery). It discovers the exact
- * marker-bound provider SET until stable, stops every member, reads every
- * member terminal, and only then constructs the set-equality dossier.
+ * marker-bound provider set until stable, stops only authorized encodings and
+ * requires terminal readback of the complete set before closing the intent.
  */
 export async function resolveLiveVerificationIntentCleanup(input: {
 	channelId: string;
 	product: LiveProductCleanup;
+	ownedEncodingId?: string | null;
 	loadProviderContext: () => Promise<LiveVerificationProviderContext>;
 	initialProvider?: LiveVerificationProviderContext;
 	now: () => number;
@@ -1348,7 +1371,11 @@ export async function resolveLiveVerificationIntentCleanup(input: {
 		provider = await stabilizeLiveVerificationProviderContext(
 			input.loadProviderContext,
 			provider,
-			{ now: input.now, sleep: input.sleep },
+			{
+				now: input.now,
+				sleep: input.sleep,
+				ownedEncodingId: input.ownedEncodingId,
+			},
 		);
 	} catch (err) {
 		providerLookupError = recordableError(err);
@@ -1390,6 +1417,7 @@ export async function resolveLiveVerificationIntentCleanup(input: {
 			now: input.now,
 			sleep: input.sleep,
 			requireGoneIds: provider.requireGoneIds,
+			ownedEncodingId: input.ownedEncodingId,
 			identityConflict: provider.identityConflict,
 			identityComplete: provider.identityComplete,
 		},
@@ -1411,6 +1439,10 @@ export async function resolveLiveVerificationIntentCleanup(input: {
 		providerIds.length > 0 &&
 		providerIds.every((id) => terminalProviderIds.has(id));
 	const exactProviderSetTerminal =
+		(input.ownedEncodingId === undefined ||
+			(!!input.ownedEncodingId &&
+				provider.ids.includes(input.ownedEncodingId) &&
+				provider.row.bitmovinEncodingId === input.ownedEncodingId)) &&
 		providerTerminal &&
 		provider.identityComplete === true &&
 		provider.identityConflict !== true &&
@@ -1486,6 +1518,7 @@ async function resolveLiveVerificationIntent(
 	channelId: string,
 	options: {
 		product?: LiveProductCleanup;
+		verificationKey?: string;
 		now: () => number;
 		sleep: (ms: number) => Promise<void>;
 		log?: (line: string) => void;
@@ -1497,8 +1530,16 @@ async function resolveLiveVerificationIntent(
 	} catch {
 		// The shared resolver below retries discovery for its full bounded window.
 	}
+	const journal = options.verificationKey
+		? liveJournal(config.prisma, options.verificationKey)
+		: undefined;
+	const expected =
+		options.product?.cleanup.execution?.target ??
+		(await journal?.load().catch(() => undefined))?.target;
 	if (
 		!options.product &&
+		expected?.channelId === channelId &&
+		initialProvider?.ids[0] === expected.encodingId &&
 		initialProvider?.row.bitmovinEncodingId === null &&
 		initialProvider.ids.length === 1 &&
 		initialProvider.row.status === "ERROR" &&
@@ -1512,6 +1553,14 @@ async function resolveLiveVerificationIntent(
 				id: channelId,
 				status: "ERROR",
 				bitmovinEncodingId: null,
+				runs: {
+					some: {
+						id: expected.runId,
+						seq: 1,
+						bitmovinEncodingId: expected.encodingId,
+					},
+					none: { seq: { gt: 1 } },
+				},
 				verificationKey: initialProvider.row.verificationKey,
 				verificationRequestSha256:
 					initialProvider.row.verificationRequestSha256,
@@ -1524,6 +1573,7 @@ async function resolveLiveVerificationIntent(
 		(await teardownAdoptedChannel(
 			{
 				api,
+				journal,
 				now: options.now,
 				sleep: options.sleep,
 				...(options.log ? { log: options.log } : {}),
@@ -1531,6 +1581,8 @@ async function resolveLiveVerificationIntent(
 			channelId,
 		));
 	return resolveLiveVerificationIntentCleanup({
+		ownedEncodingId:
+			expected?.channelId === channelId ? expected.encodingId : null,
 		channelId,
 		product,
 		loadProviderContext: () =>
@@ -1664,12 +1716,24 @@ export function outcomeFromLiveResult(
 	const evidence = result.evidence
 		? summarizeLiveEvidence(result.evidence)
 		: undefined;
+	// Keep the report-only decision for operators even when a failed
+	// teardown prevents acceptance. It cannot override either evidence gate.
+	const outcome = liveReportOutcome(result.report, base, publish, scenarioName);
+	const attribution = liveExecutionGate(
+		{ ...base, liveCleanup: result.cleanup, liveFeed: result.liveFeed },
+		result.evidence ?? [],
+	);
 	// The seal and the evidence summary ride onto every outcome, whatever the
 	// verdict — the run row must carry the teardown and delivery evidence for
 	// a PASS as much as for an INVALID.
-	const withCleanup = (outcome: ScenarioOutcome): ScenarioOutcome => ({
-		...outcome,
-		...(result.cleanup ? { liveCleanup: result.cleanup } : {}),
+	const withCleanup = (final: ScenarioOutcome): ScenarioOutcome => ({
+		...final,
+		...(result.cleanup
+			? {
+					liveCleanup: result.cleanup,
+					liveExecutionReview: { reportVerdict: outcome.verdict, attribution },
+				}
+			: {}),
 		...(result.liveFeed ? { liveFeed: result.liveFeed } : {}),
 		...(evidence ? { liveEvidence: evidence } : {}),
 	});
@@ -1696,7 +1760,6 @@ export function outcomeFromLiveResult(
 			...(result.report ? { checks: result.report.counts } : {}),
 		});
 	}
-	const outcome = liveReportOutcome(result.report, base, publish, scenarioName);
 	/**
 	 * The evidence gate: a green live
 	 * outcome must be BACKED by a complete tuple — source, plan, provider
@@ -1714,6 +1777,12 @@ export function outcomeFromLiveResult(
 				reason: `the live evidence tuple for ${scenarioName} is not complete, so this ${outcome.verdict} is not sealed — ${gate.reason}`,
 			});
 		}
+		if (attribution !== "MATCH")
+			return withCleanup({
+				...outcome,
+				verdict: "INVALID",
+				reason: `Live execution ${attribution}: previous verdict ${outcome.verdict} lacks matching airing, source, recording or cleanup proof`,
+			});
 	}
 	return withCleanup(outcome);
 }
@@ -1722,9 +1791,8 @@ export function outcomeFromLiveResult(
  * The live report → verdict decision, split out so the durable cleanup seal
  * is attached to EVERY outcome by the one
  * `withCleanup` in `outcomeFromLiveResult` rather than repeated on each return
- * below. Every branch here is reached only after the seal proved clean (an
- * unclean seal seals INVALID before this runs), so the verdict logic is
- * unchanged from before the seal existed.
+ * below. This is the legacy report-only decision used in the comparison.
+ * An unclean seal still prevents acceptance.
  */
 function liveReportOutcome(
 	report: VerificationReport | undefined,
@@ -2480,6 +2548,7 @@ export async function recoverVerificationRun(
 					liveApiFor(config, session),
 					row.localId,
 					{
+						verificationKey: row.verificationKey,
 						now: options.now ?? Date.now,
 						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 						...(config.log ? { log: config.log } : {}),
@@ -4166,6 +4235,7 @@ async function runVerificationRecorded(
 				liveApiFor(config, session),
 				row.localId,
 				{
+					verificationKey: row.verificationKey,
 					now: Date.now,
 					sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 					log,

@@ -221,6 +221,12 @@ export const ROUTE_RULES: readonly RouteRule[] = [
 		reason: "Cloud credential inventory and writes",
 	},
 	{
+		prefix: "/api/live-channels/verification/v1",
+		minRole: "OPERATOR",
+		reason:
+			"Paid verification reservations, feeder creation, recording, and target-bound stops",
+	},
+	{
 		prefix: "/api/live/stream-keys/[id]",
 		methods: ["GET", "HEAD"],
 		minRole: "OPERATOR",

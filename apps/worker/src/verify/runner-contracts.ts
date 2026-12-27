@@ -63,6 +63,11 @@ export type ScenarioOutcome = {
 	 * INVALID.
 	 */
 	liveCleanup?: LiveCleanupSeal;
+	/** Informational comparison only. The execution gate always controls acceptance. */
+	liveExecutionReview?: {
+		reportVerdict: ScenarioVerdict;
+		attribution: "MATCH" | "UNATTRIBUTED" | "UNKNOWN";
+	};
 	/**
 	 * LIVE only: the versioned evidence-tuple summary
 	 * — per output leg, complete or the elements it lacks.

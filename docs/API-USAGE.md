@@ -814,6 +814,13 @@ Stop also stops attached feeders. `DELETE /api/live-channels/<id>` removes a sto
 [single-pass contract](feeder-single-pass.md) for the request, retry responses,
 source validation, EOF evidence and encoder shutdown.
 
+The paid verification runner uses the operator-only
+`/api/live-channels/verification/v1` protocol for creation, recording and
+stops. A GET with `verificationId` and `requestId` reads an existing receipt
+without submitting work. The feeder list accepts `snapshot=1` together with
+`liveChannelId` and `queue=1` to return a generation and total across cursor
+pages. See [Live execution and recovery](VERIFY-ENVIRONMENT.md#live-execution-and-recovery).
+
 The status body's `playbackLinks[]` carries one entry per manifest with `url`
 (or `null` plus a coded `reason`) and `via`. For an Akamai MSL output the URL
 is derived from the `AKAMAI_MSL` credential's optional `config.edgeBaseUrl`

@@ -16,6 +16,7 @@ import {
 	resumeEligibility,
 } from "./harness-rails";
 import { browsable } from "./job";
+import { withVerificationServer } from "./live-execution-fixture";
 import { capabilitiesFor, loadScenarios, sourcesOf } from "./preflight";
 import type { RunnerConfig, RunReport } from "./runner";
 import {
@@ -239,13 +240,16 @@ describe("paid live encoder version wiring", () => {
 			json: { error: "stop at create boundary" },
 		}));
 		await runLiveScenario(
-			{
-				api,
-				readText: async () => "",
-				listAll: async () => [],
-				sleep: async () => {},
-				now: () => 0,
-			},
+			withVerificationServer(
+				{
+					api,
+					readText: async () => "",
+					listAll: async () => [],
+					sleep: async () => {},
+					now: () => 0,
+				},
+				"live-static-ingest",
+			),
 			{
 				plan,
 				scenario: "live-static-ingest",
@@ -2080,6 +2084,46 @@ describe("Live verification intent cleanup — exact stable provider set", () =>
 		);
 	});
 
+	it("never stops a later airing even if the provider label lookup returns it", async () => {
+		let now = 0;
+		const stop = vi.fn(async (_id: string) => {});
+		const context = {
+			sdk: {
+				stopLiveEncoding: stop,
+				getEncodingStatus: async () => ({ status: "FINISHED" }),
+			},
+			ids: ["enc-a", "enc-b"],
+			identities: [],
+			requireGoneIds: [],
+			identityConflict: false,
+			identityComplete: true,
+			providerProofUncertain: false,
+			row: {
+				status: "STOPPED",
+				bitmovinEncodingId: "enc-b",
+				verificationKey: "verify:run:live:LIVE_CHANNEL",
+				verificationRequestSha256: "a".repeat(64),
+			},
+		} as unknown as NonNullable<
+			Parameters<
+				typeof resolveLiveVerificationIntentCleanup
+			>[0]["initialProvider"]
+		>;
+		const closure = await resolveLiveVerificationIntentCleanup({
+			channelId: "live-1",
+			ownedEncodingId: "enc-a",
+			product: cleanProduct,
+			initialProvider: context,
+			loadProviderContext: async () => context,
+			now: () => now,
+			sleep: async (ms) => {
+				now += ms;
+			},
+		});
+		expect(stop).toHaveBeenCalledWith("enc-a");
+		expect(stop).not.toHaveBeenCalledWith("enc-b");
+		expect(closure.terminal).toBe(false);
+	});
 	it("joins a stable exact provider terminal readback into the persisted cleanup seal", async () => {
 		let now = 0;
 		const stopLiveEncoding = vi.fn(async (_id: string) => undefined);

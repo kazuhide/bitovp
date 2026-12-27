@@ -254,10 +254,19 @@ export {
 } from "./live-stream-key-admission";
 export {
 	claimLiveToVodAttempt,
+	claimLiveToVodAttemptInTransaction,
 	LiveToVodFenceError,
 	persistLiveToVodAttempt,
 	readLiveToVodAttempt,
 } from "./live-to-vod-state";
+export {
+	acceptLiveVerification,
+	type LiveJournal,
+	LiveVerificationConflict,
+	liveJournal,
+	liveVerificationReceipt,
+	readExecutionEvents,
+} from "./live-verification";
 export type {
 	CreateRemediationJobInput,
 	RemediationLease,

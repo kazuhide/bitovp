@@ -85,6 +85,37 @@ describe("Live alignment under isolated corruption", () => {
 		const src = ramp.concat(signal(120));
 		expect(match(src, ramp.slice(0, 60).with(43, 0)).includedSegments).toBe(0);
 	});
+	it("requires independent motion proof for noisy halves at the same luma phase", () => {
+		const src = signal(180);
+		const offset = 33;
+		const out = src
+			.slice(offset, offset + 60)
+			.map((v, i) => (i === 1 ? 16 : i < 30 ? v + (i % 2 ? 0.45 : -0.45) : v));
+		const source = signal(310).slice(130);
+		const motion = source.slice(offset, offset + 60);
+		// The first difference crosses a cut. Both differences touching
+		// the black picture carry no information about the retained scene.
+		motion[0] = 850;
+		motion[1] = 900;
+		motion[2] = 940;
+		const segment = (distorted: number[]) =>
+			alignLoopedSegments(src, out, {
+				segmentFrames: 60,
+				recoverIsolatedFrame: true,
+				isolatedMotion: { source, distorted },
+			}).segments[0];
+		expect(match(src, out).includedSegments).toBe(0);
+		expect(segment(motion)).toMatchObject({
+			offset,
+			isolatedFrame: 1,
+			included: true,
+		});
+		expect(segment(motion.map(() => 33))?.included).toBe(false);
+		expect(
+			segment(motion.slice(0, 30).concat(source.slice(100, 130)))?.included,
+		).toBe(false);
+		expect(segment(motion.with(19, Number.NaN))?.included).toBe(false);
+	});
 	it("does not explain away a second change by independently centering each half", () => {
 		const src = signal(150);
 		const out = src

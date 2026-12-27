@@ -45,7 +45,7 @@ async function readSnapshot(
 	return Buffer.concat(chunks).toString("utf8");
 }
 
-// These S3 GET flags and Azure blob components request a subresource.
+// These S3 GET flags request a subresource.
 // Only match their wire forms so ordinary query values remain usable.
 const s3SubresourceFlags = new Set([
 	"acl",
@@ -57,7 +57,6 @@ const s3SubresourceFlags = new Set([
 	"tagging",
 	"torrent",
 ]);
-const azureComponents = new Set(["blocklist", "metadata", "pagelist", "tags"]);
 
 // Only an exact, single version selector can identify the bytes we read.
 // Authentication parameters do not change the object. Never log the query.
@@ -66,14 +65,17 @@ function matchesObjectVersion(search: string, object: CapturedObject) {
 	let selected = false;
 	for (const [name, value] of new URLSearchParams(search)) {
 		const key = name.toLowerCase();
+		// A direct Azure Blob GET uses neither selector. Even the same
+		// blob path may request account properties or a component instead
+		// of bytes. SAS fields (including sr and sig) are independent.
+		if (key === "comp" || key === "restype") return false;
 		// A matching version cannot turn a snapshot, an individual part
 		// or a multipart listing into the full object read by the worker.
 		if (
 			key === "snapshot" ||
 			key === "partnumber" ||
 			key === "uploadid" ||
-			(value === "" && s3SubresourceFlags.has(key)) ||
-			(key === "comp" && azureComponents.has(value.toLowerCase()))
+			(value === "" && s3SubresourceFlags.has(key))
 		)
 			return false;
 		if (key !== "versionid" && key !== "generation") continue;

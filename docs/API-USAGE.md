@@ -1041,6 +1041,10 @@ those samples. Use the export for exact frame-level analysis.
   without that picture, `isolated-frame-alignment` marks a reference estimate.
   The zero-based `live.segments[].isolatedFrame` is omitted only from alignment.
   Its actual score still counts if sampled and inside the verified interval.
+  When one half has weak luma evidence, both halves must still select the
+  same offset. Motion must independently confirm it in each half and across
+  the segment without using either transition touching the isolated picture.
+  The full luma match must also pass the usual confidence threshold.
   If an intact motion match contradicts the retry, `signature-conflict`
   excludes that segment from scoring and keeps the row out of comparisons.
 - `live.captureSelection.timing.decodedFrames` counts decoded output pictures

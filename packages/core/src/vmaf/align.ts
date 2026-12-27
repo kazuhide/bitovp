@@ -183,6 +183,7 @@ function scoreOffset(
 	end: number,
 	mask?: readonly boolean[],
 	omit?: number,
+	alsoOmit?: number,
 ): { dist: number; ncc: number; comparable: number } {
 	const f = source.length;
 	if (!mask && omit === undefined) {
@@ -217,7 +218,7 @@ function scoreOffset(
 	let srcOrigin = 0;
 	for (let i = start; i < end; i++) {
 		const idx = mod(i + offset, f);
-		if (i === omit || mask?.[idx]) {
+		if (i === omit || i === alsoOmit || mask?.[idx]) {
 			continue;
 		}
 		if (n === 0) {
@@ -239,7 +240,7 @@ function scoreOffset(
 	let srcEnergy = 0;
 	for (let i = start; i < end; i++) {
 		const idx = mod(i + offset, f);
-		if (i === omit || mask?.[idx]) {
+		if (i === omit || i === alsoOmit || mask?.[idx]) {
 			continue;
 		}
 		const d = (distorted[i] as number) - distMean;
@@ -319,14 +320,17 @@ function candidateOffsets(
  * Best offset over a [start, end) slice, with the data the confidence metric
  * needs. Used both for the global estimate and for each drift segment.
  *
- * "Best" = minimum zero-mean mean-abs distance (the offset we report); ties
+ * "Best" normally means minimum zero-mean absolute distance. For independent
+ * motion checks use maximum NCC instead, since compression can attenuate
+ * differences enough to make a completely flat region closer. Ties
  * keep the smaller offset (deterministic). Alongside it we capture:
  *  - `ncc`:       the winner's normalized cross-correlation (scale-invariant
  *                 match strength).
  *  - `secondNcc`: the HIGHEST ncc among RIVAL offsets — offsets ≥2 frames from
  *                 the winner on the ring (a peak one frame wide is still "the
- *                 same" alignment to ±1, so near-neighbours never count as
- *                 rivals). The gap (ncc − secondNcc) is the peak SHARPNESS, and
+ *                 same" alignment to ±1 in ordinary mode). Motion checks and
+ *                 isolated retries count immediate neighbours too. The gap
+ *                 (ncc − secondNcc) is the peak SHARPNESS, and
  *                 because both terms are NCC it stays robust to a contrast/gain
  *                 shift between source and encode (where raw distances compress).
  */
@@ -338,6 +342,7 @@ function bestOffsetOverSlice(
 	end: number,
 	mask?: readonly boolean[],
 	omit?: number,
+	byMotion = false,
 ): {
 	offset: number;
 	dist: number;
@@ -346,21 +351,24 @@ function bestOffsetOverSlice(
 	comparable: number;
 } {
 	const f = source.length;
+	// YDIF[i] compares i-1 and i. A damaged picture affects both transitions.
+	const alsoOmit = byMotion && omit !== undefined ? omit + 1 : undefined;
 	// Score every candidate once; the rival pass reads the cache (rev427 O1).
 	const scores = offsets.map((off) =>
-		scoreOffset(distorted, source, off, start, end, mask, omit),
+		scoreOffset(distorted, source, off, start, end, mask, omit, alsoOmit),
 	);
 	let bestIndex = 0;
-	let bestDist = Number.POSITIVE_INFINITY;
+	let bestCost = Number.POSITIVE_INFINITY;
 	for (let k = 0; k < offsets.length; k++) {
-		const dist = (scores[k] as { dist: number }).dist;
-		if (dist < bestDist) {
-			bestDist = dist;
+		const { dist, ncc } = scores[k] as (typeof scores)[number];
+		const cost = byMotion && Number.isFinite(dist) ? -ncc : dist;
+		if (cost < bestCost) {
+			bestCost = cost;
 			bestIndex = k;
 		}
 	}
 	const bestOffset = offsets[bestIndex] as number;
-	const best = scores[bestIndex] as { ncc: number; comparable: number };
+	const best = scores[bestIndex] as (typeof scores)[number];
 	// Runner-up correlation: the strongest ncc among offsets ≥2 frames from the
 	// winner on the ring. −Infinity when there is no rival (e.g. F is tiny or the
 	// search produced only the winner + neighbours) → an unambiguous lone peak.
@@ -370,7 +378,7 @@ function bestOffsetOverSlice(
 		const ring = Math.min(mod(off - bestOffset, f), mod(bestOffset - off, f));
 		// When ignoring a single reading for alignment, even an adjacent
 		// phase must be distinguishable from the winning one.
-		if (ring < (omit === undefined ? RIVAL_MIN_RING : 1)) {
+		if (ring < (omit === undefined && !byMotion ? RIVAL_MIN_RING : 1)) {
 			continue;
 		}
 		const ncc = (scores[k] as { ncc: number }).ncc;
@@ -380,8 +388,8 @@ function bestOffsetOverSlice(
 	}
 	return {
 		offset: bestOffset,
-		dist: bestDist,
-		ncc: Number.isFinite(bestDist) ? best.ncc : 0,
+		dist: best.dist,
+		ncc: Number.isFinite(best.dist) ? best.ncc : 0,
 		secondNcc,
 		comparable: best.comparable,
 	};
@@ -655,6 +663,10 @@ export type SegmentAlignment = {
 export type SegmentAlignOptions = {
 	/** Live luma only. Require independent phase agreement around a single extreme. */
 	recoverIsolatedFrame?: boolean;
+	/** Optional frame differences for confirming a noisy isolated-frame retry. */
+	isolatedMotion?: { source: number[]; distorted: number[] };
+	/** Compare independent motion by NCC with a strictly unique phase. */
+	byMotion?: boolean;
 	/** Do not fit or pool segments with contradictory independent evidence. */
 	excludedSegments?: ReadonlySet<number>;
 	/** Only this half-open portion can contribute offsets, drift and confidence. */
@@ -711,10 +723,11 @@ function median(values: number[]): number {
  * than the entire remaining range. Never select the discarded observation
  * per candidate: all phases must be tested on exactly the same positions.
  *
- * Require two independent, non-overlapping matches of at least ten samples
- * each (twice the ordinary floor). Both must pick the very same offset and
- * separate it from every rival, including ±1. The suspect picture stays
- * on the original grid and is still measured against that offset.
+ * Require two non-overlapping halves of at least ten samples each.
+ * Both must identify the same offset against every rival, including ±1.
+ * If either luma half is weak, require full-strength matches on both
+ * motion halves as well as the complete luma and motion sequences.
+ * The suspect picture stays on the original grid for measurement.
  */
 function matchAroundExtreme(
 	distorted: number[],
@@ -723,6 +736,7 @@ function matchAroundExtreme(
 	start: number,
 	end: number,
 	threshold: number,
+	motion?: SegmentAlignOptions["isolatedMotion"],
 ) {
 	const minimum = 2 * MIN_COMPARABLE_FRAMES;
 	if (end - start < 2 * minimum + 1) return;
@@ -748,26 +762,57 @@ function matchAroundExtreme(
 			undefined,
 			isolatedFrame,
 		);
-		const confidence = computeConfidence(best.ncc, best.secondNcc);
-		if (confidence < Math.max(threshold, DEFAULT_INCLUDE_CONFIDENCE)) return;
-		return { offset: best.offset, confidence };
+		return {
+			offset: best.offset,
+			confidence: computeConfidence(best.ncc, best.secondNcc),
+		};
 	}
+	const required = Math.max(threshold, DEFAULT_INCLUDE_CONFIDENCE);
 	const first = fit(start, split);
-	if (!first) return;
+	if (!first.confidence || (!motion && first.confidence < required)) return;
 	const last = fit(split, end);
-	if (!last || first.offset !== last.offset) return;
+	if (!last.confidence || first.offset !== last.offset) return;
 	// Each half has its own DC level. Verify the combined series too so
 	// centering it twice cannot hide a second transition at the split.
 	const combined = fit(start, end);
-	if (!combined || combined.offset !== first.offset) return;
+	if (combined.confidence < required || combined.offset !== first.offset)
+		return;
+	let support = Math.min(first.confidence, last.confidence);
+	if (support < required) {
+		// Do not lower the threshold for noisy luma. Require the same
+		// unique phase independently in *both* motion halves and the full
+		// segment. Never use a transition across a cut or the split.
+		if (!motion) return;
+		support = 1;
+		for (const [from, to] of [
+			[start, split],
+			[split, end],
+			[start, end],
+		] as const) {
+			const best = bestOffsetOverSlice(
+				motion.distorted,
+				motion.source,
+				offsets,
+				from + 1,
+				to,
+				undefined,
+				isolatedFrame,
+				true,
+			);
+			const confidence = computeConfidence(best.ncc, best.secondNcc);
+			if (
+				best.comparable < minimum ||
+				best.offset !== first.offset ||
+				!(confidence >= required)
+			)
+				return;
+			support = Math.min(support, confidence);
+		}
+	}
 	return {
 		isolatedFrame,
 		offset: first.offset,
-		confidence: Math.min(
-			first.confidence,
-			last.confidence,
-			combined.confidence,
-		),
+		confidence: Math.min(support, combined.confidence),
 	};
 }
 
@@ -815,6 +860,15 @@ export function alignLoopedSegments(
 	}
 	const threshold = options.includeThreshold ?? DEFAULT_INCLUDE_CONFIDENCE;
 	const allowRecovery = options.recoverIsolatedFrame && !mask?.some(Boolean);
+	const motion = options.isolatedMotion;
+	const usableMotion =
+		allowRecovery &&
+		motion?.source.length === f &&
+		motion.distorted.length === w &&
+		motion.source.every(Number.isFinite) &&
+		motion.distorted.every(Number.isFinite)
+			? motion
+			: undefined;
 	const offsets = candidateOffsets(f, undefined, 0);
 
 	const segments: SegmentAlignment[] = [];
@@ -863,6 +917,8 @@ export function alignLoopedSegments(
 						start,
 						end,
 						mask,
+						undefined,
+						options.byMotion,
 					);
 		const confidence = Number.isFinite(best.dist)
 			? computeConfidence(best.ncc, best.secondNcc)
@@ -876,6 +932,7 @@ export function alignLoopedSegments(
 						start,
 						end,
 						threshold,
+						usableMotion,
 					)
 				: undefined;
 		segments.push({

@@ -461,10 +461,19 @@ export function alignWithFallback(
 } {
 	const sourceLuma = statsToSignature(sourceStats, {});
 	const outputLuma = statsToSignature(distortedStatsArr, {});
-	const lumaAlignment = alignLoopedSegments(sourceLuma, outputLuma, {
+	const motion = (frame: FrameStats) => frame.ydif ?? Number.NaN;
+	const sourceMotion = sourceStats.map(motion);
+	const outputMotion = distortedStatsArr.map(motion);
+	const lumaOptions = {
 		...options,
 		recoverIsolatedFrame: true,
-	});
+		isolatedMotion: { source: sourceMotion, distorted: outputMotion },
+	};
+	const lumaAlignment = alignLoopedSegments(
+		sourceLuma,
+		outputLuma,
+		lumaOptions,
+	);
 	const recovered = lumaAlignment.segments.filter(
 		(seg) => seg.isolatedFrame !== undefined,
 	);
@@ -490,8 +499,6 @@ export function alignWithFallback(
 	// look perfect. Conflicting phases cannot be used to choose a
 	// reference, vote on the window offset or enter the pooled score.
 	const conflicts = new Set<number>();
-	const motion = (frame: FrameStats) => frame.ydif ?? Number.NaN;
-	const sourceMotion = recovered.length ? sourceStats.map(motion) : [];
 	const hasMotion = sourceMotion.every(Number.isFinite);
 	for (const seg of recovered) {
 		const direct = enrichedAlignment.segments[seg.index];
@@ -504,9 +511,10 @@ export function alignWithFallback(
 		// first difference spans the previous segment or a clipped epoch.
 		if (!hasMotion) continue;
 		const start = seg.frameStart + 1;
-		const observed = distortedStatsArr.slice(start, seg.frameEnd).map(motion);
+		const observed = outputMotion.slice(start, seg.frameEnd);
 		if (!observed.every(Number.isFinite)) continue;
 		const independent = alignLoopedSegments(sourceMotion, observed, {
+			byMotion: true,
 			segmentFrames: observed.length,
 			includeThreshold: Math.max(
 				LOW_CONFIDENCE_THRESHOLD,
@@ -524,8 +532,7 @@ export function alignWithFallback(
 	if (conflicts.size)
 		return {
 			alignment: alignLoopedSegments(sourceLuma, outputLuma, {
-				...options,
-				recoverIsolatedFrame: true,
+				...lumaOptions,
 				excludedSegments: conflicts,
 			}),
 			signatureMode: "luma",

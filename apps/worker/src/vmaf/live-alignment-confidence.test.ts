@@ -113,6 +113,59 @@ describe("independent motion evidence for a recovered luma segment", () => {
 		expect(r.drift.detected).toBe(false);
 	});
 
+	it("keeps the black first frame when adjacent motion ramps have the same correlation", () => {
+		// After omitting the first difference, ring positions 0 and 1 differ
+		// only by a DC level across the remaining 29 readings.
+		const ring = [
+			...source.map((frame, i) => ({ ...frame, ydif: 447 + i })),
+			{ yavg: 512, ydif: 468 },
+			{ yavg: 512, ydif: 453 },
+		];
+		const capture = ring.slice(0, 30).with(0, { yavg: 64, ydif: 0 });
+		const r = alignWithFallback(ring, capture, {
+			...options,
+			mask: ring.map(() => false),
+		});
+		expect(r.alignment.includedFrames).toBe(30);
+		expect(r.signatureConflict).toBeUndefined();
+		expect(r.alignment.segments[0]).toMatchObject({
+			offset: 0,
+			isolatedFrame: 0,
+			included: true,
+		});
+	});
+
+	// Compression reduces the motion peak from 48 to 16 above baseline.
+	// Flat readings are closer by absolute distance, but carry no phase.
+	const extended = [
+		...source,
+		...Array.from({ length: 30 }, () => ({ yavg: 512, ydif: 448 })),
+	];
+	const extendedOptions = { ...options, mask: extended.map(() => false) };
+	const attenuated = (offset: number) =>
+		observed.map((row, i) => ({
+			...row,
+			ydif: extended[i + offset]?.ydif === 496 ? 464 : 448,
+		}));
+
+	it("withholds a +2 fit when attenuated motion uniquely identifies offset zero", () => {
+		const r = alignWithFallback(extended, attenuated(0), extendedOptions);
+		expect(r.alignment.includedFrames).toBe(0);
+		expect(r.signatureConflict).toBe(true);
+		expect(r.alignment.segments[0]?.included).toBe(false);
+	});
+
+	it("keeps the same +2 fit when attenuated motion confirms that offset", () => {
+		const r = alignWithFallback(extended, attenuated(2), extendedOptions);
+		expect(r.signatureConflict).toBeUndefined();
+		expect(r.alignment.includedFrames).toBe(30);
+		expect(r.alignment.segments[0]).toMatchObject({
+			offset: 2,
+			isolatedFrame: 14,
+			included: true,
+		});
+	});
+
 	it("keeps the isolated picture when motion agrees or is flat", () => {
 		const shifted = observed.map((row, i) => ({
 			...row,

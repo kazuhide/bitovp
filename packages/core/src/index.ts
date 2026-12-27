@@ -439,6 +439,7 @@ export {
 } from "./live/auto-shutdown";
 export {
 	compileLiveChannel,
+	liveHlsEntryUris,
 	selectLiveManifestMuxings,
 } from "./live/compiler";
 export type { LiveCostEstimate, RateCard } from "./live/cost";

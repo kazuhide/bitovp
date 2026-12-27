@@ -14,7 +14,6 @@ import {
 	historicalLiveChannelPlanSchema,
 	isLocalGpuEnabled,
 	type LiveCaptureTarget,
-	type LiveChannelPlan,
 	type LiveScoring,
 	type LoopProfile,
 	type LoopTimeline,
@@ -31,7 +30,6 @@ import {
 	vmafJobSchema,
 	vmafSizeLimitFailureMessage,
 	vmafSizeLimitMessage,
-	vmafSourceFor,
 } from "@bitovp/core";
 import { localGpuAllows } from "@bitovp/core/local-gpu";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
@@ -54,9 +52,11 @@ import { verifiedFileIdentity } from "./file-identity";
 import { type Geometry, geometryFromProbe } from "./geometry";
 import {
 	type CaptureDeps,
+	type CapturedClip,
 	type CaptureSelection,
-	captureRenditionWindow,
+	captureRenditionSet,
 	defaultCaptureBrowserFactory,
+	liveCaptureMask,
 } from "./live-capture";
 import {
 	liveSignatureFilter,
@@ -945,7 +945,7 @@ function createLiveVmafProcessorRun(
 	async function scoreTarget(args: {
 		vmafJobId: string;
 		scoringVersion: number;
-		plan: LiveChannelPlan;
+		clip: CapturedClip;
 		model: string;
 		target: LiveCaptureTarget;
 		sourceStats: FrameStats[];
@@ -971,8 +971,6 @@ function createLiveVmafProcessorRun(
 		pushedPath: string;
 		/** Decode index where the ring (loop 2, hole first) begins in `pushedPath`. */
 		ringStart: number;
-		captureDeps: CaptureDeps;
-		windowSeconds: number;
 		/**
 		 * The job's single sealed capture window.
 		 * Every rendition of the job is captured over — and records
@@ -984,58 +982,7 @@ function createLiveVmafProcessorRun(
 		resourceSession?: LocalVmafResourceSession;
 	}): Promise<CaptureWindow> {
 		const { target, jobDir, fps } = args;
-		const output = args.plan.outputs.find((o) => o.key === target.outputKey);
-		if (!output) {
-			throw new Error(`live plan output "${target.outputKey}" not found`);
-		}
-		/**
-		 * The message here used to say "S3-family" while the predicate said
-		 * `kind !== "S3"` — and the family is what the capture actually needs
-		 * . Akamai Object Storage is
-		 * `GENERIC_S3` with V4 signing (C10), so a RUNNING AOS channel could
-		 * not have its quality measured in-product at all.
-		 *
-		 * The primitive was never the blocker: `live-capture.ts` lists through
-		 * the provider-agnostic `browser.listObjects` and even falls back to
-		 * sequence numbers "when storage omits mtimes (e.g. some S3-compatible
-		 * stores)" — written FOR this family. And the reference download a few
-		 * hundred lines up already accepts it, by asking the browser whether it
-		 * can `getObject` rather than asking the output what kind it is. Two
-		 * checks in one file disagreeing about the same capability.
-		 *
-		 * Now both ask the shared rule. The capability check on the browser
-		 * stays as the backstop for a provider whose browser lacks a method.
-		 */
-		const source = vmafSourceFor(output);
-		if (!source.streamable) {
-			throw new Error(
-				`live VMAF capture cannot use output "${target.outputKey}" (${output.kind}): ${source.reason}`,
-			);
-		}
-		const credential = await deps.resolveCredential(source.credentialId);
-
-		// The job's ONE sealed window — used for BOTH the capture endpoint and the
-		// recorded provenance so every rendition is over the SAME wall-clock
-		// interval. Re-reading `deps.now` here per target is exactly the drift
-		// this fixes .
-		const window = args.captureWindow;
-
-		// ── capture: download + concat the recent output segments ───────────────
-		const clip = await captureRenditionWindow({
-			deps: args.captureDeps,
-			credential,
-			// From the shared rule, not from the union member: AZURE names it
-			// `container`, and the old `kind === "S3"` narrowing is what used
-			// to make `output.bucket` type-check here.
-			bucket: source.bucket,
-			target,
-			jobDir,
-			windowSeconds: args.windowSeconds,
-			// The sealed endpoint, NOT a fresh `deps.now` — the selection cutoff
-			// `now − windowSeconds` then reproduces the sealed `from` exactly.
-			now: Date.parse(window.to),
-			fallbackCount: FALLBACK_SEGMENT_COUNT,
-		});
+		const { clip, captureWindow: window } = args;
 
 		// One playable clip for either container  — never a
 		// concat-demuxer list, which cannot open a bare fMP4 fragment.
@@ -1280,6 +1227,7 @@ function createLiveVmafProcessorRun(
 					// The signature pass and libvmaf use the same fps conform. Index
 					// by frameNum, never by the ordinal of a subsampled score.
 					const stride = Math.max(1, deps.subsample ?? 1);
+					const scope = liveCaptureMask(clip.selection, fps, distortedFrames);
 					const { scoring, pooled: summary } = scoreLiveFrames({
 						frames: parsed.frames,
 						inferredFrameNumbers: parsed.inferredFrameNumbers,
@@ -1288,11 +1236,10 @@ function createLiveVmafProcessorRun(
 						aligned,
 						cautions,
 						window: {
-							comparable: false,
-							disjoint: false,
-							include: aligned,
-							commonSeconds: null,
-							reasons: [],
+							...scope,
+							commonSeconds: scope.comparable
+								? clip.selection.timing.commonDurationSec
+								: null,
 						},
 					});
 					if (!scoring.included) {
@@ -1371,23 +1318,7 @@ function createLiveVmafProcessorRun(
 							renditionRef: renditionRef(target) as Prisma.InputJsonValue,
 							pooled: pooled as unknown as Prisma.InputJsonValue,
 							framesGzip,
-							/**
-							 * WHICH bytes this row compared.
-							 * VOD rows have
-							 * carried this since the download path started digesting; live rows
-							 * carried `null`, so a live score could not be tied to any object at
-							 * all — and a live capture is the case where it matters most,
-							 * because the distorted side is N segments assembled at read time
-							 * and the reference is a looping source that can be replaced under a
-							 * running channel.
-							 *
-							 * Same `{ reference, distorted }` shape as VOD. Both sides are
-							 * `pinned: false` and honest about it: neither the feeder-source
-							 * download nor the segment capture demands a version identity
-							 * (`getObject` without `expect` — slice 3 is the row
-							 * that closes that, and it is still open). The SHA-256s are the only
-							 * identity here, and they are of the bytes ffmpeg actually read.
-							 */
+							// Object selectors and keys belong to internal provenance only.
 							provenance: {
 								/**
 								 * WHICH window this row was captured over.
@@ -1408,11 +1339,12 @@ function createLiveVmafProcessorRun(
 								alignedReference,
 								referenceSource: args.referenceSource,
 								distorted: {
-									bucket: source.bucket,
+									bucket: clip.bucket,
 									keys: clip.keys,
+									objects: clip.objects,
 									segmentCount: clip.segmentCount,
 									container: clip.container,
-									pinned: false,
+									pinned: clip.selection.timing.versionVerified,
 									sha256: clip.sha256,
 									bytes: clip.bytes,
 									captureSelection: clip.selection,
@@ -1861,6 +1793,8 @@ function createLiveVmafProcessorRun(
 					const sourceMask = sourceMaskOf(timeline);
 
 					const captureDeps: CaptureDeps = {
+						signal,
+						probe: { runner: deps.runner, ffprobePath: deps.ffprobePath },
 						resolveCredential: deps.resolveCredential,
 						...(deps.makeBrowser ? { makeBrowser: deps.makeBrowser } : {}),
 					};
@@ -1874,6 +1808,16 @@ function createLiveVmafProcessorRun(
 					// is the SHARED-WINDOW seal only; the reference loop-boundary alignment
 					// that row 256 records is a separate, untouched concern.
 					const jobWindow = windowFromNow(vmafJobId, deps.now(), windowSeconds);
+					const captured = await captureRenditionSet({
+						deps: captureDeps,
+						plan,
+						targets,
+						jobDir,
+						windowSeconds,
+						requestedAt: row.createdAt?.toISOString(),
+						now: Date.parse(jobWindow.to),
+						fallbackCount: FALLBACK_SEGMENT_COUNT,
+					});
 
 					// One rendition's failure leaves the OTHERS scored (
 					// review-331 I1): a single throw — a truncated listing, a capture the
@@ -1885,9 +1829,12 @@ function createLiveVmafProcessorRun(
 					const sealed: SealedRendition[] = [];
 					for (const target of targets) {
 						try {
+							const clip = captured.get(target.renditionKey);
+							if (!clip || clip instanceof Error)
+								throw clip ?? Error("Missing live capture");
 							const window = await scoreTarget({
 								vmafJobId,
-								plan,
+								clip,
 								scoringVersion: row.scoringVersion,
 								model: row.model,
 								target,
@@ -1901,8 +1848,6 @@ function createLiveVmafProcessorRun(
 								sourceMask,
 								pushedPath,
 								ringStart,
-								captureDeps,
-								windowSeconds,
 								captureWindow: jobWindow,
 								jobDir,
 								resourceSession,

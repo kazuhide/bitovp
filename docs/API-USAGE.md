@@ -1016,7 +1016,10 @@ play, multiple possible publishers, a change of attempt or insufficient
 source evidence can prevent admission. Resolve a conflict before making a
 new request. If the queue acknowledgement is uncertain, keep the returned
 job ID and query its status. Each capture uses its original run, push
-attempt and source version, even after another broadcast starts.
+attempt and source version, even after another broadcast starts. The
+capture window ends at admission. Media written later cannot substitute
+for expired segments. An attempt must have verifiable source and ingest
+evidence, and its output destination must still match the airing.
 
 For a LIVE job, read `liveResults` in both list and detail responses.
 The legacy summary arrays only carry comparable rows. In the detail
@@ -1031,12 +1034,18 @@ those samples. Use the export for exact frame-level analysis.
   An unavailable mean has no numeric value. A measured zero is still zero.
 - `scoring.total` counts output positions. `scored` counts actual samples,
   `included` counts those pooled, `sampledOut` counts intentional gaps
-  and `missing` counts unexpected gaps. Check `issues` for uncertainty in
-  the sample positions. `commonSeconds` describes the confirmed overlap
+  and `missing` counts unexpected gaps. When sample positions cannot be
+  verified, the two gap counts are null. A missing frame number remains
+  null in diagnostics and blank in CSV. `commonSeconds` describes the confirmed overlap
   in the captured media timelines, independent of the requested interval.
+  A frame number is local to its rendition. On a verified grid, add
+  `presentationShiftSec` (zero if omitted) to `ptsStartSec` and
+  `frameNum / fps` to locate the frame start on the presentation timeline.
+  Subtract `commonStartSec` to measure time from the shared interval.
 - JSON exports retain accepted samples in `frames` and all stored samples
   in `diagnosticFrames` with an inclusion decision and reason. In CSV,
-  filter on `included=true` to recompute the pooled statistics. Excluded
+  group rows by `resultId`, since labels may repeat. Filter each group on
+  `included=true` to recompute its pooled statistics. Excluded
   samples have empty `vmaf` and `psnr` cells. Inspect `diagnosticVmaf`
   and `diagnosticPsnr` for the original readings. Missing historical
   decisions stay unknown. Look for `reference-hole`, `unaligned`,

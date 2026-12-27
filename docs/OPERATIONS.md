@@ -146,8 +146,9 @@ re-enabling writes.
 
 ### Measuring a live broadcast
 
-Drain pending Live captures before updating Web and the measuring workers
-together. An older pending request without a reference receipt cannot be
+Drain pending Live captures before updating Web, feeders and measuring
+workers together. Start a new verified looping feed after the upgrade.
+Old pushes lack the acquisition and ingest evidence needed for new captures. An older pending request without a reference receipt cannot be
 safely reconstructed. Check its terminal status before starting a fresh
 capture. Keep the original source version available during processing.
 If the channel switches feeds within an airing, the measurement may need
@@ -163,9 +164,11 @@ and the assembled reference coexist. A short trial at the intended resolution
 and frame rate gives a better sizing estimate than the output bitrate.
 
 Treat `FINISHED` as completion of processing. Check the per-rendition
-evidence in the [Live VMAF response](./API-USAGE.md#live-vmaf). A fallback
-to the most recent files, incomplete coverage or an unverified clock can
-produce a reference-only estimate. Inspect excluded intervals before using
+evidence in the [Live VMAF response](./API-USAGE.md#live-vmaf). Keep clocks
+synchronized and retain media from the confirmed feed through the time the
+job reads it. A delayed job still needs segments written before admission.
+Incomplete coverage or an unverified presentation timeline can produce a
+reference-only estimate. Inspect excluded intervals before using
 a high score to draw conclusions about brief freezes or black frames.
 Use full sampling for this investigation. An explicit `VMAF_SUBSAMPLE`
 greater than one can skip a one-frame defect.

@@ -1186,7 +1186,9 @@ The “Frame index · BT.709 · 10-bit” option under “Measurement method” 
 
 ### Live capture
 
-Live measurement compares pseudo-live output with the known MP4 sent by the feeder. It cannot infer the original video from an external live input with no reference video.
+Live measurement compares pseudo-live output with the known MP4 sent by the feeder. It cannot infer the original video from an external live input with no reference video. Wait for one confirmed looping feed and readable output. If a switch or reconnect makes the feed ambiguous, measure a new broadcast run.
+
+The capture covers media from the confirmed connection up to the request. The chart aligns renditions at the start of their verified common window. Group CSV rows by `resultId` to distinguish repeated labels and aggregate only rows with `included=true`.
 
 On a `RUNNING` channel's detail page, open “VMAF capture”, enter an integer from 10–600 in “Capture window (s)” and select “Capture VMAF”. The initial value is 120 seconds. Output segments corresponding to the current broadcast run must be available and readable for every video rendition. If they are not ready yet, check input and output, wait briefly and retry.
 

@@ -1,0 +1,262 @@
+import "server-only";
+import {
+	type LiveScoring,
+	liveFrameReason,
+	liveScoringOf,
+	type PooledMetrics,
+	type VmafFrame,
+} from "@bitovp/core";
+import { z } from "zod";
+import type { LiveReportMetadata } from "@/app/qc/vmaf-shared";
+
+export type LiveScoreSummary =
+	| Omit<LiveScoring, "runs">
+	| {
+			version: null;
+			status: "unknown" | "unavailable";
+			issues: string[];
+	  };
+
+// Never spread stored Live receipts into a public response. Raw runs, object
+// identities and any future worker-only fields remain on the server.
+const offsetRange = z.object({
+	frameStart: z.number(),
+	frameEnd: z.number(),
+	offset: z.number(),
+});
+const captureInstant = z.iso.datetime({ offset: true });
+const issueCode = (code: string) =>
+	/^[a-z][a-z0-9-]{0,79}$/.test(code) ? code : "unverified-evidence";
+const captureTiming = z.object({
+	requestedAt: captureInstant.optional(),
+	startedAt: captureInstant,
+	completedAt: captureInstant,
+	versionVerified: z.boolean(),
+	ptsStartSec: z.number().optional(),
+	ptsEndSec: z.number().optional(),
+	commonStartSec: z.number().optional(),
+	commonEndSec: z.number().optional(),
+	commonDurationSec: z.number().nonnegative(),
+	retainedShare: z.number().min(0).max(1),
+	comparable: z.boolean(),
+	disjoint: z.boolean(),
+	reasons: z.array(z.string().transform(issueCode)),
+});
+export type PublicCaptureTiming = z.infer<typeof captureTiming>;
+
+const alignment = z.object({
+	mode: z.literal("LIVE").optional(),
+	offset: z.number(),
+	confidence: z.number(),
+	lowConfidence: z.boolean(),
+	fps: z.number(),
+	signatureMode: z.enum(["luma", "enriched"]).optional(),
+	sourceFrames: z.number(),
+	distortedFrames: z.number(),
+	coarseOffset: z.number().nullable(),
+	drift: z.object({
+		detected: z.boolean(),
+		maxDriftFrames: z.number(),
+		perSegmentOffsets: z.array(z.number()),
+	}),
+	loopMap: z.array(
+		z.object({
+			outputFrameStart: z.number(),
+			sourceFrameStart: z.number(),
+			loopIndex: z.number(),
+		}),
+	),
+	warning: z.string().optional(),
+	alignmentVersion: z.number().optional(),
+	timeline: z
+		.object({
+			source: z.enum(["feeder-profile", "container-probe"]),
+			fps: z.number(),
+			frames: z.number(),
+			loopSeconds: z.number(),
+			holes: z.array(z.object({ fromFrame: z.number(), toFrame: z.number() })),
+		})
+		.optional(),
+	segments: z
+		.array(
+			offsetRange.extend({
+				index: z.number(),
+				confidence: z.number(),
+				comparableFrames: z.number(),
+				comparableAtWindowOffset: z.number().optional(),
+				included: z.boolean(),
+			}),
+		)
+		.optional(),
+	masked: z.object({ frames: z.number(), share: z.number() }).optional(),
+	referenceSource: z
+		.enum(["spool-loop", "renormalized-source", "raw-source"])
+		.optional(),
+	excluded: z
+		.object({ segments: z.array(z.number()), frames: z.number() })
+		.optional(),
+	pooledWithoutAlignment: z.boolean().optional(),
+	includedFrames: z.number().optional(),
+	unscoredFrames: z.number().optional(),
+	referenceRuns: z.array(offsetRange).optional(),
+	measuredPeriodFrames: z.number().nullable().optional(),
+	captureSelection: z
+		.object({
+			timing: captureTiming.optional().catch(undefined),
+			mode: z.enum(["window", "tail-no-mtimes", "tail-empty-window"]),
+			from: z.string().optional(),
+			to: z.string().optional(),
+			contiguous: z.boolean(),
+			segmentCount: z.number(),
+			droppedForGap: z.number(),
+			droppedAfterNow: z.number().optional(),
+		})
+		.optional(),
+	captureWindow: z
+		.object({ captureWindowId: z.string(), from: z.string(), to: z.string() })
+		.optional(),
+});
+
+export function publicLiveAlignment(
+	raw: unknown,
+): LiveReportMetadata | undefined {
+	return alignment.safeParse(raw).data;
+}
+
+// Project only the public metrics. In particular the receipt and raw run
+// list never ride along with the numbers or the unverified historical mean.
+const values = z.object({ mean: z.number(), min: z.number(), max: z.number() });
+const metrics = values.extend({
+	harmonicMean: z.number(),
+	low1Percent: z.number(),
+	percentiles: z.object({
+		p1: z.number(),
+		p5: z.number(),
+		p10: z.number(),
+		p25: z.number(),
+		p50: z.number(),
+	}),
+	worstFrame: z.object({
+		frameNum: z.int().nonnegative(),
+		vmaf: z.number(),
+		psnr: z.number().optional(),
+	}),
+	psnr: values.optional(),
+});
+
+/** A job index only receives persisted evidence. Detail and export additionally
+ * check every actual frame in order before exposing any membership decision. */
+export function liveScoreReader(raw: unknown) {
+	const meta = (
+		raw as {
+			live?: { pooledWithoutAlignment?: boolean; scoring?: unknown };
+		} | null
+	)?.live;
+	const historical = meta?.pooledWithoutAlignment === true;
+	const stored: PooledMetrics | undefined = metrics.safeParse(raw).data;
+	let evidence = liveScoringOf(raw);
+	let issue = historical
+		? "pooled-without-alignment"
+		: meta?.scoring == null
+			? "unknown-mask"
+			: "invalid-mask";
+	function invalidate() {
+		evidence = null;
+		issue = "inconsistent-scoring-evidence";
+	}
+	if (
+		evidence?.included &&
+		(historical ||
+			!stored ||
+			liveFrameReason(evidence, stored.worstFrame.frameNum) !== "included" ||
+			stored.worstFrame.vmaf !== stored.min)
+	)
+		invalidate();
+	let total = 0,
+		included = 0,
+		last = -1,
+		sum = 0;
+	let worst: VmafFrame | undefined;
+	let max = Number.NEGATIVE_INFINITY;
+	function observe(frame: VmafFrame) {
+		if (
+			!Number.isFinite(frame.vmaf) ||
+			!Number.isSafeInteger(frame.frameNum) ||
+			frame.frameNum < 0
+		)
+			throw new Error("Invalid persisted Live VMAF sample");
+		total++;
+		if (!evidence) return;
+		const reason = liveFrameReason(evidence, frame.frameNum);
+		if (frame.frameNum <= last || reason === "unknown") {
+			invalidate();
+			return;
+		}
+		last = frame.frameNum;
+		if (reason !== "included") return;
+		included++;
+		sum += frame.vmaf;
+		if (!worst || frame.vmaf < worst.vmaf) worst = frame;
+		max = Math.max(max, frame.vmaf);
+	}
+	function finish() {
+		if (
+			evidence &&
+			(total !== evidence.scored ||
+				included !== evidence.included ||
+				(included > 0 &&
+					(!stored ||
+						stored.mean !== sum / included ||
+						stored.min !== worst?.vmaf ||
+						stored.max !== max ||
+						stored.worstFrame.frameNum !== worst.frameNum)))
+		)
+			invalidate();
+	}
+	function summary(): LiveScoreSummary {
+		if (!evidence)
+			return {
+				version: null,
+				status: historical ? "unavailable" : "unknown",
+				issues: [issue],
+			};
+		const { runs: _runs, ...summary } = evidence;
+		return {
+			...summary,
+			issues: summary.issues.map(issueCode),
+		};
+	}
+	function decision(frameNum: number) {
+		const reason = liveFrameReason(evidence, frameNum);
+		return {
+			reason,
+			included: reason === "unknown" ? null : reason === "included",
+		};
+	}
+	function diagnostic(frame: VmafFrame) {
+		return {
+			frameNum: frame.frameNum,
+			vmaf: frame.vmaf,
+			...(typeof frame.psnr === "number" && { psnr: frame.psnr }),
+			...decision(frame.frameNum),
+		};
+	}
+	return {
+		observe,
+		finish,
+		summary,
+		decision,
+		diagnostic,
+		get alignment() {
+			return publicLiveAlignment(meta);
+		},
+		get pooled() {
+			return evidence?.included && stored ? stored : null;
+		},
+		get diagnosticPooled() {
+			return !evidence?.included ? stored : undefined;
+		},
+	};
+}
+
+export type LiveScoreReader = ReturnType<typeof liveScoreReader>;

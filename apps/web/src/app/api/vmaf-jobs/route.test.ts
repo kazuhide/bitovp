@@ -1,6 +1,7 @@
 import { VMAF_SCORING_VERSION } from "@bitovp/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudProfile } from "@/test/vmaf-cloud-profile";
+import { liveScoreJob } from "@/test/vmaf-live-scoring";
 import { watchHeadFixture, watchSourceFixture } from "@/test/watch-source";
 
 const findMany = vi.fn();
@@ -302,6 +303,25 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("GET /api/vmaf-jobs", () => {
+	it("exposes only comparable Live scoring in legacy means and preserves each decision", async () => {
+		findMany.mockResolvedValueOnce([liveScoreJob()]);
+		const res = await GET(new Request("http://test/api/vmaf-jobs"));
+		expect(res.status).toBe(200);
+		const [job] = (await res.json()).items;
+		expect(job.renditionMeans).toEqual([{ label: "comparable", mean: 95 }]);
+		expect(job.liveResults).toMatchObject([
+			{
+				label: "comparable",
+				mean: 95,
+				scoring: { status: "comparable", included: 3 },
+			},
+			{ label: "reference", mean: 95, scoring: { status: "reference" } },
+			{ label: "unavailable", mean: null, scoring: { status: "unavailable" } },
+			{ label: "unknown", mean: null, scoring: { status: "unknown" } },
+			{ label: "unaligned", mean: null, scoring: { status: "unavailable" } },
+		]);
+		expect(JSON.stringify(job)).not.toMatch(/"runs"|framesGzip|provenance/);
+	});
 	it("exposes current cloud pair progress in the list without private params", async () => {
 		const now = new Date("2026-09-25T00:00:00Z");
 		findMany.mockResolvedValueOnce([

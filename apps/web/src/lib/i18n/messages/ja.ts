@@ -4208,6 +4208,9 @@ export const ja = {
 		outputFrameStart: "出力側の開始フレーム",
 		sourceFrameStart: "ソース側の開始フレーム",
 		confidenceCaveat: "同期の信頼度を見るときの注意点",
+		liveReferenceWarning:
+			"この区間の点数は参考値です。比較には検証済みの区間を使ってください。",
+		liveWithheldWarning: "測定条件を確認できないため、点数を表示していません。",
 		alignmentUnverified:
 			"フレームの位置合わせを検証できていません。このスコアは診断の目安にしてください。",
 		alignmentExcludedFrames: "信頼度による除外フレーム",

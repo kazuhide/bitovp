@@ -4244,6 +4244,10 @@ export const en = {
 		outputFrameStart: "Output frame start",
 		sourceFrameStart: "Source frame start",
 		confidenceCaveat: "Alignment confidence caveat",
+		liveReferenceWarning:
+			"These scores are for reference only. Use a verified capture for comparison.",
+		liveWithheldWarning:
+			"The measurement could not be verified. No score is shown.",
 		alignmentUnverified:
 			"Alignment unverified — these scores are diagnostic, not a verified quality measurement. Calculation complete does not confirm frame alignment.",
 		alignmentExcludedFrames: "Confidence-excluded frames",

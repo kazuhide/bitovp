@@ -17,13 +17,16 @@ import { AnalysisChartLayout } from "../analysis-chart-layout";
 import { CloudProgress } from "../cloud-progress";
 import { QualityMetricTabs } from "../quality-metric-tabs";
 import {
+	comparableRows,
 	isActiveVmafStatus,
 	type QcJobDetail,
 	renditionColor,
 	renditionLabel,
+	reportRows,
 	shortJobId,
 	sortedRenditions,
 	type VmafJobDetail,
+	type VmafResultDetail,
 } from "../vmaf-shared";
 import { VmafViolinChart } from "../vmaf-violin";
 import { BandingPanels, BandingReport } from "./banding-panel";
@@ -157,7 +160,9 @@ export function VmafReport({ id }: { id: string }) {
 		return (
 			<BandingReport job={job} loadError={loadError} actions={deleteAction} />
 		);
-	const hasResults = job.results.length > 0;
+	const hasResults =
+		(job.mode === "LIVE" ? (job.liveResults ?? job.results) : job.results)
+			.length > 0;
 	const title = job.encodingName ?? shortJobId(job.id);
 	const cancelAction =
 		job.mode === "VOD" && running ? (
@@ -357,21 +362,24 @@ function VmafResults({
 	onSummaryToggle: (open: boolean) => void;
 }) {
 	const { t } = useT();
-	const samples = job.results.map((result) => vmafSample(result, job));
+	const rows = reportRows(job);
+	const scores =
+		job.mode === "LIVE"
+			? rows.filter((row): row is VmafResultDetail => row.pooled !== null)
+			: job.results;
+	const ranked = comparableRows(job);
+	const samples = scores.map((result) => vmafSample(result, job));
 	const firstHeight = samples[0]?.referenceHeight;
 	const commonHeight = samples.every(
 		(item) => item.referenceHeight === firstHeight,
 	)
 		? firstHeight
 		: undefined;
-	const maxFrameCount = job.results.reduce(
-		(m, r) => Math.max(m, r.frameCount),
-		0,
-	);
+	const maxFrameCount = scores.reduce((m, r) => Math.max(m, r.frameCount), 0);
 	// Keep the static plots unchanged while the player clock advances.
 	const distribution = (
 		<VmafViolinChart
-			series={sortedRenditions(job.results).map(({ result, index }) => ({
+			series={sortedRenditions(scores).map(({ result, index }) => ({
 				key: result.id,
 				label: renditionLabel(
 					result.renditionRef,
@@ -392,7 +400,7 @@ function VmafResults({
 					{t("ui.meanVmafVsBitrate")}
 				</span>
 			</h2>
-			<LadderScatter results={job.results} />
+			<LadderScatter results={ranked} />
 		</>
 	);
 
@@ -403,10 +411,10 @@ function VmafResults({
 		<div className="space-y-3">
 			<div className="space-y-2">
 				<MetricEvidence metric="VMAF" results={samples} />
-				<HdrMeasurementSummary results={job.results} />
-				<ReferencePreparationSummary results={job.results} />
+				<HdrMeasurementSummary results={scores} />
+				<ReferencePreparationSummary results={scores} />
 				<VmafContextBanner
-					results={job.results}
+					results={ranked}
 					model={job.model}
 					referenceHeight={commonHeight}
 				/>
@@ -423,9 +431,7 @@ function VmafResults({
 					</Badge>
 				) : null}
 			</div>
-			{job.mode === "LIVE" ? (
-				<LiveQualityWarnings results={job.results} />
-			) : null}
+			{job.mode === "LIVE" ? <LiveQualityWarnings results={rows} /> : null}
 			{job.banding ? (
 				<details
 					open={summaryOpen}
@@ -435,16 +441,16 @@ function VmafResults({
 					<summary className="cursor-pointer text-sm text-zinc-200 focus-visible:outline-2 focus-visible:outline-emerald-500">
 						<h2 className="inline font-medium">{summaryTitle}</h2>
 					</summary>
-					<PooledTable results={job.results} />
+					<PooledTable results={rows} />
 				</details>
 			) : (
 				<div>
 					<h2 className="font-medium text-sm text-zinc-200">{summaryTitle}</h2>
-					<PooledTable results={job.results} />
+					<PooledTable results={rows} />
 				</div>
 			)}
 			<FrameComparison
-				results={job.results}
+				results={scores}
 				mode={job.mode}
 				renderChart={(selection) => (
 					<AnalysisChartLayout
@@ -463,7 +469,7 @@ function VmafResults({
 										/>
 									) : null}
 								</div>
-								<FrameChart results={job.results} {...selection} />
+								<FrameChart results={scores} {...selection} />
 							</>
 						}
 						distribution={distribution}
@@ -471,7 +477,7 @@ function VmafResults({
 					/>
 				)}
 			/>
-			{job.mode === "LIVE" && job.results.some((result) => result.live) ? (
+			{job.mode === "LIVE" && rows.some((result) => result.live) ? (
 				<details className="rounded-lg border border-zinc-800 p-4">
 					<summary className="cursor-pointer text-sm text-zinc-300 focus-visible:outline-2 focus-visible:outline-emerald-500">
 						<h2 className="inline font-medium">
@@ -481,7 +487,7 @@ function VmafResults({
 							{t("ui.loopOffsetConfidenceDrift")}
 						</span>
 					</summary>
-					<LivePanels results={job.results} showWarnings={false} />
+					<LivePanels results={rows} showWarnings={false} />
 				</details>
 			) : null}
 		</div>

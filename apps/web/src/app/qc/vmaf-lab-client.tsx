@@ -40,6 +40,7 @@ import { useT } from "@/lib/i18n/context";
 import { CloudProgress } from "./cloud-progress";
 import { VmafScoreLegend } from "./vmaf-score-legend";
 import {
+	comparableMeans,
 	fmtScore,
 	isActiveVmafStatus,
 	shortJobId,
@@ -100,7 +101,13 @@ export function VmafLabClient() {
 	// Only FINISHED reports carry measurement results to compare.
 	const comparableIds = useMemo(() => {
 		const finished = new Set(
-			items.filter((j) => j.status === "FINISHED").map((j) => j.id),
+			items
+				.filter(
+					(j) =>
+						j.status === "FINISHED" &&
+						(j.mode !== "LIVE" || comparableMeans(j).length > 0),
+				)
+				.map((j) => j.id),
 		);
 		return selectedIds.filter((id) => finished.has(id));
 	}, [items, selectedIds]);
@@ -328,6 +335,7 @@ export function VmafLabClient() {
 								// Used for the row link, the compare checkbox and the delete
 								// button so they all name the report the same way.
 								const label = job.encodingName ?? shortJobId(job.id);
+								const means = comparableMeans(job);
 								return (
 									<tr key={job.id} className="hover:bg-zinc-900/40">
 										<td className="px-3 py-2 align-top">
@@ -427,9 +435,9 @@ export function VmafLabClient() {
 													))}
 												</div>
 											) : null}
-											{job.renditionMeans.length > 0 ? (
+											{means.length > 0 ? (
 												<div className="flex flex-wrap gap-x-3 gap-y-0.5">
-													{job.renditionMeans.map((r) => (
+													{means.map((r) => (
 														<span
 															key={r.label}
 															className="whitespace-nowrap text-xs"

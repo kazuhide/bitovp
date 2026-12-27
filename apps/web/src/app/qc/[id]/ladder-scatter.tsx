@@ -38,7 +38,8 @@ export function LadderScatter({ results }: { results: VmafResultDetail[] }) {
 	const { t } = useT();
 	const points: LadderPoint[] = [];
 	let useBitrate = false;
-	results.forEach((r, i) => {
+	results.forEach((r, index) => {
+		const i = r.reportIndex ?? index;
 		const ref = r.renditionRef;
 		if (typeof ref.bitrate === "number") {
 			useBitrate = true;

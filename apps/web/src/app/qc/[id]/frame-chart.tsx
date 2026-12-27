@@ -351,7 +351,7 @@ export function FrameChart({
 							]}
 						/>
 						{withFrames.map((r) => {
-							const idx = results.indexOf(r);
+							const idx = r.reportIndex ?? results.indexOf(r);
 							return (
 								<Line
 									key={r.id}
@@ -369,7 +369,7 @@ export function FrameChart({
 						})}
 						{psnrVisible
 							? withFrames.map((r) => {
-									const idx = results.indexOf(r);
+									const idx = r.reportIndex ?? results.indexOf(r);
 									return (
 										<Line
 											key={`psnr-${r.id}`}
@@ -390,7 +390,7 @@ export function FrameChart({
 								})
 							: null}
 						{withFrames.map((r) => {
-							const idx = results.indexOf(r);
+							const idx = r.reportIndex ?? results.indexOf(r);
 							const worst = r.pooled.worstFrame;
 							return (
 								<ReferenceDot

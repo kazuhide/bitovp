@@ -4,6 +4,7 @@ import {
 	type HlsQcEvidence,
 	hdrMeasurementOf,
 	isHdrVmafModel,
+	type LiveScoreReason,
 	type LocalVmafExecution,
 	type PooledMetrics,
 	type VmafCloudProfile,
@@ -20,6 +21,11 @@ import type {
 	ChartFrame,
 	VmafScoreDistribution,
 } from "@/lib/server/vmaf-frames";
+
+import type {
+	LiveScoreSummary,
+	PublicCaptureTiming,
+} from "@/lib/server/vmaf-live-scoring";
 
 export type { VmafScoreDistribution } from "@/lib/server/vmaf-frames";
 
@@ -115,6 +121,12 @@ export type VmafJobListItem = {
 	createdAt: string;
 	/** mean VMAF per result, ascending result order — drives the index spar-summary. */
 	renditionMeans: { label: string; mean: number }[];
+	/** Includes Live rows withheld from the comparable-only legacy means. */
+	liveResults?: {
+		label: string;
+		mean: number | null;
+		scoring: LiveScoreSummary;
+	}[];
 };
 
 /** One loop-wrap of the captured window (mirrors core LoopMapEntry). */
@@ -179,6 +191,7 @@ export type LiveReportMetadata = {
 	referenceRuns?: { frameStart: number; frameEnd: number; offset: number }[];
 	measuredPeriodFrames?: number | null;
 	captureSelection?: {
+		timing?: PublicCaptureTiming;
 		mode: "window" | "tail-no-mtimes" | "tail-empty-window";
 		from?: string;
 		to?: string;
@@ -211,6 +224,8 @@ export type MeasuredMediaPreview =
 	  };
 
 export type VmafResultDetail = BandingResultData & {
+	/** Original row position before a Live chart or comparison is filtered. */
+	reportIndex?: number;
 	comparison?: import("@bitovp/core").VmafRowComparison;
 	hdrMeasurement?: HdrMeasurement;
 	hlsSource?: Pick<
@@ -240,6 +255,17 @@ export type VmafResultDetail = BandingResultData & {
 	distribution?: VmafScoreDistribution | null;
 	/** Present only for LIVE results — the PR6a alignment summary. */
 	live?: LiveReportMetadata;
+};
+
+export type LiveResultDetail = Omit<VmafResultDetail, "pooled"> & {
+	scoring: LiveScoreSummary;
+	pooled: PooledMetrics | null;
+	diagnosticPooled?: PooledMetrics;
+	diagnosticFrames: (ChartFrame & {
+		reason: LiveScoreReason | "unknown";
+		included: boolean | null;
+	})[];
+	diagnosticFrameCount: number;
 };
 
 /** Full detail payload for /qc/[id]. */
@@ -339,6 +365,8 @@ export type VmafJobDetail = {
 	 */
 	reference: { width?: number; height?: number; fps?: number } | null;
 	results: VmafResultDetail[];
+	/** Every Live row, including reference-only and historical evidence. */
+	liveResults?: LiveResultDetail[];
 };
 
 /** A model-free detector report cannot masquerade as VMAF with zero-filled scores. */
@@ -474,19 +502,70 @@ export function jobShortLabel(
 	return job.model ? `${job.model} · ${short}` : short;
 }
 
+export type ReportRow = VmafResultDetail | LiveResultDetail;
+
+/** Old API responses have no reliable Live membership proof. Preserve the
+ * alignment evidence but never infer a score, histogram or ranking from it. */
+export function reportRows(job: VmafJobDetail): ReportRow[] {
+	if (job.mode !== "LIVE") return job.results;
+	if (job.liveResults)
+		return job.liveResults.map((row, reportIndex) => ({ ...row, reportIndex }));
+	return job.results.map(
+		(r): LiveResultDetail => ({
+			...r,
+			pooled: null,
+			frames: [],
+			frameCount: 0,
+			distribution: null,
+			diagnosticFrames: [],
+			diagnosticFrameCount: r.frameCount,
+			scoring: {
+				version: null,
+				status: r.live?.pooledWithoutAlignment ? "unavailable" : "unknown",
+				issues: ["unknown-mask"],
+			},
+		}),
+	);
+}
+export function comparableRows(job: VmafJobDetail): VmafResultDetail[] {
+	if (job.mode !== "LIVE") return job.results;
+	return (
+		job.liveResults?.flatMap((row, reportIndex) =>
+			row.scoring.status === "comparable" && row.pooled
+				? [{ ...row, reportIndex, pooled: row.pooled }]
+				: [],
+		) ?? []
+	);
+}
+export function comparableMeans(job: VmafJobListItem) {
+	return job.mode === "LIVE"
+		? liveComparableMeans(job.liveResults)
+		: job.renditionMeans;
+}
+
+export function liveComparableMeans(rows: VmafJobListItem["liveResults"]) {
+	return (
+		rows?.flatMap((row) =>
+			row.scoring.status === "comparable" && row.mean !== null
+				? [{ label: row.label, mean: row.mean }]
+				: [],
+		) ?? []
+	);
+}
+
 /** Sort without mutating report order or its chart-color/fallback-label identity. */
-export function sortedRenditions(
-	results: readonly VmafResultDetail[],
+export function sortedRenditions<T extends ReportRow>(
+	results: readonly T[],
 	direction: "asc" | "desc" = "asc",
 ) {
-	const bitrate = (r: VmafResultDetail) => {
+	const bitrate = (r: T) => {
 		const value = r.renditionRef.bitrate;
 		return typeof value === "number" && Number.isFinite(value) && value > 0
 			? value
 			: null;
 	};
 	return results
-		.map((result, index) => ({ result, index }))
+		.map((result, index) => ({ result, index: result.reportIndex ?? index }))
 		.sort((a, b) => {
 			const left = bitrate(a.result);
 			const right = bitrate(b.result);
@@ -511,8 +590,10 @@ export function fmtPsnr(value: number | undefined): string {
 }
 
 /** True iff at least one result carries a pooled PSNR block (PSNR-enabled run). */
-export function anyHasPsnr(results: { pooled: PooledMetrics }[]): boolean {
-	return results.some((r) => r.pooled.psnr !== undefined);
+export function anyHasPsnr(
+	results: { pooled: PooledMetrics | null }[],
+): boolean {
+	return results.some((r) => r.pooled?.psnr !== undefined);
 }
 
 /**

@@ -31,7 +31,10 @@ export function QcReportHeader({
 	actions: ReactNode;
 }) {
 	const { t } = useT();
-	const count = job.results.length;
+	const count =
+		job.mode === "LIVE" && job.kind !== "BANDING" && job.liveResults
+			? job.liveResults.length
+			: job.results.length;
 	const reportId = shortJobId(job.id);
 	// A verified HDR model is shown with its measurement domain in the VMAF panel.
 	const model =

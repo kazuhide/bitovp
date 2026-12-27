@@ -210,10 +210,54 @@ export async function GET(req: Request) {
 			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
 			take: limit + 1,
 			...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-			select: { ...LIST_SELECT, liveChannel: { select: { name: true } } },
+			select: {
+				...LIST_SELECT,
+				liveChannel: { select: { name: true } },
+				ownerId: !!snapshot,
+				ownerHost: !!snapshot,
+				ownerGeneration: !!snapshot,
+				ownerLeaseAt: !!snapshot,
+				publisherGeneration: !!snapshot,
+			},
 		});
 		const items = rows.slice(0, limit);
-		const customerItems = items.map(publicFeederSession);
+		const customerItems = items.map(
+			({
+				ownerId,
+				ownerHost,
+				ownerGeneration,
+				ownerLeaseAt,
+				publisherGeneration,
+				...row
+			}) => {
+				// A start claim increments the durable generation. A STOPPED row
+				// that never left CREATED cannot have a process-gone timestamp.
+				// Release only the derived proof, never host or ownership data.
+				const unclaimed =
+					snapshot &&
+					row.status === "STOPPED" &&
+					row.playbackMode === "LOOP" &&
+					row.stoppedAt instanceof Date &&
+					row.startedAt === null &&
+					row.pid === null &&
+					row.processGoneAt === null &&
+					ownerGeneration === 0 &&
+					ownerId === null &&
+					ownerHost === null &&
+					ownerLeaseAt === null &&
+					publisherGeneration === 0 &&
+					row.publisherClaimedAt === null &&
+					row.publisherReleasedAt === null &&
+					row.playbackDispatchedAt === null &&
+					row.playbackReceipt === null &&
+					row.readyAt === null &&
+					row.committedAt === null;
+				return {
+					...publicFeederSession(row),
+					...(unclaimed && { stoppedBeforeClaim: true }),
+				};
+			},
+		);
 		const withQueue = queue === "1";
 		// `getFeederQueue` itself can throw with no broker — degrade to
 		// `queued: null` (unknown) rather than failing the whole list.

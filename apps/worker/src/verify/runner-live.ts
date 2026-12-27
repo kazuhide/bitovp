@@ -3362,7 +3362,10 @@ export async function teardownAdoptedChannel(
 				detail?.status !== 200 ||
 				row?.id !== feederId ||
 				row.status !== "STOPPED" ||
-				!row.processGoneAt
+				// The public detail hides process diagnostics. A verified,
+				// drained snapshot also covers retirement before first claim.
+				(!row.processGoneAt &&
+					!(await readVerifiedFeeders(deps.api, target, feederId)))
 			)
 				await stopWithRetry(
 					deps,

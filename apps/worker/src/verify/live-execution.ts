@@ -67,6 +67,8 @@ const feeder = z.object({
 	pid: z.null(),
 	startedAt: z.iso.datetime().nullable(),
 	processGoneAt: z.iso.datetime().nullable(),
+	stoppedAt: z.iso.datetime().nullable().optional(),
+	stoppedBeforeClaim: z.boolean().optional(),
 	queued: z.literal(false),
 });
 const page = z.object({
@@ -106,12 +108,17 @@ export async function readVerifiedFeeders(
 		)
 			return;
 		for (const row of current.items) {
+			const retiredBeforeStart =
+				row.stoppedBeforeClaim === true &&
+				row.stoppedAt &&
+				row.startedAt === null;
 			if (
 				seen.has(row.id) ||
 				row.liveChannelId !== target.channelId ||
 				(row.startedAt && !row.processGoneAt) ||
 				(row.id === acceptedId &&
-					(row.liveChannelRunId !== target.runId || !row.processGoneAt))
+					(row.liveChannelRunId !== target.runId ||
+						(!row.processGoneAt && !retiredBeforeStart)))
 			)
 				return;
 			seen.add(row.id);

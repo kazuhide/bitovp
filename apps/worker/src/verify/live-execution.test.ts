@@ -50,6 +50,28 @@ describe("Live execution proof", () => {
 		expect(await scan([page([]), page([])])).toEqual([]);
 		expect(await scan([page([]), page([])], "1")).toBeUndefined();
 	});
+	it("requires explicit proof of retirement before a claim and a drained queue for an unstarted feed", async () => {
+		const retired = {
+			...row("1"),
+			startedAt: null,
+			processGoneAt: null,
+			stoppedBeforeClaim: true,
+			stoppedAt: "2026-01-01T00:00:01Z",
+		};
+		const read = (r: unknown) => scan([page([r]), page([r])], "1");
+		expect(await read(retired)).toHaveLength(1);
+		for (const patch of [
+			{ stoppedBeforeClaim: undefined },
+			{ stoppedBeforeClaim: false },
+			{ stoppedAt: null },
+			{ pid: 43 },
+			{ startedAt: row("1").startedAt },
+			{ liveChannelRunId: "B" },
+			{ queued: true },
+			{ queued: null },
+		])
+			expect(await read({ ...retired, ...patch })).toBeUndefined();
+	});
 	it("sees an active 51st feeder and rejects cursor loops, omissions and changes", async () => {
 		const first = page(
 			Array.from({ length: 50 }, (_, i) => row(String(i))),

@@ -39,6 +39,7 @@ vi.mock("@/lib/server/context", () => ({
 			//  PR2 + SC-01: manual start binds to the exact current airing.
 			liveChannelRun: { findFirst: runFindFirst },
 			createRequest: { findFirst: receiptLookup, create: receiptCreate },
+			$queryRaw: async () => [{ generation: "g", total: 8 }],
 			$transaction: transaction,
 		},
 		credentials: { get: getCredential },
@@ -990,6 +991,68 @@ describe("GET /api/feeder-sessions", () => {
 			items: { id: string; queued: boolean | null }[];
 		};
 		expect(body.items[0]?.queued).toBe(true);
+	});
+
+	it("only attests an unclaimed stop with a full set of untouched worker and publisher fields", async () => {
+		const retired = {
+			id: SESSION_ID,
+			liveChannelId: CHANNEL_ID,
+			liveChannelRunId: "r",
+			status: "STOPPED",
+			playbackMode: "LOOP",
+			stoppedAt: new Date(),
+			ownerGeneration: 0,
+			ownerId: null,
+			ownerHost: null,
+			ownerLeaseAt: null,
+			publisherGeneration: 0,
+			publisherClaimedAt: null,
+			publisherReleasedAt: null,
+			pid: null,
+			processGoneAt: null,
+			startedAt: null,
+			playbackDispatchedAt: null,
+			playbackReceipt: null,
+			readyAt: null,
+			committedAt: null,
+		};
+		const changes = [
+			{ ownerGeneration: 1 },
+			{ ownerGeneration: undefined },
+			{ publisherGeneration: 1 },
+			{ ownerId: "private-worker" },
+			{ pid: 12 },
+			{ playbackDispatchedAt: new Date() },
+			{ startedAt: new Date() },
+		];
+		sessionFindMany.mockResolvedValueOnce([
+			retired,
+			...changes.map((change) => ({ ...retired, ...change })),
+		]);
+		queueGetJob.mockResolvedValue(null);
+		const response = await GET(
+			new Request(
+				`http://test/api/feeder-sessions?liveChannelId=${CHANNEL_ID}&queue=1&snapshot=1`,
+			),
+		);
+		const { items } = await response.json();
+		expect(items[0]).toMatchObject({
+			stoppedBeforeClaim: true,
+			processGoneAt: null,
+			queued: false,
+		});
+		for (const item of items.slice(1))
+			expect(item.stoppedBeforeClaim).not.toBe(true);
+		for (const field of [
+			"ownerId",
+			"ownerGeneration",
+			"ownerHost",
+			"ownerLeaseAt",
+			"publisherGeneration",
+		]) {
+			expect(sessionFindMany.mock.calls.at(-1)?.[0].select[field]).toBe(true);
+			for (const item of items) expect(item).not.toHaveProperty(field);
+		}
 	});
 
 	it("with queue=1, a session whose jobs are all settled or absent is not queued", async () => {

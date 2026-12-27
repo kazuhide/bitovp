@@ -4811,6 +4811,68 @@ describe("Live verification v1 transport", () => {
 		expect(id).toBeTruthy();
 		expect(stopped).toEqual([expect.objectContaining({ feederId: id })]);
 	});
+	it("recovers an unclaimed stopped feeder without reissuing stop or claiming playback", async () => {
+		const server = withVerificationServer(fakeProduct().deps, options.scenario);
+		const result = await runScenario(
+			{
+				...server,
+				api: async (url, init) => {
+					const response = await server.api(url, init);
+					if (envelope(init?.body)?.request?.operation === "feed")
+						return { status: 503, json: {} };
+					if (url.includes("&requestId="))
+						return {
+							...response,
+							json: { ...(response.json as object), dispatch: "UNKNOWN" },
+						};
+					return response;
+				},
+			},
+			options,
+		);
+		expect(result.liveFeed?.status).toBe("UNCONFIRMED");
+		expect(result.invalid).toMatch(/UNKNOWN/);
+		const saved = await server.journal?.load();
+		expect(saved?.record).toBeUndefined();
+		const feederId = saved?.feed?.issuedId;
+		expect(feederId).toBeTruthy();
+		const posted: string[] = [];
+		const replay = await teardownAdoptedChannel(
+			{
+				...server,
+				api: async (url, init) => {
+					if (init?.method === "POST") posted.push(url);
+					const response = await server.api(url, init);
+					const retired = {
+						startedAt: null,
+						processGoneAt: null,
+						stoppedBeforeClaim: true,
+						stoppedAt: "2026-01-01T00:00:01Z",
+					};
+					if (url === `/api/feeder-sessions/${feederId}`)
+						return { status: 200, json: { id: feederId, status: "STOPPED" } };
+					if (url.startsWith("/api/feeder-sessions?")) {
+						const json = response.json as { items: { id: string }[] };
+						return {
+							...response,
+							json: {
+								...json,
+								items: json.items.map((r) =>
+									r.id === feederId ? { ...r, ...retired } : r,
+								),
+							},
+						};
+					}
+					return response;
+				},
+			},
+			saved?.target?.channelId ?? "",
+		);
+		expect(posted).toEqual([]);
+		expect(replay.cleanup.localClean).toBe(true);
+		expect(replay.stopFailures).toEqual([]);
+	});
+
 	it("retains A's target after a lost stop, never rolling B or stopping its feeder", async () => {
 		const server = withVerificationServer(fakeProduct().deps, options.scenario);
 		const stops: unknown[] = [];

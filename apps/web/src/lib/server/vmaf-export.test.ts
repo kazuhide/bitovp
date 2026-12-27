@@ -6,6 +6,171 @@ import { referencePreparationEvidence } from "@/test/vmaf-reference-preparation"
 import { vmafExportStream } from "./vmaf-export";
 
 describe("streamed VMAF export bytes", () => {
+	async function downloadLive(
+		job: Parameters<typeof vmafExportStream>[0],
+		read: (id: string) => Promise<Uint8Array | null>,
+	) {
+		const download = (format: "json" | "csv") =>
+			new Response(
+				vmafExportStream(job, format, read, new AbortController().signal),
+			);
+		const json = await download("json").json();
+		const [header, ...lines] = (await download("csv").text()).split("\n");
+		const columns = header?.split(",") ?? [];
+		const csv = lines.map((line) => {
+			const values = line.split(",");
+			expect(values).toHaveLength(columns.length);
+			return Object.fromEntries(values.map((v, i) => [columns[i], v]));
+		});
+		return { json, csv };
+	}
+	it.each([
+		"RUNNING",
+		"ERROR",
+		"pending-future-status",
+		undefined,
+	])("withholds unsealed Live scores from JSON and CSV (%s)", async (status) => {
+		const job = { ...liveScoreJob(), status };
+		const { json, csv } = await downloadLive(
+			job,
+			async (id) =>
+				job.results.find((row) => row.id === id)?.framesGzip ?? null,
+		);
+		const expectedStatus =
+			status === "RUNNING" || status === "ERROR" ? status : null;
+		expect(json.jobStatus).toBe(expectedStatus);
+		expect(json.renditions[0]).toMatchObject({
+			pooled: null,
+			frames: [],
+			diagnosticPooled: { mean: 95 },
+			diagnosticFrameCount: 3,
+			scoring: {
+				version: null,
+				status: "unavailable",
+				issues: ["job-not-finished"],
+			},
+		});
+		expect(json.renditions[0].scoring.included).toBeUndefined();
+		expect(json.renditions[0].live.includedFrames).toBeUndefined();
+		expect(json.renditions[0].diagnosticFrames[0]).toMatchObject({
+			vmaf: 96,
+			included: null,
+			reason: "unknown",
+		});
+		expect(csv[0]).toMatchObject({
+			status: "unavailable",
+			jobStatus: expectedStatus ?? "",
+			issues: "job-not-finished",
+			includedFrames: "",
+			included: "",
+			reason: "unknown",
+			diagnosticVmaf: "96",
+		});
+		expect(csv[4]).toMatchObject({
+			status: "unavailable",
+			included: "false",
+			reason: "reference-hole",
+		});
+		expect(
+			csv.every((r) => r.vmaf === "" && r.psnr === "" && r.included !== "true"),
+		).toBe(true);
+	});
+	it.each([
+		["truncated gzip", gzipSync('[{"frameNum":0,"vmaf":80}]').subarray(0, -4)],
+		[
+			"invalid score",
+			gzipSync('[{"frameNum":0,"vmaf":70},{"frameNum":1,"vmaf":null}]'),
+		],
+		["invalid sample", gzipSync("[null]")],
+		["missing", null],
+	] as const)("preserves healthy rows around a Live row with %s in complete CSV and JSON", async (_kind, blob) => {
+		const source = liveScoreJob();
+		const good = source.results[0];
+		if (!good) throw Error("Expected a usable row");
+		const job = {
+			...source,
+			results: [good, { ...good, id: "bad" }, { ...good, id: "next" }],
+		};
+		const { json, csv } = await downloadLive(job, async (id) =>
+			id === "bad" ? blob : good.framesGzip,
+		);
+		const issue = blob ? "invalid-frame-data" : "missing-frame-data";
+		expect(json.jobStatus).toBe("FINISHED");
+		expect(json.renditions[1].live.includedFrames).toBeUndefined();
+		expect(json.renditions[2].live.includedFrames).toBe(3);
+		expect(json.renditions).toMatchObject([
+			{ pooled: { mean: 95 }, scoring: { status: "comparable" } },
+			{
+				id: "bad",
+				pooled: null,
+				frames: [],
+				diagnosticFrameCount: null,
+				diagnosticFrames: [],
+				scoring: { status: "unknown", issues: [issue] },
+			},
+			{
+				id: "next",
+				pooled: { mean: 95 },
+				diagnosticFrameCount: 3,
+				scoring: { status: "comparable" },
+			},
+		]);
+		expect(csv).toHaveLength(7);
+		expect(csv[3]).toMatchObject({
+			resultId: "bad",
+			vmaf: "",
+			diagnosticVmaf: "",
+			frameNum: "",
+			scoredFrames: "",
+			status: "unknown",
+			issues: issue,
+		});
+		expect(csv[4]).toMatchObject({
+			resultId: "next",
+			jobStatus: "FINISHED",
+			vmaf: "96",
+		});
+	});
+	it.each([
+		"csv",
+		"json",
+	] as const)("propagates a failed Live database read in %s", async (format) => {
+		const read = vi.fn().mockRejectedValue(new Error("database offline"));
+		const stream = vmafExportStream(
+			liveScoreJob(),
+			format,
+			read,
+			new AbortController().signal,
+		);
+		await expect(new Response(stream).text()).rejects.toThrow(
+			"database offline",
+		);
+		expect(read).toHaveBeenCalledOnce();
+	});
+	it("propagates aborts while decoding a Live blob", async () => {
+		const controller = new AbortController();
+		const read = vi.fn(async () => {
+			setTimeout(() => controller.abort(new Error("cancelled live export")), 0);
+			return gzipSync(
+				JSON.stringify(
+					Array.from({ length: 2000 }, (_, frameNum) => ({
+						frameNum,
+						vmaf: 95,
+					})),
+				),
+			);
+		});
+		const stream = vmafExportStream(
+			liveScoreJob(),
+			"json",
+			read,
+			controller.signal,
+		);
+		await expect(new Response(stream).text()).rejects.toThrow(
+			/cancelled live export|aborted/i,
+		);
+		expect(read).toHaveBeenCalledOnce();
+	});
 	it("does not export a comparable Live score for an unpinned replacement blob", async () => {
 		const source = liveScoreJob();
 		const row = source.results[0];
@@ -65,7 +230,7 @@ describe("streamed VMAF export bytes", () => {
 		).text();
 		const [header, ...lines] = csv.split("\n");
 		const fields = header?.split(",") ?? [];
-		expect(fields.slice(-2)).toEqual(["issues", "resultId"]);
+		expect(fields.slice(-3)).toEqual(["issues", "resultId", "jobStatus"]);
 		const rows = lines.map((line) => {
 			const values = line.split(",");
 			expect(values).toHaveLength(fields.length);

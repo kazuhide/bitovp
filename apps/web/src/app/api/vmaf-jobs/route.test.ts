@@ -305,6 +305,34 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("GET /api/vmaf-jobs", () => {
+	it.each([
+		"PENDING",
+		"RUNNING",
+		"ERROR",
+		undefined,
+	])("does not publish Live means before completion (%s)", async (status) => {
+		const sample = liveScoreJob();
+		findMany.mockResolvedValueOnce([{ ...sample, status }]);
+		liveDigests.mockResolvedValueOnce(
+			sample.results.map((row) => ({
+				id: row.id,
+				digest: row.pooled.live.scoring?.framesGzipSha256,
+			})),
+		);
+		const res = await GET(new Request("http://test/api/vmaf-jobs"));
+		const [job] = (await res.json()).items;
+		expect(job.renditionMeans).toEqual([]);
+		for (const row of job.liveResults.slice(0, 2)) {
+			expect(row).toMatchObject({
+				mean: null,
+				scoring: {
+					status: "unavailable",
+					issues: expect.arrayContaining(["job-not-finished"]),
+				},
+			});
+			expect(row.scoring.included).toBeUndefined();
+		}
+	});
 	it("exposes only comparable Live scoring in legacy means and preserves each decision", async () => {
 		const sample = liveScoreJob();
 		findMany.mockResolvedValueOnce([sample]);

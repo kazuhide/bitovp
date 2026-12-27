@@ -21,6 +21,12 @@ export type CaptureTiming = {
 	startedAt: string;
 	completedAt: string;
 	versionVerified: boolean;
+	/** Picture count before conforming the decoded clip to the scoring grid. */
+	decodedFrames?: number;
+	/** A source PTS does not occupy its original ordinal on that grid. */
+	cadenceChanged?: boolean;
+	/** First retained picture PTS and first excluded successor PTS on the shared clock. */
+	completePictures?: { start: number; end: number };
 	ptsStartSec?: number;
 	ptsEndSec?: number;
 	/** Translate raw media PTS into the shared presentation clock. */
@@ -37,6 +43,7 @@ export type CaptureTiming = {
 export type CaptureProbe = {
 	runner: Pick<ProcessRunner, "run">;
 	ffprobePath: string;
+	signatureFps?: number;
 };
 
 function numeric(value: unknown) {
@@ -88,7 +95,10 @@ export async function measurePresentation(
 	let offset = 0;
 	let previous: number | undefined;
 	let end: number | undefined;
-	for (const frame of frames) {
+	let first: number | undefined;
+	let cadenceChanged = false;
+	const intervals = new Float64Array(2 * frames.length);
+	for (const [ordinal, frame] of frames.entries()) {
 		const start = numeric(frame?.pts_time);
 		const duration = numeric(frame?.duration_time ?? frame?.pkt_duration_time);
 		const pos = numeric(frame?.pkt_pos);
@@ -121,8 +131,20 @@ export async function measurePresentation(
 			timing.reasons.push("capture-pts-gap");
 			return;
 		}
+		// FFmpeg rebases PTS before rounding to the nearest output slot.
+		// A drop and a repeat can cancel out in the total frame count.
+		// Treat a tie within ffprobe's decimal precision as uncertain.
+		first ??= start;
+		const fps = probe.signatureFps;
+		if (
+			fps !== undefined &&
+			Math.abs((start - first) * fps - ordinal) >= 0.5 - 0.000002 * fps
+		)
+			cadenceChanged = true;
 		previous = start;
 		end = start + duration;
+		intervals[2 * ordinal] = start;
+		intervals[2 * ordinal + 1] = end;
 		part.ptsStartSec ??= start;
 		part.ptsEndSec = end;
 	}
@@ -133,6 +155,9 @@ export async function measurePresentation(
 	}
 	timing.ptsStartSec = media[0]?.ptsStartSec;
 	timing.ptsEndSec = end;
+	timing.decodedFrames = frames.length;
+	clip.decodedIntervals = intervals;
+	if (cadenceChanged) timing.cadenceChanged = true;
 }
 
 /** A manifest can further restrict the contiguous, measured video run. */
@@ -211,10 +236,43 @@ export function sealCaptureTiming(
 	for (const clip of results.values()) {
 		if (clip instanceof Error) continue;
 		const t = clip.selection.timing;
+		const intervals = clip.decodedIntervals;
+		delete clip.decodedIntervals;
 		t.reasons = [...reasons];
 		t.disjoint = disjoint;
 		if (!disjoint && t.ptsStartSec !== undefined && t.ptsEndSec !== undefined) {
 			clip.alignmentWindow = { start, end };
+			// After frame-rate conversion a slot inside the admitted interval
+			// may still show a picture that began before it (or ends after it).
+			// Restrict both alignment and scoring on the original timeline too.
+			if (intervals) {
+				const shift = t.presentationShiftSec ?? 0;
+				let left = 0;
+				let right = intervals.length;
+				while (
+					left < right &&
+					(intervals[left] as number) + shift < start - 0.000002
+				)
+					left += 2;
+				while (
+					right > left &&
+					(intervals[right - 1] as number) + shift > end + 0.000002
+				)
+					right -= 2;
+				if (left > 0 || right < intervals.length)
+					t.completePictures =
+						left === right
+							? { start: end, end }
+							: {
+									start: (intervals[left] as number) + shift,
+									// fps changes pictures at the next input PTS. Its
+									// rounded packet duration need not end on that tick.
+									end:
+										right < intervals.length
+											? (intervals[right] as number) + shift
+											: t.ptsEndSec + shift,
+								};
+			}
 		}
 		if (
 			!reasons.size &&
@@ -252,10 +310,23 @@ function gridRange(
 	)
 		return null;
 	const origin = t.ptsStartSec + (t.presentationShiftSec ?? 0);
-	// Only absorb the six decimal places of ffprobe timestamps.
+	// Whole output slots must fit in the admitted clock interval. Separately
+	// project the original pictures using the fps filter's nearest rounding
+	// after PTS rebasing. Rounding the original start up (or end down) again
+	// can hide a whole picture, e.g. a 40 ms PTS is slot 1 at 30 fps.
+	const epsilon = 0.000002;
+	const pictures = t.completePictures;
+	// At an ambiguous half tick use the later first and earlier last
+	// boundary. ffprobe reports only six decimal places.
+	const first = pictures
+		? Math.floor((pictures.start - origin + epsilon) * fps + 0.5)
+		: 0;
+	const after = pictures
+		? Math.floor((pictures.end - origin - epsilon) * fps + 0.5)
+		: frames;
 	return {
-		start: Math.max(0, Math.ceil((startSec - origin - 0.000002) * fps)),
-		end: Math.min(frames, Math.floor((endSec - origin + 0.000002) * fps)),
+		start: Math.max(0, first, Math.ceil((startSec - origin - epsilon) * fps)),
+		end: Math.min(frames, after, Math.floor((endSec - origin + epsilon) * fps)),
 	};
 }
 
@@ -268,6 +339,13 @@ export function liveCaptureMask(
 	const t = selection.timing;
 	const include = new Array<boolean>(distortedFrames).fill(false);
 	const reasons = t ? [...t.reasons] : ["capture-timing-unknown"];
+	// Keep the verified media interval. Conforming this particular row
+	// can still conceal defects, so it is a reference value only.
+	if (
+		t?.cadenceChanged ||
+		(t?.decodedFrames !== undefined && t.decodedFrames !== distortedFrames)
+	)
+		reasons.push("capture-frame-rate-conversion");
 	if (
 		t?.comparable &&
 		t.commonStartSec !== undefined &&

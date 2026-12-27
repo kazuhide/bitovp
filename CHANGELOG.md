@@ -12,6 +12,9 @@ before upgrading Web and Workers together. Reload open Live and QC tabs.
 
 ### Fixed
 
+- Preserve isolated black or bright frames in Live VMAF estimates when independent matches agree on the exact phase. Exclude recovered estimates, frame-rate conversions and unfinished captures from comparisons.
+- Align 8-bit and 10-bit Live video on a common luminance scale, reject incomplete frame signatures and verify media versions against the captured manifests. Keep other renditions readable when one stored series is damaged.
+- Preserve the full precision of new Live VMAF results in PostgreSQL so that rounding during storage cannot invalidate a verified score.
 - Bind a Live VMAF capture to its original feed and source version. Preserve the reference pixels during alignment and withhold scores when no sample can be verified.
 - Use the same accepted samples for Live VMAF charts, pooled scores and exports. Keep the full set of readings with exclusion reasons in diagnostic exports.
 - Keep each Live mirror's access choice through draft edits and template reuse. Require confirmation before a mirror can become public.

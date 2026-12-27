@@ -1,5 +1,6 @@
 import { redactSecrets } from "@bitovp/core";
 import type { ProcessRunner } from "../feeder/supervisor";
+import { LIVE_SIGNATURE_FORMAT } from "./live-reference";
 
 /**
  * Per-frame video signature extraction (P4-PR6b) — the REAL bridge between a
@@ -44,6 +45,8 @@ import type { ProcessRunner } from "../feeder/supervisor";
 export const DEFAULT_EDGE_WEIGHT = 2;
 
 export type SignatureOptions = {
+	/** Live indexes complete signature sequences directly into the decoded loop. */
+	live?: boolean;
 	/**
 	 * Conform the decoded frame rate before sampling so the signature index is a
 	 * true frame index at a known fps (the loop offset is measured in frames).
@@ -79,7 +82,7 @@ export function buildSignatureCommand(
 	path: string,
 	options: SignatureOptions = {},
 ): string[] {
-	const chain: string[] = [];
+	const chain: string[] = options.live ? [LIVE_SIGNATURE_FORMAT] : [];
 	if (options.fps !== undefined) {
 		chain.push(`fps=${options.fps}`);
 	}
@@ -110,6 +113,67 @@ export function buildSignatureCommand(
 /** One frame's parsed signalstats fields (only the ones we use). */
 export type FrameStats = { yavg?: number; ydif?: number };
 
+const LIVE_HEADER = /^frame:(\d+)\s+pts:(-?\d+)\s+pts_time:(\S+)$/;
+const DECIMAL = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+
+/** Dropping a damaged block shifts every subsequent reference cut. The fps
+ * filter emits one PTS tick per frame, with a possibly nonzero first tick.
+ * pts_time is a rounded display value, so verify cadence on integer PTS. */
+function parseLiveSignalstats(stdout: string): FrameStats[] {
+	const frames: FrameStats[] = [];
+	let previousPts: number | undefined;
+	let current: FrameStats | undefined;
+	function invalid(): never {
+		throw new Error(`Invalid Live signalstats near frame ${frames.length}`);
+	}
+	function finish() {
+		if (!current) return;
+		if (current.yavg === undefined || current.ydif === undefined) invalid();
+		frames.push(current);
+	}
+	if (stdout && !stdout.endsWith("\n")) invalid();
+	for (const raw of stdout.split("\n")) {
+		const line = raw.trim();
+		if (!line) continue;
+		if (line.startsWith("frame:")) {
+			finish();
+			const header = LIVE_HEADER.exec(line);
+			const pts = Number(header?.[2]);
+			const time = header?.[3] ?? "";
+			if (
+				header?.[1] !== String(frames.length) ||
+				!Number.isSafeInteger(pts) ||
+				(previousPts !== undefined && pts !== previousPts + 1) ||
+				!DECIMAL.test(time) ||
+				!Number.isFinite(Number(time))
+			)
+				invalid();
+			current = {};
+			previousPts = pts;
+			continue;
+		}
+		const eq = line.indexOf("=");
+		if (!current || eq <= 0) invalid();
+		const key = line.slice(0, eq);
+		if (key !== "lavfi.signalstats.YAVG" && key !== "lavfi.signalstats.YDIF")
+			continue;
+		const field = key === "lavfi.signalstats.YAVG" ? "yavg" : "ydif";
+		const text = line.slice(eq + 1);
+		const value = Number(text);
+		if (
+			current[field] !== undefined ||
+			!DECIMAL.test(text) ||
+			!Number.isFinite(value) ||
+			value < 0 ||
+			value > 1023
+		)
+			invalid();
+		current[field] = value;
+	}
+	finish();
+	return frames;
+}
+
 /**
  * Parses ffmpeg `metadata=print` stdout into per-frame YAVG/YDIF. Output looks
  * like (one block per frame):
@@ -125,7 +189,11 @@ export type FrameStats = { yavg?: number; ydif?: number };
  * lines fill it. Robust to extra metadata keys (ignored) and to a stream that
  * starts mid-block. Returns frames in emission order.
  */
-export function parseSignalstats(stdout: string): FrameStats[] {
+export function parseSignalstats(
+	stdout: string,
+	options: Pick<SignatureOptions, "live"> = {},
+): FrameStats[] {
+	if (options.live) return parseLiveSignalstats(stdout);
 	const frames: FrameStats[] = [];
 	let current: FrameStats | undefined;
 	for (const rawLine of stdout.split("\n")) {
@@ -213,7 +281,7 @@ export async function extractStats(args: {
 			`signalstats extraction failed (code ${run.code}): ${redactSecrets(tail)}`,
 		);
 	}
-	const frames = parseSignalstats(run.stdout);
+	const frames = parseSignalstats(run.stdout, args.options);
 	if (frames.length === 0) {
 		throw new Error(
 			"signalstats extraction produced no frames (the clip decoded to zero usable frames)",

@@ -88,6 +88,75 @@ describe("parseSignalstats", () => {
 	});
 });
 
+describe("Live signalstats frame positions", () => {
+	const good = [10, 20, 30]
+		.map(
+			(v, i) =>
+				`frame:${i} pts:${i + 80} pts_time:${(i + 80) / 30}\nlavfi.signalstats.YAVG=${v}\nlavfi.signalstats.YDIF=${i}\n`,
+		)
+		.join("");
+
+	it("retains a nonzero initial PTS, unknown metadata and scientific notation", () => {
+		const stdout = good
+			.replace("YAVG=10", "YAVG=1e+1\nlavfi.signalstats.YMIN=4")
+			.replaceAll("\n", "\r\n");
+		expect(parseSignalstats(stdout, { live: true })).toEqual([
+			{ yavg: 10, ydif: 0 },
+			{ yavg: 20, ydif: 1 },
+			{ yavg: 30, ydif: 2 },
+		]);
+	});
+
+	it.each([
+		["leading data", good.slice(good.indexOf("lavfi."))],
+		["missing YAVG", good.replace("lavfi.signalstats.YAVG=20\n", "")],
+		["missing YDIF", good.replace("lavfi.signalstats.YDIF=1\n", "")],
+		["bad number", good.replace("YAVG=20", "YAVG=20bad")],
+		["non-finite value", good.replace("YDIF=1", "YDIF=1e3080")],
+		[
+			"duplicate luma",
+			good.replace("YAVG=20", "YAVG=20\nlavfi.signalstats.YAVG=15"),
+		],
+		[
+			"duplicate activity",
+			good.replace("YDIF=0", "YDIF=0\nlavfi.signalstats.YDIF=1"),
+		],
+		["skipped frame", good.replace("frame:2", "frame:3")],
+		["duplicate frame", good.replace("frame:2", "frame:1")],
+		["reordered frame", good.replace("frame:2", "frame:0")],
+		["clipped header", good.replace("frame:1", "rame:1")],
+		["invalid frame", good.replace("frame:2", "frame:2x")],
+		["missing opening frame", good.slice(good.indexOf("frame:1"))],
+		["PTS hole", good.replace("pts:82", "pts:83")],
+		["PTS rewind", good.replace("pts:82", "pts:81")],
+		["unsafe timestamp", good.replace("pts:82", "pts:9007199254740992")],
+		["clipped end", good.slice(0, -1)],
+		["unfinished block", `${good}frame:3 pts:83 pts_time:2.76667\n`],
+	])("never renumbers a damaged sequence after %s", (_reason, text) => {
+		expect(() => parseSignalstats(text, { live: true })).toThrow(
+			/Live signalstats/,
+		);
+	});
+
+	it("checks the pushed source before returning its ring", async () => {
+		const runner: ProcessRunner = {
+			spawn: vi.fn(),
+			run: vi.fn(async () => ({
+				code: 0,
+				stdout: good.replace("lavfi.signalstats.YAVG=20\n", ""),
+				stderr: "",
+			})),
+		};
+		const args = { runner, ffmpegPath: "ffmpeg", path: "pushed.ts" };
+		await expect(
+			extractSignature({ ...args, options: { fps: 30, live: true } }),
+		).rejects.toThrow(/Live signalstats/);
+		await expect(
+			extractSignature({ ...args, options: { fps: 30 } }),
+		).resolves.toEqual([10, 30]);
+	});
+});
+
 describe("statsToSignature", () => {
 	it("returns plain mean luma (YAVG) by default — encode-stable", () => {
 		const sig = statsToSignature([

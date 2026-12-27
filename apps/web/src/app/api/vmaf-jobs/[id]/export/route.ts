@@ -55,6 +55,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 				id: true,
 				model: true,
 				mode: true,
+				status: true,
 				params: true,
 				results: {
 					orderBy: { createdAt: "asc" },

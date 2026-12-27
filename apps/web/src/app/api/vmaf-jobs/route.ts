@@ -179,7 +179,11 @@ export async function GET(req: Request) {
 					})),
 				};
 			const liveResults = job.results.map((row, index) => {
-				const reader = liveScoreReader(row.pooled, byId.get(row.id) ?? null);
+				const reader = liveScoreReader(
+					row.pooled,
+					byId.get(row.id),
+					job.status,
+				);
 				return {
 					label: label(row, index),
 					mean: reader.pooled?.mean ?? null,

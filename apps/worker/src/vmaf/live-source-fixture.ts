@@ -11,6 +11,31 @@ import {
 	type Prisma,
 } from "@bitovp/db";
 
+/** Capture the same bound values the Live result writer sends to PostgreSQL. */
+export function recordLiveResults(rows: Record<string, unknown>[]) {
+	return async (
+		sql: TemplateStringsArray,
+		id: string,
+		vmafJobId: string,
+		renditionRef: string,
+		pooled: string,
+		framesGzip: Uint8Array,
+		provenance: string,
+	) => {
+		if (!sql.join("?").includes('INSERT INTO "VmafResult"'))
+			throw new Error("Unexpected Live result SQL");
+		rows.push({
+			id,
+			vmafJobId,
+			renditionRef: JSON.parse(renditionRef),
+			pooled: JSON.parse(pooled),
+			framesGzip,
+			provenance: JSON.parse(provenance),
+		});
+		return 1;
+	};
+}
+
 export const LIVE_FIXTURE_FEEDER = "00000000-0000-4000-8000-0000000000f1";
 /** Model one successful first push, followed by admission, before any re-air. */
 export function liveSourceFixture({

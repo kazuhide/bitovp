@@ -249,7 +249,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			const check = sampleCheck(evidence);
 			const reader =
 				job.mode === "LIVE" && !bandingOnly
-					? liveScoreReader(r.pooled, stored.framesGzip)
+					? liveScoreReader(r.pooled, stored.framesGzip, job.status)
 					: undefined;
 			if (!stored.framesGzip) reader?.finish();
 			const series =
@@ -266,7 +266,6 @@ export async function GET(req: Request, { params }: RouteParams) {
 							frameCount: 0,
 							distribution: null,
 							diagnosticFrames: [],
-							diagnosticFrameCount: 0,
 						};
 			// LIVE results carry the PR6a alignment block in pooled.live; lift it
 			// out so the report can render the live panels (VOD pooled has no live).
@@ -313,7 +312,8 @@ export async function GET(req: Request, { params }: RouteParams) {
 				});
 				continue;
 			}
-			if (!check.valid()) measured.set(r.id, null);
+			const validClock = check.valid() && reader?.diagnosticFrameCount !== null;
+			if (!validClock) measured.set(r.id, null);
 			const pooledRaw = (r.pooled ?? {}) as PooledMetrics & {
 				live?: LiveReportMetadata;
 				banding?: unknown;
@@ -343,7 +343,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 							comparison: {
 								version: 2 as const,
 								reference: rowReference(job, r),
-								clock: check.valid() ? publicClock(evidence) : null,
+								clock: validClock ? publicClock(evidence) : null,
 								pairs: {},
 							},
 						}
@@ -361,7 +361,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 					scoring,
 					pooled: reader.pooled,
 					diagnosticPooled: reader.diagnosticPooled,
-					diagnosticFrameCount: series.diagnosticFrameCount ?? 0,
+					diagnosticFrameCount: reader.diagnosticFrameCount,
 					diagnosticFrames: (series.diagnosticFrames ?? []).map(
 						reader.diagnostic,
 					),

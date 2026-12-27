@@ -9,7 +9,7 @@ import type { ObjectStorageBrowser } from "@bitovp/storage";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { z } from "zod";
 import type { CapturedClip } from "./live-capture";
-import type { CaptureCoverage } from "./live-capture-timing";
+import type { CaptureCoverage, CapturedObject } from "./live-capture-timing";
 import { pinObject } from "./live-capture-version";
 
 const manifestInstant = z.iso
@@ -45,11 +45,57 @@ async function readSnapshot(
 	return Buffer.concat(chunks).toString("utf8");
 }
 
-function mediaKey(manifestKey: string, uri: string) {
+// These S3 GET flags request a subresource.
+// Only match their wire forms so ordinary query values remain usable.
+const s3SubresourceFlags = new Set([
+	"acl",
+	"annotation",
+	"attributes",
+	"legal-hold",
+	"part",
+	"retention",
+	"tagging",
+	"torrent",
+]);
+
+// Only an exact, single version selector can identify the bytes we read.
+// Authentication parameters do not change the object. Never log the query.
+function matchesObjectVersion(search: string, object: CapturedObject) {
+	if (!search) return true;
+	let selected = false;
+	for (const [name, value] of new URLSearchParams(search)) {
+		const key = name.toLowerCase();
+		// A direct Azure Blob GET uses neither selector. Even the same
+		// blob path may request account properties or a component instead
+		// of bytes. SAS fields (including sr and sig) are independent.
+		if (key === "comp" || key === "restype") return false;
+		// A matching version cannot turn a snapshot, an individual part
+		// or a multipart listing into the full object read by the worker.
+		if (
+			key === "snapshot" ||
+			key === "partnumber" ||
+			key === "uploadid" ||
+			(value === "" && s3SubresourceFlags.has(key))
+		)
+			return false;
+		if (key !== "versionid" && key !== "generation") continue;
+		const pinned = key === "versionid" ? object.versionId : object.generation;
+		if (selected || !pinned || value !== pinned) return false;
+		selected = true;
+	}
+	return true;
+}
+
+function hlsReference(manifestKey: string, uri: string) {
 	if (!uri || /^[a-z][a-z0-9+.-]*:/i.test(uri) || uri.startsWith("//"))
 		throw Error("Unverified manifest origin");
-	const relative = decodeURIComponent(uri.split(/[?#]/)[0] ?? "");
-	return posix.resolve("/", posix.dirname(manifestKey), relative).slice(1);
+	const path = uri.split(/[?#]/, 1)[0] ?? "";
+	return {
+		key: posix
+			.resolve("/", posix.dirname(manifestKey), decodeURIComponent(path))
+			.slice(1),
+		search: uri.slice(path.length).split("#", 1)[0] ?? "",
+	};
 }
 
 /**
@@ -67,18 +113,28 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 	let gap = false;
 	let dateTime: number | undefined;
 	let media = false;
-	let init: string | undefined;
+	let init: ReturnType<typeof hlsReference> | undefined;
 	const entries = new Map<
 		string,
 		{
 			epoch: number;
 			order: number;
-			init?: string;
+			init?: ReturnType<typeof hlsReference>;
+			search: string;
 			gap: boolean;
 			dateTime?: number;
 		}
 	>();
 	for (const line of lines) {
+		// An HLS variable can expand to a different path or an entire
+		// version selector. Do not interpret an unresolved URI as current.
+		if (
+			line.includes("{$") &&
+			(!line.startsWith("#") || line.startsWith("#EXT-X-MAP:"))
+		) {
+			clip.selection.timing.reasons.push("capture-hls-unmapped");
+			throw Error("Unresolved HLS object variable");
+		}
 		if (
 			line.startsWith("#EXT-X-BYTERANGE:") ||
 			(line.startsWith("#EXT-X-MAP:") && /[:,]\s*BYTERANGE\s*=/.test(line))
@@ -102,7 +158,10 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 			// A bad date invalidates the clock, not the GAP flags, epoch or
 			// membership. Another rendition or DASH timeline cannot waive these.
 			const tag = manifestInstant.safeParse(
-				line.slice("#EXT-X-PROGRAM-DATE-TIME:".length),
+				// Some producers use ISO basic UTC offsets (+0900).
+				line
+					.slice("#EXT-X-PROGRAM-DATE-TIME:".length)
+					.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"),
 			);
 			dateTime = dateTime === undefined && tag.success ? tag.data : Number.NaN;
 		} else if (line.startsWith("#EXTINF:")) {
@@ -112,16 +171,23 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 			media = true;
 		} else if (line === "#EXT-X-GAP") gap = true;
 		else if (line.startsWith("#EXT-X-MAP:"))
-			init = mediaKey(
+			init = hlsReference(
 				manifestKey,
 				/(?:[:,])URI="([^"]+)"/.exec(line)?.[1] ?? "",
 			);
 		else if (line && !line.startsWith("#")) {
 			if (!media) throw Error("Not an HLS media playlist");
 			media = false;
-			const key = mediaKey(manifestKey, line);
+			const { key, search } = hlsReference(manifestKey, line);
 			if (entries.has(key)) throw Error("Ambiguous HLS segment version");
-			entries.set(key, { epoch, order: entries.size, init, gap, dateTime });
+			entries.set(key, {
+				epoch,
+				order: entries.size,
+				init,
+				search,
+				gap,
+				dateTime,
+			});
 			dateTime = undefined;
 			gap = false;
 		}
@@ -141,7 +207,7 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 				(entry) =>
 					entry.gap ||
 					entry.epoch !== published[0]?.epoch ||
-					entry.init !== published[0]?.init,
+					entry.init?.key !== published[0]?.init?.key,
 			))
 	) {
 		clip.selection.timing.reasons.push("capture-hls-unmapped");
@@ -153,11 +219,14 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 	let programOriginMs: number | undefined;
 	let latestProgramOriginMs: number | undefined;
 	let next: number | undefined;
-	const initKey = clip.container === "FMP4" ? clip.objects[0]?.key : undefined;
+	const initObject = clip.container === "FMP4" ? clip.objects[0] : undefined;
+	// An EXT-X-MAP declaration can cover the entire playlist. Check its
+	// query once per declaration, even if the same key is used again.
+	let checkedInit: typeof init;
 	for (const object of clip.objects.toReversed()) {
 		if (object.number === undefined) continue;
 		const entry = entries.get(object.key);
-		if (!entry || entry.gap || entry.init !== initKey) {
+		if (!entry || entry.gap || entry.init?.key !== initObject?.key) {
 			if (latest !== undefined) break;
 			continue;
 		}
@@ -166,6 +235,17 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 			(entry.epoch !== latest || entry.order + 1 !== next)
 		)
 			break;
+		if (
+			!matchesObjectVersion(entry.search, object) ||
+			(entry.init &&
+				entry.init !== checkedInit &&
+				initObject &&
+				!matchesObjectVersion(entry.init.search, initObject))
+		) {
+			clip.selection.timing.reasons.push("capture-hls-unmapped");
+			throw Error("Unverified HLS object version");
+		}
+		checkedInit = entry.init;
 		// Only extrapolate along the measured, contiguous run in this epoch.
 		// Upload timestamps and playlist durations cannot anchor an airing.
 		if (entry.dateTime !== undefined && object.ptsStartSec !== undefined) {
@@ -440,7 +520,7 @@ async function dashBounds(text: string, key: string, clip: CapturedClip) {
 		dash.stringToMpdXml(text),
 		{ manifestUri: `${origin}/${key}` },
 	);
-	const matching = representationInfo.filter(({ attributes, segmentInfo }) => {
+	const matching = representationInfo.flatMap(({ attributes, segmentInfo }) => {
 		const template = segmentInfo?.template as
 			| {
 					media?: string;
@@ -452,14 +532,15 @@ async function dashBounds(text: string, key: string, clip: CapturedClip) {
 			!template.initialization?.sourceURL ||
 			!attributes.baseUrl
 		)
-			return false;
-		return clip.objects.every((object) => {
+			return [];
+		let versionsMatch = true;
+		for (const object of clip.objects) {
 			const number = object.number;
 			const uri =
 				number === undefined
 					? template.initialization?.sourceURL
 					: template.media;
-			if (!uri) return false;
+			if (!uri) return [];
 			const path = uri
 				.replaceAll("$RepresentationID$", () => attributes.id ?? "")
 				.replaceAll("$Bandwidth$", () => String(attributes.bandwidth))
@@ -467,12 +548,19 @@ async function dashBounds(text: string, key: string, clip: CapturedClip) {
 					String(number).padStart(Number(width ?? 0), "0"),
 				);
 			const url = new URL(path, attributes.baseUrl);
-			return (
-				url.origin === origin &&
-				decodeURIComponent(url.pathname.slice(1)) === object.key
-			);
-		});
+			if (
+				url.origin !== origin ||
+				decodeURIComponent(url.pathname.slice(1)) !== object.key
+			)
+				return [];
+			if (!matchesObjectVersion(url.search, object)) versionsMatch = false;
+		}
+		return [{ attributes, versionsMatch }];
 	});
+	if (matching.some((candidate) => !candidate.versionsMatch)) {
+		clip.selection.timing.reasons.push("capture-dash-unmapped");
+		throw Error("Unverified DASH object version");
+	}
 	const [match] = matching;
 	if (!match || matching.length !== 1)
 		throw Error("Unverified DASH capture representation");

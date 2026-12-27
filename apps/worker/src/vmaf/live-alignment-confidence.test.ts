@@ -19,6 +19,286 @@ function align(src: FrameStats[], dist: FrameStats[], segmentFrames: number) {
 		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
 	}).alignment;
 }
+it("does not let an isolated luma retry overrule a complete motion match", () => {
+	const n = 30;
+	const correct = Array.from({ length: n }, (_, i) => ({
+		yavg: 500,
+		ydif:
+			i === 12 ? 218 : i === 13 ? 436 : Math.round(20 + 15 * Math.sin(i * i)),
+	}));
+	const decoy = correct.map((_, i) => ({
+		yavg: 500 + Math.sin(i * i + 2 * i) / 10,
+		ydif: 1,
+	}));
+	const observed = decoy.map(({ yavg }, i) => ({
+		yavg: i === 12 ? 64 : yavg,
+		ydif: i === 12 ? 436 : Number(correct[i]?.ydif),
+	}));
+	const src = [...correct, ...decoy];
+	const {
+		alignment: r,
+		signatureMode,
+		signatureConflict,
+	} = alignWithFallback(src, observed, {
+		segmentFrames: n,
+		mask: src.map(() => false),
+		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+	});
+	expect(signatureConflict).toBe(true);
+	expect(signatureMode).toBe("luma");
+	expect(r.segments[0]).toMatchObject({ included: false });
+	expect(r.includedFrames).toBe(0);
+	expect(r.segments[0]?.isolatedFrame).toBeUndefined();
+});
+
+it("withholds a checkerboard phase conflict without losing independently aligned neighbours", () => {
+	function checkerboard(brighter: number[], black: boolean) {
+		let inverted = false;
+		const pictures = Array.from({ length: 30 }, (_, i) => {
+			if ([2, 9, 14, 15, 22, 27].includes(i)) inverted = !inverted;
+			const lift = Number(brighter.includes(i));
+			const a = 72 + lift,
+				b = 184 + lift;
+			return black && i === 14
+				? ([16, 16] as const)
+				: inverted
+					? ([b, a] as const)
+					: ([a, b] as const);
+		});
+		return pictures.map(([a, b], i) => {
+			const [x, y] = pictures[i - 1] ?? [a, b];
+			return {
+				yavg: 2 * (a + b),
+				ydif: 2 * (Math.abs(a - x) + Math.abs(b - y)),
+			};
+		});
+	}
+	const src = checkerboard([3, 7, 20, 26], false);
+	const observed = checkerboard([1, 5, 18, 24], true);
+	const single = alignWithFallback(src, observed, {
+		segmentFrames: 30,
+		mask: src.map(() => false),
+		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+	});
+	expect(single.signatureConflict).toBe(true);
+	expect(single.alignment.includedFrames).toBe(0);
+	const r = align(src, [...src, ...observed, ...src], 30);
+	expect(r.segments.map((s) => s.included)).toEqual([true, false, true]);
+	expect(r.includedFrames).toBe(60);
+	expect(r.offset).toBe(0);
+});
+
+describe("independent motion evidence for a recovered luma segment", () => {
+	const checkerboard = (bright: number[], black: boolean) =>
+		Array.from({ length: 30 }, (_, i) => ({
+			yavg: black && i === 14 ? 64 : bright.includes(i) ? 516 : 512,
+			ydif: i === 10 || i === 11 ? 496 : 448,
+		}));
+	const source = checkerboard([3, 7, 20, 26], false);
+	const observed = checkerboard([1, 5, 18, 24], true);
+	const options = {
+		segmentFrames: 30,
+		mask: source.map(() => false),
+		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+	};
+
+	it("rejects a +2 fit when only YDIF can identify the true zero offset", () => {
+		const single = alignWithFallback(source, observed, options);
+		expect(single.alignment.includedFrames).toBe(0);
+		expect(single.signatureConflict).toBe(true);
+		const r = align(source, [...source, ...observed, ...source], 30);
+		expect(r.segments.map((s) => s.included)).toEqual([true, false, true]);
+		expect(r.includedFrames).toBe(60);
+		expect(r.offset).toBe(0);
+		expect(r.drift.detected).toBe(false);
+	});
+
+	it("keeps the black first frame when adjacent motion ramps have the same correlation", () => {
+		// After omitting the first difference, ring positions 0 and 1 differ
+		// only by a DC level across the remaining 29 readings.
+		const ring = [
+			...source.map((frame, i) => ({ ...frame, ydif: 447 + i })),
+			{ yavg: 512, ydif: 468 },
+			{ yavg: 512, ydif: 453 },
+		];
+		const capture = ring.slice(0, 30).with(0, { yavg: 64, ydif: 0 });
+		const r = alignWithFallback(ring, capture, {
+			...options,
+			mask: ring.map(() => false),
+		});
+		expect(r.alignment.includedFrames).toBe(30);
+		expect(r.signatureConflict).toBeUndefined();
+		expect(r.alignment.segments[0]).toMatchObject({
+			offset: 0,
+			isolatedFrame: 0,
+			included: true,
+		});
+	});
+
+	// Compression reduces the motion peak from 48 to 16 above baseline.
+	// Flat readings are closer by absolute distance, but carry no phase.
+	const extended = [
+		...source,
+		...Array.from({ length: 30 }, () => ({ yavg: 512, ydif: 448 })),
+	];
+	const extendedOptions = { ...options, mask: extended.map(() => false) };
+	it("rejects a midpoint change in motion level that conceals two contrary motion matches", () => {
+		const a = source.map((_, i) => ({
+			yavg: 512,
+			ydif: i === 5 || i === 6 ? 448 : [2, 9, 18, 21].includes(i) ? 401 : 400,
+		}));
+		const b = source.map(({ yavg }, i) => ({ yavg, ydif: i < 15 ? 396 : 404 }));
+		const capture = b.map(({ yavg }, i) => ({
+			yavg: i === 5 ? 64 : yavg,
+			ydif:
+				i === 0
+					? 0
+					: i === 5 || i === 6
+						? 448
+						: (a[i]?.ydif ?? 0) + (i < 15 ? -4 : 4),
+		}));
+		// Luma and the whole clean motion series resemble B. Each half
+		// independently matches A after centering its own motion level.
+		const r = alignWithFallback([...a, ...b], capture, extendedOptions);
+		expect(r.alignment.includedFrames).toBe(0);
+		expect(r.signatureConflict).toBe(true);
+		const adjacent = align([...a, ...b], [...b, ...capture, ...b], 30);
+		expect(adjacent.segments.map((segment) => segment.included)).toEqual([
+			true,
+			false,
+			true,
+		]);
+		expect(adjacent.includedFrames).toBe(60);
+		// With a flat second half there is no independent confirmation
+		// of the first half's alternative. The unique full fit still holds.
+		const single = capture.map((row, i) =>
+			i < 15 ? row : { ...row, ydif: 404 },
+		);
+		expect(align([...a, ...b], single, 30).segments[0]).toMatchObject({
+			offset: 30,
+			isolatedFrame: 5,
+			included: true,
+		});
+	});
+	it.each([
+		0, 2,
+	])("ignores false motion peaks at an isolated defect while checking luma offset %i", (offset) => {
+		const capture = extended.slice(offset, offset + 30).map((row, i) => ({
+			yavg: i === 14 ? 64 : row.yavg,
+			// The true YDIF signal is attenuated. The larger pair of
+			// transitions *caused* by the defect alone suggests offset -4.
+			ydif:
+				i === 0
+					? 0
+					: i === 14 || i === 15
+						? 448
+						: i === 10 || i === 11
+							? 436
+							: 432,
+		}));
+		const result = alignWithFallback(extended, capture, extendedOptions);
+		if (offset === 0) {
+			expect(result.alignment.includedFrames).toBe(30);
+			expect(result.alignment.segments[0]).toMatchObject({
+				offset,
+				isolatedFrame: 14,
+			});
+			expect(result.signatureConflict).toBeUndefined();
+		} else {
+			expect(result.alignment.includedFrames).toBe(0);
+			expect(result.signatureConflict).toBe(true);
+		}
+	});
+	const attenuated = (offset: number) =>
+		observed.map((row, i) => ({
+			...row,
+			ydif: extended[i + offset]?.ydif === 496 ? 464 : 448,
+		}));
+
+	it("withholds a +2 fit when attenuated motion uniquely identifies offset zero", () => {
+		const r = alignWithFallback(extended, attenuated(0), extendedOptions);
+		expect(r.alignment.includedFrames).toBe(0);
+		expect(r.signatureConflict).toBe(true);
+		expect(r.alignment.segments[0]?.included).toBe(false);
+	});
+
+	it("keeps the same +2 fit when attenuated motion confirms that offset", () => {
+		const r = alignWithFallback(extended, attenuated(2), extendedOptions);
+		expect(r.signatureConflict).toBeUndefined();
+		expect(r.alignment.includedFrames).toBe(30);
+		expect(r.alignment.segments[0]).toMatchObject({
+			offset: 2,
+			isolatedFrame: 14,
+			included: true,
+		});
+	});
+
+	it("keeps the isolated picture when motion agrees or is flat", () => {
+		const shifted = observed.map((row, i) => ({
+			...row,
+			ydif: source[(i + 2) % source.length]?.ydif,
+		}));
+		for (const output of [
+			shifted,
+			observed.map((row) => ({ ...row, ydif: 448 })),
+		]) {
+			const r = alignWithFallback(source, output, options);
+			expect(r.signatureConflict).toBeUndefined();
+			expect(r.alignment.segments[0]).toMatchObject({
+				offset: 2,
+				isolatedFrame: 14,
+				included: true,
+			});
+		}
+	});
+
+	it("ignores motion across a clipped start and preserves absolute offsets", () => {
+		const prefix = source.slice(0, 7);
+		const output = observed.map((row, i) => ({
+			...row,
+			ydif: i === 0 ? 960 : row.ydif,
+		}));
+		const clipped = {
+			...options,
+			activeRange: { start: 7, end: 37 },
+			boundaries: [],
+		};
+		const r = alignWithFallback(source, [...prefix, ...output], clipped);
+		expect(r.signatureConflict).toBe(true);
+		expect(r.alignment.includedFrames).toBe(0);
+		const shifted = output.map((row, i) => ({
+			...row,
+			ydif: i ? source[(i + 2) % source.length]?.ydif : row.ydif,
+		}));
+		const consistent = alignWithFallback(
+			source,
+			[...prefix, ...shifted],
+			clipped,
+		);
+		expect(consistent.signatureConflict).toBeUndefined();
+		expect(consistent.alignment.segments[1]).toMatchObject({
+			offset: 25,
+			isolatedFrame: 21,
+			included: true,
+		});
+	});
+
+	it("does not reject a fit on a repeating motion pattern with no unique phase", () => {
+		const repeatMotion = (frames: FrameStats[]) =>
+			frames.map((frame, i) => ({
+				...frame,
+				ydif: frames[i % 15]?.ydif,
+			}));
+		const r = alignWithFallback(
+			repeatMotion(source),
+			repeatMotion(observed),
+			options,
+		);
+		expect(r.signatureConflict).toBeUndefined();
+		expect(r.alignment.includedFrames).toBe(30);
+	});
+});
+
 describe.each(rates)("Live signature controls at %d fps", (fps) => {
 	const n = Math.round(fps);
 	const src = pattern(4 * n);

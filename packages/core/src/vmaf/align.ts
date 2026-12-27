@@ -152,11 +152,12 @@ function mod(n: number, m: number): number {
  * non-empty range.
  */
 function meanOf(values: number[], start: number, end: number): number {
+	const origin = values[start] as number;
 	let sum = 0;
 	for (let i = start; i < end; i++) {
-		sum += values[i] as number;
+		sum += (values[i] as number) - origin;
 	}
-	return sum / (end - start);
+	return origin + sum / (end - start);
 }
 
 /**
@@ -181,9 +182,11 @@ function scoreOffset(
 	start: number,
 	end: number,
 	mask?: readonly boolean[],
+	omit?: number,
+	alsoOmit?: number,
 ): { dist: number; ncc: number; comparable: number } {
 	const f = source.length;
-	if (!mask) {
+	if (!mask && omit === undefined) {
 		// No floor here: this branch is the legacy `alignLoopedSignatures` path
 		// too, whose drift chunks may be a few frames on a sub-second window.
 		// The segment aligner applies MIN_COMPARABLE_FRAMES to its own slices.
@@ -209,27 +212,35 @@ function scoreOffset(
 	let n = 0;
 	let distSum = 0;
 	let srcSum = 0;
+	// Subtract a real sample first. Summing a constant decimal and dividing
+	// by n can otherwise create a tiny residual on both sides and NCC = 1.
+	let distOrigin = 0;
+	let srcOrigin = 0;
 	for (let i = start; i < end; i++) {
 		const idx = mod(i + offset, f);
-		if (mask[idx]) {
+		if (i === omit || i === alsoOmit || mask?.[idx]) {
 			continue;
 		}
+		if (n === 0) {
+			distOrigin = distorted[i] as number;
+			srcOrigin = source[idx] as number;
+		}
 		n += 1;
-		distSum += distorted[i] as number;
-		srcSum += source[idx] as number;
+		distSum += (distorted[i] as number) - distOrigin;
+		srcSum += (source[idx] as number) - srcOrigin;
 	}
 	if (n < floor) {
 		return { dist: Number.POSITIVE_INFINITY, ncc: 0, comparable: n };
 	}
-	const distMean = distSum / n;
-	const srcMean = srcSum / n;
+	const distMean = distOrigin + distSum / n;
+	const srcMean = srcOrigin + srcSum / n;
 	let absSum = 0;
 	let dot = 0;
 	let distEnergy = 0;
 	let srcEnergy = 0;
 	for (let i = start; i < end; i++) {
 		const idx = mod(i + offset, f);
-		if (mask[idx]) {
+		if (i === omit || i === alsoOmit || mask?.[idx]) {
 			continue;
 		}
 		const d = (distorted[i] as number) - distMean;
@@ -255,11 +266,12 @@ function scoreOffsetUnmasked(
 	const distMean = meanOf(distorted, start, end);
 	// Mean of the source samples actually visited, so NCC is correctly centred
 	// even when the slice covers a fraction of the period.
+	const srcOrigin = source[mod(start + offset, f)] as number;
 	let srcVisitedSum = 0;
 	for (let i = start; i < end; i++) {
-		srcVisitedSum += source[mod(i + offset, f)] as number;
+		srcVisitedSum += (source[mod(i + offset, f)] as number) - srcOrigin;
 	}
-	const srcMean = srcVisitedSum / (end - start);
+	const srcMean = srcOrigin + srcVisitedSum / (end - start);
 
 	let absSum = 0;
 	let dot = 0;
@@ -308,14 +320,17 @@ function candidateOffsets(
  * Best offset over a [start, end) slice, with the data the confidence metric
  * needs. Used both for the global estimate and for each drift segment.
  *
- * "Best" = minimum zero-mean mean-abs distance (the offset we report); ties
+ * "Best" normally means minimum zero-mean absolute distance. For independent
+ * motion checks use maximum NCC instead, since compression can attenuate
+ * differences enough to make a completely flat region closer. Ties
  * keep the smaller offset (deterministic). Alongside it we capture:
  *  - `ncc`:       the winner's normalized cross-correlation (scale-invariant
  *                 match strength).
  *  - `secondNcc`: the HIGHEST ncc among RIVAL offsets — offsets ≥2 frames from
  *                 the winner on the ring (a peak one frame wide is still "the
- *                 same" alignment to ±1, so near-neighbours never count as
- *                 rivals). The gap (ncc − secondNcc) is the peak SHARPNESS, and
+ *                 same" alignment to ±1 in ordinary mode). Motion checks and
+ *                 isolated retries count immediate neighbours too. The gap
+ *                 (ncc − secondNcc) is the peak SHARPNESS, and
  *                 because both terms are NCC it stays robust to a contrast/gain
  *                 shift between source and encode (where raw distances compress).
  */
@@ -326,6 +341,8 @@ function bestOffsetOverSlice(
 	start: number,
 	end: number,
 	mask?: readonly boolean[],
+	omit?: number,
+	byMotion = false,
 ): {
 	offset: number;
 	dist: number;
@@ -334,21 +351,24 @@ function bestOffsetOverSlice(
 	comparable: number;
 } {
 	const f = source.length;
+	// YDIF[i] compares i-1 and i. A damaged picture affects both transitions.
+	const alsoOmit = byMotion && omit !== undefined ? omit + 1 : undefined;
 	// Score every candidate once; the rival pass reads the cache (rev427 O1).
 	const scores = offsets.map((off) =>
-		scoreOffset(distorted, source, off, start, end, mask),
+		scoreOffset(distorted, source, off, start, end, mask, omit, alsoOmit),
 	);
 	let bestIndex = 0;
-	let bestDist = Number.POSITIVE_INFINITY;
+	let bestCost = Number.POSITIVE_INFINITY;
 	for (let k = 0; k < offsets.length; k++) {
-		const dist = (scores[k] as { dist: number }).dist;
-		if (dist < bestDist) {
-			bestDist = dist;
+		const { dist, ncc } = scores[k] as (typeof scores)[number];
+		const cost = byMotion && Number.isFinite(dist) ? -ncc : dist;
+		if (cost < bestCost) {
+			bestCost = cost;
 			bestIndex = k;
 		}
 	}
 	const bestOffset = offsets[bestIndex] as number;
-	const best = scores[bestIndex] as { ncc: number; comparable: number };
+	const best = scores[bestIndex] as (typeof scores)[number];
 	// Runner-up correlation: the strongest ncc among offsets ≥2 frames from the
 	// winner on the ring. −Infinity when there is no rival (e.g. F is tiny or the
 	// search produced only the winner + neighbours) → an unambiguous lone peak.
@@ -356,7 +376,9 @@ function bestOffsetOverSlice(
 	for (let k = 0; k < offsets.length; k++) {
 		const off = offsets[k] as number;
 		const ring = Math.min(mod(off - bestOffset, f), mod(bestOffset - off, f));
-		if (ring < RIVAL_MIN_RING) {
+		// When ignoring a single reading for alignment, even an adjacent
+		// phase must be distinguishable from the winning one.
+		if (ring < (omit === undefined && !byMotion ? RIVAL_MIN_RING : 1)) {
 			continue;
 		}
 		const ncc = (scores[k] as { ncc: number }).ncc;
@@ -366,8 +388,8 @@ function bestOffsetOverSlice(
 	}
 	return {
 		offset: bestOffset,
-		dist: bestDist,
-		ncc: Number.isFinite(bestDist) ? best.ncc : 0,
+		dist: best.dist,
+		ncc: Number.isFinite(best.dist) ? best.ncc : 0,
 		secondNcc,
 		comparable: best.comparable,
 	};
@@ -516,7 +538,7 @@ function computeConfidence(ncc: number, secondNcc: number): number {
 		const headroom = 1 - secondNcc;
 		// headroom ≤ 0 means the rival already correlates ≥1 (perfect) — there is
 		// no room for the winner to be sharper, so the peak is not distinguishable.
-		sharpness = headroom <= 0 ? 0 : (ncc - secondNcc) / headroom;
+		sharpness = headroom <= 1e-12 ? 0 : (ncc - secondNcc) / headroom;
 		if (sharpness < 0) {
 			sharpness = 0;
 		} else if (sharpness > 1) {
@@ -632,11 +654,21 @@ export type SegmentAlignment = {
 	 * reads a small value here whatever its own candidate saw).
 	 */
 	comparableAtWindowOffset: number;
+	/** A unique motion match contradicted a tentative isolated-frame fit. */
+	motionConflict?: true;
+	/** Output index omitted only from the phase estimate, never from VMAF. */
+	isolatedFrame?: number;
 	/** `confidence >= includeThreshold`: counts toward the window offset and is scored. */
 	included: boolean;
 };
 
 export type SegmentAlignOptions = {
+	/** Live luma only. Require independent phase agreement around a single extreme. */
+	recoverIsolatedFrame?: boolean;
+	/** Optional frame differences for confirming a noisy isolated-frame retry. */
+	isolatedMotion?: { source: number[]; distorted: number[] };
+	/** Do not fit or pool segments with contradictory independent evidence. */
+	excludedSegments?: ReadonlySet<number>;
 	/** Only this half-open portion can contribute offsets, drift and confidence. */
 	activeRange?: { start: number; end: number };
 	/** Measured media cuts replace the nominal segment length when known. */
@@ -686,6 +718,124 @@ function median(values: number[]): number {
 }
 
 /**
+ * A single black/white picture can dominate the covariance of a quiet
+ * segment. Only retry if one extreme is farther from its nearest neighbour
+ * than the entire remaining range. Never select the discarded observation
+ * per candidate: all phases must be tested on exactly the same positions.
+ *
+ * Require two non-overlapping halves of at least ten samples each.
+ * Both must identify the same offset against every rival, including ±1.
+ * If either luma half is weak, require full-strength matches on both
+ * motion halves as well as the complete luma and motion sequences.
+ * The suspect picture stays on the original grid for measurement.
+ */
+function matchAroundExtreme(
+	distorted: number[],
+	source: number[],
+	offsets: number[],
+	start: number,
+	end: number,
+	threshold: number,
+	motion?: SegmentAlignOptions["isolatedMotion"],
+) {
+	const minimum = 2 * MIN_COMPARABLE_FRAMES;
+	if (end - start < 2 * minimum + 1) return;
+	const ordered = distorted.slice(start, end).sort((a, b) => a - b);
+	const lo = ordered[0] as number;
+	const next = ordered[1] as number;
+	const hi = ordered.at(-1) as number;
+	const prev = ordered.at(-2) as number;
+	const extreme =
+		next - lo > hi - next ? lo : hi - prev > prev - lo ? hi : null;
+	if (extreme === null || next === prev) return;
+	const isolatedFrame = distorted.indexOf(extreme, start);
+	// Split by the count of retained positions, without moving any sample.
+	const half = start + Math.floor((end - start - 1) / 2);
+	const split = isolatedFrame < half ? half + 1 : half;
+	function fit(from: number, to: number) {
+		const best = bestOffsetOverSlice(
+			distorted,
+			source,
+			offsets,
+			from,
+			to,
+			undefined,
+			isolatedFrame,
+		);
+		return {
+			offset: best.offset,
+			confidence: computeConfidence(best.ncc, best.secondNcc),
+		};
+	}
+	const required = Math.max(threshold, DEFAULT_INCLUDE_CONFIDENCE);
+	const first = fit(start, split);
+	if (!first.confidence || (!motion && first.confidence < required)) return;
+	const last = fit(split, end);
+	if (!last.confidence || first.offset !== last.offset) return;
+	// Each half has its own DC level. Verify the combined series too so
+	// centering it twice cannot hide a second transition at the split.
+	const combined = fit(start, end);
+	if (combined.confidence < required || combined.offset !== first.offset)
+		return;
+	// Work in the original output coordinates. YDIF[i] crosses from
+	// picture i-1 to i. Neither cuts nor missing readings in another
+	// epoch can vote on this fit. The two transitions at the extreme
+	// can themselves create a stronger, false motion peak.
+	function motionFit(from: number, to: number, omit?: number) {
+		if (!motion) return;
+		for (let i = from + 1; i < to; i++) {
+			if (omit !== undefined && (i === omit || i === omit + 1)) continue;
+			if (!Number.isFinite(motion.distorted[i])) return;
+		}
+		const best = bestOffsetOverSlice(
+			motion.distorted,
+			motion.source,
+			offsets,
+			from + 1,
+			to,
+			undefined,
+			omit,
+			true,
+		);
+		const confidence = computeConfidence(best.ncc, best.secondNcc);
+		if (best.comparable < minimum || !(confidence >= required)) return;
+		return { offset: best.offset, confidence };
+	}
+	const clean = motionFit(start, end, isolatedFrame);
+	let support = Math.min(first.confidence, last.confidence);
+	if (support < required) {
+		// Noisy luma needs corroboration from every motion slice, using
+		// neither transition at the extreme, at the original threshold.
+		if (!clean || clean.offset !== first.offset) return;
+		const left = motionFit(start, split, isolatedFrame);
+		const right = motionFit(split, end, isolatedFrame);
+		if (left?.offset !== first.offset || right?.offset !== first.offset) return;
+		support = Math.min(clean.confidence, left.confidence, right.confidence);
+	} else {
+		// An intact motion peak may still veto a false retry if excluding
+		// the extreme removed the only clue to a genuine scene change.
+		// It must never overrule an independently confirmed clean phase.
+		const independent = clean ?? motionFit(start, end);
+		if (independent && independent.offset !== first.offset)
+			return { motionConflict: true as const };
+		// A step in motion level can dominate correlation over the full
+		// interval. Center each half separately before trusting that peak.
+		// Neither half alone suffices to veto a strong luma match.
+		const left = motionFit(start, split, isolatedFrame);
+		if (left && left.offset !== first.offset) {
+			const right = motionFit(split, end, isolatedFrame);
+			if (right?.offset === left.offset)
+				return { motionConflict: true as const };
+		}
+	}
+	return {
+		isolatedFrame,
+		offset: first.offset,
+		confidence: Math.min(support, combined.confidence),
+	};
+}
+
+/**
  * Aligns a captured window SEGMENT BY SEGMENT, each over the FULL period
  * [0, F) — no anchor, so a wrong coarse estimate cannot push the true offset
  * out of reach (F × W is cheap: 301 × 1800 ≈ 0.5 M comparisons). The window
@@ -728,6 +878,14 @@ export function alignLoopedSegments(
 		throw new Error("alignLoopedSegments: every source frame is masked");
 	}
 	const threshold = options.includeThreshold ?? DEFAULT_INCLUDE_CONFIDENCE;
+	const allowRecovery = options.recoverIsolatedFrame && !mask?.some(Boolean);
+	const motion = options.isolatedMotion;
+	const usableMotion =
+		allowRecovery &&
+		motion?.source.length === f &&
+		motion.source.every(Number.isFinite)
+			? motion
+			: undefined;
 	const offsets = candidateOffsets(f, undefined, 0);
 
 	const segments: SegmentAlignment[] = [];
@@ -747,7 +905,10 @@ export function alignLoopedSegments(
 			throw Error("Invalid alignment boundary");
 	}
 	for (let start = 0, index = 0; start < w; index++) {
-		const eligible = start >= active.start && start < active.end;
+		const eligible =
+			start >= active.start &&
+			start < active.end &&
+			!options.excludedSegments?.has(index);
 		let end = options.boundaries ? w : Math.min(w, start + segmentFrames);
 		for (let i = start + 1; i < end; i++) {
 			if (cuts.has(i)) {
@@ -777,6 +938,18 @@ export function alignLoopedSegments(
 		const confidence = Number.isFinite(best.dist)
 			? computeConfidence(best.ncc, best.secondNcc)
 			: 0;
+		const recovered =
+			allowRecovery && eligible && confidence < threshold
+				? matchAroundExtreme(
+						distortedSignatures,
+						sourceSignatures,
+						offsets,
+						start,
+						end,
+						threshold,
+						usableMotion,
+					)
+				: undefined;
 		segments.push({
 			index,
 			frameStart: start,
@@ -785,7 +958,10 @@ export function alignLoopedSegments(
 			confidence,
 			comparableFrames: best.comparable,
 			comparableAtWindowOffset: 0, // filled once the window offset is known
-			included: eligible && confidence >= threshold,
+			...recovered,
+			included:
+				eligible &&
+				(confidence >= threshold || recovered?.isolatedFrame !== undefined),
 		});
 		start = end;
 	}

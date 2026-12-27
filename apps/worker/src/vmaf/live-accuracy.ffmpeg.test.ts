@@ -11,7 +11,7 @@ import {
 	referenceList,
 	referencePieceArgs,
 } from "./live-reference";
-import { parseSignalstats } from "./signatures";
+import { buildSignatureCommand, parseSignalstats } from "./signatures";
 
 let dir = "";
 const run = (bin: string, args: string[]) =>
@@ -56,6 +56,7 @@ const crc = (file: string) =>
 const signature = (file: string, fps: number) =>
 	parseSignalstats(
 		ff("-i", file, "-vf", liveSignatureFilter(fps), "-an", "-f", "null", "-"),
+		{ live: true },
 	);
 function toolsAvailable() {
 	try {
@@ -140,6 +141,46 @@ describe.skipIf(!toolsAvailable())(
 			}
 		}, 120000);
 
+		it("aligns 8-bit and 10-bit pictures at a fractional rate without losing the low bits", () => {
+			const fps = 30000 / 1001;
+			fixture("30000/1001", 180, "push.nut");
+			const raw = ff(
+				"-copyts",
+				"-itsoffset",
+				"4320000",
+				...buildSignatureCommand("push.nut", { fps, live: true }),
+			);
+			expect(Number(/pts:(\d+)/.exec(raw)?.[1])).toBeGreaterThan(1e8);
+			const source = parseSignalstats(raw, { live: true });
+			expect(source).toHaveLength(180);
+			for (const format of ["yuv420p10le", "yuv422p10le"]) {
+				ff(
+					"-i",
+					"push.nut",
+					"-vf",
+					`format=${format},lutyuv=y=val+1`,
+					"-c:v",
+					"ffv1",
+					"-threads",
+					"2",
+					"output.nut",
+				);
+				const output = signature("output.nut", fps);
+				expect(output).toHaveLength(source.length);
+				for (const [i, frame] of output.entries()) {
+					expect(frame.yavg).toBeCloseTo(Number(source[i]?.yavg) + 1, 2);
+					expect(frame.ydif).toBeCloseTo(Number(source[i]?.ydif), 2);
+				}
+				const { alignment } = alignWithFallback(source, output, {
+					segmentFrames: 60,
+					mask: Array(source.length).fill(false),
+					includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+				});
+				expect(alignment.includedFrames).toBe(source.length);
+				expect(alignment.segments.map((s) => s.offset)).toEqual([0, 0, 0]);
+			}
+		}, 30000);
+
 		it("rebases the signature grid to the first video frame despite early audio and missing video slots", () => {
 			const fps = 30000 / 1001;
 			ff(
@@ -182,12 +223,18 @@ describe.skipIf(!toolsAvailable())(
 				),
 			);
 			expect(signal).toHaveLength(60);
-			expect(signal).toEqual(expected);
+			// FFmpeg prints six significant digits. Converting 8-bit samples to
+			// the common 10-bit grid multiplies both statistics by exactly four.
+			expect(signal).toHaveLength(expected.length);
+			for (const [i, frame] of signal.entries()) {
+				expect(frame.yavg).toBeCloseTo(Number(expected[i]?.yavg) * 4, 2);
+				expect(frame.ydif).toBeCloseTo(Number(expected[i]?.ydif) * 4, 2);
+			}
 			expect(signal[14]?.yavg).toBe(signal[13]?.yavg);
 			expect(signal[41]?.yavg).toBe(signal[40]?.yavg);
 		}, 30000);
 
-		it("records an odd black frame only at full cadence and never scores an unaligned window", () => {
+		it("keeps the exact isolated defect after alignment and distinguishes skipped samples", () => {
 			for (const [rate, fps, n] of [
 				["30000/1001", 30000 / 1001, 120],
 				["60000/1001", 60000 / 1001, 240],
@@ -212,14 +259,21 @@ describe.skipIf(!toolsAvailable())(
 						),
 					).toEqual([at]);
 					const clip = signature("output.nut", fps);
-					const aligned = (seconds: number) =>
+					const alignment = (seconds: number) =>
 						alignWithFallback(ring, clip, {
 							segmentFrames: Math.round(seconds * fps),
 							mask: Array(ring.length).fill(false),
 							includeThreshold: LOW_CONFIDENCE_THRESHOLD,
-						}).alignment.segments.flatMap((s) =>
-							Array<boolean>(s.frameEnd - s.frameStart).fill(s.included),
+						}).alignment;
+					const trials = [1, 2, 4].map(alignment);
+					for (const a of trials) {
+						expect(a.segments.every((s) => s.included && s.offset === 0)).toBe(
+							true,
 						);
+						expect(a.segments.flatMap((s) => s.isolatedFrame ?? [])).toEqual([
+							at,
+						]);
+					}
 					const scope = {
 						masked: Array<boolean>(n).fill(false),
 						window: {
@@ -260,24 +314,19 @@ describe.skipIf(!toolsAvailable())(
 							expect(full.pooled?.worstFrame.frameNum).toBe(at);
 							expect(full.pooled?.min).toBeLessThan(10);
 						} else expect(full.pooled?.min).toBeGreaterThan(80);
-						if (stride === 1) {
-							const split = scoreLiveFrames({
+						for (const a of trials) {
+							const result = scoreLiveFrames({
 								...scope,
 								frames,
 								stride,
-								aligned: aligned(1),
+								aligned: a.segments.flatMap((s) =>
+									Array<boolean>(s.frameEnd - s.frameStart).fill(s.included),
+								),
+								cautions: ["isolated-frame-alignment"],
 							});
-							expect(split.scoring.status).toBe("reference");
-							expect(split.scoring.included).toBe((3 * n) / 4);
-							expect(split.pooled?.min).toBeGreaterThan(80);
-							const whole = scoreLiveFrames({
-								...scope,
-								frames,
-								stride,
-								aligned: aligned(4),
-							});
-							expect(whole.scoring.status).toBe("unavailable");
-							expect(whole.pooled).toBeUndefined();
+							expect(result.scoring.status).toBe("reference");
+							expect(result.scoring.included).toBe(n / stride);
+							expect(result.pooled).toEqual(full.pooled);
 						}
 					}
 				}

@@ -1190,6 +1190,8 @@ Live measurement compares pseudo-live output with the known MP4 sent by the feed
 
 The capture covers media from the confirmed connection up to the request. When HLS program dates or dynamic DASH timing cannot verify the interval, the report withholds the score and keeps diagnostic readings. The chart aligns renditions at the start of their verified common window. Group CSV rows by `resultId` to distinguish repeated labels and aggregate only rows with `included=true`.
 
+To investigate brief black frames, match the source and output frame rates and score every frame. If the remaining pictures confirm the alignment around an isolated defect, its measured score contributes to a reference estimate. For rankings, use only CSV results with `jobStatus=FINISHED` and `status=comparable`.
+
 On a `RUNNING` channel's detail page, open “VMAF capture”, enter an integer from 10–600 in “Capture window (s)” and select “Capture VMAF”. The initial value is 120 seconds. Output segments corresponding to the current broadcast run must be available and readable for every video rendition. If they are not ready yet, check input and output, wait briefly and retry.
 
 The feeder source used as the reference and a readable storage destination for that broadcast are required. If the primary output cannot be read, explicitly configure a supported storage mirror. Do not substitute an MP4 archive for live segments. If output names or destinations cannot be identified, the application does not treat the measurement as successful.

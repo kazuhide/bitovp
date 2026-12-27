@@ -75,16 +75,24 @@ export function publicClock(data: Measurement | null): PublicVmafClock | null {
 		: null;
 }
 
+function hasEvidenceField({ provenance }: Row) {
+	return (
+		!!provenance &&
+		typeof provenance === "object" &&
+		"rowEvidence" in provenance
+	);
+}
+
 export function measuredRendition<T extends { height?: number | null }>(
 	row: Row,
 	ref: T,
 ): T {
 	const data = measurementOf(row);
-	if (!data) return ref;
+	if (!data && !hasEvidenceField(row)) return ref;
 	// The plan height is a target, even when it also appears in a label.
 	const measured = { ...ref };
 	const height =
-		data.outputHeight ?? hdrMeasurementOf(row.provenance)?.distorted.height;
+		data?.outputHeight ?? hdrMeasurementOf(row.provenance)?.distorted.height;
 	if (height) measured.height = height;
 	else delete measured.height;
 	return measured;
@@ -111,11 +119,7 @@ export function rowReference(
 		job.totalUnits === 1 &&
 		job.results.length === 1 &&
 		job.results[0] === row &&
-		!(
-			row.provenance &&
-			typeof row.provenance === "object" &&
-			"rowEvidence" in row.provenance
-		)
+		!hasEvidenceField(row)
 	) {
 		return legacy.safeParse(job.params).data?.reference ?? null;
 	}

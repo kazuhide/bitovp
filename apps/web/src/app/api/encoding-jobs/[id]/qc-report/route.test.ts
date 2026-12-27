@@ -400,6 +400,11 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 				},
 			},
 			{
+				renditionRef: { renditionKey: "unknown", height: 540 },
+				pooled: { mean: 54 },
+				provenance: { rowEvidence: { version: 99, outputHeight: 1080 } },
+			},
+			{
 				renditionRef: { renditionKey: "b", height: 540 },
 				pooled: { mean: 80 },
 				provenance: {
@@ -419,7 +424,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		vmafFindFirst.mockResolvedValue(
 			vmafRow({
 				results: reverse ? results.reverse() : results,
-				totalUnits: 2,
+				totalUnits: results.length,
 			}),
 		);
 		const json = await (await GET(...request("json"))).json();
@@ -434,6 +439,11 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		expect(json.measurement.reference).toBeNull();
 		expect(
 			json.renditions.find((r: { rendition: string }) => r.rendition === "a"),
+		).toMatchObject({ height: null, upscale: null });
+		expect(
+			json.renditions.find(
+				(r: { rendition: string }) => r.rendition === "unknown",
+			),
 		).toMatchObject({ height: null, upscale: null });
 		expect(await (await GET(...request("csv"))).text()).toContain(
 			"b,,540,,4,80",

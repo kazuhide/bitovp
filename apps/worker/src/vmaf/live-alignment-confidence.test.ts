@@ -593,4 +593,34 @@ it("preserves a direct luma match and drift when a weak window needs no isolated
 	expect(result.confidence).toBeLessThan(LOW_CONFIDENCE_THRESHOLD);
 	expect(result.agreeingSegments).toBe(1);
 	expect(result.drift.maxDriftFrames).toBe(2);
+	// A single shifted spike now favours -1 in the enriched fit.
+	// No interior sample corroborates it, so it cannot veto luma.
+	const shifted = source.with(28, { yavg: 120, ydif: 52 });
+	const oneSpike = align(shifted, capture, 30);
+	expect(oneSpike.includedFrames).toBe(60);
+	expect(oneSpike.segments.map((s) => s.offset)).toEqual([0, 2]);
+	expect(oneSpike.drift.maxDriftFrames).toBe(2);
+	// If both contradictory phases rely entirely on the last picture,
+	// the direct luma fit does not have independent support either.
+	const flatInterior = (rows: FrameStats[]) =>
+		rows.map((s, i) => (i === 10 || i === 15 ? { yavg: 120, ydif: 40 } : s));
+	const undecidable = align(flatInterior(shifted), flatInterior(capture), 30);
+	expect(undecidable.segments.map((s) => s.included)).toEqual([false, true]);
+	// Independent changes within the segment really do contradict
+	// luma. Removing the last transition still gives offset -1.
+	const recorded = capture.slice();
+	for (const i of [4, 8, 20, 24]) {
+		shifted[i - 1] = { yavg: 120, ydif: 44 };
+		recorded[i] = { yavg: 120, ydif: 44 };
+	}
+	const conflict = alignWithFallback(shifted, recorded, {
+		segmentFrames: 30,
+		mask: shifted.map(() => false),
+		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+	});
+	expect(conflict.signatureConflict).toBe(true);
+	expect(conflict.alignment.segments.map((s) => s.included)).toEqual([
+		false,
+		true,
+	]);
 });

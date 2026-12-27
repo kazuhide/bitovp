@@ -488,7 +488,10 @@ export function alignWithFallback(
 		statsToSignature(distortedStatsArr, { enrich: true }),
 		{
 			...options,
-			enriched: { outputLuma, verifyLuma: lumaAlignment.segments },
+			enriched: {
+				outputLuma,
+				verifyLuma: { source: sourceLuma, segments: lumaAlignment.segments },
+			},
 		},
 	);
 	const conflict = alignment.segments.some((s) => s.motionConflict);

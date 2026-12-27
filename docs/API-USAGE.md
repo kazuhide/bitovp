@@ -1058,7 +1058,9 @@ those samples. Use the export for exact frame-level analysis.
   segment. The first picture remains eligible for scoring. This prevents a
   missing initial difference from determining the offset. An enriched-only
   match at an isolated edge extreme must also hold without the transition
-  touching that picture. The minimum sample count still uses the full
+  touching that picture. If a conflict disappears when that transition
+  is removed, the retained position still needs independent support.
+  The minimum sample count still uses the full
   segment length. `live.signatureMode` is `enriched` when the fallback
   supplies a match. Confirmed retries retain their `isolatedFrame` marker.
 - `live.captureSelection.timing.decodedFrames` counts decoded output pictures

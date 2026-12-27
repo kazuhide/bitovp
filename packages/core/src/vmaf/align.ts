@@ -677,8 +677,8 @@ export type SegmentAlignOptions = {
 	isolatedMotion?: { source: number[]; distorted: number[] };
 	/** Use only within-segment differences. Optionally cross-check a luma fit. */
 	enriched?: {
-		outputLuma: readonly number[];
-		verifyLuma?: readonly SegmentAlignment[];
+		outputLuma: number[];
+		verifyLuma?: { source: number[]; segments: readonly SegmentAlignment[] };
 	};
 	/** Do not fit or pool segments with contradictory independent evidence. */
 	excludedSegments?: ReadonlySet<number>;
@@ -970,10 +970,15 @@ export function alignLoopedSegments(
 	}
 	const threshold = options.includeThreshold ?? DEFAULT_INCLUDE_CONFIDENCE;
 	const allowRecovery = options.recoverIsolatedFrame && !mask?.some(Boolean);
-	const check = options.enriched?.verifyLuma;
+	const check = options.enriched?.verifyLuma?.segments;
 	if (options.enriched && options.recoverIsolatedFrame)
 		throw Error("Only the luma pass can retry isolated pictures");
-	if (options.enriched && options.enriched.outputLuma.length !== w)
+	if (
+		options.enriched &&
+		(options.enriched.outputLuma.length !== w ||
+			(options.enriched.verifyLuma &&
+				options.enriched.verifyLuma.source.length !== f))
+	)
 		throw Error("Mismatched luma timeline");
 	if (
 		mask?.some(Boolean) &&
@@ -1059,10 +1064,10 @@ export function alignLoopedSegments(
 		let confidence = Number.isFinite(best.dist)
 			? computeConfidence(best.ncc, best.secondNcc)
 			: 0;
-		// An unverified boundary picture can produce a unique peak on
-		// its own. Accept an enriched-only placement only if the same
-		// phase is still independently supported without that transition.
-		if (enriched && !luma?.included && confidence >= threshold) {
+		// A single transition cannot establish a new phase or veto a
+		// different one. Only an exact luma match confirms this offset.
+		const confirmed = luma?.included && luma.offset === best.offset;
+		if (enriched && !confirmed && confidence >= threshold) {
 			const suspect = suspectEdgeDifference(enriched.outputLuma, start, end);
 			if (suspect !== undefined) {
 				const clean = bestOffsetOverSlice(
@@ -1075,13 +1080,38 @@ export function alignLoopedSegments(
 					suspect,
 					"enriched",
 				);
-				confidence =
-					clean.offset === best.offset && Number.isFinite(clean.dist)
-						? Math.min(
-								confidence,
-								computeConfidence(clean.ncc, clean.secondNcc),
-							)
-						: 0;
+				const strength = Number.isFinite(clean.dist)
+					? computeConfidence(clean.ncc, clean.secondNcc)
+					: 0;
+				if (!luma?.included) {
+					confidence =
+						clean.offset === best.offset ? Math.min(confidence, strength) : 0;
+				} else if (strength >= threshold) {
+					// A strong alternative still vetoes luma. If removing
+					// the edge restores agreement, keep the original fit.
+					if (clean.offset === luma.offset) confidence = 0;
+				} else if (luma.isolatedFrame !== undefined) {
+					// This retry already verified both halves without the edge.
+					confidence = 0;
+				} else if (enriched.verifyLuma) {
+					// Neither signal gets to win on the disputed picture
+					// alone. For direct luma, check the rest of the segment.
+					const interior = bestOffsetOverSlice(
+						enriched.outputLuma,
+						enriched.verifyLuma.source,
+						offsets,
+						start,
+						end,
+						mask,
+						suspect === start + 1 ? start : end - 1,
+					);
+					if (
+						interior.offset === luma.offset &&
+						Number.isFinite(interior.dist) &&
+						computeConfidence(interior.ncc, interior.secondNcc) >= threshold
+					)
+						confidence = 0;
+				}
 			}
 		}
 		const recovered =

@@ -209,6 +209,10 @@ it.each([
 	"before debounce",
 	"reopened",
 	"edited before autosave",
+	"reverted",
+	"reverted working",
+	"reverted after reopen",
+	"unsaved edit",
 	"changed defaults",
 	"changed mirror",
 	"concurrent v4",
@@ -216,7 +220,7 @@ it.each([
 ])("checks the exact restored projection when a pre-v4 Live receipt is recovered (%s)", async (scenario) => {
 	vi.stubGlobal("crypto", webcrypto);
 	try {
-		const suffix = scenario === "working" ? ":working" : "";
+		const suffix = scenario.endsWith("working") ? ":working" : "";
 		const slot = liveDraftKey + suffix;
 		const previous = legacyLiveKey + suffix;
 		const base = {
@@ -267,6 +271,21 @@ it.each([
 				value: { name: initial.name, schedule: expect.any(Object) },
 			});
 		}
+		const reverted = scenario.startsWith("reverted");
+		if (reverted || scenario === "unsaved edit") {
+			hook.rerender({ ...materialized, name: "Saved edit" });
+			act(() => vi.advanceTimersByTime(301));
+			expect(readWizardDraft(slot, "live")?.value.name).toBe("Saved edit");
+			if (scenario === "reverted after reopen") {
+				hook.unmount();
+				hook = mount();
+				act(() => hook.result.current.restore());
+				expect(materialized.name).toBe("Saved edit");
+			}
+			// Recovery runs before the next debounce. Reverting to the
+			// submitted form must not displace a different saved revision.
+			hook.rerender(reverted ? initial : { ...initial, name: "Unsaved edit" });
+		}
 		if (scenario === "changed defaults" || scenario === "changed mirror") {
 			if (!materialized.mirror) throw new Error("missing restored mirror");
 			hook.rerender(
@@ -300,14 +319,16 @@ it.each([
 		if (scenario === "replaced source")
 			localStorage.setItem(previous, oldLiveRecord(submitted, 4));
 		const digest = await creationIntentDigest([legacyLiveKey, submitted]);
-		let retained = [
-			"edited before autosave",
-			"changed defaults",
-			"changed mirror",
-			"replaced source",
-		].includes(scenario)
-			? localStorage.getItem(slot)
-			: null;
+		let retained =
+			reverted ||
+			[
+				"edited before autosave",
+				"changed defaults",
+				"changed mirror",
+				"replaced source",
+			].includes(scenario)
+				? localStorage.getItem(slot)
+				: null;
 		await act(async () => {
 			const pending = hook.result.current.finishRecoveredLive(digest);
 			if (scenario === "concurrent v4")
@@ -321,6 +342,10 @@ it.each([
 			await pending;
 		});
 		expect(localStorage.getItem(previous)).toBeNull();
+		if (scenario === "unsaved edit") {
+			expect(readWizardDraft(slot, "live")?.value.name).toBe("Unsaved edit");
+			retained = localStorage.getItem(slot);
+		}
 		expect(localStorage.getItem(slot)).toBe(retained);
 		act(() => vi.advanceTimersByTime(500));
 		expect(readWizardDraft(slot, "live")?.value).toEqual(

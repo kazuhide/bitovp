@@ -410,6 +410,7 @@ export function useWizardDraft({
 				(await matchesLegacyReceipt(activeOffer.pendingLegacyRevision)));
 		let submittedValue =
 			matchesOffer && offered ? canonicalJson(offered.value) : null;
+		const restoredProjections = new Map<string, string>();
 		const copies: { slot: string; source: string; serialized: string }[] = [];
 		for (const { slot, existing, legacySlot, legacy } of slots) {
 			if (existing && (await matchesReceipt(existing.draft.value))) {
@@ -439,9 +440,15 @@ export function useWizardDraft({
 					// the original bytes and the unchanged projected form.
 					const current = JSON.parse(existing.serialized);
 					const saved = canonicalJson(current.value);
-					if (
+					const migrated =
 						current.version === 4 &&
-						current.legacyRevision === synchronousSha256(legacy.serialized) &&
+						current.legacyRevision === synchronousSha256(legacy.serialized);
+					// An edit can remain saved while the editor returns to the
+					// submitted value. Verify the two projections independently.
+					if (migrated && current.legacyProjection)
+						restoredProjections.set(slot, current.legacyProjection);
+					if (
+						migrated &&
 						(current.legacyProjection
 							? current.legacyProjection === synchronousSha256(saved)
 							: saved === projected)
@@ -484,11 +491,18 @@ export function useWizardDraft({
 			// another tab replaced or already cleared. saveForm rechecks the slot.
 			const currentForm = form.current;
 			const currentValue = liveDraftValue(currentForm);
+			const restored = restoredProjections.get(active.writeKey);
+			const matchesCurrent =
+				completionKey.current === recoveryKey &&
+				(currentValue === submittedValue ||
+					(restored !== undefined &&
+						currentValue !== null &&
+						restored === synchronousSha256(currentValue)));
 			if (
 				completionKey.current === recoveryKey &&
 				!active.pending &&
 				completed.current !== recoveryKey &&
-				currentValue !== submittedValue &&
+				!matchesCurrent &&
 				currentValue !== liveDraftValue(active.baseline) &&
 				!slots.some(
 					({ slot }) =>
@@ -499,9 +513,6 @@ export function useWizardDraft({
 				saveForm(active, currentForm);
 				if (latest.current !== active) return;
 			}
-			const matchesCurrent =
-				completionKey.current === recoveryKey &&
-				currentValue === submittedValue;
 			const removeOffer = matchesOffer && active.pending === offered;
 			if (!matchesCurrent && !removeOffer) return;
 			// Clearing a not-yet-restored offer leaves the original empty form

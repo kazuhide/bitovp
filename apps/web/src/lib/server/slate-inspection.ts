@@ -7,6 +7,7 @@ import {
 	slateSourceIdentitySchema,
 } from "@bitovp/core";
 import {
+	type CredentialSummary,
 	readCheckedSlate,
 	SLATE_INSPECTION_SELECT,
 	type SlateInspection,
@@ -63,10 +64,20 @@ export async function slateHistory(
 	};
 }
 
-async function head(ctx: ServerContext, source: SlateSource) {
+type CredentialVersion = Pick<CredentialSummary, "provider" | "updatedAt">;
+async function head(
+	ctx: ServerContext,
+	source: SlateSource,
+	expectedCredential?: CredentialVersion,
+) {
 	let browser: Awaited<ReturnType<typeof browserForCredentialId>> = null;
 	try {
-		browser = await browserForCredentialId(ctx, source.credentialId);
+		browser = await browserForCredentialId(
+			ctx,
+			source.credentialId,
+			undefined,
+			{ expectedCredential },
+		);
 		const identity = slateSourceIdentitySchema.safeParse(
 			await browser?.headObject?.({ bucket: source.bucket, key: source.key }),
 		);
@@ -92,8 +103,11 @@ function matches(
 	row: SlateInspection,
 	source: SlateSource,
 	version: SourceVersion,
+	expectedCredential?: CredentialVersion,
 ) {
 	return (
+		// A new endpoint under the same credential ID can reuse a blob version.
+		(!expectedCredential || row.createdAt > expectedCredential.updatedAt) &&
 		row.credentialId === source.credentialId &&
 		row.bucket === source.bucket &&
 		row.objectKey === source.key &&
@@ -146,8 +160,9 @@ export async function inspectSlate(
 	source: SlateSource,
 	history: History,
 	reselect: boolean,
+	expectedCredential?: CredentialVersion,
 ): Promise<Checked | Refusal> {
-	const version = await head(ctx, source);
+	const version = await head(ctx, source, expectedCredential);
 	if (!version) return "SLATE_SOURCE_UNVERIFIED";
 	let { row, receipt } = history;
 	let unconfirmed = false;
@@ -166,7 +181,7 @@ export async function inspectSlate(
 		const adopt =
 			latest &&
 			latest.id !== receipt?.resourceId &&
-			matches(latest, source, version)
+			matches(latest, source, version, expectedCredential)
 				? latest
 				: null;
 		if (
@@ -176,7 +191,7 @@ export async function inspectSlate(
 		) {
 			// A deliberate check can switch to a completed selection, but
 			// cannot start a second inspection while the first is in flight.
-			return inspectSlate(ctx, source, history, false);
+			return inspectSlate(ctx, source, history, false, expectedCredential);
 		}
 		({ row, receipt } = await recordSelection(
 			ctx,
@@ -197,7 +212,11 @@ export async function inspectSlate(
 			unconfirmed = result.status === 202;
 		}
 	}
-	if (!row || row.id !== receipt.resourceId || !matches(row, source, version))
+	if (
+		!row ||
+		row.id !== receipt.resourceId ||
+		!matches(row, source, version, expectedCredential)
+	)
 		return "SLATE_RESELECT_REQUIRED";
 	const sealed = slateReceipt(history.requestKey, row);
 	if (receipt.requestSha256 !== sealed.requestSha256) {
@@ -229,7 +248,7 @@ export async function inspectSlate(
 		receipt: sealed,
 		unconfirmed,
 		verify: async () => {
-			const current = await head(ctx, source);
+			const current = await head(ctx, source, expectedCredential);
 			return (
 				sameSlateSourceVersion(current, version) &&
 				!!(await readCheckedSlate(ctx.prisma, source, sealed))

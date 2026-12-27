@@ -96,6 +96,10 @@ const normalizeQueueAdd = vi.fn();
 const s3InputCreate = vi.fn();
 const inputTypeGet = vi.fn();
 const genericS3Get = vi.fn();
+const azureGet = vi.fn();
+const s3Get = vi.fn();
+const gcsGet = vi.fn();
+const revealVersioned = vi.fn();
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
@@ -106,6 +110,7 @@ vi.mock("@/lib/server/context", () => ({
 			get: credentialGet,
 			list: credentialList,
 			revealSecret,
+			revealVersioned,
 		},
 	}),
 }));
@@ -140,10 +145,10 @@ vi.mock("@bitmovin/api-sdk", async (importOriginal) => {
 				},
 				inputs: {
 					type: { get: inputTypeGet },
-					s3: { create: s3InputCreate, get: vi.fn() },
+					s3: { create: s3InputCreate, get: s3Get },
 					genericS3: { create: vi.fn(), get: genericS3Get },
-					gcs: { create: vi.fn(), get: vi.fn() },
-					azure: { create: vi.fn(), get: vi.fn() },
+					gcs: { create: vi.fn(), get: gcsGet },
+					azure: { create: vi.fn(), get: azureGet },
 				},
 			};
 		},
@@ -174,6 +179,41 @@ const NORMALIZATION_ID = "00000000-0000-4000-8000-0000000000n1".replace(
 );
 
 const params = { params: Promise.resolve({ id: CHANNEL_ID }) };
+const stored = (
+	provider: string,
+	config: Record<string, unknown>,
+	id = CREDENTIAL_ID,
+) => ({
+	id,
+	provider,
+	config,
+	label: "in",
+	updatedAt: new Date("2026-09-01T13:00:00Z"),
+});
+const genericInput = {
+	bucketName: "in",
+	host: "storage.example.org",
+	port: 443,
+	ssl: true,
+	accessStyle: "PATH",
+	accessKey: "fixture-access-id",
+};
+function genericStorage() {
+	inputTypeGet.mockResolvedValue({ type: "GENERIC_S3" });
+	genericS3Get.mockResolvedValue(genericInput);
+	const credential = stored("GENERIC_S3", {
+		host: genericInput.host,
+		port: 443,
+		ssl: true,
+		accessStyle: "PATH",
+	});
+	credentialGet.mockResolvedValue(credential);
+	credentialList.mockResolvedValue([credential]);
+	revealVersioned.mockResolvedValue({
+		...credential,
+		secret: JSON.stringify({ accessKeyId: genericInput.accessKey }),
+	});
+}
 const SOURCE = {
 	credentialId: CREDENTIAL_ID,
 	bucket: "in",
@@ -521,8 +561,7 @@ describe("POST /api/live-channels/[id]/insertable-content — the C36 preflight"
 		expect(writeAuditLog).not.toHaveBeenCalled();
 	});
 	it("the raw inputs shape keeps the 422, and it renders as catalogue copy in both locales, never the route's prose", async () => {
-		inputTypeGet.mockResolvedValue({ type: "GENERIC_S3" });
-		genericS3Get.mockResolvedValue({ bucketName: "in" });
+		genericStorage();
 		listObjects.mockResolvedValue({ objects: [{ key: "slates/brb.mkv" }] });
 		inspectionFindFirst.mockResolvedValue(
 			inspection("FINISHED", MISMATCHED_PROBE),
@@ -962,8 +1001,7 @@ describe("POST /api/live-channels/[id]/insertable-content — the C36 preflight"
 	});
 
 	it("legacy shape: resolves the input's bucket, finds the credential that can read the key, and refuses a mismatch", async () => {
-		inputTypeGet.mockResolvedValue({ type: "GENERIC_S3" });
-		genericS3Get.mockResolvedValue({ bucketName: "in" });
+		genericStorage();
 		listObjects.mockResolvedValue({
 			prefixes: [],
 			objects: [{ key: "input/AWOLNATION_muxed.mkv", size: 1 }],
@@ -999,8 +1037,11 @@ describe("POST /api/live-channels/[id]/insertable-content — the C36 preflight"
 	});
 
 	it("legacy shape: no credential can read the bucket → UNVERIFIED NO_CREDENTIAL, registered with the normalised path", async () => {
-		inputTypeGet.mockResolvedValue({ type: "GENERIC_S3" });
-		genericS3Get.mockResolvedValue({ bucketName: "elsewhere" });
+		genericStorage();
+		genericS3Get.mockResolvedValue({
+			...genericInput,
+			bucketName: "elsewhere",
+		});
 		listObjects.mockResolvedValue({ prefixes: [], objects: [] });
 		const res = await post({
 			bitmovinAccountId: ACCOUNT_ID,
@@ -1138,6 +1179,119 @@ describe("POST /api/live-channels/[id]/insertable-content/preflight", () => {
 	});
 });
 
+describe("existing provider input location", () => {
+	const input = { inputId: INPUT_ID, inputPath: SOURCE.key };
+	const register = (inspectionId?: string) =>
+		post({
+			bitmovinAccountId: ACCOUNT_ID,
+			content: { inputs: [input] },
+			inspectionId,
+		});
+	const check = () => post({ bitmovinAccountId: ACCOUNT_ID, input }, PREFLIGHT);
+	beforeEach(() => {
+		listObjects.mockResolvedValue({ objects: [{ key: SOURCE.key }] });
+		inspectionFindFirst.mockResolvedValue(
+			inspection("FINISHED", MATCHING_TS_PROBE),
+		);
+	});
+	it("inspects the Azure account referenced by the provider even when an earlier account also has the same container and key", async () => {
+		inputTypeGet.mockResolvedValue({ type: "AZURE" });
+		azureGet.mockResolvedValue({
+			container: SOURCE.bucket,
+			accountName: "target",
+		});
+		const other = stored("AZURE_BLOB", { accountName: "other" }, INPUT_ID);
+		const target = stored("AZURE_BLOB", { accountName: "target" });
+		credentialList.mockResolvedValue([other, target]);
+		credentialGet.mockImplementation(async (id) =>
+			id === target.id ? target : other,
+		);
+		expect((await register()).status).toBe(201);
+		expect(inspectionFindFirst).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					credentialId: target.id,
+					bucket: SOURCE.bucket,
+					objectKey: SOURCE.key,
+				},
+			}),
+		);
+		expect(contentCreate).toHaveBeenCalledOnce();
+	});
+	it.each([
+		{ host: "different.example.org" },
+		{ port: 8443 },
+		{ ssl: false },
+		{ accessStyle: "VIRTUAL_HOSTED" },
+		{ accessKey: "other-access-id" },
+		{ host: undefined },
+		{ accessKey: undefined },
+	])("does not attest a same-name object on a different or unknown S3 endpoint or account %j", async (change) => {
+		genericStorage();
+		genericS3Get.mockResolvedValue({ ...genericInput, ...change });
+		expect((await register()).status).toBe(409);
+		expect(listObjects).not.toHaveBeenCalled();
+		expect(headObject).not.toHaveBeenCalled();
+		expect(contentCreate).not.toHaveBeenCalled();
+	});
+	it("cannot use an AWS S3 credential to inspect a GCS input of the same name", async () => {
+		inputTypeGet.mockResolvedValue({ type: "GCS" });
+		gcsGet.mockResolvedValue({ bucketName: SOURCE.bucket });
+		const credential = stored("AWS_S3", { region: "us-east-1" });
+		credentialList.mockResolvedValue([credential]);
+		expect((await register()).status).toBe(409);
+		expect(contentCreate).not.toHaveBeenCalled();
+	});
+	it("requires an AWS bucket in the provider's partition", async () => {
+		inputTypeGet.mockResolvedValue({ type: "S3" });
+		s3Get.mockResolvedValue({
+			bucketName: SOURCE.bucket,
+			cloudRegion: "US_EAST_1",
+		});
+		const aws = stored("AWS_S3", { region: "us-east-1" });
+		credentialGet.mockResolvedValue(aws);
+		credentialList.mockResolvedValue([
+			stored("AWS_S3", { region: "cn-north-1" }),
+		]);
+		expect((await register()).status).toBe(409);
+		expect(contentCreate).not.toHaveBeenCalled();
+		credentialList.mockResolvedValue([aws]);
+		expect((await register()).status).toBe(201);
+	});
+	it("refuses to reuse a receipt after the input changed accounts, including immediately before registration", async () => {
+		inputTypeGet.mockResolvedValue({ type: "AZURE" });
+		const original = { container: SOURCE.bucket, accountName: "original" };
+		azureGet.mockResolvedValue(original);
+		const credential = stored("AZURE_BLOB", {
+			accountName: original.accountName,
+		});
+		credentialList.mockResolvedValue([credential]);
+		credentialGet.mockResolvedValue(credential);
+		expect(await (await check()).json()).toMatchObject({ verdict: "OK" });
+		azureGet
+			.mockResolvedValueOnce(original)
+			.mockResolvedValue({ ...original, accountName: "swapped" });
+		expect((await register(INSPECTION_ID)).status).toBe(409);
+		expect((await register(INSPECTION_ID)).status).toBe(409);
+		expect(contentCreate).not.toHaveBeenCalled();
+	});
+	it("does not adopt a checked version predating a credential redirect even if the version ID is reused", async () => {
+		genericStorage();
+		const credential = {
+			...stored("GENERIC_S3", { host: genericInput.host }),
+			updatedAt: new Date("2026-09-03T00:00:00Z"),
+		};
+		credentialGet.mockResolvedValue(credential);
+		credentialList.mockResolvedValue([credential]);
+		revealVersioned.mockResolvedValue({
+			...credential,
+			secret: JSON.stringify({ accessKeyId: genericInput.accessKey }),
+		});
+		expect((await register()).status).toBe(409);
+		expect(contentCreate).not.toHaveBeenCalled();
+	});
+});
+
 describe.each([
 	"source",
 	"input",
@@ -1162,8 +1316,7 @@ describe.each([
 	const b = "00000000-0000-4000-8000-0000000000f2";
 	beforeEach(() => {
 		listObjects.mockResolvedValue({ objects: [{ key: SOURCE.key }] });
-		inputTypeGet.mockResolvedValue({ type: "GENERIC_S3" });
-		genericS3Get.mockResolvedValue({ bucketName: SOURCE.bucket });
+		if (kind === "input") genericStorage();
 		inspectionFindFirst.mockResolvedValue(null);
 	});
 	function noCreation() {

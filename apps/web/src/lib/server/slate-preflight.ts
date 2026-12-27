@@ -1,12 +1,15 @@
 import "server-only";
 import type BitmovinApi from "@bitmovin/api-sdk";
+import type { GenericS3Input } from "@bitmovin/api-sdk";
 import {
+	bucketAddressing,
 	compareSlateCompatibility,
 	decideSlatePreparation,
 	describeMediaDifferences,
 	heartbeatIngestMedia,
 	isSlateSupportedProvider,
 	type MediaAttributes,
+	matchesExpectedAzureAccount,
 	normalizeSlateInputPath,
 	type ProbeResult,
 	parseMediaAttributes,
@@ -15,7 +18,8 @@ import {
 	slateConversionDestination,
 	slateImageDifference,
 } from "@bitovp/core";
-import type { SlateReceipt } from "@bitovp/db";
+import type { CredentialSummary, SlateReceipt } from "@bitovp/db";
+import { fileQcStorageNamespace } from "@bitovp/storage";
 import type {
 	SlatePreflightDto,
 	SlatePreflightStandDown,
@@ -125,40 +129,116 @@ export async function loadSlateIngestReference(
 	return heartbeatIngestMedia(channel?.lastHeartbeat ?? null);
 }
 
-/**
- * The bucket a Bitmovin file-storage input reads from, by input type. Only the
- * types a slate credential can be vaulted for are resolved; an ingest input
- * (RTMP/SRT/ZIXI), an HTTPS input or an unknown type has no bucket to probe.
- */
-export async function resolveInputBucket(
+type StorageInput = {
+	bucket: string;
+	matches: (
+		ctx: ServerContext,
+		credential: CredentialSummary,
+	) => boolean | Promise<boolean>;
+};
+
+/** A generic endpoint can serve multiple private namespaces under the same
+ * bucket name. Compare the account in memory only, never in a DTO or receipt. */
+async function matchesGenericS3(
+	ctx: ServerContext,
+	credential: CredentialSummary,
+	input: GenericS3Input,
+) {
+	const { provider } = credential;
+	if (
+		(provider !== "GENERIC_S3" &&
+			provider !== "AKAMAI_OBJECT_STORAGE" &&
+			provider !== "OCI_OBJECT_STORAGE") ||
+		!input.host ||
+		!input.accessKey ||
+		typeof input.ssl !== "boolean" ||
+		(input.accessStyle !== "PATH" && input.accessStyle !== "VIRTUAL_HOSTED")
+	)
+		return false;
+	const config = (credential.config ?? {}) as Record<string, unknown>;
+	const address = bucketAddressing(provider, config);
+	if (
+		!address ||
+		address.missing ||
+		address.pathStyle !== (input.accessStyle === "PATH")
+	)
+		return false;
+	const url = new URL(fileQcStorageNamespace({ provider, config }));
+	// Bitmovin GenericS3Input defaults an omitted port to 8000. The
+	// storage driver instead uses the default port of its URL scheme.
+	if (
+		url.hostname !== input.host.toLowerCase() ||
+		url.protocol !== (input.ssl ? "https:" : "http:") ||
+		Number(url.port || (input.ssl ? 443 : 80)) !== (input.port ?? 8000) ||
+		(input.signingRegion && input.signingRegion !== address.region)
+	)
+		return false;
+	const auth = await ctx.credentials.revealVersioned(credential.id);
+	return (
+		auth.provider === provider &&
+		auth.updatedAt.getTime() === credential.updatedAt.getTime() &&
+		JSON.parse(auth.secret)?.accessKeyId === input.accessKey
+	);
+}
+
+/** A readable bucket alone is not proof of the provider's object location. */
+async function resolveInputBucket(
 	api: BitmovinApi,
 	inputId: string,
-): Promise<{ bucket: string } | { bucket: null; reason: string }> {
+): Promise<StorageInput | { bucket: null; reason: string }> {
 	const typed = await api.encoding.inputs.type.get(inputId);
 	const type = String(typed.type ?? "");
 	switch (type) {
 		case "S3": {
 			const input = await api.encoding.inputs.s3.get(inputId);
+			// S3 bucket names are unique within an AWS partition, not across
+			// China, GovCloud and standard AWS deployments.
+			const partition = fileQcStorageNamespace({
+				provider: "AWS_S3",
+				config: {
+					region: input.cloudRegion?.toLowerCase().replaceAll("_", "-"),
+				},
+			});
 			return input.bucketName
-				? { bucket: input.bucketName }
+				? {
+						bucket: input.bucketName,
+						matches: (_, { provider, config }) =>
+							provider === "AWS_S3" &&
+							fileQcStorageNamespace({
+								provider,
+								config: config as Record<string, unknown>,
+							}) === partition,
+					}
 				: { bucket: null, reason: "S3 input carries no bucketName" };
 		}
 		case "GENERIC_S3": {
 			const input = await api.encoding.inputs.genericS3.get(inputId);
 			return input.bucketName
-				? { bucket: input.bucketName }
+				? {
+						bucket: input.bucketName,
+						matches: (ctx, credential) =>
+							matchesGenericS3(ctx, credential, input),
+					}
 				: { bucket: null, reason: "Generic S3 input carries no bucketName" };
 		}
 		case "GCS": {
 			const input = await api.encoding.inputs.gcs.get(inputId);
 			return input.bucketName
-				? { bucket: input.bucketName }
+				? {
+						bucket: input.bucketName,
+						matches: (_, credential) => credential.provider === "GCS_HMAC",
+					}
 				: { bucket: null, reason: "GCS input carries no bucketName" };
 		}
 		case "AZURE": {
 			const input = await api.encoding.inputs.azure.get(inputId);
 			return input.container
-				? { bucket: input.container }
+				? {
+						bucket: input.container,
+						matches: (_, credential) =>
+							!!input.accountName &&
+							matchesExpectedAzureAccount(input.accountName, credential),
+					}
 				: { bucket: null, reason: "Azure input carries no container" };
 		}
 		default:
@@ -169,38 +249,43 @@ export async function resolveInputBucket(
 	}
 }
 
-/**
- * Which vaulted credential can read this object? Bounded, sequential, and
- * asks for exactly the key (`prefix = key, limit 1`) — "may I read this", not
- * "what is in here". A credential-level refusal says nothing about the bucket
- * and is skipped like a bucket-level one.
- */
-export async function findCredentialForObject(
+/** Preserve the legacy stand-down for an empty vault or an unreadable
+ * object. A different storage location cannot stand in for that object. */
+async function findCredentialForObject(
 	ctx: ServerContext,
-	bucket: string,
+	input: StorageInput,
 	key: string,
-): Promise<string | null> {
-	const candidates = (await ctx.credentials.list())
-		.filter((c) => isSlateSupportedProvider(c.provider))
-		.slice(0, LEGACY_CREDENTIAL_SEARCH_CAP);
+	boundId?: string,
+): Promise<CredentialSummary | "mismatch" | null> {
+	const candidates = boundId
+		? [await ctx.credentials.get(boundId)]
+		: (await ctx.credentials.list())
+				.filter((c) => isSlateSupportedProvider(c.provider))
+				.slice(0, LEGACY_CREDENTIAL_SEARCH_CAP);
+	let matched = false;
 	for (const candidate of candidates) {
 		let browser: Awaited<ReturnType<typeof browserForCredentialId>> = null;
 		try {
-			browser = await browserForCredentialId(ctx, candidate.id);
-			if (!browser) {
-				continue;
-			}
-			const page = await browser.listObjects({ bucket, prefix: key, limit: 1 });
-			if (page.objects.some((object) => object.key === key)) {
-				return candidate.id;
-			}
+			if (!candidate || !(await input.matches(ctx, candidate))) continue;
+			if (boundId) return candidate;
+			matched = true;
+			browser = await browserForCredentialId(ctx, candidate.id, undefined, {
+				expectedCredential: candidate,
+			});
+			if (!browser) continue;
+			const page = await browser.listObjects({
+				bucket: input.bucket,
+				prefix: key,
+				limit: 1,
+			});
+			if (page.objects.some((object) => object.key === key)) return candidate;
 		} catch {
-			// Not this one — or not readable at all; either way no evidence.
+			// Missing credentials or a redacted input are not evidence.
 		} finally {
 			browser?.dispose?.();
 		}
 	}
-	return null;
+	return !matched && candidates.length ? "mismatch" : null;
 }
 
 function unverified(
@@ -285,6 +370,8 @@ export async function runSlatePreflight(options: {
 
 	// 1. Which object?
 	let candidate: SlateSource;
+	let expectedCredential: CredentialSummary | undefined;
+	let verifyInput: (() => Promise<boolean>) | undefined;
 	if (request.kind === "source") {
 		candidate = { ...request.source, key: inputPath.path };
 	} else {
@@ -304,17 +391,36 @@ export async function runSlatePreflight(options: {
 			);
 		}
 		// A revoked selection cannot fall back to a different credential.
-		const credentialId =
-			history.row && !options.reselect
-				? history.row.credentialId
-				: await findCredentialForObject(ctx, resolved.bucket, inputPath.path);
-		if (credentialId === null) {
+		const credential = await findCredentialForObject(
+			ctx,
+			resolved,
+			inputPath.path,
+			history.row && !options.reselect ? history.row.credentialId : undefined,
+		);
+		if (credential === "mismatch") return refuse("SLATE_SOURCE_UNVERIFIED");
+		if (!credential) {
 			return unresolved(
 				"NO_CREDENTIAL",
 				`no vaulted storage credential can read ${resolved.bucket}/${inputPath.path}, so the clip was not probed`,
 			);
 		}
-		candidate = { credentialId, bucket: resolved.bucket, key: inputPath.path };
+		expectedCredential = credential;
+		candidate = {
+			credentialId: credential.id,
+			bucket: resolved.bucket,
+			key: inputPath.path,
+		};
+		verifyInput = async () => {
+			try {
+				const current = await resolveInputBucket(api, request.inputId);
+				return (
+					current.bucket === resolved.bucket &&
+					(await current.matches(ctx, credential))
+				);
+			} catch {
+				return false;
+			}
+		};
 	}
 
 	// 2. Poll only the bound inspection. Delivery failures cannot
@@ -324,9 +430,12 @@ export async function runSlatePreflight(options: {
 		candidate,
 		history,
 		options.reselect === true,
+		expectedCredential,
 	);
 	if (typeof checked === "string") return refuse(checked);
-	const { row: latest, receipt, verify } = checked;
+	const { row: latest, receipt } = checked;
+	const verify = async () =>
+		(await checked.verify()) && (!verifyInput || (await verifyInput()));
 	if (latest.handoffFailure)
 		return refuse(
 			latest.handoffFailure === "QUEUE_DELIVERY_FAILED"

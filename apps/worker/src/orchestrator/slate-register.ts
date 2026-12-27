@@ -9,16 +9,12 @@ import {
 	type SlateSource,
 	slateImageDifference,
 	slatePositionDifference,
+	slateS3InputEndpoint,
 } from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import type { MediaAttributes, ProbeResult } from "../feeder/command";
 import type { SlatePreparer } from "../slate/prepare";
-import {
-	GENERIC_S3_PROVIDERS,
-	genericS3Endpoint,
-	optStr,
-	sigVersionName,
-} from "./ops/exec-shared";
+import { optStr, sigVersionName } from "./ops/exec-shared";
 import type { SdkOps } from "./sdk-ops";
 
 /**
@@ -45,6 +41,7 @@ import type { SdkOps } from "./sdk-ops";
  */
 
 export type ResolvedSlateCredential = {
+	updatedAt?: Date;
 	provider: string;
 	config: Record<string, unknown>;
 	secret: Record<string, string>;
@@ -150,7 +147,6 @@ export async function createSourceInput(
 ): Promise<{ inputId: string } | { inputId: null; reason: string }> {
 	const cred = await deps.resolveCredential(source.credentialId);
 	const name = slateInputName(label);
-	const step = `slate:${label}`;
 	// review-223b minor: a MISSING secret field is as deterministic as an
 	// unsupported driver — re-running cannot conjure it, only re-vaulting can,
 	// and re-vaulting comes with an operator who can re-arm. Refuse by NAME
@@ -187,19 +183,18 @@ export async function createSourceInput(
 		case "GENERIC_S3":
 		case "AKAMAI_OBJECT_STORAGE":
 		case "OCI_OBJECT_STORAGE": {
-			if (!GENERIC_S3_PROVIDERS.has(cred.provider)) {
-				return {
-					inputId: null,
-					reason: `provider ${cred.provider} is not S3-compatible`,
-				};
-			}
 			const refused =
 				missingSecret("accessKeyId", "Generic S3") ??
 				missingSecret("secretAccessKey", "Generic S3");
 			if (refused) {
 				return refused;
 			}
-			const endpoint = genericS3Endpoint(cred, step);
+			const endpoint = slateS3InputEndpoint(cred.provider, cred.config);
+			if (!endpoint)
+				return {
+					inputId: null,
+					reason: `${cred.provider} credential has no valid storage endpoint`,
+				};
 			await deps.beforeProviderMutation?.();
 			const inputId = await deps.sdk.createGenericS3Input({
 				name,

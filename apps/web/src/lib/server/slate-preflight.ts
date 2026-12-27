@@ -2,7 +2,6 @@ import "server-only";
 import type BitmovinApi from "@bitmovin/api-sdk";
 import type { GenericS3Input } from "@bitmovin/api-sdk";
 import {
-	bucketAddressing,
 	compareSlateCompatibility,
 	decideSlatePreparation,
 	describeMediaDifferences,
@@ -17,6 +16,7 @@ import {
 	type SlateSource,
 	slateConversionDestination,
 	slateImageDifference,
+	slateS3InputEndpoint,
 } from "@bitovp/core";
 import type { CredentialSummary, SlateReceipt } from "@bitovp/db";
 import { fileQcStorageNamespace } from "@bitovp/storage";
@@ -156,21 +156,15 @@ async function matchesGenericS3(
 	)
 		return false;
 	const config = (credential.config ?? {}) as Record<string, unknown>;
-	const address = bucketAddressing(provider, config);
+	const endpoint = slateS3InputEndpoint(provider, config);
+	// Compare the provider's effective port even when it was omitted at creation.
 	if (
-		!address ||
-		address.missing ||
-		address.pathStyle !== (input.accessStyle === "PATH")
-	)
-		return false;
-	const url = new URL(fileQcStorageNamespace({ provider, config }));
-	// Bitmovin GenericS3Input defaults an omitted port to 8000. The
-	// storage driver instead uses the default port of its URL scheme.
-	if (
-		url.hostname !== input.host.toLowerCase() ||
-		url.protocol !== (input.ssl ? "https:" : "http:") ||
-		Number(url.port || (input.ssl ? 443 : 80)) !== (input.port ?? 8000) ||
-		(input.signingRegion && input.signingRegion !== address.region)
+		!endpoint ||
+		endpoint.host !== input.host.toLowerCase() ||
+		endpoint.ssl !== input.ssl ||
+		endpoint.port !== (input.port ?? 8000) ||
+		endpoint.accessStyle !== input.accessStyle ||
+		(input.signingRegion && input.signingRegion !== endpoint.signingRegion)
 	)
 		return false;
 	const auth = await ctx.credentials.revealVersioned(credential.id);
@@ -374,6 +368,9 @@ export async function runSlatePreflight(options: {
 	let verifyInput: (() => Promise<boolean>) | undefined;
 	if (request.kind === "source") {
 		candidate = { ...request.source, key: inputPath.path };
+		const credential = await ctx.credentials.get(candidate.credentialId);
+		if (!credential) return refuse("SLATE_SOURCE_UNVERIFIED");
+		expectedCredential = credential;
 	} else {
 		let resolved: Awaited<ReturnType<typeof resolveInputBucket>>;
 		try {

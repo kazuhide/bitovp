@@ -173,6 +173,7 @@ function makeWorld(over: {
 		})),
 		makeSdk: vi.fn(() => sdk),
 		resolveCredential: vi.fn(async () => ({
+			updatedAt: new Date("2020-01-01"),
 			provider: "AWS_S3",
 			config: {},
 			secret: { accessKeyId: "ak", secretAccessKey: "sk" },
@@ -197,6 +198,7 @@ describe("createSlateNormalizeProcessor", () => {
 	it.each([
 		"deleted",
 		"changed",
+		"credential changed",
 		"unchanged",
 	])("rechecks a %s inspection even after a long conversion", async (state) => {
 		const identity = { versionId: "one", size: 100 };
@@ -219,6 +221,13 @@ describe("createSlateNormalizeProcessor", () => {
 			row: { inspectionReceipt: receipt },
 		});
 		const findUnique = vi.fn().mockResolvedValue(inspection);
+		if (state === "credential changed") {
+			const initial = await deps.resolveCredential();
+			deps.resolveCredential.mockResolvedValueOnce(initial).mockResolvedValue({
+				...initial,
+				updatedAt: new Date(inspection.createdAt.getTime() + 1),
+			});
+		}
 		if (state === "deleted")
 			findUnique.mockResolvedValueOnce(inspection).mockResolvedValue(null);
 		Object.assign(prisma, {

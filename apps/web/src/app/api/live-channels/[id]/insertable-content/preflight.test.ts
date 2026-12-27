@@ -85,7 +85,6 @@ const prisma = {
 };
 const credentialGet = vi.fn();
 const credentialList = vi.fn();
-const revealSecret = vi.fn();
 const queueAdd = vi.fn();
 const listObjects = vi.fn();
 
@@ -109,7 +108,6 @@ vi.mock("@/lib/server/context", () => ({
 		credentials: {
 			get: credentialGet,
 			list: credentialList,
-			revealSecret,
 			revealVersioned,
 		},
 	}),
@@ -329,21 +327,16 @@ beforeEach(() => {
 		ingestMedia: INGEST_MEDIA,
 		lastHeartbeat: null,
 	});
-	credentialGet.mockResolvedValue({
-		id: CREDENTIAL_ID,
-		provider: "AWS_S3",
-		label: "in",
-		config: { region: "ap-northeast-1" },
-	});
+	const credential = stored("AWS_S3", { region: "ap-northeast-1" });
+	credentialGet.mockResolvedValue(credential);
 	credentialList.mockResolvedValue([
 		{ id: CREDENTIAL_ID, provider: "AWS_S3", label: "in" },
 	]);
-	revealSecret.mockResolvedValue(
-		JSON.stringify({
-			accessKeyId: "AKIAFAKE",
-			secretAccessKey: "fake-secret-value",
-		}),
-	);
+	const secret = JSON.stringify({
+		accessKeyId: "AKIAFAKE",
+		secretAccessKey: "fake-secret-value",
+	});
+	revealVersioned.mockResolvedValue({ ...credential, secret });
 	rows.clear();
 	receipts.clear();
 	headObject.mockReset().mockResolvedValue(identity);
@@ -824,6 +817,44 @@ describe("POST /api/live-channels/[id]/insertable-content — the C36 preflight"
 		};
 		expect(created.description).toBeUndefined();
 	});
+	it.each([
+		"endpoint",
+		"secret",
+	])("rejects a picker credential change (%s) even if the object version matches", async (change) => {
+		inspectionFindFirst.mockResolvedValue(
+			inspection("FINISHED", MATCHING_TS_PROBE),
+		);
+		const selection = await post(
+			{ bitmovinAccountId: ACCOUNT_ID, source: SOURCE },
+			PREFLIGHT,
+		);
+		expect(await selection.json()).toMatchObject({
+			verdict: "OK",
+			inspectionId: INSPECTION_ID,
+		});
+		const replacement = {
+			...stored("AWS_S3", { region: "cn-north-1" }),
+			updatedAt: new Date("2026-09-03T13:00:00Z"),
+		};
+		if (change === "endpoint") credentialGet.mockResolvedValue(replacement);
+		else
+			revealVersioned.mockResolvedValueOnce({
+				...replacement,
+				secret: JSON.stringify({
+					accessKeyId: "other",
+					secretAccessKey: "other",
+				}),
+			});
+		const res = await post({
+			bitmovinAccountId: ACCOUNT_ID,
+			content: { source: SOURCE },
+			inspectionId: INSPECTION_ID,
+		});
+		expect(res.status).toBe(409);
+		expect(s3InputCreate).not.toHaveBeenCalled();
+		expect(contentCreate).not.toHaveBeenCalled();
+	});
+
 	it("a matching MPEG-TS is registered inline: the input is minted from the credential, the content names it, and no secret reaches the audit", async () => {
 		inspectionFindFirst.mockResolvedValue(
 			inspection("FINISHED", MATCHING_TS_PROBE),

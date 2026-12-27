@@ -311,6 +311,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 			if (plan === null) {
 				return jsonError(404, "Storage credential not found");
 			}
+			if (plan === "changed") return blocked();
 			if (!plan.ok) {
 				return jsonError(
 					422,

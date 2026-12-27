@@ -175,6 +175,14 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 					inspection.sourceIdentity,
 				);
 				const credential = await deps.resolveCredential(source.credentialId);
+				// A replacement endpoint may expose the same object version ID.
+				if (
+					!credential.updatedAt ||
+					!(credential.updatedAt < inspection.createdAt)
+				)
+					throw new Error(
+						"The selected Slate credential changed. Check it again.",
+					);
 				const browser = createBrowserForCredential({
 					provider: credential.provider as BrowserCredential["provider"],
 					config: credential.config,
@@ -190,9 +198,12 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 				} finally {
 					browser.dispose?.();
 				}
-				return { identity, probe: inspection.probe as ProbeResult };
+				return {
+					checked: { identity, probe: inspection.probe as ProbeResult },
+					credential,
+				};
 			};
-			const checked = await checkSource();
+			const checked = (await checkSource())?.checked;
 			const ingest = await loadChannelIngestMedia(
 				deps.prisma,
 				row.liveChannelId,
@@ -253,9 +264,17 @@ export function createSlateNormalizeProcessor(deps: SlateNormalizeDeps) {
 			let contentId =
 				existing.find((item) => item.description?.includes(marker))?.id ?? null;
 			if (contentId === null) {
-				await checkSource();
+				const verified = await checkSource();
 				const input = await createSourceInput(
-					{ resolveCredential: deps.resolveCredential, sdk },
+					{
+						// Use the checked snapshot for the source. A converted file
+						// may live in a separate destination credential.
+						resolveCredential: async (credentialId) =>
+							verified && credentialId === source.credentialId
+								? verified.credential
+								: deps.resolveCredential(credentialId),
+						sdk,
+					},
 					id,
 					prepared.source,
 				);

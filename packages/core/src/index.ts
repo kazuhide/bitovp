@@ -81,6 +81,7 @@ export {
 	akamaiRegionFromHost,
 	bucketAddressing,
 	resolveAwsS3CloudRegion,
+	slateS3InputEndpoint,
 } from "./credentials/addressing";
 export {
 	matchesExpectedAzureAccount,

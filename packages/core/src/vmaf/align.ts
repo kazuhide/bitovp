@@ -637,6 +637,10 @@ export type SegmentAlignment = {
 };
 
 export type SegmentAlignOptions = {
+	/** Only this half-open portion can contribute offsets, drift and confidence. */
+	activeRange?: { start: number; end: number };
+	/** Measured media cuts replace the nominal segment length when known. */
+	boundaries?: readonly number[];
 	/** Output frames per segment — the encoder's segment length × fps. ≥ 1. */
 	segmentFrames: number;
 	/**
@@ -727,18 +731,40 @@ export function alignLoopedSegments(
 	const offsets = candidateOffsets(f, undefined, 0);
 
 	const segments: SegmentAlignment[] = [];
-	for (let start = 0, index = 0; start < w; start += segmentFrames, index++) {
-		const end = Math.min(w, start + segmentFrames);
+	const active = options.activeRange ?? { start: 0, end: w };
+	const cuts = new Set([
+		active.start,
+		active.end,
+		...(options.boundaries ?? []),
+	]);
+	for (const cut of cuts) {
+		if (
+			!Number.isSafeInteger(cut) ||
+			cut < 0 ||
+			cut > w ||
+			active.end < active.start
+		)
+			throw Error("Invalid alignment boundary");
+	}
+	for (let start = 0, index = 0; start < w; index++) {
+		const eligible = start >= active.start && start < active.end;
+		let end = options.boundaries ? w : Math.min(w, start + segmentFrames);
+		for (let i = start + 1; i < end; i++) {
+			if (cuts.has(i)) {
+				end = i;
+				break;
+			}
+		}
 		// A slice shorter than the absolute floor (a 3-frame tail) never
 		// aligns on its own, masked or not — see MIN_COMPARABLE_FRAMES.
 		const best =
-			end - start < MIN_COMPARABLE_FRAMES
+			!eligible || end - start < MIN_COMPARABLE_FRAMES
 				? {
 						offset: 0,
 						dist: Number.POSITIVE_INFINITY,
 						ncc: 0,
 						secondNcc: Number.NEGATIVE_INFINITY,
-						comparable: end - start,
+						comparable: eligible ? end - start : 0,
 					}
 				: bestOffsetOverSlice(
 						distortedSignatures,
@@ -759,8 +785,9 @@ export function alignLoopedSegments(
 			confidence,
 			comparableFrames: best.comparable,
 			comparableAtWindowOffset: 0, // filled once the window offset is known
-			included: confidence >= threshold,
+			included: eligible && confidence >= threshold,
 		});
+		start = end;
 	}
 	const included = segments.filter((seg) => seg.included);
 

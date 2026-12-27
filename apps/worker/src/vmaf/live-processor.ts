@@ -17,6 +17,7 @@ import {
 	type LiveCaptureTarget,
 	type LiveScoring,
 	type LoopTimeline,
+	liveOutputFingerprint,
 	maskedOutputFrames,
 	parseVmafJson,
 	redactSecrets,
@@ -36,6 +37,7 @@ import {
 	LIVE_VMAF_RUN_SELECT,
 	type LiveVmafSource,
 	type Prisma,
+	readLiveVmafOutputs,
 	readLiveVmafSource,
 } from "@bitovp/db";
 import { type DigestedTransfer, pipeWithDigest } from "@bitovp/storage";
@@ -62,6 +64,7 @@ import {
 	type CaptureSelection,
 	captureRenditionSet,
 	defaultCaptureBrowserFactory,
+	liveAlignmentGrid,
 	liveCaptureMask,
 } from "./live-capture";
 import {
@@ -178,7 +181,9 @@ export type LiveVmafProcessorDeps = {
 	/** Product-event emit ; never throws. */
 	emitEvent?: EmitProductEvent;
 	prisma: AppPrismaClient;
-	resolveCredential(credentialId: string): Promise<ResolvedCredential>;
+	resolveCredential(
+		credentialId: string,
+	): Promise<ResolvedCredential & { updatedAt?: Date }>;
 	runner: ProcessRunner;
 	ffmpegPath: string;
 	ffprobePath: string;
@@ -266,8 +271,8 @@ export type CaptureWindow = {
 };
 
 /**
- * Derives the job's single capture window from ONE `now` reading taken at job
- * start. `from` = `to − windowSeconds`; the id is a stable hash of the job +
+ * Derives the job's single window from the admitted request, bounded by the
+ * confirmed connection. The id is a stable hash of the job +
  * bounds so two renditions over the same window share an id and any drift
  * yields a different one. Pure + deterministic so it is unit-testable and so
  * the seal below has a canonical value to compare against.
@@ -276,9 +281,10 @@ export function windowFromNow(
 	vmafJobId: string,
 	nowIso: string,
 	windowSeconds: number,
+	connectedAt = -Infinity,
 ): CaptureWindow {
 	const toMs = Date.parse(nowIso);
-	const fromMs = toMs - windowSeconds * 1000;
+	const fromMs = Math.max(toMs - windowSeconds * 1000, connectedAt);
 	const from = new Date(fromMs).toISOString();
 	const to = new Date(toMs).toISOString();
 	const captureWindowId = createHash("sha256")
@@ -440,6 +446,8 @@ export function alignWithFallback(
 	distortedStatsArr: FrameStats[],
 	options: {
 		segmentFrames: number;
+		activeRange?: { start: number; end: number };
+		boundaries?: readonly number[];
 		mask: readonly boolean[];
 		includeThreshold: number;
 	},
@@ -454,9 +462,15 @@ export function alignWithFallback(
 		return { alignment: lumaAlignment, signatureMode: "luma" };
 	}
 	// Luma was weak — try the edge-enriched signature for flat-luma content.
+	const enriched = statsToSignature(distortedStatsArr, { enrich: true });
+	// YDIF spans two consecutive frames. At a retained boundary the
+	// preceding frame belongs to the excluded epoch.
+	const first = options.activeRange?.start;
+	if (first && first < enriched.length)
+		enriched[first] = distortedStatsArr[first]?.yavg ?? 0;
 	const enrichedAlignment = alignLoopedSegments(
 		statsToSignature(sourceStats, { enrich: true }),
-		statsToSignature(distortedStatsArr, { enrich: true }),
+		enriched,
 		options,
 	);
 	return enrichedAlignment.confidence > lumaAlignment.confidence
@@ -1045,11 +1059,13 @@ function createLiveVmafProcessorRun(
 				1,
 				Math.round(target.segmentLengthSec * fps),
 			);
+			const grid = liveAlignmentGrid(clip, fps, distortedRaw.length);
 			const { alignment, signatureMode } = alignWithFallback(
 				args.sourceStats,
 				distortedRaw,
 				{
 					segmentFrames,
+					...grid,
 					mask: args.sourceMask,
 					includeThreshold: LOW_CONFIDENCE_THRESHOLD,
 				},
@@ -1081,7 +1097,10 @@ function createLiveVmafProcessorRun(
 			// The second instrument: the period read off the OUTPUT alone must
 			// agree with the timeline (a multiple is the same period).
 			const measuredPeriodFrames = estimatePeriodFrames(
-				statsToSignature(distortedRaw, {}),
+				statsToSignature(
+					distortedRaw.slice(grid.activeRange.start, grid.activeRange.end),
+					{},
+				),
 				timeline.frames,
 				periodSearchRadius(fps),
 			);
@@ -1240,6 +1259,7 @@ function createLiveVmafProcessorRun(
 					}
 					const parsed = parseVmafJson(
 						JSON.parse(await readFile(logPath, "utf8")),
+						{ livePositions: true },
 					);
 					if (parsed.frames.length === 0) {
 						throw new Error(
@@ -1332,16 +1352,26 @@ function createLiveVmafProcessorRun(
 						captureWindow: window,
 						...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
 					};
-					const pooled = { ...summary, live };
+					const framesGzip = gzipSync(
+						Buffer.from(JSON.stringify(parsed.frames)),
+					);
+					// Let the paged report index verify the stored bytes in PostgreSQL
+					// without loading the full frame blobs into the Web process.
+					const pooled = {
+						...summary,
+						live: {
+							...live,
+							framesGzipSha256: createHash("sha256")
+								.update(framesGzip)
+								.digest("hex"),
+						},
+					};
 					// An aligned spool is the actual scoring input, distinct from the original
 					// feeder object. Never imply version pinning from a local hash alone.
 					const alignedReference = await verifiedFileIdentity(
 						alignedRefPath,
 					).catch(() => null);
 
-					const framesGzip = gzipSync(
-						Buffer.from(JSON.stringify(parsed.frames)),
-					);
 					runSignal.throwIfAborted();
 					await args.assertSource();
 					await assertOwned?.();
@@ -1537,9 +1567,25 @@ function createLiveVmafProcessorRun(
 					throw new Error(
 						"The run this capture was created for no longer exists.",
 					);
+				const parsedPlan = historicalLiveChannelPlanSchema.safeParse(
+					channel.plan,
+				);
+				if (!parsedPlan.success)
+					throw new Error("The recorded live channel plan is invalid.");
+				const plan = effectiveLivePlanForRun(parsedPlan.data, run);
+				if (!plan)
+					throw new Error(
+						"the run's recorded output prefix does not match this build's rebase derivation — cannot locate the run's segments",
+					);
+
+				const outputs = await readLiveVmafOutputs(deps.prisma, run, plan);
+				if (!outputs)
+					throw new Error(
+						"The live capture storage destination cannot be verified for this airing.",
+					);
 				const source = await readLiveVmafSource(
 					deps.prisma,
-					{ run, plan: channel.plan },
+					{ run, plan: channel.plan, outputs },
 					row.createdAt,
 				);
 				if (
@@ -1549,24 +1595,13 @@ function createLiveVmafProcessorRun(
 					throw new Error(
 						"The live VMAF reference cannot be verified. There is no attached feeder matching the recorded airing, push attempt and source. Capture again with a single confirmed feeder.",
 					);
-				return { run, source, channel };
+				return { plan, source, outputs, runStartedAt: run.createdAt.getTime() };
 			};
 			const assertSource = async () => {
 				await loadSource();
 			};
-			const { channel, run: captureRun, source } = await loadSource();
+			const { plan, source, runStartedAt } = await loadSource();
 			const { feeder, profile } = source;
-			const parsedPlan = historicalLiveChannelPlanSchema.safeParse(
-				channel.plan,
-			);
-			if (!parsedPlan.success)
-				throw new Error("The recorded live channel plan is invalid.");
-			const plan = effectiveLivePlanForRun(parsedPlan.data, captureRun);
-			if (!plan)
-				throw new Error(
-					"the run's recorded output prefix does not match this build's rebase derivation — cannot locate the run's segments",
-				);
-
 			const targets = enumerateLiveCaptureTargets(plan);
 			await writeProgress(vmafJobId, targets.length, 0);
 			if (targets.length === 0) {
@@ -1574,8 +1609,7 @@ function createLiveVmafProcessorRun(
 			}
 
 			const resourceSession = deps.localResources?.begin(signal);
-			// Wait before any reference work and before sealing the shared window.
-			// A queued Live job must not age its capture interval while waiting.
+			// Queue delays must never advance the admitted interval.
 			const capture = async () => {
 				try {
 					await mkdir(jobDir, { recursive: true });
@@ -1808,31 +1842,68 @@ function createLiveVmafProcessorRun(
 						ringStart + periodFrames,
 					);
 					const sourceMask = sourceMaskOf(timeline);
-					await assertSource();
+					// Reference construction may take minutes. Re-read validated
+					// credential versions now to allow a same-destination key rotation.
+					const { outputs } = await loadSource();
 
 					const captureDeps: CaptureDeps = {
 						signal,
 						probe: { runner: deps.runner, ffprobePath: deps.ffprobePath },
-						resolveCredential: deps.resolveCredential,
+						// Use only the credential snapshot that matches the admitted
+						// destination. A same-ID edit after the database read must not move
+						// even one rendition to a different endpoint.
+						resolveCredential: async (id) => {
+							try {
+								const locations = outputs.filter((o) => o.credentialId === id);
+								if (!locations.length) throw new Error();
+								const credential = await deps.resolveCredential(id);
+								if (
+									locations.some(
+										(o) =>
+											credential.provider !== o.provider ||
+											credential.updatedAt?.getTime() !==
+												o.updatedAt.getTime() ||
+											liveOutputFingerprint(
+												{ provider: o.provider, config: credential.config },
+												id,
+												o.bucket,
+											) !== o.fingerprint,
+									)
+								)
+									throw new Error();
+								return credential;
+							} catch {
+								signal.throwIfAborted();
+								throw new Error(
+									"The live capture storage destination could not be verified.",
+								);
+							}
+						},
 						...(deps.makeBrowser ? { makeBrowser: deps.makeBrowser } : {}),
 					};
 
-					// The capture window is SEALED here, ONCE, from a single `deps.now`
-					// reading — before any rendition is captured — and every target is read
-					// over and records THIS window.
-					// Re-deriving it per target from `deps.now` mid-run let the
-					// endpoint drift over a long download/score, so a multi-rendition set was
-					// not compared over the same wall-clock interval / the same scene. This
-					// is the SHARED-WINDOW seal only; the reference loop-boundary alignment
-					// that row 256 records is a separate, untouched concern.
-					const jobWindow = windowFromNow(vmafJobId, deps.now(), windowSeconds);
+					// readLiveVmafSource proves that this attempt was connected
+					// before admission and did not stop before it. Never let queue
+					// delays, retries or a later airing advance that upper bound.
+					const connectedAt = source.providerAcceptedAt.getTime();
+					const endpoint = Math.min(
+						row.createdAt.getTime(),
+						Date.parse(deps.now()),
+					);
+					const jobWindow = windowFromNow(
+						vmafJobId,
+						new Date(endpoint).toISOString(),
+						windowSeconds,
+						connectedAt,
+					);
 					const captured = await captureRenditionSet({
 						deps: captureDeps,
 						plan,
 						targets,
 						jobDir,
 						windowSeconds,
-						requestedAt: row.createdAt?.toISOString(),
+						requestedAt: row.createdAt.toISOString(),
+						attempt: { runStartedAt, connectedAt },
 						now: Date.parse(jobWindow.to),
 						fallbackCount: FALLBACK_SEGMENT_COUNT,
 					});

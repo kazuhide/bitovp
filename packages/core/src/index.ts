@@ -80,6 +80,7 @@ export type { BucketAddressing } from "./credentials/addressing";
 export {
 	akamaiRegionFromHost,
 	bucketAddressing,
+	liveOutputFingerprint,
 	resolveAwsS3CloudRegion,
 	slateS3InputEndpoint,
 } from "./credentials/addressing";

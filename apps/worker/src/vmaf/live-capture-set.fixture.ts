@@ -20,10 +20,10 @@ const credential = { provider: "AWS_S3", config: {}, secret: {} };
 export function fixture(
 	kind: "FMP4" | "TS" = "FMP4",
 	protocol: "HLS" | "DASH" = "HLS",
+	keys = ["a", "b"],
 ) {
 	const jobDir = mkdtempSync(join(tmpdir(), "live-capture-set-"));
 	onTestFinished(() => rmSync(jobDir, { recursive: true, force: true }));
-	const keys = ["a", "b"];
 	const init = kind === "FMP4";
 	const ext = init ? "m4s" : "ts";
 	const plan = historicalLiveChannelPlanSchema.parse({
@@ -78,7 +78,7 @@ export function fixture(
 		if (init) playlist += `#EXT-X-MAP:URI="${key}/init.mp4"\n`;
 		for (let j = 0; j < 3; j++) {
 			const path = `${key}/s${j}.${ext}`;
-			data.set(`out/${path}`, Buffer.alloc(10));
+			data.set(`out/${path}`, Buffer.alloc(10, 4 * i + j + 1));
 			listedTimes.set(
 				`out/${path}`,
 				new Date(NOW - (3 - j) * 1000).toISOString(),
@@ -140,9 +140,10 @@ export function fixture(
 			ffprobePath: "ffprobe",
 			runner: {
 				run: async (_bin, argv) => {
-					const key = argv.at(-1)?.endsWith(`cap-a.${init ? "mp4" : "ts"}`)
-						? "a"
-						: "b";
+					const key = keys.find((k) =>
+						argv.at(-1)?.endsWith(`/cap-${k}.${init ? "mp4" : "ts"}`),
+					);
+					if (!key) throw Error("unexpected capture path");
 					const frames = pts.get(key)?.map((value, i) => ({
 						pts_time: value?.toString(),
 						duration_time: "1",

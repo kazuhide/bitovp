@@ -5,6 +5,7 @@ import {
 	handOffInspection,
 	historicalLiveChannelPlanSchema,
 	isLocalGpuEnabled,
+	liveOutputFingerprint,
 	masterKeyFromEnv,
 	VMAF_SCORING_VERSION,
 	vmafModelNameSchema,
@@ -14,6 +15,7 @@ import { localGpuAllows } from "@bitovp/core/local-gpu";
 import {
 	LIVE_VMAF_RUN_SELECT,
 	type Prisma,
+	readLiveVmafOutputs,
 	readLiveVmafSource,
 } from "@bitovp/db";
 import { NextResponse } from "next/server";
@@ -191,7 +193,13 @@ export async function POST(req: Request, { params }: RouteParams) {
 		if (!effectivePlan) return unobservable();
 		// The source and output must come from the same airing. Only the server
 		// chooses the feeder and the attempt. Revalidate both after storage I/O.
-		const airing = { run: currentRun, plan: channel.plan };
+		const outputs = await readLiveVmafOutputs(
+			ctx.prisma,
+			currentRun,
+			effectivePlan,
+		);
+		if (!outputs) return unobservable();
+		const airing = { run: currentRun, plan: channel.plan, outputs };
 		const source = await readLiveVmafSource(ctx.prisma, airing);
 		if (!source)
 			return jsonError(
@@ -204,10 +212,34 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const readiness = await checkLiveCaptureReadiness(
 			effectivePlan,
 			currentRun.createdAt,
-			(credentialId) =>
-				browserForCredentialId(ctx, credentialId, undefined, {
-					readTimeoutMs: LIVE_CAPTURE_READ_TIMEOUT_MS,
-				}),
+			async (credentialId) => {
+				const locations = outputs.filter(
+					(o) => o.credentialId === credentialId,
+				);
+				const expected = locations[0];
+				if (!expected) return null;
+				const browser = await browserForCredentialId(
+					ctx,
+					credentialId,
+					(config) =>
+						locations.some(
+							(o) =>
+								liveOutputFingerprint(
+									{ provider: o.provider, config },
+									credentialId,
+									o.bucket,
+								) !== o.fingerprint,
+						),
+					{
+						expectedCredential: {
+							provider: expected.provider,
+							updatedAt: expected.updatedAt,
+						},
+						readTimeoutMs: LIVE_CAPTURE_READ_TIMEOUT_MS,
+					},
+				);
+				return browser === "stopped" ? null : browser;
+			},
 		);
 		if (readiness.kind === "unobservable") return unobservable();
 		if (readiness.kind === "awaiting") {
@@ -247,13 +279,28 @@ export async function POST(req: Request, { params }: RouteParams) {
 				orderBy: { seq: "desc" },
 				select: LIVE_VMAF_RUN_SELECT,
 			});
-			const lockedSource = await readLiveVmafSource(tx, airing);
+			// Bind immutable run fields via the receipt. A playlist poll can
+			// update originObservation between these two reads without changing them.
+			if (
+				latestRun?.status !== "RUNNING" ||
+				JSON.stringify(latestChannel) !== JSON.stringify(channel)
+			)
+				return null;
+			const lockedOutputs = await readLiveVmafOutputs(
+				tx,
+				latestRun,
+				effectivePlan,
+			);
+			if (!lockedOutputs) return null;
+			const lockedSource = await readLiveVmafSource(tx, {
+				run: latestRun,
+				plan: channel.plan,
+				outputs: lockedOutputs,
+			});
 			if (
 				!lockedSource ||
 				lockedSource.receipt.proofSha256 !== source.receipt.proofSha256 ||
-				Date.now() >= readiness.expiresAt ||
-				JSON.stringify(latestChannel) !== JSON.stringify(channel) ||
-				JSON.stringify(latestRun) !== JSON.stringify(currentRun)
+				Date.now() >= readiness.expiresAt
 			)
 				return null;
 			return tx.vmafJob.create({

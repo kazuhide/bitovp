@@ -1904,12 +1904,19 @@ describe("feeder processor — start", () => {
 					sha256: FETCHED_SHA256,
 					bytes: 9,
 					pinned: true,
+					verifiedIdentity: { etag: '"abc123"', versionId: "v-1", size: 9 },
 					cleanup: async () => {},
 				};
 			},
 		});
 		const run = s.processor.process(startJob);
 		await vi.waitFor(() => expect(s.spawned).toHaveLength(1));
+		expect(s.pushAttempts[0]?.codecDecision).toMatchObject({
+			liveVmafPushV1: expect.stringMatching(/^[a-f0-9]{64}$/),
+		});
+		expect(JSON.stringify(s.pushAttempts[0]?.codecDecision)).not.toMatch(
+			/sk-secret|abc123|loops\/source|203\.0\.113/,
+		);
 		expect(seen[0]).toMatchObject({
 			expect: { etag: '"abc123"', versionId: "v-1", size: 9 },
 		});
@@ -1935,6 +1942,9 @@ describe("feeder processor — start", () => {
 		const run = s.processor.process(startJob);
 		await vi.waitFor(() => expect(s.spawned).toHaveLength(1));
 		expect(seen[0]).not.toHaveProperty("expect");
+		expect(s.pushAttempts[0]?.codecDecision).not.toHaveProperty(
+			"liveVmafPushV1",
+		);
 		await s.processor.process(stopJob);
 		s.spawned[0]?.exit(null, "SIGTERM");
 		await expect(run).resolves.toMatchObject({ status: "STOPPED" });

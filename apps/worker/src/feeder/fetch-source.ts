@@ -65,6 +65,8 @@ export type FetchedSource = {
 	 * a mismatch hidden.
 	 */
 	pinned: boolean;
+	/** Exact driver-enforced version and size. Never inferred from a HEAD or a spool digest. */
+	verifiedIdentity?: SourceIdentity;
 	cleanup(): Promise<void>;
 };
 
@@ -229,14 +231,24 @@ export function createDefaultFetchSource(spoolDir: string): FetchSource {
 				stream = await browser.getObject({
 					bucket: args.bucket,
 					key: args.key,
-					...(canPin ? { expect: version } : {}),
+					// S3 also checks the actual GET response (including the returned
+					// ETag/VersionId) only when the sealed object size is supplied.
+					...(canPin && sealed
+						? { expect: version, expectSize: sealed.size }
+						: {}),
 				});
 			} catch (err) {
-				if (err instanceof VersionExpectationUnsupportedError) {
+				if (
+					err instanceof VersionExpectationUnsupportedError &&
+					args.credential.provider === "GCS_SERVICE_ACCOUNT" &&
+					sealed?.etag &&
+					!sealed.generation &&
+					!sealed.versionId
+				) {
 					// The driver cannot express this expectation (GCS with an
 					// etag-only seal). Read unconditionally and SAY so — layers 1
-					// and 3 still ran. A real mismatch is a different error and is
-					// not swallowed here.
+					// and 3 still ran. A missing S3 response identity must never
+					// downgrade to an unconditional retry.
 					pinned = false;
 					stream = await browser.getObject({
 						bucket: args.bucket,
@@ -255,8 +267,18 @@ export function createDefaultFetchSource(spoolDir: string): FetchSource {
 					// Layer 3: a short (or long) read is not this object either.
 					assertCompleteTransfer(transfer, sealed.size);
 				}
+				// GCS enforces generation; the other supported drivers use
+				// ETag/version. A provider mismatch or unconditional fallback is
+				// insufficient evidence for Live VMAF, even on a complete transfer.
+				const verified =
+					pinned &&
+					sealed &&
+					(args.credential.provider === "GCS_SERVICE_ACCOUNT"
+						? !!sealed.generation && !sealed.versionId
+						: !sealed.generation && !!(sealed.etag || sealed.versionId));
 				return {
 					path,
+					...(verified ? { verifiedIdentity: sealed } : {}),
 					sha256: transfer.sha256,
 					bytes: transfer.bytes,
 					pinned,

@@ -1,8 +1,19 @@
 import {
+	type CredentialProviderId,
 	canonicalJson,
+	deriveFeederRtmpTarget,
+	enumerateLiveCaptureTargets,
 	FEEDER_LEASE_TAKEOVER_MS,
+	feederRtmpTargetSchema,
+	feederSrtTargetSchema,
+	historicalLiveChannelPlanSchema,
+	type LiveChannelPlan,
+	liveOutputFingerprint,
 	loopProfileSchema,
+	providersForIoKind,
+	type SourceIdentity,
 	synchronousSha256,
+	vmafSourceFor,
 } from "@bitovp/core";
 import type { Prisma } from "../generated/client";
 import type { AppTransactionClient } from "./client";
@@ -14,7 +25,10 @@ export const LIVE_VMAF_RUN_SELECT = {
 	seq: true,
 	status: true,
 	bitmovinEncodingId: true,
+	encoderIp: true,
+	streamKey: true,
 	outputPrefix: true,
+	originObservation: true,
 	createdAt: true,
 } as const;
 const feederSelect = {
@@ -25,6 +39,7 @@ const feederSelect = {
 	status: true,
 	playbackMode: true,
 	protocol: true,
+	target: true,
 	sourceCredentialId: true,
 	sourceBucket: true,
 	sourceKey: true,
@@ -74,7 +89,110 @@ type Feeder = Prisma.FeederSessionGetPayload<{ select: typeof feederSelect }>;
 type Attempt = Prisma.FeederPushAttemptGetPayload<{
 	select: typeof attemptSelect;
 }>;
-type Airing = { run: Run; plan: unknown };
+type Output = {
+	outputKey: string;
+	credentialId: string;
+	bucket: string;
+	fingerprint: string;
+	provider: CredentialProviderId;
+	updatedAt: Date;
+};
+type Airing = {
+	run: Run;
+	plan: unknown;
+	outputs: readonly Pick<Output, "outputKey" | "fingerprint">[];
+};
+
+/** Read only the destinations the capture will use (including a unique mirror).
+ * The observer can prove a destination through a key rotation. Before its first
+ * successful read, the credential must predate the run, as in origin-observer.
+ * A mutable observation is never itself part of the immutable receipt. */
+export async function readLiveVmafOutputs(
+	db: Pick<AppTransactionClient, "credential">,
+	run: Run,
+	plan: LiveChannelPlan,
+): Promise<Output[] | null> {
+	const selected = new Set(
+		enumerateLiveCaptureTargets(plan).map((t) => t.outputKey),
+	);
+	const locations = plan.outputs.flatMap((output) => {
+		if (!selected.has(output.key)) return [];
+		const source = vmafSourceFor(output);
+		if (!source.streamable) return [];
+		return [
+			{
+				outputKey: output.key,
+				kind: output.kind,
+				credentialId: source.credentialId,
+				bucket: source.bucket,
+			},
+		];
+	});
+	const ids = [...new Set(locations.map((o) => o.credentialId))];
+	if (!ids.length) return [];
+	const rows = await db.credential.findMany({
+		where: { organizationId: run.organizationId, id: { in: ids } },
+		select: {
+			id: true,
+			organizationId: true,
+			provider: true,
+			config: true,
+			updatedAt: true,
+		},
+	});
+	const observation = run.originObservation;
+	const pins =
+		observation &&
+		typeof observation === "object" &&
+		!Array.isArray(observation)
+			? observation.outputDestinations
+			: undefined;
+	if (
+		pins !== undefined &&
+		(!pins || typeof pins !== "object" || Array.isArray(pins))
+	)
+		return null;
+	const outputs: Output[] = [];
+	for (const location of locations) {
+		const { outputKey, credentialId, bucket, kind } = location;
+		const row = rows.find(
+			(r) => r.id === credentialId && r.organizationId === run.organizationId,
+		);
+		if (
+			!row ||
+			!providersForIoKind(kind)?.includes(row.provider) ||
+			!(row.updatedAt instanceof Date) ||
+			!Number.isFinite(row.updatedAt.getTime()) ||
+			!row.config ||
+			typeof row.config !== "object" ||
+			Array.isArray(row.config)
+		)
+			return null;
+		const fingerprint = liveOutputFingerprint(
+			{ provider: row.provider, config: row.config },
+			credentialId,
+			bucket,
+		);
+		const pinned =
+			pins && Object.hasOwn(pins, outputKey) ? pins[outputKey] : undefined;
+		if (
+			!fingerprint ||
+			(pinned === undefined
+				? !(row.updatedAt < run.createdAt)
+				: pinned !== fingerprint)
+		)
+			return null;
+		outputs.push({
+			outputKey,
+			credentialId,
+			bucket,
+			fingerprint,
+			provider: row.provider,
+			updatedAt: row.updatedAt,
+		});
+	}
+	return outputs;
+}
 
 function selector(feeder: Feeder) {
 	const {
@@ -104,6 +222,84 @@ function selector(feeder: Feeder) {
 	};
 }
 
+/** Persist only this digest inside codecDecision, never a copy of a stream key
+ * or a resolved passphrase. Written when a verified GET leads to an actual
+ * push attempt, before the provider observation. Do not mint for legacy data. */
+export function liveVmafPushProof(
+	feeder: {
+		id: string;
+		liveChannelId: string;
+		liveChannelRunId: string | null;
+		protocol: string;
+		target: unknown;
+		sourceCredentialId: string;
+		sourceBucket: string;
+		sourceKey: string;
+	},
+	encodingId: string,
+	identity: SourceIdentity,
+	sourceSha256: string,
+	loopSha256: string | null,
+) {
+	return synchronousSha256(
+		canonicalJson({
+			version: 1,
+			encodingId,
+			feederSessionId: feeder.id,
+			liveChannelId: feeder.liveChannelId,
+			liveChannelRunId: feeder.liveChannelRunId,
+			protocol: feeder.protocol,
+			target: feeder.target,
+			source: {
+				credentialId: feeder.sourceCredentialId,
+				bucket: feeder.sourceBucket,
+				key: feeder.sourceKey,
+				identity,
+				sourceSha256,
+				loopSha256,
+			},
+		}),
+	);
+}
+
+/** A channel-wide heartbeat cannot identify an arbitrary listener or say
+ * which of several failover routes supplied the broadcast. Always use this
+ * airing's coordinates, including when another airing is already current. */
+function targetsAiring(feeder: Feeder, { run, plan }: Airing) {
+	if (!run.encoderIp) return false;
+	const parsed = historicalLiveChannelPlanSchema.safeParse(plan);
+	if (!parsed.success) return false;
+	const input = parsed.data.liveInput;
+	if (feeder.protocol === "RTMP") {
+		if (input.kind === "REDUNDANT_RTMP" && input.ingestPoints?.length !== 1)
+			return false;
+		const expected = deriveFeederRtmpTarget(
+			parsed.data,
+			run.streamKey,
+			run.encoderIp,
+		);
+		const actual = feederRtmpTargetSchema.safeParse(feeder.target);
+		return (
+			expected.ok === true &&
+			actual.success &&
+			actual.data.url.replace(/\/+$/, "") ===
+				expected.url.replace(/\/+$/, "") &&
+			actual.data.streamKey === expected.streamKey
+		);
+	}
+	const actual = feederSrtTargetSchema.safeParse(feeder.target);
+	return (
+		feeder.protocol === "SRT_CALLER" &&
+		input.kind === "SRT" &&
+		input.mode === "LISTENER" &&
+		!input.backup &&
+		actual.success &&
+		actual.data.host === run.encoderIp &&
+		actual.data.port === input.port &&
+		actual.data.passphraseCredentialId === input.credentialId
+	);
+}
+
 /**
  * No object coordinates, target URL, stream key or credential references in
  * job params. The receipt names the immutable rows and binds the provider
@@ -111,7 +307,7 @@ function selector(feeder: Feeder) {
  * Exclude renewable lease and terminal fields so A can finish after a re-air.
  */
 export function liveVmafSourceReceipt(
-	{ run, plan }: Airing,
+	{ run, plan, outputs }: Airing,
 	feeder: Feeder,
 	attempt: Attempt,
 ) {
@@ -143,10 +339,16 @@ export function liveVmafSourceReceipt(
 					liveChannelId,
 					seq,
 					bitmovinEncodingId,
+					encoderIp: run.encoderIp,
+					streamKey: run.streamKey,
 					outputPrefix,
 					createdAt,
 				},
 				plan,
+				outputDestinations: outputs.map(({ outputKey, fingerprint }) => [
+					outputKey,
+					fingerprint,
+				]),
 				feeder: {
 					id: feeder.id,
 					playbackMode: feeder.playbackMode,
@@ -265,7 +467,8 @@ export async function readLiveVmafSource(
 		!/^[a-f0-9]{64}$/.test(feeder.sourceSha256) ||
 		!feeder.sourceCredentialId ||
 		!feeder.sourceBucket ||
-		!feeder.sourceKey
+		!feeder.sourceKey ||
+		!targetsAiring(feeder, airing)
 	)
 		return null;
 	const identity = selector(feeder);
@@ -330,6 +533,16 @@ export async function readLiveVmafSource(
 		typeof decision !== "object" ||
 		Array.isArray(decision) ||
 		decision.mode !== "copy" ||
+		decision.liveVmafPushV1 !==
+			liveVmafPushProof(
+				feeder,
+				run.bitmovinEncodingId,
+				identity,
+				feeder.sourceSha256,
+				profile?.normalizer.version === 2
+					? profile.normalizer.loopSha256
+					: null,
+			) ||
 		decision.normalise === undefined ||
 		canonicalJson(decision.normalise) !==
 			canonicalJson(profile?.normalise ?? null)
@@ -339,6 +552,7 @@ export async function readLiveVmafSource(
 		feeder,
 		identity,
 		profile,
+		providerAcceptedAt: attempt.providerAcceptedAt,
 		receipt: liveVmafSourceReceipt(airing, feeder, attempt),
 	};
 }

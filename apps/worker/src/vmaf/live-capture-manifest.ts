@@ -94,6 +94,11 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 			gap = false;
 		}
 	}
+	// A playlist can explicitly rule out every physical object. This is
+	// stronger than an absent playlist, even if decoding yielded no PTS.
+	const selected = clip.objects.filter((item) => item.number !== undefined);
+	if (selected.length && selected.every((item) => entries.get(item.key)?.gap))
+		return null;
 	let start: number | undefined;
 	let end: number | undefined;
 	let latest: number | undefined;
@@ -121,16 +126,156 @@ function hlsBounds(text: string, manifestKey: string, clip: CapturedClip) {
 	return { start, end, epoch: String(latest) };
 }
 
-async function dashEpoch(text: string, key: string, clip: CapturedClip) {
+// mpd-parser resolves inherited URLs but uses permissive parseInt for timing.
+// Read the original attributes of that same representation for clock/range proof.
+type DashElement = {
+	[attribute: `@_${string}`]: string | undefined;
+	AdaptationSet?: DashElement[];
+	Representation?: DashElement[];
+	SegmentTemplate?: DashElement;
+	SegmentTimeline?: DashElement;
+	S?: DashElement[];
+};
+
+function inheritedTemplate(period: DashElement, id: string | undefined) {
+	const matches = (period.AdaptationSet ?? []).flatMap((set) =>
+		(set.Representation ?? [])
+			.filter((rep) => rep["@_id"] === id)
+			.map((rep) => [
+				period.SegmentTemplate,
+				set.SegmentTemplate,
+				rep.SegmentTemplate,
+			]),
+	);
+	const [templates] = matches;
+	if (!templates || matches.length !== 1 || templates.some(Array.isArray))
+		throw Error("Ambiguous DASH template");
+	return { ...templates[0], ...templates[1], ...templates[2] };
+}
+
+function ticks(value: string | undefined) {
+	if (!value || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+		throw Error("Invalid DASH integer");
+	return Number(value);
+}
+
+function seconds(value: string) {
+	const m =
+		/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(
+			value,
+		);
+	if (!m || value === "P" || value.endsWith("T"))
+		throw Error("Invalid DASH duration");
+	const result =
+		Number(m[1] ?? 0) * 86400 +
+		Number(m[2] ?? 0) * 3600 +
+		Number(m[3] ?? 0) * 60 +
+		Number(m[4] ?? 0);
+	if (!Number.isFinite(result)) throw Error("Invalid DASH duration");
+	return result;
+}
+
+/** Walk encoded runs, never expand the MPD's untrusted repeat counts. */
+function verifyDashRange(
+	clip: CapturedClip,
+	template: DashElement,
+	scale: number,
+	periodEnd: number,
+	periodDuration: number,
+) {
+	const media = clip.objects.filter(
+		(o): o is typeof o & { number: number } => o.number !== undefined,
+	);
+	let number = ticks(template["@_startNumber"] ?? "1");
+	const endNumber =
+		template["@_endNumber"] === undefined
+			? Infinity
+			: ticks(template["@_endNumber"]);
+	if (
+		media.some(
+			(o) =>
+				!Number.isSafeInteger(o.number) ||
+				o.number < number ||
+				o.number > endNumber,
+		)
+	)
+		throw Error("Outside DASH segment range");
+	if (template.SegmentTimeline === undefined) {
+		// A duration-only template gives approximate segment boundaries. Keep
+		// the measured PTS, but reject numbers outside a finite Period.
+		const duration = ticks(template["@_duration"]);
+		if (
+			!duration ||
+			media.some((o) => {
+				const start = (o.number - number) * duration;
+				return !Number.isSafeInteger(start) || start >= periodDuration * scale;
+			})
+		)
+			throw Error("Outside DASH period");
+		return;
+	}
+	const runs = template.SegmentTimeline.S ?? [];
+	let time = 0;
+	let selected = 0;
+	for (const [i, run] of runs.entries()) {
+		const start = run["@_t"] === undefined ? time : ticks(run["@_t"]);
+		const d = ticks(run["@_d"]);
+		if (
+			!d ||
+			start < time ||
+			(run["@_n"] !== undefined && ticks(run["@_n"]) !== number)
+		)
+			throw Error("Invalid DASH timeline");
+		let count: number;
+		if (run["@_r"] === "-1") {
+			const next = runs[i + 1];
+			const limit = next ? ticks(next["@_t"]) : periodEnd;
+			count = Number.isFinite(limit)
+				? Math.ceil((limit - start) / d)
+				: endNumber - number + 1;
+		} else {
+			count = 1 + ticks(run["@_r"] ?? "0");
+		}
+		time = start + count * d;
+		const nextNumber = number + count;
+		if (
+			count <= 0 ||
+			!Number.isSafeInteger(time) ||
+			!Number.isSafeInteger(nextNumber)
+		)
+			throw Error("Unbounded DASH timeline");
+		while (selected < media.length) {
+			const object = media[selected];
+			if (!object || object.number >= nextNumber) break;
+			const tick = start + (object.number - number) * d;
+			// Match the pinned object's video interval, not merely its name.
+			if (
+				object.number < number ||
+				object.ptsStartSec === undefined ||
+				object.ptsEndSec === undefined ||
+				Math.abs(object.ptsStartSec - tick / scale) > 0.00002 ||
+				Math.abs(object.ptsEndSec - (tick + d) / scale) > 0.00002
+			)
+				throw Error("Unverified DASH timeline interval");
+			selected++;
+		}
+		number = nextNumber;
+	}
+	if (selected !== media.length) throw Error("Incomplete DASH timeline");
+}
+
+async function dashBounds(text: string, key: string, clip: CapturedClip) {
 	if (/<!DOCTYPE/i.test(text) || XMLValidator.validate(text) !== true)
 		throw Error("Invalid MPD");
 	const { MPD } = new XMLParser({
 		ignoreAttributes: false,
 		processEntities: false,
 		removeNSPrefix: true,
+		isArray: (name) =>
+			name === "AdaptationSet" || name === "Representation" || name === "S",
 	}).parse(text);
 	// Without a proven mapping of object keys to Periods, never combine them.
-	const period = MPD?.Period;
+	const period: DashElement | undefined = MPD?.Period;
 	if (period === undefined || Array.isArray(period))
 		throw Error("Ambiguous DASH period");
 	// Resolve the compiler's numbered templates against the same storage
@@ -177,13 +322,34 @@ async function dashEpoch(text: string, key: string, clip: CapturedClip) {
 			);
 		});
 	});
-	if (matching.length !== 1)
+	const [match] = matching;
+	if (!match || matching.length !== 1)
 		throw Error("Unverified DASH capture representation");
-	return JSON.stringify([
-		MPD["@_availabilityStartTime"],
-		period["@_id"],
-		period["@_start"],
-	]);
+	const template = inheritedTemplate(period, match.attributes.id);
+	const scale = ticks(template["@_timescale"] ?? "1");
+	if (!scale) throw Error("Invalid DASH timescale");
+	const offset = ticks(template["@_presentationTimeOffset"] ?? "0");
+	const start = seconds(period["@_start"] ?? "PT0S");
+	const duration = Math.min(
+		period["@_duration"] === undefined
+			? Infinity
+			: seconds(period["@_duration"]),
+		MPD["@_mediaPresentationDuration"] === undefined
+			? Infinity
+			: seconds(MPD["@_mediaPresentationDuration"]) - start,
+	);
+	if (duration <= 0) throw Error("Invalid DASH period");
+	verifyDashRange(clip, template, scale, offset + duration * scale, duration);
+	return {
+		epoch: JSON.stringify([
+			MPD["@_availabilityStartTime"],
+			period["@_id"],
+			start,
+		]),
+		start: offset / scale,
+		end: offset / scale + duration,
+		shift: start - offset / scale,
+	};
 }
 
 export async function captureManifestBounds(
@@ -206,24 +372,48 @@ export async function captureManifestBounds(
 			)
 		)
 			continue;
-		if (!mirror && manifest.destination.outputKey !== target.outputKey)
-			throw Error("Unverified manifest destination");
-		const name =
-			manifest.kind === "HLS"
-				? liveHlsEntryUris(plan).get(target.renditionKey)
-				: manifest.manifestName;
-		if (!name) throw Error("Unknown manifest key");
-		const key = posix.join(manifest.destination.path, name).replace(/^\/+/, "");
-		const text = await readSnapshot(browser, clip.bucket, key);
-		if (manifest.kind === "DASH")
-			bounds.epochs.set(manifest.key, await dashEpoch(text, key, clip));
-		else {
-			const hls = hlsBounds(text, key, clip);
-			bounds.epochs.set(manifest.key, hls.epoch);
-			bounds.start = Math.max(bounds.start ?? -Infinity, hls.start);
-			bounds.end = Math.min(bounds.end ?? Infinity, hls.end);
+		try {
+			if (!mirror && manifest.destination.outputKey !== target.outputKey)
+				throw Error("Unverified manifest destination");
+			const name =
+				manifest.kind === "HLS"
+					? liveHlsEntryUris(plan).get(target.renditionKey)
+					: manifest.manifestName;
+			if (!name) throw Error("Unknown manifest key");
+			const key = posix
+				.join(manifest.destination.path, name)
+				.replace(/^\/+/, "");
+			const text = await readSnapshot(browser, clip.bucket, key);
+			const range: {
+				epoch: string;
+				start: number;
+				end: number;
+				shift?: number;
+			} | null =
+				manifest.kind === "DASH"
+					? await dashBounds(text, key, clip)
+					: hlsBounds(text, key, clip);
+			if (!range) return { ...bounds, empty: true };
+			if (range.shift !== undefined) {
+				if (
+					bounds.presentationShiftSec !== undefined &&
+					bounds.presentationShiftSec !== range.shift
+				)
+					throw Error("Conflicting DASH presentation clocks");
+				bounds.presentationShiftSec = range.shift;
+			}
+			bounds.epochs.set(manifest.key, range.epoch);
+			bounds.start = Math.max(bounds.start ?? -Infinity, range.start);
+			bounds.end = Math.min(bounds.end ?? Infinity, range.end);
+		} catch {
+			// A malformed sibling must not erase known exclusions.
+			clip.selection.timing.reasons.push("capture-manifest-unknown");
 		}
 	}
-	if (!bounds.epochs.size) throw Error("Unknown capture manifest");
+	if (
+		!bounds.epochs.size &&
+		!clip.selection.timing.reasons.includes("capture-manifest-unknown")
+	)
+		throw Error("Unknown capture manifest");
 	return bounds;
 }

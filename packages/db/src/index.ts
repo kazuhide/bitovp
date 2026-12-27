@@ -271,7 +271,9 @@ export {
 export {
 	LIVE_VMAF_RUN_SELECT,
 	type LiveVmafSource,
+	liveVmafPushProof,
 	liveVmafSourceReceipt,
+	readLiveVmafOutputs,
 	readLiveVmafSource,
 } from "./live-vmaf-source";
 export type {

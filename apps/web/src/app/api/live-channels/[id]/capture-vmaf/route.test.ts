@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const channelFindUnique = vi.fn();
 const feederFindMany = vi.fn();
 const attemptFindMany = vi.fn();
+const outputCredentials = vi.fn();
 const sourceTables = {
+	credential: { findMany: outputCredentials },
 	feederSession: { findMany: feederFindMany },
 	feederPushAttempt: { findMany: attemptFindMany },
 };
@@ -16,12 +19,14 @@ const listObjects = vi.fn();
 const locks = vi.fn();
 const txChannelRead = vi.fn();
 const txRunRead = vi.fn();
+const browserForCredentialId = vi.fn(async (..._args: unknown[]) => ({
+	listObjects,
+	getObject: vi.fn(),
+	dispose: vi.fn(),
+}));
 vi.mock("@/lib/server/storage", () => ({
-	browserForCredentialId: async () => ({
-		listObjects,
-		getObject: vi.fn(),
-		dispose: vi.fn(),
-	}),
+	browserForCredentialId: (...args: unknown[]) =>
+		browserForCredentialId(...args),
 }));
 
 let qcVmafEnabled = true;
@@ -56,6 +61,7 @@ vi.mock("@/lib/server/queue", () => ({
 }));
 
 import { liveChannelPlanSchema } from "@bitovp/core";
+import { liveVmafPushProof } from "@bitovp/db";
 import { POST } from "./route";
 
 const CHANNEL_ID = "00000000-0000-4000-8000-0000000000bb";
@@ -68,6 +74,8 @@ const RUN = {
 	seq: 1,
 	status: "RUNNING",
 	bitmovinEncodingId: "encoding-current",
+	encoderIp: "203.0.113.7",
+	streamKey: "capturekey",
 	outputPrefix: "",
 	createdAt: new Date("2026-09-01T00:00:00Z"),
 };
@@ -78,6 +86,7 @@ const FEEDER = {
 	liveChannelRunId: RUN.id,
 	status: "PUSHING",
 	protocol: "RTMP",
+	target: { url: "rtmp://203.0.113.7/live", streamKey: "capturekey" },
 	playbackMode: "LOOP",
 	publisherGeneration: 1,
 	ownerGeneration: 1,
@@ -128,7 +137,22 @@ const ATTEMPT = {
 	processSpawnedAt: new Date("2026-09-01T00:01:01Z"),
 	evidenceNotBefore: new Date("2026-09-01T00:01:01Z"),
 	sourceSha256: FEEDER.sourceSha256,
-	codecDecision: { mode: "copy", reasons: [], normalise: null },
+	codecDecision: {
+		mode: "copy",
+		reasons: [],
+		normalise: null,
+		liveVmafPushV1: liveVmafPushProof(
+			FEEDER,
+			RUN.bitmovinEncodingId,
+			{
+				size: Number(FEEDER.sourceSize),
+				etag: FEEDER.sourceEtag,
+				versionId: FEEDER.sourceVersionId,
+			},
+			FEEDER.sourceSha256,
+			FEEDER.loopProfile.normalizer.loopSha256,
+		),
+	},
 	endedAt: null,
 	providerStatus: "CONNECTED",
 	providerSampleAt: new Date("2026-09-01T00:01:04Z"),
@@ -178,6 +202,28 @@ const PLAN = {
 	start: { streamKey: "capturekey" },
 };
 
+const OUTPUT = {
+	id: PLAN.outputs[0]?.credentialId,
+	organizationId: ORG,
+	provider: "AWS_S3",
+	config: { region: "us-east-1" },
+	updatedAt: new Date("2026-08-01T00:00:00Z"),
+};
+const GENERIC = {
+	...OUTPUT,
+	provider: "GENERIC_S3",
+	config: { host: "origin-a.invalid" },
+};
+function genericOutput() {
+	channelFindUnique.mockResolvedValue({
+		id: CHANNEL_ID,
+		organizationId: ORG,
+		status: "RUNNING",
+		bitmovinEncodingId: RUN.bitmovinEncodingId,
+		plan: { ...PLAN, outputs: [{ ...PLAN.outputs[0], kind: "GENERIC_S3" }] },
+	});
+	outputCredentials.mockResolvedValue([GENERIC]);
+}
 function postCapture(body: unknown = {}) {
 	return POST(
 		new Request(`http://test/api/live-channels/${CHANNEL_ID}/capture-vmaf`, {
@@ -193,6 +239,7 @@ beforeEach(() => {
 	expect(validated.error?.issues).toBeUndefined();
 	qcVmafEnabled = true;
 	vi.clearAllMocks();
+	outputCredentials.mockReset().mockResolvedValue([OUTPUT]);
 	feederFindMany.mockReset();
 	attemptFindMany.mockReset();
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
@@ -304,6 +351,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it.each([
 		1, 2,
 	])("only enqueues when the MSL muxing has one readable mirror (%i)", async (count) => {
+		outputCredentials.mockResolvedValue([GENERIC]);
 		const mirrored = liveChannelPlanSchema.parse(PLAN);
 		const credentialId = PLAN.outputs[0]?.credentialId;
 		if (!credentialId) throw new Error("fixture credential missing");
@@ -615,6 +663,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	});
 
 	it("ACCEPTS an Akamai Object Storage target — GENERIC_S3 is the S3 family (C10), ledger #190", async () => {
+		outputCredentials.mockResolvedValue([GENERIC]);
 		channelFindUnique.mockResolvedValueOnce({
 			id: CHANNEL_ID,
 			organizationId: ORG,
@@ -884,14 +933,242 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		}
 	});
 
+	it.each([
+		undefined,
+		new Date("bad"),
+		RUN.createdAt,
+		new Date(RUN.createdAt.getTime() + 1),
+	])("refuses an output without a pre-broadcast credential or origin pin (%s)", async (updatedAt) => {
+		genericOutput();
+		outputCredentials.mockResolvedValue([{ ...GENERIC, updatedAt }]);
+		const res = await postCapture();
+		expect(res.status).toBe(409);
+		expect((await res.json()).details.code).toBe(
+			"LIVE_VMAF_READINESS_UNOBSERVABLE",
+		);
+		expect(browserForCredentialId).not.toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+	});
+
+	it("rejects a credential of the wrong provider before the storage read", async () => {
+		genericOutput();
+		outputCredentials.mockResolvedValue([OUTPUT]);
+		expect((await postCapture()).status).toBe(409);
+		expect(browserForCredentialId).not.toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+	});
+	it("binds the endpoint at readiness, rejects a same-id switch in the transaction and never returns a hostname", async () => {
+		genericOutput();
+		outputCredentials
+			.mockResolvedValueOnce([GENERIC])
+			.mockResolvedValueOnce([
+				{ ...GENERIC, config: { host: "origin-b.invalid" } },
+			]);
+		const res = await postCapture();
+		expect(res.status).toBe(409);
+		expect(await res.text()).not.toMatch(/origin-[ab]\.invalid/);
+		expect(browserForCredentialId).toHaveBeenCalledWith(
+			expect.anything(),
+			GENERIC.id,
+			expect.any(Function),
+			expect.objectContaining({
+				expectedCredential: expect.objectContaining({
+					provider: GENERIC.provider,
+					updatedAt: GENERIC.updatedAt,
+				}),
+			}),
+		);
+		const stopIf = browserForCredentialId.mock.calls[0]?.[2];
+		if (typeof stopIf !== "function") throw Error("expected storage preflight");
+		expect(stopIf(GENERIC.config)).toBe(false);
+		expect(stopIf({ host: "origin-b.invalid" })).toBe(true);
+		expect(stopIf({ ...GENERIC.config, accessStyle: "VIRTUAL_HOSTED" })).toBe(
+			true,
+		);
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it("honors the established origin observer pin across key rotation and unrelated observer ticks", async () => {
+		genericOutput();
+		const destination = createHash("sha256")
+			.update(
+				JSON.stringify([
+					GENERIC.provider,
+					GENERIC.id,
+					"https://origin-a.invalid",
+					true,
+					"bucket",
+				]),
+			)
+			.digest("hex");
+		const originObservation = { outputDestinations: { out: destination } };
+		runFindFirst.mockResolvedValue({ ...RUN, originObservation });
+		txRunRead.mockResolvedValue({
+			...RUN,
+			originObservation: { ...originObservation, lastFetchAtMs: 1 },
+		});
+		outputCredentials.mockResolvedValue([
+			{ ...GENERIC, updatedAt: new Date(RUN.createdAt.getTime() + 1000) },
+		]);
+		expect((await postCapture()).status).toBe(201);
+		expect(runFindFirst).toHaveBeenCalledWith(
+			expect.objectContaining({
+				select: expect.objectContaining({ originObservation: true }),
+			}),
+		);
+		expect(outputCredentials).toHaveBeenCalledWith({
+			where: { organizationId: ORG, id: { in: [GENERIC.id] } },
+			select: {
+				id: true,
+				organizationId: true,
+				provider: true,
+				config: true,
+				updatedAt: true,
+			},
+		});
+		expect(JSON.stringify(vmafCreate.mock.calls)).not.toContain(
+			"origin-a.invalid",
+		);
+	});
+	it("refuses a changed or invalid origin witness even if credential dates look old", async () => {
+		genericOutput();
+		runFindFirst.mockResolvedValue({
+			...RUN,
+			originObservation: { outputDestinations: { out: "f".repeat(64) } },
+		});
+		expect((await postCapture()).status).toBe(409);
+		expect(browserForCredentialId).not.toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+	});
+	it.each([
+		{ encoderIp: null },
+		{ encoderIp: "203.0.113.19" },
+		{ streamKey: "alternate" },
+	])("refuses the connected attempt if this run has different ingest coordinates %j", async (change) => {
+		runFindFirst.mockResolvedValue({ ...RUN, ...change });
+		const res = await postCapture();
+		expect(res.status).toBe(409);
+		expect(listObjects).not.toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(await res.text()).not.toMatch(/203\.0\.113|capturekey|alternate/);
+	});
+	const srtInput = { kind: "SRT", key: "main", mode: "LISTENER", port: 2088 };
+	const srtTarget = { host: RUN.encoderIp, port: 2088 };
+	const primary = { applicationName: "primary", streamKey: "primary-key" };
+	const redundantInput = {
+		kind: "REDUNDANT_RTMP",
+		key: "main",
+		ingestPoints: [primary],
+	};
+	const primaryTarget = {
+		url: "rtmp://203.0.113.7/primary",
+		streamKey: "primary-key",
+	};
+	it.each([
+		[
+			PLAN.liveInput,
+			{ ...FEEDER.target, url: "rtmp://203.0.113.18/live" },
+			409,
+		],
+		[PLAN.liveInput, { ...FEEDER.target, streamKey: "alternate" }, 409],
+		[
+			PLAN.liveInput,
+			{ ...FEEDER.target, url: "rtmp://203.0.113.7/live/" },
+			201,
+		],
+		[srtInput, srtTarget, 201],
+		[srtInput, { ...srtTarget, host: "203.0.113.18" }, 409],
+		[srtInput, { ...srtTarget, port: 2089 }, 409],
+		[{ ...srtInput, credentialId: FEEDER.sourceCredentialId }, srtTarget, 409],
+		[redundantInput, primaryTarget, 201],
+		[
+			{
+				...redundantInput,
+				ingestPoints: [
+					primary,
+					{ applicationName: "backup", streamKey: "backup-key" },
+				],
+			},
+			primaryTarget,
+			409,
+		],
+		[
+			{
+				kind: "REDUNDANT_RTMP",
+				key: "main",
+				staticIngestPoints: [{ name: "static" }],
+			},
+			{ url: "rtmps://live-input.bitmovin.com/live", streamKey: "primary-key" },
+			409,
+		],
+	] as const)("requires the actual verified push to target this unambiguous input %#", async (liveInput, target, status) => {
+		const plan = { ...PLAN, liveInput };
+		expect(liveChannelPlanSchema.safeParse(plan).error?.issues).toBeUndefined();
+		channelFindUnique.mockResolvedValue({
+			id: CHANNEL_ID,
+			organizationId: ORG,
+			status: "RUNNING",
+			bitmovinEncodingId: RUN.bitmovinEncodingId,
+			plan,
+		});
+		const feeder = {
+			...FEEDER,
+			protocol: "host" in target ? "SRT_CALLER" : "RTMP",
+			target,
+			ownerLeaseAt: new Date(),
+		};
+		feederFindMany.mockResolvedValue([feeder]);
+		// The attempt really did send to the chosen listener. A run-wide
+		// heartbeat cannot establish that any other listener was the input.
+		attemptFindMany.mockResolvedValue([
+			{
+				...ATTEMPT,
+				codecDecision: {
+					...ATTEMPT.codecDecision,
+					liveVmafPushV1: liveVmafPushProof(
+						feeder,
+						RUN.bitmovinEncodingId,
+						{
+							size: Number(feeder.sourceSize),
+							etag: feeder.sourceEtag,
+							versionId: feeder.sourceVersionId,
+						},
+						feeder.sourceSha256,
+						feeder.loopProfile.normalizer.loopSha256,
+					),
+				},
+			},
+		]);
+		const res = await postCapture();
+		expect(res.status).toBe(status);
+		expect(await res.text()).not.toMatch(
+			/203\.0\.113|capturekey|alternate|primary-key|liveVmafPushV1/,
+		);
+		if (status === 409) {
+			expect(listObjects).not.toHaveBeenCalled();
+			expect(vmafCreate).not.toHaveBeenCalled();
+		}
+	});
+	it("requires actual acquisition evidence even for an otherwise valid loop profile", async () => {
+		attemptFindMany.mockResolvedValue([
+			{ ...ATTEMPT, codecDecision: { mode: "copy", normalise: null } },
+		]);
+		expect((await postCapture()).status).toBe(409);
+		expect(listObjects).not.toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+	});
 	it("binds exactly one current-run publisher and never returns private coordinates", async () => {
 		const res = await postCapture();
 		expect(res.status).toBe(201);
 		expect(feederFindMany).toHaveBeenCalledTimes(2);
 		expect(attemptFindMany).toHaveBeenCalledTimes(2);
+		expect(runFindFirst.mock.calls[0]?.[0]).toMatchObject({
+			select: { encoderIp: true, streamKey: true },
+		});
 		for (const [query] of feederFindMany.mock.calls)
 			expect(query).toMatchObject({
 				where: { organizationId: ORG, liveChannelId: CHANNEL_ID },
+				select: { target: true },
 				take: 2,
 			});
 		for (const [query] of attemptFindMany.mock.calls)
@@ -909,7 +1186,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 			/private-|sourceSha256|liveSource|feeder(S|P)|loopSha256/,
 		);
 		expect(JSON.stringify(vmafCreate.mock.calls[0])).not.toMatch(
-			/private-|quoted-source-etag|capturekey/,
+			/private-|quoted-source-etag|capturekey|203\.0\.113|liveVmafPushV1/,
 		);
 	});
 	it.each([

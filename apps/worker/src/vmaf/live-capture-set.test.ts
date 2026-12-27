@@ -1,8 +1,43 @@
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { alignLoopedSegments } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
-import { liveCaptureMask } from "./live-capture";
+import { liveAlignmentGrid, liveCaptureMask } from "./live-capture";
 import { clipOf, fixture, NOW, requestedAt } from "./live-capture-set.fixture";
 
+function dashFixture(shared: string, a = "", b = a, period = "") {
+	const t = fixture("FMP4", "DASH");
+	const mpd = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic">
+        <Period id="1" start="PT0S" ${period}><AdaptationSet mimeType="video/mp4">
+        <SegmentTemplate media="$RepresentationID$/s$Number$.m4s" initialization="$RepresentationID$/init.mp4" startNumber="0" ${shared}
+        <Representation id="a" bandwidth="500000">${a}</Representation>
+        <Representation id="b" bandwidth="1000000">${b}</Representation>
+        </AdaptationSet></Period></MPD>`;
+	t.data.set("out/stream.mpd", Buffer.from(mpd));
+	return t;
+}
+
 describe("Live capture ladder", () => {
+	it.each([
+		["TS", "v-0", "v"],
+		["FMP4", "v-init", "v"],
+		["TS", "v", "V"],
+	] as const)("isolates final %s clips for %s and %s from all other parts", async (kind, first, second) => {
+		const t = fixture(kind, "HLS", [first, second]);
+		const set = await t.capture();
+		const a = clipOf(set, first);
+		const b = clipOf(set, second);
+		for (const clip of [a, b]) {
+			expect(readFileSync(clip.clipPath)).toEqual(
+				Buffer.concat(
+					clip.keys.map((key) => t.data.get(key) ?? Buffer.alloc(0)),
+				),
+			);
+			expect(clip.selection.timing.comparable).toBe(true);
+		}
+		expect(dirname(a.clipPath)).not.toBe(dirname(b.clipPath));
+	});
+
 	it("freezes every listing and object, including init, before the first media read", async () => {
 		const t = fixture();
 		t.pts.set("b", [1, 2, 3]);
@@ -96,9 +131,22 @@ describe("Live capture ladder", () => {
 		});
 	});
 
-	it("distinguishes empty intersection from unknown evidence", async () => {
+	it.each([
+		"tail",
+		"no-list-etag",
+		"verified",
+	])("retains evidence of an empty intersection even with %s selection", async (mode) => {
 		const t = fixture("TS");
 		t.pts.set("b", [3, 4, 5]);
+		if (mode === "tail")
+			t.listedTimes.forEach((_v, key) => {
+				t.listedTimes.set(key, undefined);
+			});
+		if (mode === "no-list-etag") {
+			const list = t.browser.listObjects;
+			t.browser.listObjects = async (input) =>
+				list({ ...input, includeEtag: false });
+		}
 		const set = await t.capture();
 		for (const key of ["a", "b"])
 			expect(liveCaptureMask(clipOf(set, key).selection, 1, 3)).toMatchObject({
@@ -188,9 +236,34 @@ describe("Live capture ladder", () => {
 				.comparable,
 		).toBe(false);
 		split("out/video_1000000.m3u8");
+		const clip = clipOf(await t.capture(), "b");
+		expect(liveCaptureMask(clip.selection, 1, 3).include).toEqual([
+			false,
+			true,
+			true,
+		]);
+		// The measured segments are ten frames each. A nominal length of
+		// nine must neither split the middle nor bridge the frozen tail.
+		const grid = liveAlignmentGrid(clip, 10, 30);
+		expect(grid).toEqual({
+			activeRange: { start: 10, end: 30 },
+			boundaries: [20],
+		});
+		const ring = [
+			14, 207, 70, 153, 23, 251, 86, 179, 12, 212, 22, 194, 85, 106, 61, 89, 51,
+			108, 33, 118, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85,
+		];
+		const aligned = alignLoopedSegments(ring, ring, {
+			segmentFrames: 9,
+			...grid,
+		});
 		expect(
-			liveCaptureMask(clipOf(await t.capture(), "b").selection, 1, 3).include,
-		).toEqual([false, true, true]);
+			aligned.segments.map((s) => [s.frameStart, s.frameEnd, s.included]),
+		).toEqual([
+			[0, 10, false],
+			[10, 20, true],
+			[20, 30, false],
+		]);
 	});
 
 	it("accepts a single DASH period addressing the pinned media and never an unrelated MPD", async () => {
@@ -213,6 +286,157 @@ describe("Live capture ladder", () => {
 			liveCaptureMask(clipOf(await t.capture(), "a").selection, 1, 3)
 				.comparable,
 		).toBe(false);
+	});
+
+	it("does not compare equal raw PTS in disjoint DASH presentation intervals", async () => {
+		const t = dashFixture(
+			'duration="1" presentationTimeOffset="10"/>',
+			"",
+			'<SegmentTemplate timescale="1000" presentationTimeOffset="13000" duration="1000"/>',
+		);
+		t.pts.set("a", [20, 21, 22]);
+		t.pts.set("b", [20, 21, 22]);
+		const set = await t.capture();
+		for (const key of ["a", "b"])
+			expect(liveCaptureMask(clipOf(set, key).selection, 1, 3)).toMatchObject({
+				disjoint: true,
+				comparable: false,
+				include: [false, false, false],
+			});
+	});
+
+	it("normalizes inherited DASH clocks and projects the common interval back onto both frame grids", async () => {
+		const t = dashFixture(
+			'timescale="1000" presentationTimeOffset="20000" endNumber="2"/>',
+			'<SegmentTemplate><SegmentTimeline><S t="20000" d="1000" r="2"/></SegmentTimeline></SegmentTemplate>',
+			'<SegmentTemplate timescale="90" presentationTimeOffset="2700"><SegmentTimeline><S t="2790" d="90" r="1"/><S d="90"/></SegmentTimeline></SegmentTemplate>',
+		);
+		t.pts.set("a", [20, 21, 22]);
+		t.pts.set("b", [31, 32, 33]);
+		const set = await t.capture();
+		expect(clipOf(set, "a").selection.timing).toMatchObject({
+			commonStartSec: 1,
+			commonEndSec: 3,
+		});
+		expect(liveCaptureMask(clipOf(set, "a").selection, 1, 3).include).toEqual([
+			false,
+			true,
+			true,
+		]);
+		expect(liveCaptureMask(clipOf(set, "b").selection, 1, 3).include).toEqual([
+			true,
+			true,
+			false,
+		]);
+	});
+
+	it("addresses later segments of a numbered 90 kHz DASH timeline with the default first number", async () => {
+		const t = dashFixture(
+			'timescale="90000" endNumber="5"><SegmentTimeline><S d="90000" r="4"/></SegmentTimeline></SegmentTemplate>',
+		);
+		const key = "out/stream.mpd";
+		t.data.set(
+			key,
+			Buffer.from(
+				t.data.get(key)?.toString().replace('startNumber="0"', "") ?? "",
+			),
+		);
+		for (const id of ["a", "b"]) {
+			for (let i = 0; i < 3; i++) {
+				const src = `out/${id}/s${i}.m4s`;
+				const dest = `out/${id}/s${i + 3}.m4s`;
+				t.data.delete(src);
+				t.data.set(dest, Buffer.alloc(10));
+				t.listedTimes.set(dest, t.listedTimes.get(src));
+			}
+			t.pts.set(id, [2, 3, 4]);
+		}
+		const set = await t.capture();
+		expect(liveCaptureMask(clipOf(set, "a").selection, 1, 3).include).toEqual([
+			true,
+			true,
+			true,
+		]);
+	});
+
+	it("withholds a single representation past the end of its inherited template", async () => {
+		const t = dashFixture(
+			'duration="1" endNumber="2"/>',
+			"",
+			'<SegmentTemplate endNumber="1"/>',
+		);
+		const set = await t.capture();
+		expect(liveCaptureMask(clipOf(set, "a").selection, 1, 3)).toMatchObject({
+			comparable: false,
+			reasons: ["capture-manifest-unknown"],
+		});
+	});
+
+	it.each([
+		'duration="1" endNumber="1"/>',
+		'duration="1" presentationTimeOffset="2bad"/>',
+		'duration="1" timescale="0"/>',
+		'duration="1" timescale="2.3"/>',
+		'duration="1" endNumber="2bad"/>',
+		'><SegmentTimeline><S t="0" d="1" r="1"/></SegmentTimeline></SegmentTemplate>',
+		'><SegmentTimeline><S t="0" d="1" r="1"/><S t="3" d="1"/></SegmentTimeline></SegmentTemplate>',
+		'><SegmentTimeline><S t="0" d="1" r="-1"/></SegmentTimeline></SegmentTemplate>',
+		'><SegmentTimeline><S t="0" d="1" r="9007199254740991"/></SegmentTimeline></SegmentTemplate>',
+		'><SegmentTimeline><S t="4" d="1" r="2"/></SegmentTimeline></SegmentTemplate>',
+	])("withholds an unproven DASH segment range or clock %s", async (template) => {
+		const t = dashFixture(template);
+		const set = await t.capture();
+		expect(liveCaptureMask(clipOf(set, "a").selection, 1, 3)).toMatchObject({
+			comparable: false,
+			disjoint: false,
+			include: [false, false, false],
+			reasons: ["capture-manifest-unknown"],
+		});
+	});
+
+	it.each([
+		[
+			'endNumber="2"><SegmentTimeline><S d="1" r="-1"/></SegmentTimeline></SegmentTemplate>',
+			"",
+		],
+		[
+			'><SegmentTimeline><S d="1" r="-1"/><S t="2" d="1"/></SegmentTimeline></SegmentTemplate>',
+			"",
+		],
+		[
+			'><SegmentTimeline><S d="1" r="-1"/></SegmentTimeline></SegmentTemplate>',
+			'duration="PT2.5S"',
+		],
+	])("accepts explicitly bounded DASH repeats %s %s", async (template, period) => {
+		const t = dashFixture(template, "", "", period);
+		const set = await t.capture();
+		expect(liveCaptureMask(clipOf(set, "a").selection, 1, 3).include).toEqual([
+			true,
+			true,
+			!period,
+		]);
+	});
+
+	it.each([
+		true,
+		false,
+	])("excludes a fully gapped HLS selection even if its stored bytes exist (PTS known=%j)", async (known) => {
+		const t = fixture("TS");
+		t.data.set(
+			"out/video_500000.m3u8",
+			Buffer.from(
+				"#EXTM3U\n" +
+					[0, 1, 2].map((i) => `#EXTINF:1,\n#EXT-X-GAP\na/s${i}.ts\n`).join(""),
+			),
+		);
+		if (!known) t.pts.set("a", [0, undefined, 2]);
+		const set = await t.capture();
+		for (const key of ["a", "b"])
+			expect(liveCaptureMask(clipOf(set, key).selection, 1, 3)).toMatchObject({
+				comparable: false,
+				disjoint: true,
+				include: [false, false, false],
+			});
 	});
 
 	it("intersects only the published HLS run after a GAP", async () => {

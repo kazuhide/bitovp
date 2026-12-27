@@ -11,7 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { liveChannelPlanSchema, resolveAvcHardware } from "@bitovp/core";
+import {
+	liveChannelPlanSchema,
+	liveHlsEntryUris,
+	resolveAvcHardware,
+} from "@bitovp/core";
 import type { AppPrismaClient } from "@bitovp/db";
 import type { ObjectStorageBrowser, StorageObject } from "@bitovp/storage";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -266,6 +270,10 @@ describe.skipIf(!HAVE_TOOLS)(
 					"2",
 					"-segment_format",
 					"mpegts",
+					"-segment_list",
+					join(segDirNorm, "media.m3u8"),
+					"-segment_list_entry_prefix",
+					"v/",
 					join(segDirNorm, "seg_%d.ts"),
 				],
 				{ stdio: ["ignore", "ignore", "pipe"] },
@@ -328,12 +336,13 @@ describe.skipIf(!HAVE_TOOLS)(
 				.filter((n) => /^seg_\d+\.ts$/.test(n))
 				.sort((a, b) => Number(a.slice(4, -3)) - Number(b.slice(4, -3)));
 			expect(segments.length).toBeGreaterThanOrEqual(12);
+			const admission = liveSourceFixture({ plan, bytes: readFileSync(src) });
 			const listed: StorageObject[] = segments.map((n, i) => ({
 				key: `out/v/${n}`,
 				size: 1,
 				// all within the window, newest last
 				lastModified: new Date(
-					Date.parse(NOW) - (segments.length - i) * 2000,
+					admission.job.createdAt.getTime() - (segments.length - i) * 2000,
 				).toISOString(),
 			}));
 			const browser: ObjectStorageBrowser = {
@@ -346,7 +355,6 @@ describe.skipIf(!HAVE_TOOLS)(
 				dispose: () => {},
 			};
 
-			const admission = liveSourceFixture({ plan, bytes: readFileSync(src) });
 			const job: Row = {
 				id: "00000000-0000-4000-8000-0000000c2560",
 				mode: "LIVE",
@@ -380,6 +388,7 @@ describe.skipIf(!HAVE_TOOLS)(
 						return { id: `r${results.length}`, ...data };
 					},
 				},
+				credential: admission.credential,
 				liveChannel: { findUnique: async () => admission.channel },
 				feederSession: { findMany: async () => [admission.feeder] },
 				feederPushAttempt: { findMany: async () => [admission.attempt] },
@@ -387,7 +396,8 @@ describe.skipIf(!HAVE_TOOLS)(
 			} as unknown as AppPrismaClient;
 			const resolveCredential = async (
 				id: string,
-			): Promise<ResolvedCredential> => ({
+			): Promise<ResolvedCredential & { updatedAt: Date }> => ({
+				updatedAt: admission.output.updatedAt,
 				provider: "AWS_S3",
 				config: { region: "us-east-1" },
 				secret: { accessKeyId: `ak-${id}`, secretAccessKey: `sk-${id}` },
@@ -399,7 +409,7 @@ describe.skipIf(!HAVE_TOOLS)(
 				ffmpegPath: "ffmpeg",
 				ffprobePath: "ffprobe",
 				workDir: join(root, "work"),
-				now: () => NOW,
+				now: () => new Date().toISOString(),
 				makeBrowser: () => browser,
 				signatureFps: FPS,
 			});
@@ -547,30 +557,51 @@ describe.skipIf(!HAVE_TOOLS)(
 					.filter((n) => /^seg_\d+\.ts$/.test(n))
 					.sort((a, b) => Number(a.slice(4, -3)) - Number(b.slice(4, -3)));
 				expect(segments.length).toBeGreaterThanOrEqual(12);
-				const listed: StorageObject[] = segments.map((n, i) => ({
-					key: `out/v/${n}`,
-					size: 1,
-					lastModified: new Date(
-						Date.parse(NOW) - (segments.length - i) * 2000,
-					).toISOString(),
-				}));
-				const sourceReads: string[] = [];
-				const browser: ObjectStorageBrowser = {
-					listBuckets: async () => ["b"],
-					listObjects: async () => ({ prefixes: [], objects: listed }),
-					getObject: async ({ key }: { key: string }) => {
-						if (key === "src/loop.mp4") sourceReads.push(key);
-						return createReadStream(
-							key === "src/loop.mp4" ? src : join(fx.segDirNorm, basename(key)),
-						);
-					},
-					dispose: () => {},
+				const objects = new Map<string, string>(
+					segments.map((n) => [`out/v/${n}`, join(fx.segDirNorm, n)]),
+				);
+				const manifestKey = `out/${liveHlsEntryUris(plan).get("v1080")}`;
+				objects.set(manifestKey, join(fx.segDirNorm, "media.m3u8"));
+				const head = (key: string) => {
+					const path = objects.get(key);
+					if (!path) throw Error(`Unexpected object ${key}`);
+					const bytes = readFileSync(path);
+					return {
+						size: bytes.length,
+						etag: createHash("sha256").update(bytes).digest("hex"),
+					};
 				};
 				const admission = liveSourceFixture({
 					plan,
 					bytes: readFileSync(src),
 					loopProfile: fx.profile,
 				});
+				const listed: StorageObject[] = segments.map((n, i) => ({
+					key: `out/v/${n}`,
+					...head(`out/v/${n}`),
+					lastModified: new Date(
+						admission.job.createdAt.getTime() - (segments.length - i) * 2000,
+					).toISOString(),
+				}));
+				const sourceReads: string[] = [];
+				const browser: ObjectStorageBrowser = {
+					listBuckets: async () => ["b"],
+					listObjects: async () => ({ prefixes: [], objects: listed }),
+					headObject: async ({ key }) => head(key),
+					getObject: async ({ key, expect: pin, expectSize }) => {
+						if (key === "src/loop.mp4") {
+							sourceReads.push(key);
+							return createReadStream(src);
+						}
+						const object = objects.get(key);
+						if (!object) throw Error("Unlisted output");
+						const { etag, size } = head(key);
+						expect(pin?.etag).toBe(etag);
+						expect(expectSize).toBe(size);
+						return createReadStream(object);
+					},
+					dispose: () => {},
+				};
 				const job: Row = {
 					id: "00000000-0000-4000-8000-0000000c2561",
 					mode: "LIVE",
@@ -604,6 +635,7 @@ describe.skipIf(!HAVE_TOOLS)(
 							return { id: `r${results.length}`, ...data };
 						},
 					},
+					credential: admission.credential,
 					liveChannel: { findUnique: async () => admission.channel },
 					feederSession: { findMany: async () => [admission.feeder] },
 					feederPushAttempt: { findMany: async () => [admission.attempt] },
@@ -611,7 +643,8 @@ describe.skipIf(!HAVE_TOOLS)(
 				} as unknown as AppPrismaClient;
 				const resolveCredential = async (
 					id: string,
-				): Promise<ResolvedCredential> => ({
+				): Promise<ResolvedCredential & { updatedAt: Date }> => ({
+					updatedAt: admission.output.updatedAt,
 					provider: "AWS_S3",
 					config: { region: "us-east-1" },
 					secret: { accessKeyId: `ak-${id}`, secretAccessKey: `sk-${id}` },
@@ -626,7 +659,7 @@ describe.skipIf(!HAVE_TOOLS)(
 					// the spool holds the feeder's loop only in the first mode
 					spoolDir:
 						mode === "spool-loop" ? fx.spoolDir : join(root, "no-spool"),
-					now: () => NOW,
+					now: () => new Date().toISOString(),
 					makeBrowser: () => browser,
 					// deliberately NOT the loop's fps: the profile's 30 must win (a
 					// processor that kept its own grid would decode at 25, measure
@@ -646,6 +679,12 @@ describe.skipIf(!HAVE_TOOLS)(
 				const live = pooled.live;
 				expect(live.fps).toBe(FPS);
 				expect(live.referenceSource).toBe(mode);
+				expect(live.scoring).toMatchObject({
+					status: "comparable",
+					included: live.distortedFrames,
+					issues: [],
+				});
+				expect(live.captureSelection.timing?.versionVerified).toBe(true);
 				// the spool copy needs no source download; the rebuild does
 				expect(sourceReads.length).toBe(mode === "spool-loop" ? 0 : 1);
 				// the profile's period: 270 frames, no hole

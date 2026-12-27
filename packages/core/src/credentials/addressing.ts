@@ -1,3 +1,4 @@
+import { synchronousSha256 } from "../creation-submission-digest";
 import {
 	AKAMAI_HOST_SUFFIX,
 	type CredentialProviderId,
@@ -211,4 +212,31 @@ export function slateS3InputEndpoint(
 				? "S3_V2"
 				: "S3_V4",
 	} as const;
+}
+
+/** Stable identity shared by the broadcast's origin observer and Live VMAF.
+ * Keep the original field order for outputDestinations already on disk.
+ * Access keys and other rotating secrets never enter this digest. */
+export function liveOutputFingerprint(
+	credential: {
+		provider: CredentialProviderId;
+		config: Record<string, unknown>;
+	},
+	credentialId: string,
+	bucket: string,
+): string | null {
+	const { provider, config } = credential;
+	const addressing = bucketAddressing(provider, config);
+	if (!addressing) return null;
+	const origin = URL.parse(addressing.origin)?.origin;
+	if (!origin) return null;
+	return synchronousSha256(
+		JSON.stringify([
+			provider,
+			credentialId,
+			origin,
+			addressing.pathStyle,
+			bucket,
+		]),
+	);
 }

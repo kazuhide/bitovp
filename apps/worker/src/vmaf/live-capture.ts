@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -37,7 +37,7 @@ import {
 } from "./live-capture-version";
 
 export { segmentNamePattern } from "../bitmovin/filename-template";
-export { liveCaptureMask } from "./live-capture-timing";
+export { liveAlignmentGrid, liveCaptureMask } from "./live-capture-timing";
 
 /**
  * Live segment capture (P4-PR6b). Reconstructs the "distorted" clip for a
@@ -261,6 +261,20 @@ export async function listAllUnderPrefix(
 	);
 }
 
+/** The worker cannot infer an airing from a sequence number or a later tail. */
+type AttemptWindow = {
+	runStartedAt: number;
+	connectedAt: number;
+};
+
+/** Whole-second storage clocks can hide an overwrite later in the same second. */
+function beforeAdmission(modified: number, admittedAt: number) {
+	return (
+		modified <
+		(modified % 1000 === 0 ? Math.floor(admittedAt / 1000) * 1000 : admittedAt)
+	);
+}
+
 /**
  * Discovers the segments to capture for ONE rendition: lists the prefix,
  * keeps the objects whose basename matches the segment template, parses each
@@ -280,7 +294,12 @@ export async function listAllUnderPrefix(
 export function selectWindowSegments(
 	objects: StorageObject[],
 	target: LiveCaptureTarget,
-	opts: { windowSeconds: number; now: number; fallbackCount: number },
+	opts: {
+		windowSeconds: number;
+		now: number;
+		fallbackCount: number;
+		attempt?: AttemptWindow;
+	},
 ): WindowSelection {
 	const pattern = segmentNamePattern(
 		target.segmentNaming,
@@ -307,12 +326,22 @@ export function selectWindowSegments(
 
 	const haveMtimes = matched.some((s) => s.lastModified);
 	if (haveMtimes) {
-		const cutoff = opts.now - opts.windowSeconds * 1000;
+		const cutoff = Math.max(
+			opts.now - opts.windowSeconds * 1000,
+			opts.attempt?.connectedAt ?? -Infinity,
+		);
 		const mtimeOf = (s: { lastModified?: string }): number =>
 			s.lastModified ? Date.parse(s.lastModified) : Number.NaN;
 		const recent = matched.filter((s) => {
 			const t = mtimeOf(s);
-			return Number.isFinite(t) && t >= cutoff && t <= opts.now;
+			if (!Number.isFinite(t) || t < cutoff) return false;
+			if (!opts.attempt) return t <= opts.now;
+			// A segment can start before the connection even when its write
+			// finished afterwards. Recheck its actual duration after probing.
+			return (
+				t - target.segmentLengthSec * 1000 >= opts.attempt.connectedAt &&
+				beforeAdmission(t, opts.now)
+			);
 		});
 		const droppedAfterNow = matched.filter((s) => {
 			const t = mtimeOf(s);
@@ -346,6 +375,10 @@ export function selectWindowSegments(
 			};
 		}
 	}
+	if (opts.attempt)
+		throw Error(
+			"Live capture found no dated segments within the admitted push attempt",
+		);
 	const tail = matched.slice(Math.max(0, matched.length - opts.fallbackCount));
 	return {
 		segments: tail,
@@ -396,6 +429,8 @@ async function downloadObject(
 
 /** Result of capturing one rendition's window. */
 export type CapturedClip = {
+	/** Known coverage still constrains alignment on a reference-only ladder. */
+	alignmentWindow?: { start: number; end: number };
 	bucket: string;
 	objects: CapturedObject[];
 	/**
@@ -441,6 +476,7 @@ type CaptureRequest = {
 	windowSeconds: number;
 	now: number;
 	requestedAt?: string;
+	attempt?: AttemptWindow;
 	fallbackCount: number;
 };
 
@@ -502,6 +538,17 @@ async function freezeRendition(
 		if (number === undefined) {
 			const initTime = Date.parse(frozen.lastModified ?? "");
 			const firstTime = Date.parse(segments[0]?.lastModified ?? "");
+			// An encoder may write init before the first media arrives, but
+			// an older airing's init or a later replacement is never valid.
+			if (
+				args.attempt &&
+				(!(initTime >= args.attempt.runStartedAt) ||
+					!beforeAdmission(initTime, args.now) ||
+					initTime > firstTime)
+			)
+				throw Error(
+					"Live capture initialization falls outside the admitted airing",
+				);
 			if (!Number.isFinite(initTime)) reasons.push("capture-init-time-unknown");
 			else if (initTime > args.now || initTime > firstTime)
 				reasons.push("capture-late-init");
@@ -658,11 +705,17 @@ async function captureAll(
 				fail(target, error);
 			}
 		}
-		for (const rendition of frozen) {
+		for (const [index, rendition] of frozen.entries()) {
 			try {
+				// Keys can alias other clips or parts (v-0, v-init, V vs v on
+				// case-insensitive filesystems). Isolate each rung by ordinal.
+				const jobDir = args.plan
+					? join(args.jobDir, `capture-${index}`)
+					: args.jobDir;
+				if (args.plan) await mkdir(jobDir, { recursive: true });
 				results.set(
 					rendition.target.renditionKey,
-					await downloadRendition(args, rendition, !args.plan),
+					await downloadRendition({ ...args, jobDir }, rendition, !args.plan),
 				);
 			} catch (error) {
 				fail(rendition.target, error);
@@ -677,7 +730,24 @@ async function captureAll(
 					await verifyCurrent(browser, bucket, object);
 				}
 				if (args.deps.probe) await measurePresentation(clip, args.deps.probe);
-				if (args.plan && clip.selection.timing.ptsStartSec !== undefined) {
+				if (args.attempt) {
+					for (const object of clip.objects) {
+						if (
+							object.number === undefined ||
+							object.ptsStartSec === undefined ||
+							object.ptsEndSec === undefined
+						)
+							continue;
+						const latestStart =
+							Date.parse(object.lastModified ?? "") -
+							(object.ptsEndSec - object.ptsStartSec) * 1000;
+						if (!(latestStart >= args.attempt.connectedAt))
+							throw Error(
+								"Live capture segment crosses the confirmed push start",
+							);
+					}
+				}
+				if (args.plan && browser.headObject) {
 					try {
 						coverage.set(
 							target.renditionKey,

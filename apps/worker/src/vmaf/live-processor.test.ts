@@ -127,6 +127,10 @@ function logPathFromArgv(argv: string[]): string | undefined {
 	return fc.match(/log_path=([^:]+)/)?.[1];
 }
 
+function outputTime(admittedAt: Date, secondsBefore: number) {
+	return new Date(admittedAt.getTime() - secondsBefore * 1000).toISOString();
+}
+
 function obj(key: string, lastModified?: string): StorageObject {
 	return { key, size: 1000, ...(lastModified ? { lastModified } : {}) };
 }
@@ -283,6 +287,7 @@ function setup(
 		),
 	};
 	const prisma = {
+		credential: fixture.credential,
 		vmafJob,
 		vmafResult,
 		liveChannel,
@@ -411,9 +416,10 @@ function setup(
 	};
 
 	const resolveCredential = vi.fn(
-		async (id: string): Promise<ResolvedCredential> => ({
-			provider: "AWS_S3",
-			config: { region: "us-east-1" },
+		async (id: string): Promise<ResolvedCredential & { updatedAt?: Date }> => ({
+			...(id === OUT_CRED
+				? fixture.output
+				: { provider: "AWS_S3", config: { region: "us-east-1" } }),
 			secret: { accessKeyId: `ak-${id}`, secretAccessKey: `sk-${id}` },
 		}),
 	);
@@ -424,9 +430,9 @@ function setup(
 		opts.segDir ??
 		(opts.run?.outputPrefix ? `${opts.run.outputPrefix}/v1080` : "out/v1080");
 	const listed: StorageObject[] = [
-		obj(`${segDir}/init.mp4`, "2026-06-18T11:59:00.000Z"),
-		obj(`${segDir}/segment_1.m4s`, "2026-06-18T11:59:40.000Z"),
-		obj(`${segDir}/segment_2.m4s`, "2026-06-18T11:59:50.000Z"),
+		obj(`${segDir}/init.mp4`, outputTime(fixture.job.createdAt, 60)),
+		obj(`${segDir}/segment_1.m4s`, outputTime(fixture.job.createdAt, 20)),
+		obj(`${segDir}/segment_2.m4s`, outputTime(fixture.job.createdAt, 10)),
 	];
 	const getObject = vi.fn(async ({ key }: { key: string }) =>
 		Readable.from([Buffer.from(`bytes:${key}`)]),
@@ -448,7 +454,7 @@ function setup(
 	const nowQueue = [...(opts.nowValues ?? [])];
 	const nowFn = vi.fn((): string => {
 		if (nowQueue.length === 0) {
-			return opts.now ?? "2026-06-18T12:00:00.000Z";
+			return opts.now ?? new Date().toISOString();
 		}
 		return nowQueue.length > 1
 			? (nowQueue.shift() as string)
@@ -531,7 +537,11 @@ describe("live reference admission across a queue delay", () => {
 			});
 			function changeAiring() {
 				t.fixture.stop();
-				t.fixture.channel.bitmovinEncodingId = "encoder-B";
+				Object.assign(t.fixture.channel, {
+					bitmovinEncodingId: "encoder-B",
+					encoderIp: "203.0.113.99",
+					streamKey: "after-key",
+				});
 				const b = {
 					...t.fixture.feeder,
 					id: "00000000-0000-4000-8000-0000000000f3",
@@ -693,6 +703,7 @@ describe("live reference admission across a queue delay", () => {
 		const { feeder } = t.fixture;
 		feeder.sourceVersionId = null;
 		feeder.sourceGeneration = "1712345678901234";
+		t.fixture.bindPush();
 		t.fixture.job.params.liveSource = t.fixture.receipt();
 		await expect(t.processor.process(job)).rejects.toThrow(
 			/exact feeder source version/,
@@ -875,6 +886,27 @@ describe("alignWithFallback", () => {
 		}));
 	}
 
+	it("requires the retained epoch to align independently of a perfect leading match", () => {
+		const ring = [
+			14, 207, 70, 153, 23, 251, 86, 179, 12, 212, 22, 194, 85, 106, 61, 89, 51,
+			108, 33, 118, 85, 85, 85, 85, 85, 85,
+		];
+		const { alignment } = alignWithFallback(stats(ring), stats(ring), {
+			segmentFrames: 30,
+			mask: ring.map(() => false),
+			includeThreshold: 0.5,
+			activeRange: { start: 20, end: 26 },
+		});
+		expect(alignment.includedFrames).toBe(0);
+		expect(alignment.confidence).toBe(0);
+		expect(
+			alignment.segments.map((s) => [s.frameStart, s.frameEnd, s.included]),
+		).toEqual([
+			[0, 20, false],
+			[20, 26, false],
+		]);
+	});
+
 	it("uses the luma signature when luma aligns confidently", () => {
 		// Discriminative luma, offset 2 → luma alignment is strong.
 		const src = stats([10, 20, 30, 40, 50, 60, 70, 80]);
@@ -902,6 +934,100 @@ describe("alignWithFallback", () => {
 		// Luma alone is hopeless (all 50s → ncc undefined → confidence 0), so the
 		// fallback must have engaged.
 		expect(signatureMode).toBe("enriched");
+	});
+});
+
+describe("capture lifetime", () => {
+	it("retains a complete first segment but excludes a coarse same-second timestamp", async () => {
+		const t = setup();
+		const admitted = t.fixture.job.createdAt;
+		const connected = new Date(admitted.getTime() - 7123);
+		t.fixture.attempt.providerAcceptedAt = connected;
+		t.job.params = { ...t.fixture.job.params, liveSource: t.fixture.receipt() };
+		vi.mocked(t.browser.listObjects).mockResolvedValue({
+			prefixes: [],
+			objects: [
+				obj("out/v1080/init.mp4", outputTime(admitted, 30)),
+				obj("out/v1080/segment_1.m4s", outputTime(admitted, 1.123)),
+				obj(
+					"out/v1080/segment_2.m4s",
+					new Date(Math.floor(admitted.getTime() / 1000) * 1000).toISOString(),
+				),
+			],
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		const output = t.getObject.mock.calls.map(([{ key }]) => key);
+		expect(output).toContain("out/v1080/segment_1.m4s");
+		expect(output).not.toContain("out/v1080/segment_2.m4s");
+		expect((t.results[0]?.provenance as Row).captureWindow).toMatchObject({
+			from: connected.toISOString(),
+			to: admitted.toISOString(),
+		});
+	});
+
+	it("never selects a replacement written after a clean stop, even when a queued request runs days later", async () => {
+		const t = setup({ now: "2030-01-01T12:00:00.000Z" });
+		t.fixture.stop();
+		vi.mocked(t.browser.listObjects).mockResolvedValue({
+			prefixes: [],
+			objects: [
+				obj("out/v1080/init.mp4", outputTime(t.fixture.job.createdAt, 60)),
+				obj("out/v1080/segment_1.m4s", outputTime(t.fixture.job.createdAt, 20)),
+				obj("out/v1080/segment_2.m4s", "2030-01-01T11:59:59.000Z"),
+			],
+		});
+		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		const output = t.getObject.mock.calls.map(([{ key }]) => key);
+		expect(output).toContain("out/v1080/segment_1.m4s");
+		expect(output).not.toContain("out/v1080/segment_2.m4s");
+	});
+
+	it.each([
+		"pre-attempt",
+		"crosses-start",
+		"new-init",
+		"undated",
+		"after-stop",
+		"same-second",
+	])("refuses an unprovable attempt window (%s) before downloading output", async (reason) => {
+		const t = setup();
+		t.fixture.stop();
+		const start = t.fixture.attempt.providerAcceptedAt as Date;
+		const admitted = t.fixture.job.createdAt;
+		const at =
+			reason === "undated"
+				? undefined
+				: reason === "pre-attempt"
+					? outputTime(start, 1)
+					: reason === "crosses-start"
+						? outputTime(start, -1)
+						: reason === "same-second"
+							? new Date(
+									Math.floor(admitted.getTime() / 1000) * 1000,
+								).toISOString()
+							: reason === "after-stop"
+								? outputTime(admitted, -9)
+								: outputTime(admitted, 20);
+		t.job.params = { ...t.fixture.job.params, windowSeconds: 300 };
+		vi.mocked(t.browser.listObjects).mockResolvedValue({
+			prefixes: [],
+			objects: [
+				obj(
+					"out/v1080/init.mp4",
+					outputTime(admitted, reason === "new-init" ? -9 : 152),
+				),
+				obj("out/v1080/segment_1.m4s", at),
+			],
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/capture/);
+		expect(t.results).toHaveLength(0);
+		expect(
+			t.getObject.mock.calls
+				.map(([{ key }]) => key)
+				.some((key) => key.startsWith("out/")),
+		).toBe(false);
 	});
 });
 
@@ -1361,6 +1487,101 @@ describe("live VMAF capture accepts the S3 family, not just AWS", () => {
 		return plan;
 	}
 
+	it.each([
+		"queued change",
+		"resolution race",
+		"missing version",
+		"resolver error",
+	])("refuses a redirected GENERIC_S3 output before listing (%s)", async (when) => {
+		const t = setup({
+			plan: planWithOutput({
+				kind: "GENERIC_S3",
+				credentialId: OUT_CRED,
+				bucket: "out-bucket",
+			}),
+		});
+		if (when === "queued change") {
+			// Even a restored row with the old timestamp must fail the admission digest.
+			Object.assign(t.fixture.output.config, { host: "origin-b.invalid" });
+		} else {
+			const resolve = t.resolveCredential.getMockImplementation();
+			if (!resolve) throw Error("missing fixture resolver");
+			t.resolveCredential.mockImplementation(async (id) => {
+				const value = await resolve(id);
+				if (id !== OUT_CRED) return value;
+				if (when === "resolver error")
+					throw Error("origin-b.invalid secret-material");
+				if (when === "missing version")
+					return { ...value, updatedAt: undefined };
+				return {
+					...value,
+					config: { host: "origin-b.invalid" },
+					secret: { token: "secret-material" },
+				};
+			});
+		}
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow();
+		expect(t.browser.listObjects).not.toHaveBeenCalled();
+		expect(t.job.error).not.toMatch(/origin-.*invalid|secret-material/);
+		expect(t.results).toHaveLength(0);
+	});
+	it.each([
+		"before dequeue",
+		"during source GET",
+	])("retains a verified Azure output after a same-account credential rotation %s", async (when) => {
+		const t = setup({
+			plan: planWithOutput({
+				kind: "AZURE",
+				credentialId: OUT_CRED,
+				container: "out-container",
+			}),
+		});
+		const pinned = createHash("sha256")
+			.update(
+				JSON.stringify([
+					"AZURE_BLOB",
+					OUT_CRED,
+					"https://originone.blob.core.windows.net",
+					true,
+					"out-container",
+				]),
+			)
+			.digest("hex");
+		t.fixture.run.originObservation = {
+			outputDestinations: { origin: pinned },
+		};
+		if (when === "before dequeue") t.fixture.output.updatedAt = new Date();
+		else
+			t.getObject.mockImplementationOnce(async ({ key }) => {
+				t.fixture.output.updatedAt = new Date();
+				return Readable.from([Buffer.from(`bytes:${key}`)]);
+			});
+		expect(await t.processor.process({ vmafJobId: VMAF_JOB_ID })).toMatchObject(
+			{ status: "FINISHED", results: 1 },
+		);
+		expect(JSON.stringify(t.job)).not.toContain("originone");
+	});
+	it("refuses account changes between the source and Azure output reads", async () => {
+		const t = setup({
+			plan: planWithOutput({
+				kind: "AZURE",
+				credentialId: OUT_CRED,
+				container: "out-container",
+			}),
+		});
+		t.getObject.mockImplementationOnce(async ({ key }) => {
+			Object.assign(t.fixture.output.config, { accountName: "otheraccount" });
+			t.fixture.output.updatedAt = new Date();
+			return Readable.from([Buffer.from(`bytes:${key}`)]);
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow();
+		expect(t.browser.listObjects).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
 	it("scores an Akamai Object Storage (GENERIC_S3) channel", async () => {
 		const t = setup({
 			plan: planWithOutput({
@@ -1451,14 +1672,37 @@ describe("live libvmaf conforms the distorted side to the reference geometry (HI
 			return {
 				prefixes: [],
 				objects: [
-					obj(`${dir}/init.mp4`, "2026-06-18T11:59:00.000Z"),
-					obj(`${dir}/segment_1.m4s`, "2026-06-18T11:59:40.000Z"),
-					obj(`${dir}/segment_2.m4s`, "2026-06-18T11:59:50.000Z"),
+					obj(`${dir}/init.mp4`, outputTime(t.fixture.job.createdAt, 60)),
+					obj(`${dir}/segment_1.m4s`, outputTime(t.fixture.job.createdAt, 20)),
+					obj(`${dir}/segment_2.m4s`, outputTime(t.fixture.job.createdAt, 10)),
 				],
 			};
 		});
 		return t;
 	}
+
+	it("does not read a switched endpoint between two renditions sharing a credential", async () => {
+		const t = ladderSetup();
+		const resolve = t.resolveCredential.getMockImplementation();
+		if (!resolve) throw Error("missing fixture resolver");
+		let outputReads = 0;
+		t.resolveCredential.mockImplementation(async (id) => {
+			const value = await resolve(id);
+			return id === OUT_CRED && ++outputReads > 1
+				? { ...value, config: { region: "us-west-2" } }
+				: value;
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/v540/);
+		expect(t.browser.listObjects).not.toHaveBeenCalledWith(
+			expect.objectContaining({ prefix: "out/v540/" }),
+		);
+		expect(t.results).toHaveLength(1);
+		expect(t.results[0]?.pooled).toMatchObject({
+			live: { scoring: { status: "reference" } },
+		});
+	});
 
 	/** The libvmaf pass for the rendition whose clip is named in the argv. */
 	function scoreCall(calls: string[][], rendition: string): string | undefined {
@@ -1640,9 +1884,15 @@ describe("one rendition's failure leaves the others scored (ledger #213, review-
 			return {
 				prefixes: [],
 				objects: [
-					obj("out/v1080/init.mp4", "2026-06-18T11:59:00.000Z"),
-					obj("out/v1080/segment_1.m4s", "2026-06-18T11:59:40.000Z"),
-					obj("out/v1080/segment_2.m4s", "2026-06-18T11:59:50.000Z"),
+					obj("out/v1080/init.mp4", outputTime(t.fixture.job.createdAt, 60)),
+					obj(
+						"out/v1080/segment_1.m4s",
+						outputTime(t.fixture.job.createdAt, 20),
+					),
+					obj(
+						"out/v1080/segment_2.m4s",
+						outputTime(t.fixture.job.createdAt, 10),
+					),
 				],
 			};
 		});
@@ -1787,24 +2037,24 @@ describe("live VMAF seals ONE capture window across all renditions (row #273)", 
 			return {
 				prefixes: [],
 				objects: [
-					obj(`${dir}/init.mp4`, "2026-06-18T11:59:00.000Z"),
-					obj(`${dir}/segment_1.m4s`, "2026-06-18T11:59:40.000Z"),
-					obj(`${dir}/segment_2.m4s`, "2026-06-18T11:59:50.000Z"),
+					obj(`${dir}/init.mp4`, outputTime(t.fixture.job.createdAt, 60)),
+					obj(`${dir}/segment_1.m4s`, outputTime(t.fixture.job.createdAt, 20)),
+					obj(`${dir}/segment_2.m4s`, outputTime(t.fixture.job.createdAt, 10)),
 				],
 			};
 		});
 		return t;
 	}
 
-	it("consumes ONE now-reading and stamps the first-tick window on every rendition even as the clock advances", async () => {
+	it("uses admission for every rendition even if the worker clock is days later", async () => {
 		// The clock ADVANCES between the ticks a per-target re-derivation would
 		// read. The fixed job reads it once (the FIRST value) and every rendition
 		// carries that one window; a drifting endpoint would give three windows.
 		const ticks = [
-			"2026-06-18T12:00:00.000Z",
-			"2026-06-18T12:00:05.000Z",
-			"2026-06-18T12:00:11.000Z",
-			"2026-06-18T12:00:20.000Z",
+			"2030-01-01T12:00:00.000Z",
+			"2030-01-01T12:00:05.000Z",
+			"2030-01-01T12:00:11.000Z",
+			"2030-01-01T12:00:20.000Z",
 		];
 		const t = ladder3Setup([...ticks]);
 		const res = await t.processor.process({ vmafJobId: VMAF_JOB_ID });
@@ -1814,43 +2064,45 @@ describe("live VMAF seals ONE capture window across all renditions (row #273)", 
 		// Determined ONCE: the clock was read a single time for the whole job.
 		expect(t.nowFn).toHaveBeenCalledTimes(1);
 
-		const expected = windowFromNow(VMAF_JOB_ID, ticks[0] as string, 120);
+		const expected = windowFromNow(
+			VMAF_JOB_ID,
+			t.fixture.job.createdAt.toISOString(),
+			120,
+		);
 		expect(t.results).toHaveLength(3);
 		for (const r of t.results) {
 			const live = (r.pooled as Row).live as Row;
-			// Each rendition carries the FIRST-tick window — not the 2nd/3rd/4th a
-			// per-target `deps.now` would have read.
+			// All results use the interval sealed by admission.
 			expect(live.captureWindow as CaptureWindow).toEqual(expected);
 			// And its provenance records the SAME window, so the set is auditable.
 			expect((r.provenance as Row).captureWindow as CaptureWindow).toEqual(
 				expected,
 			);
 		}
-		// The endpoint used is the FIRST tick, not the last.
-		expect(expected.to).toBe(ticks[0]);
+		expect(expected.to).toBe(t.fixture.job.createdAt.toISOString());
 	});
 });
 
 describe("live VMAF records the window tuple on both the result and its provenance (row #273)", () => {
-	it("stamps captureWindow on pooled.live AND provenance, identical, from the job's single now", async () => {
-		const t = setup({ now: "2026-06-18T12:00:00.000Z" });
+	it("stamps captureWindow on pooled.live AND provenance, identical, from the original request", async () => {
+		const t = setup({ now: "2030-01-01T12:00:00.000Z" });
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 
 		const expected = windowFromNow(
 			VMAF_JOB_ID,
-			"2026-06-18T12:00:00.000Z",
+			t.fixture.job.createdAt.toISOString(),
 			120,
 		);
 		const live = (t.results[0]?.pooled as Row).live as Row;
 		const prov = t.results[0]?.provenance as Row;
 		// Result metadata carries the concrete window (not merely a shape): the
-		// endpoint is the job's now and `from` trails it by windowSeconds.
+		// endpoint is admission and `from` trails it by windowSeconds.
 		expect(live.captureWindow as CaptureWindow).toEqual(expected);
 		expect((live.captureWindow as CaptureWindow).to).toBe(
-			"2026-06-18T12:00:00.000Z",
+			t.fixture.job.createdAt.toISOString(),
 		);
 		expect((live.captureWindow as CaptureWindow).from).toBe(
-			"2026-06-18T11:58:00.000Z",
+			outputTime(t.fixture.job.createdAt, 120),
 		);
 		// Provenance carries the SAME tuple — dropping it here leaves the row
 		// unable to say which window it scored.
@@ -1901,6 +2153,41 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 			)
 			?.join(" ");
 
+	it.each([
+		"legacy acquisition",
+		"other listener",
+		"rewritten same-size seal",
+		"superseded ingest",
+		"retargeted run and feeder",
+	])("rejects a matching spool with no verified push (%s) before touching storage", async (when) => {
+		const t = setup({ loopProfile: PROFILE, spoolLoop: true });
+		if (when === "legacy acquisition")
+			delete (t.fixture.attempt.codecDecision as Row).liveVmafPushV1;
+		if (when === "other listener")
+			t.fixture.feeder.target = {
+				url: "rtmp://203.0.113.19/live",
+				streamKey: "other-secret",
+			};
+		if (when === "superseded ingest") t.fixture.run.encoderIp = "203.0.113.19";
+		if (when === "retargeted run and feeder") {
+			t.fixture.run.encoderIp = "203.0.113.19";
+			t.fixture.feeder.target = {
+				url: "rtmp://203.0.113.19/live",
+				streamKey: t.fixture.run.streamKey,
+			};
+		}
+		if (when === "rewritten same-size seal")
+			t.fixture.feeder.sourceVersionId = "other-version";
+		// An admission built from the changed rows must still fail the actual push evidence.
+		t.fixture.job.params.liveSource = t.fixture.receipt();
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/reference cannot be verified/);
+		expect(t.browser.listObjects).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+		expect(t.calls).toEqual([]);
+		expect(JSON.stringify(t.job)).not.toMatch(/203\.0\.113|other-secret/);
+	});
 	it("reads the feeder's own loop from the spool when this process has it: no source download, the push ignores the edit list, the timeline is the profile's", async () => {
 		const t = setup({ loopProfile: PROFILE, spoolLoop: true });
 		const outcome = await t.processor.process({ vmafJobId: VMAF_JOB_ID });
@@ -2030,6 +2317,10 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 			unknown
 		>;
 		const t = setup({
+			plan: {
+				...livePlan(),
+				liveInput: { key: "main", kind: "SRT", mode: "LISTENER", port: 2088 },
+			},
 			loopProfile: { ...PROFILE, normalise: pins },
 			feeder: {
 				id: FEEDER_ID,
@@ -2370,7 +2661,7 @@ it.each([
 	expect(events.indexOf("closed")).toBeLessThan(events.indexOf("released"));
 	expect(t.results).toEqual([]);
 });
-it("waits before Live reference I/O and seals the capture window only after preparation admission", async () => {
+it("waits before Live reference I/O without shifting the admitted capture window", async () => {
 	const resources = createLocalVmafResources({
 		readResources: () => ({
 			cpuCapacity: 4,
@@ -2398,7 +2689,7 @@ it("waits before Live reference I/O and seals the capture window only after prep
 		expect(t.browser.getObject).not.toHaveBeenCalled();
 		expect(t.runner.run).not.toHaveBeenCalled();
 		expect(t.nowFn).not.toHaveBeenCalled();
-		t.nowFn.mockReturnValue("2026-06-18T12:00:30.000Z");
+		t.nowFn.mockReturnValue(outputTime(t.fixture.job.createdAt, -30));
 	} finally {
 		holder.resolve();
 		await blocking;
@@ -2407,7 +2698,7 @@ it("waits before Live reference I/O and seals the capture window only after prep
 	expect(
 		(t.results[0]?.pooled as { live: { captureWindow: CaptureWindow } }).live
 			.captureWindow.to,
-	).toBe("2026-06-18T12:00:30.000Z");
+	).toBe(t.fixture.job.createdAt.toISOString());
 	expect(t.nowFn).toHaveBeenCalledTimes(1);
 	expect(blocker.report().queued).toBe(0);
 });

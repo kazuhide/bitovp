@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
 import {
 	type AlertMetric,
-	bucketAddressing,
 	compileExpectedLiveArtefacts,
 	effectiveLivePlanForRun,
 	evaluateOriginPlaylist,
+	liveOutputFingerprint,
 	METRIC_CLASS,
 	type OriginPlaylistCursor,
 	type OriginPublishState,
@@ -112,31 +111,6 @@ export type OriginObserverDeps = {
 	emitEvent?: EmitProductEvent;
 	now?: () => Date;
 };
-
-function fingerprintDestination(
-	credential: Pick<BrowserCredential, "provider" | "config">,
-	credentialId: string,
-	bucket: string,
-): string {
-	const { provider, config } = credential;
-	const addressing = bucketAddressing(provider, config);
-	if (!addressing) {
-		throw new UnsupportedBrowseError(
-			"Storage provider has no addressable buckets",
-		);
-	}
-	return createHash("sha256")
-		.update(
-			JSON.stringify([
-				provider,
-				credentialId,
-				new URL(addressing.origin).origin,
-				addressing.pathStyle,
-				bucket,
-			]),
-		)
-		.digest("hex");
-}
 
 /**
  * Bounded read that reports whether the cap was reached (MODERATE-1,
@@ -453,11 +427,16 @@ export function createOriginObserver(deps: OriginObserverDeps) {
 					continue;
 				}
 				const storageCredential = credential as BrowserCredential;
-				destination = fingerprintDestination(
+				const fingerprint = liveOutputFingerprint(
 					storageCredential,
 					output.credentialId,
 					bucket,
 				);
+				if (!fingerprint)
+					throw new UnsupportedBrowseError(
+						"Storage provider has no addressable buckets",
+					);
+				destination = fingerprint;
 				browser = createBrowserForCredential(storageCredential, {
 					readTimeoutMs: PLAYLIST_TIMEOUT_MS,
 				});

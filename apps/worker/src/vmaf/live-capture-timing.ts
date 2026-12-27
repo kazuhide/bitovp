@@ -22,6 +22,8 @@ export type CaptureTiming = {
 	versionVerified: boolean;
 	ptsStartSec?: number;
 	ptsEndSec?: number;
+	/** DASH presentation seconds = raw media PTS + Period start - PTO/timescale. */
+	presentationShiftSec?: number;
 	commonStartSec?: number;
 	commonEndSec?: number;
 	commonDurationSec: number;
@@ -134,8 +136,10 @@ export async function measurePresentation(
 
 /** A manifest can further restrict the contiguous, measured video run. */
 export type CaptureCoverage = {
+	empty?: boolean;
 	start?: number;
 	end?: number;
+	presentationShiftSec?: number;
 	epochs: Map<string, string>;
 };
 
@@ -153,6 +157,7 @@ export function sealCaptureTiming(
 			continue;
 		}
 		const t = clip.selection.timing;
+		if (coverage.get(key)?.empty) reasons.add("capture-hls-gap");
 		for (const reason of t.reasons) reasons.add(reason);
 		if (!t.versionVerified) reasons.add("capture-version-unknown");
 		if (clip.selection.mode !== "window") reasons.add("capture-tail-fallback");
@@ -167,16 +172,26 @@ export function sealCaptureTiming(
 				reasons.add("capture-epoch-mismatch");
 			epochs.set(manifest, epoch);
 		}
-		start = Math.max(start, t.ptsStartSec, bound?.start ?? -Infinity);
-		end = Math.min(end, t.ptsEndSec, bound?.end ?? Infinity);
+		const shift = bound?.presentationShiftSec ?? 0;
+		if (shift) t.presentationShiftSec = shift;
+		start = Math.max(
+			start,
+			Math.max(t.ptsStartSec, bound?.start ?? -Infinity) + shift,
+		);
+		end = Math.min(end, Math.min(t.ptsEndSec, bound?.end ?? Infinity) + shift);
 	}
-	const disjoint = !reasons.size && end <= start;
+	// Missing version or wall-clock evidence cannot turn non-overlapping
+	// presentation intervals back into a usable full-window estimate.
+	const disjoint = reasons.has("capture-hls-gap") || end <= start;
 	if (disjoint) reasons.add("capture-disjoint");
 	for (const clip of results.values()) {
 		if (clip instanceof Error) continue;
 		const t = clip.selection.timing;
 		t.reasons = [...reasons];
 		t.disjoint = disjoint;
+		if (!disjoint && t.ptsStartSec !== undefined && t.ptsEndSec !== undefined) {
+			clip.alignmentWindow = { start, end };
+		}
 		if (
 			!reasons.size &&
 			t.ptsStartSec !== undefined &&
@@ -191,6 +206,30 @@ export function sealCaptureTiming(
 	}
 }
 
+/** Map a measured presentation interval to complete signature-grid frames. */
+function gridRange(
+	t: CaptureTiming,
+	startSec: number,
+	endSec: number,
+	fps: number,
+	frames: number,
+) {
+	if (
+		t.ptsStartSec === undefined ||
+		t.ptsEndSec === undefined ||
+		!Number.isFinite(fps) ||
+		fps <= 0 ||
+		Math.abs((t.ptsEndSec - t.ptsStartSec) * fps - frames) > 0.501
+	)
+		return null;
+	const origin = t.ptsStartSec + (t.presentationShiftSec ?? 0);
+	// Only absorb the six decimal places of ffprobe timestamps.
+	return {
+		start: Math.max(0, Math.ceil((startSec - origin - 0.000002) * fps)),
+		end: Math.min(frames, Math.floor((endSec - origin + 0.000002) * fps)),
+	};
+}
+
 /** A frame is eligible only when its entire signature-grid interval is shared. */
 export function liveCaptureMask(
 	selection: CaptureSelection,
@@ -202,30 +241,20 @@ export function liveCaptureMask(
 	const reasons = t ? [...t.reasons] : ["capture-timing-unknown"];
 	if (
 		t?.comparable &&
-		t.ptsStartSec !== undefined &&
-		t.ptsEndSec !== undefined &&
 		t.commonStartSec !== undefined &&
 		t.commonEndSec !== undefined
 	) {
-		if (
-			!Number.isFinite(fps) ||
-			fps <= 0 ||
-			Math.abs((t.ptsEndSec - t.ptsStartSec) * fps - distortedFrames) > 0.501
-		) {
-			reasons.push("capture-grid-mismatch");
-		} else {
-			// Only absorb the six decimal places of ffprobe timestamps.
-			const first = Math.max(
-				0,
-				Math.ceil((t.commonStartSec - t.ptsStartSec - 0.000002) * fps),
-			);
-			const last = Math.min(
-				distortedFrames,
-				Math.floor((t.commonEndSec - t.ptsStartSec + 0.000002) * fps),
-			);
-			if (last > first) include.fill(true, first, last);
-			else reasons.push("capture-no-complete-frame");
-		}
+		const range = gridRange(
+			t,
+			t.commonStartSec,
+			t.commonEndSec,
+			fps,
+			distortedFrames,
+		);
+		if (!range) reasons.push("capture-grid-mismatch");
+		else if (range.end <= range.start)
+			reasons.push("capture-no-complete-frame");
+		else include.fill(true, range.start, range.end);
 	}
 	const comparable = include.some(Boolean);
 	return {
@@ -236,4 +265,30 @@ export function liveCaptureMask(
 		include,
 		reasons,
 	};
+}
+
+/** Match only frames in the retained presentation interval. Preserve original
+ * output indices so loop offsets, the reference build and the stored mask agree. */
+export function liveAlignmentGrid(
+	clip: CapturedClip,
+	fps: number,
+	frames: number,
+) {
+	const timing = clip.selection.timing;
+	const bounds = clip.alignmentWindow;
+	const empty = { activeRange: { start: 0, end: 0 }, boundaries: [] };
+	if (timing.disjoint) return empty;
+	if (!bounds || timing.ptsStartSec === undefined)
+		return { activeRange: { start: 0, end: frames } };
+	// Keep proven restrictions even when other evidence blocks comparison.
+	const range = gridRange(timing, bounds.start, bounds.end, fps, frames);
+	if (!range || range.end <= range.start) return empty;
+	const { start, end } = range;
+	const origin = timing.ptsStartSec;
+	const boundaries = clip.objects.flatMap((object) => {
+		if (object.ptsStartSec === undefined) return [];
+		const i = Math.round((object.ptsStartSec - origin) * fps);
+		return i > start && i < end ? [i] : [];
+	});
+	return { activeRange: { start, end }, boundaries };
 }

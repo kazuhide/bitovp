@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { liveVmafSourceReceipt, type Prisma } from "@bitovp/db";
+import {
+	enumerateLiveCaptureTargets,
+	historicalLiveChannelPlanSchema,
+	liveOutputFingerprint,
+	vmafSourceFor,
+} from "@bitovp/core";
+import {
+	liveVmafPushProof,
+	liveVmafSourceReceipt,
+	type Prisma,
+} from "@bitovp/db";
 
 export const LIVE_FIXTURE_FEEDER = "00000000-0000-4000-8000-0000000000f1";
 /** Model one successful first push, followed by admission, before any re-air. */
@@ -25,7 +35,10 @@ export function liveSourceFixture({
 		liveChannelId,
 		status: "RUNNING",
 		bitmovinEncodingId: "encoder-A",
+		encoderIp: "203.0.113.7",
+		streamKey: "abcde",
 		createdAt: at(200),
+		originObservation: null,
 		...(runIdentity ?? {
 			id: "00000000-0000-4000-8000-0000000000e1",
 			seq: 1,
@@ -39,6 +52,10 @@ export function liveSourceFixture({
 		liveChannelRunId: run.id,
 		status: "PUSHING",
 		protocol: protocol ?? "RTMP",
+		target:
+			protocol === "SRT_CALLER"
+				? { host: run.encoderIp, port: 2088 }
+				: { url: `rtmp://${run.encoderIp}/live`, streamKey: run.streamKey },
 		playbackMode: "LOOP",
 		ownerId: "worker-A",
 		ownerLeaseAt: at(5),
@@ -85,6 +102,31 @@ export function liveSourceFixture({
 			normalise: (loopProfile?.normalise ?? null) as Prisma.JsonValue,
 		},
 	};
+	function bindPush() {
+		const loop =
+			(feeder.loopProfile as { normalizer?: { loopSha256?: string } } | null)
+				?.normalizer?.loopSha256 ?? null;
+		if (!run.bitmovinEncodingId || !feeder.sourceSha256)
+			throw Error("missing fixture push");
+		(attempt.codecDecision as Record<string, unknown>).liveVmafPushV1 =
+			liveVmafPushProof(
+				feeder,
+				run.bitmovinEncodingId,
+				{
+					size: Number(feeder.sourceSize),
+					...(feeder.sourceEtag ? { etag: feeder.sourceEtag } : {}),
+					...(feeder.sourceVersionId
+						? { versionId: feeder.sourceVersionId }
+						: {}),
+					...(feeder.sourceGeneration
+						? { generation: feeder.sourceGeneration }
+						: {}),
+				},
+				feeder.sourceSha256,
+				loop,
+			);
+	}
+	bindPush();
 	const channel = {
 		id: liveChannelId,
 		organizationId,
@@ -92,7 +134,49 @@ export function liveSourceFixture({
 		bitmovinEncodingId: run.bitmovinEncodingId,
 		plan,
 	};
-	const receipt = () => liveVmafSourceReceipt({ run, plan }, feeder, attempt);
+	const kinds = (plan as { outputs?: { kind: string }[] } | null)?.outputs?.map(
+		(o) => o.kind,
+	);
+	const output = {
+		id: "00000000-0000-4000-8000-000000000002",
+		organizationId,
+		updatedAt: at(300),
+		...(kinds?.includes("GENERIC_S3")
+			? {
+					provider: "GENERIC_S3" as const,
+					config: { host: "origin-a.invalid" },
+				}
+			: kinds?.includes("AZURE")
+				? {
+						provider: "AZURE_BLOB" as const,
+						config: { accountName: "originone" },
+					}
+				: { provider: "AWS_S3" as const, config: { region: "us-east-1" } }),
+	};
+	const credential = { findMany: async () => [output] };
+	const receipt = () => {
+		const parsed = historicalLiveChannelPlanSchema.safeParse(plan);
+		const keys = new Set(
+			parsed.success
+				? enumerateLiveCaptureTargets(parsed.data).map((t) => t.outputKey)
+				: [],
+		);
+		const outputs = parsed.success
+			? parsed.data.outputs.flatMap((o) => {
+					if (!keys.has(o.key)) return [];
+					const location = vmafSourceFor(o);
+					if (!location.streamable) return [];
+					const fingerprint = liveOutputFingerprint(
+						output,
+						location.credentialId,
+						location.bucket,
+					);
+					if (!fingerprint) throw Error("missing output in test fixture");
+					return [{ outputKey: o.key, fingerprint }];
+				})
+			: [];
+		return liveVmafSourceReceipt({ run, plan, outputs }, feeder, attempt);
+	};
 	const job = {
 		organizationId,
 		createdAt: at(10),
@@ -116,5 +200,16 @@ export function liveSourceFixture({
 		attempt.endedAt = at(3);
 		run.status = "STOPPED";
 	}
-	return { run, feeder, attempt, channel, job, stop, receipt };
+	return {
+		run,
+		feeder,
+		attempt,
+		channel,
+		job,
+		stop,
+		receipt,
+		bindPush,
+		output,
+		credential,
+	};
 }

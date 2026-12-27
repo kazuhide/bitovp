@@ -189,6 +189,10 @@ export function createDemoQualityRoutes(
 			if (index < 0) return error(404, "Rendition not found.");
 			report.results.splice(index + 1);
 			report.results.splice(0, index);
+			if (report.liveResults)
+				report.liveResults = report.liveResults.filter(
+					(row) => row.id === result,
+				);
 		}
 		return url.searchParams.get("format") === "csv"
 			? reportCsv(report)

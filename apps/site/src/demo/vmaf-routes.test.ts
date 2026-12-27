@@ -228,6 +228,32 @@ it("turns a Live capture into a report with timing rather than a linked VOD", as
 		encodingJobId: null,
 		status: "FINISHED",
 	});
+	expect(report.liveResults).toHaveLength(report.results.length);
+	const row = report.liveResults[0];
+	expect(row.scoring).toMatchObject({
+		status: "comparable",
+		included: 240,
+		missing: 0,
+	});
+	expect(row.diagnosticFrames[0]).toMatchObject({
+		included: true,
+		reason: "included",
+	});
+	const list = new URL(path, url);
+	const summary = (
+		await (await routes.route(new Request(list), list))?.json()
+	)?.items.find((job: { id: string }) => job.id === id);
+	expect(summary.liveResults[0]).toEqual({
+		...summary.renditionMeans[0],
+		scoring: row.scoring,
+	});
+	const single = new URL(`${url.href}/export?result=${row.id}`);
+	const exported = await (
+		await routes.route(new Request(single), single)
+	)?.json();
+	expect(exported.liveResults.map((r: { id: string }) => r.id)).toEqual([
+		row.id,
+	]);
 	expect(report.results[0].comparison.pairs).toEqual({});
 	expect(report.results[0].live).toMatchObject({
 		fps: 24,

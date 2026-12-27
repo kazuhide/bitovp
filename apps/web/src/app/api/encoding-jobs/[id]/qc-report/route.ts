@@ -24,6 +24,12 @@ import {
 import { getServerContext } from "@/lib/server/context";
 import { publicFileQcEncodingError } from "@/lib/server/file-qc";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
+import {
+	commonReference,
+	measuredRendition,
+	measurementOf,
+	rowReference,
+} from "@/lib/server/vmaf-comparison";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -91,6 +97,7 @@ type ReportRendition = {
 	height: number | null;
 	bitrate: number | null;
 	/** reference-height ÷ rendition-height, when both are known (#42). */
+	reference: { width?: number; height?: number; fps?: number } | null;
 	upscale: number | null;
 	pooled: {
 		mean: number | null;
@@ -185,6 +192,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 		 * it just is not the gate's evidence.
 		 */
 		const MEASUREMENT_FIELDS = {
+			totalUnits: true,
 			id: true,
 			model: true,
 			scoringVersion: true,
@@ -278,20 +286,18 @@ export async function GET(req: Request, { params }: RouteParams) {
 
 		const bandingOnly = isBandingOnly(vmaf?.params);
 		const bandingEnabled = hasBanding(vmaf?.params);
-		const reference = bandingOnly
-			? undefined
-			: (
-					(vmaf?.params ?? {}) as {
-						reference?: { width?: number; height?: number };
-					}
-				).reference;
+		const reference = !bandingOnly && vmaf ? commonReference(vmaf) : null;
 		const renditions: ReportRendition[] = (vmaf?.results ?? []).map(
 			(result, index) => {
-				const ref = result.renditionRef as StoredRenditionRef;
+				const ref = measuredRendition(
+					result,
+					result.renditionRef as StoredRenditionRef,
+				);
 				const pooled = result.pooled as PooledJson;
+				const rowRef = !bandingOnly && vmaf ? rowReference(vmaf, result) : null;
 				const terms = comparisonContext({
 					renditionHeight: ref.height ?? undefined,
-					referenceHeight: reference?.height ?? undefined,
+					referenceHeight: rowRef?.height ?? undefined,
 				});
 				return {
 					...(bandingEnabled
@@ -315,6 +321,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 					variant: ref.perTitleVariant ?? null,
 					height: ref.height ?? null,
 					bitrate: ref.bitrate ?? null,
+					reference: rowRef,
 					upscale:
 						terms.kind === "cross-resolution" || terms.kind === "native"
 							? round(terms.upscale)
@@ -421,8 +428,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 			});
 		}
 		if (format === "csv") {
+			const withReference =
+				!bandingOnly && vmaf?.results.some((row) => measurementOf(row));
 			const lines = [
-				"rendition,variant,height,bitrate,upscale,vmafMean,vmafHarmonicMean,vmafLow1Percent,vmafMin,vmafMax,psnrMean",
+				"rendition,variant,height,bitrate,upscale,vmafMean,vmafHarmonicMean,vmafLow1Percent,vmafMin,vmafMax,psnrMean" +
+					(withReference ? ",referenceWidth,referenceHeight,referenceFps" : ""),
 			];
 			for (const r of renditions) {
 				lines.push(
@@ -438,6 +448,13 @@ export async function GET(req: Request, { params }: RouteParams) {
 						r.pooled.min ?? "",
 						r.pooled.max ?? "",
 						r.pooled.psnrMean ?? "",
+						...(withReference
+							? [
+									r.reference?.width ?? "",
+									r.reference?.height ?? "",
+									r.reference?.fps ?? "",
+								]
+							: []),
 					].join(","),
 				);
 			}
@@ -710,6 +727,7 @@ function reportHtml(report: Report): string {
 					: ""
 			}</td>
 <td class="num">${num(r.height) ?? "—"}</td>
+<td class="num">${r.reference?.width && r.reference.height ? `${r.reference.width}×${r.reference.height}` : "—"}</td>
 <td class="num">${num(r.bitrate) ? Math.round((num(r.bitrate) as number) / 1000) : "—"}</td>
 <td class="num">${r.upscale === null ? "—" : `${r.upscale}×`}</td>
 <td class="num">${r.pooled.mean ?? "—"}</td>
@@ -812,7 +830,7 @@ ${report.measurement.error ? `<dt>Measurement error</dt><dd class="fail">${esc(r
 ${
 	report.renditions.length > 0 && report.measurement?.kind !== "BANDING"
 		? `<table>
-<thead><tr><th>Rendition</th><th class="num">Height</th><th class="num">kbps</th><th class="num">Upscale</th><th class="num">VMAF mean</th><th class="num">Harmonic</th><th class="num">1% low</th><th class="num">Min</th><th class="num">PSNR</th></tr></thead>
+<thead><tr><th>Rendition</th><th class="num">Height</th><th class="num">Reference</th><th class="num">kbps</th><th class="num">Upscale</th><th class="num">VMAF mean</th><th class="num">Harmonic</th><th class="num">1% low</th><th class="num">Min</th><th class="num">PSNR</th></tr></thead>
 <tbody>
 ${rows}
 </tbody>

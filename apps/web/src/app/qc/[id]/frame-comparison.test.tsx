@@ -29,6 +29,16 @@ const results: VmafResultDetail[] = [3, 1, 2].map((n) => ({
 	frames,
 	frameCount: 241,
 	preview: { url: `/api/media/r${n}` },
+	comparison: {
+		version: 2,
+		reference: null,
+		clock: { fps: 24, startSeconds: 0, frameCount: 241 },
+		pairs: {
+			r1: { sync: true, rank: true, reason: "MATCH" },
+			r2: { sync: true, rank: true, reason: "MATCH" },
+			r3: { sync: true, rank: true, reason: "MATCH" },
+		},
+	},
 }));
 afterEach(() => {
 	cleanup();
@@ -136,13 +146,69 @@ describe("FrameComparison", () => {
 		["VOD", undefined],
 	] as const)("does not guess a preview for %s / missing clock", (mode, fps) => {
 		const { container } = renderWithQuery(
-			<FrameComparison results={results} fps={fps} mode={mode} />,
+			<FrameComparison
+				results={results.map((r) => ({ ...r, comparison: undefined }))}
+				fps={fps}
+				mode={mode}
+			/>,
 			"en",
 		);
 		expect(
 			screen.getByRole("button", { name: "Open comparison preview" }),
 		).toBeDisabled();
 		expect(container.querySelectorAll("video")).toHaveLength(0);
+	});
+	it("seeks by the selected row clock with no job rate and never syncs unrelated rows", async () => {
+		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+		const data = results.map((row) => ({
+			...row,
+			comparison: {
+				version: 2 as const,
+				clock: { fps: 30, startSeconds: 0, frameCount: 241 },
+				reference: { width: 3840, height: 2160 },
+				pairs: {},
+			},
+		}));
+		const { container } = renderWithQuery(
+			<FrameComparison results={data} mode="VOD" />,
+			"en",
+		);
+		const user = userEvent.setup();
+		await user.click(
+			screen.getByRole("button", { name: "Open comparison preview" }),
+		);
+		expect(container.querySelectorAll("video[controls]")).toHaveLength(2);
+		expect(screen.queryByRole("button", { name: "Play both" })).toBeNull();
+		await user.selectOptions(
+			screen.getByRole("combobox", { name: "Rendition B" }),
+			"",
+		);
+		const video = container.querySelector("video") as HTMLVideoElement;
+		Object.defineProperty(video, "readyState", { value: 4 });
+		fireEvent.loadedMetadata(video);
+		await user.click(screen.getByRole("button", { name: "Chart frame 48" }));
+		expect(video.currentTime).toBeCloseTo(48.5 / 30);
+	});
+	it("offers independent playback when the object is pinned but its clock is missing", async () => {
+		const data = results.map((row) => ({
+			...row,
+			comparison: {
+				version: 2 as const,
+				clock: null,
+				reference: null,
+				pairs: {},
+			},
+		}));
+		const { container } = renderWithQuery(
+			<FrameComparison results={data} mode="VOD" />,
+			"en",
+		);
+		await userEvent
+			.setup()
+			.click(screen.getByRole("button", { name: "Open comparison preview" }));
+		expect(container.querySelectorAll("video[controls]")).toHaveLength(2);
+		expect(screen.queryByRole("spinbutton")).toBeNull();
 	});
 	it("retains decoders as playback updates the chart and pauses both on error", async () => {
 		const pause = vi

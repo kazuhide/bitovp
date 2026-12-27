@@ -158,6 +158,12 @@ export function VmafContextBanner({
 		}))
 		.filter((r) => r.verdict.degenerate);
 
+	const comparable = results.every((row) =>
+		results.every(
+			(peer) =>
+				row.id === peer.id || row.comparison?.pairs[peer.id]?.rank === true,
+		),
+	);
 	const separation = ladderSeparation(
 		results.map((r, i) => ({
 			label: renditionLabel(r.renditionRef, i),
@@ -202,7 +208,7 @@ export function VmafContextBanner({
 				</p>
 			) : null}
 
-			{!separation.separated ? (
+			{comparable && !separation.separated ? (
 				<p className="rounded-md border border-amber-900 bg-amber-950/20 px-3 py-2 text-amber-300 text-xs">
 					<span className="font-medium">{t("qc.ladderFlatBadge")}</span>
 					{" — "}

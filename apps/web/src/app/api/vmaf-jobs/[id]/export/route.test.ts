@@ -67,6 +67,58 @@ beforeEach(() => {
 });
 
 describe("GET /api/vmaf-jobs/[id]/export", () => {
+	it("exports each measured reference and exact frame center without copying it to an unknown row", async () => {
+		const job = jobWithTwoRenditions();
+		const first = job.results[0];
+		if (!first) throw new Error("Missing fixture");
+		Object.assign(first, {
+			provenance: {
+				reference: { sha256: "private" },
+				rowEvidence: {
+					version: 2,
+					width: 3840,
+					height: 2160,
+					color: null,
+					model: job.model,
+					scoringVersion: 3,
+					clock: {
+						num: 1,
+						den: 30,
+						origin: 7,
+						start: 10,
+						end: 13,
+						stride: 1,
+						runs: [{ first: 0, count: 3 }],
+					},
+				},
+			},
+		});
+		const read = async (format: string) => {
+			findUnique.mockResolvedValueOnce(job);
+			return GET(
+				new Request(
+					`http://test/api/vmaf-jobs/${JOB_ID}/export?format=${format}`,
+				),
+				params(),
+			);
+		};
+		const csv = await (await read("csv")).text();
+		expect(csv.split("\n")[1]).toBe(
+			`360p,0,90,,3840,2160,30,${0.1 + 0.5 / 30}`,
+		);
+		expect(csv.split("\n").at(-1)).toBe("720p,1,96,,,,,");
+		const json = await (await read("json")).json();
+		expect(json.renditions[0].reference).toEqual({
+			width: 3840,
+			height: 2160,
+			fps: 30,
+		});
+		expect(json.renditions[0].frames[0].frameCenterSeconds).toBeCloseTo(
+			3.5 / 30,
+		);
+		expect(json.renditions[1].reference).toBeNull();
+		expect(JSON.stringify(json)).not.toContain("private");
+	});
 	it("selects and exports safe local execution metadata without private provenance", async () => {
 		const localExecution = {
 			version: 1,

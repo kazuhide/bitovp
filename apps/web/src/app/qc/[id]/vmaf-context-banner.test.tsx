@@ -269,12 +269,32 @@ describe("VmafContextBanner", () => {
 		expect(screen.getByText(/cannot be stated/)).toBeInTheDocument();
 	});
 
-	it("flags a ladder whose doubled bitrate changed nothing", () => {
+	it("does not compare the steps of an unverified legacy ladder", () => {
 		renderLocalized(
 			<VmafContextBanner
 				results={[
-					healthyResult(360, 300_000, 42.0),
+					healthyResult(360, 300_000, 42),
 					healthyResult(540, 600_000, 42.2),
+				]}
+			/>,
+		);
+		expect(screen.queryByText(/Ladder did not separate/)).toBeNull();
+	});
+	it("flags a ladder whose doubled bitrate changed nothing", () => {
+		const matched = {
+			version: 2 as const,
+			clock: { fps: 24, frameCount: 200, startSeconds: 0 },
+			reference: { width: 1920, height: 1080 },
+			pairs: {
+				"h-360": { sync: true, rank: true, reason: "MATCH" as const },
+				"h-540": { sync: true, rank: true, reason: "MATCH" as const },
+			},
+		};
+		renderLocalized(
+			<VmafContextBanner
+				results={[
+					{ ...healthyResult(360, 300_000, 42.0), comparison: matched },
+					{ ...healthyResult(540, 600_000, 42.2), comparison: matched },
 				]}
 				model="vmaf_v0.6.1"
 				referenceHeight={1080}

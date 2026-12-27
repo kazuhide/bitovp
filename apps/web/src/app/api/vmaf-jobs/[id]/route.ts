@@ -28,13 +28,20 @@ import { deleteVmafJobLocally } from "@/lib/server/delete-jobs";
 import { requireQcVmafEnabled } from "@/lib/server/feature-flags";
 import { invalidIdResponse, jsonError, routeError } from "@/lib/server/http";
 import {
+	commonReference,
+	measuredRendition,
+	measurementOf,
+	pairDecision,
+	publicClock,
+	rowReference,
+	sampleCheck,
+} from "@/lib/server/vmaf-comparison";
+import { checkedPreview } from "@/lib/server/vmaf-eligibility";
+import {
 	downsampleBandingFrameBlob,
 	readVmafChartData,
 } from "@/lib/server/vmaf-frames";
-import {
-	bandingPreviewDescriptor,
-	previewDescriptor,
-} from "@/lib/server/vmaf-preview";
+import { bandingPreviewDescriptor } from "@/lib/server/vmaf-preview";
 import { requiredForQc } from "@/lib/server/vmaf-retention";
 import { needsAzureAccountCheck } from "@/lib/vod-azure-outputs";
 
@@ -56,28 +63,6 @@ function subsampleOf(params: unknown): number | null {
 	return typeof value === "number" && Number.isInteger(value) && value > 1
 		? value
 		: null;
-}
-
-/** `params.reference`, when a worker recorded it; null otherwise. */
-function referenceOf(
-	params: unknown,
-): { width?: number; height?: number; fps?: number } | null {
-	if (typeof params !== "object" || params === null) {
-		return null;
-	}
-	const reference = (params as { reference?: unknown }).reference;
-	if (typeof reference !== "object" || reference === null) {
-		return null;
-	}
-	const num = (x: unknown): number | undefined =>
-		typeof x === "number" && Number.isFinite(x) ? x : undefined;
-	const r = reference as { width?: unknown; height?: unknown; fps?: unknown };
-	const out = {
-		...(num(r.width) !== undefined ? { width: num(r.width) as number } : {}),
-		...(num(r.height) !== undefined ? { height: num(r.height) as number } : {}),
-		...(num(r.fps) !== undefined ? { fps: num(r.fps) as number } : {}),
-	};
-	return Object.keys(out).length > 0 ? out : null;
 }
 
 import {
@@ -161,6 +146,94 @@ export async function GET(req: Request, { params }: RouteParams) {
 						).catch(() => new Map<string, string>()),
 					}
 				: job;
+		// A separate cache contract prevents old tabs receiving synchronized media.
+		const v2 = req.headers.get("x-bitovp-vmaf") === "2";
+		const ids = [
+			...new Set(
+				(req.headers.get("x-bitovp-compare-jobs") ?? "")
+					.split(",")
+					.filter((x) => x && x !== id),
+			),
+		];
+		if (v2 && (ids.length > 5 || ids.some((x) => invalidIdResponse(x))))
+			return jsonError(400, "Invalid comparison scope");
+		const canCompare =
+			v2 &&
+			!bandingOnly &&
+			job.mode === "VOD" &&
+			job.status === "FINISHED" &&
+			process.env.BITOVP_DISABLE_VMAF_COMPARISON !== "1";
+		const peers =
+			canCompare && ids.length
+				? await ctx.prisma.vmafJob.findMany({
+						where: {
+							id: { in: ids },
+							organizationId: requestOrganizationId(ctx),
+							mode: "VOD",
+							status: "FINISHED",
+						},
+						select: {
+							id: true,
+							model: true,
+							scoringVersion: true,
+							results: { take: 128, select: { id: true, provenance: true } },
+						},
+					})
+				: [];
+		const entries = (report: {
+			model: string;
+			scoringVersion: number;
+			results: { id: string; provenance: unknown }[];
+		}) =>
+			report.results.slice(0, 128).map((item) => {
+				const e = measurementOf(item);
+				return {
+					id: item.id,
+					measurement:
+						e &&
+						e.model === report.model &&
+						e.scoringVersion === report.scoringVersion
+							? e
+							: null,
+				};
+			});
+		const comparisonRows = canCompare
+			? [...entries(job), ...peers.flatMap(entries)]
+			: [];
+		const measured = new Map(
+			comparisonRows.map((row) => [row.id, row.measurement]),
+		);
+		// Do not make later rows' eligibility depend on the time spent decoding
+		// earlier charts. Bound simultaneous storage requests across the report.
+		const previews = new Map<
+			string,
+			Awaited<ReturnType<typeof checkedPreview>>
+		>();
+		if (v2 && !bandingOnly) {
+			const pending = job.results.values();
+			await Promise.all(
+				Array.from({ length: Math.min(job.results.length, 4) }, async () => {
+					for (const r of pending) {
+						req.signal.throwIfAborted();
+						const signal = AbortSignal.any([
+							req.signal,
+							AbortSignal.timeout(6000),
+						]);
+						previews.set(
+							r.id,
+							await checkedPreview(
+								ctx,
+								signal,
+								id,
+								previewJob,
+								r,
+								requestOrganizationId(ctx),
+							),
+						);
+					}
+				}),
+			);
+		}
 		for (const r of job.results) {
 			req.signal.throwIfAborted();
 			const stored = await ctx.prisma.vmafResult.findFirst({
@@ -169,9 +242,16 @@ export async function GET(req: Request, { params }: RouteParams) {
 			});
 			req.signal.throwIfAborted();
 			if (!stored) throw new Error("VMAF result is no longer available");
+			const evidence = v2 && !bandingOnly ? measurementOf(r) : null;
+			const check = sampleCheck(evidence);
 			const series =
 				!bandingOnly && stored.framesGzip
-					? await readVmafChartData(stored.framesGzip, undefined, req.signal)
+					? await readVmafChartData(
+							stored.framesGzip,
+							undefined,
+							req.signal,
+							evidence?.clock ? check.observe : undefined,
+						)
 					: { frames: [], frameCount: 0, distribution: null };
 			// LIVE results carry the PR6a alignment block in pooled.live; lift it
 			// out so the report can render the live panels (VOD pooled has no live).
@@ -218,6 +298,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 				});
 				continue;
 			}
+			if (!check.valid()) measured.set(r.id, null);
 			const pooledRaw = r.pooled as PooledMetrics & {
 				live?: LiveReportMetadata;
 				banding?: unknown;
@@ -235,7 +316,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			const hlsSource = publicHlsQcEvidenceOf(r.provenance);
 			results.push({
 				id: r.id,
-				renditionRef: r.renditionRef as RenditionRef,
+				renditionRef: measuredRendition(r, r.renditionRef as RenditionRef),
 				pooled: {
 					...pooled,
 					...(bandingPooled ? { banding: bandingPooled } : {}),
@@ -244,12 +325,17 @@ export async function GET(req: Request, { params }: RouteParams) {
 				frames: series.frames,
 				frameCount: series.frameCount,
 				distribution: series.distribution,
-				preview: previewDescriptor(
-					id,
-					previewJob,
-					r,
-					requestOrganizationId(ctx),
-				),
+				preview: previews.get(r.id) ?? { unavailableReason: "RELOAD_REQUIRED" },
+				...(v2
+					? {
+							comparison: {
+								version: 2 as const,
+								reference: rowReference(job, r),
+								clock: check.valid() ? publicClock(evidence) : null,
+								pairs: {},
+							},
+						}
+					: {}),
 				...(localExecution ? { localExecution } : {}),
 				...(referencePreparation ? { referencePreparation } : {}),
 				...(hdrMeasurement ? { hdrMeasurement } : {}),
@@ -258,6 +344,18 @@ export async function GET(req: Request, { params }: RouteParams) {
 			});
 		}
 
+		// Both detail responses must agree before a cross-report comparison is
+		// offered. Each endpoint has inspected its own full series, never the peer's.
+		for (const r of results) {
+			if (!r.comparison || !measured.has(r.id)) continue;
+			for (const other of comparisonRows) {
+				if (other.id !== r.id)
+					r.comparison.pairs[other.id] = pairDecision(
+						measured.get(r.id) ?? null,
+						measured.get(other.id) ?? null,
+					);
+			}
+		}
 		const execution =
 			vmafExecutionSchema.safeParse(
 				typeof job.params === "object" &&
@@ -305,11 +403,8 @@ export async function GET(req: Request, { params }: RouteParams) {
 			concurrency: job.concurrency,
 			createdAt: job.createdAt.toISOString(),
 			updatedAt: job.updatedAt.toISOString(),
-			// The worker records the SOURCE geometry in `params.reference` (no migration:
-			// the column already existed and was empty). Read defensively — jobs written
-			// before that existed carry `{}`, and the report says so rather than guessing
-			// an upscale factor.
-			reference: referenceOf(job.params),
+			// A common heading requires agreement across every returned row.
+			reference: commonReference(job),
 		};
 		const payload: QcJobDetail = bandingOnly
 			? {
@@ -328,7 +423,12 @@ export async function GET(req: Request, { params }: RouteParams) {
 					...(bandingEnabled ? { banding: true } : {}),
 					results,
 				};
-		return NextResponse.json(payload);
+		return NextResponse.json(payload, {
+			headers: {
+				"Cache-Control": "private, no-store",
+				Vary: "x-bitovp-vmaf, x-bitovp-compare-jobs",
+			},
+		});
 	} catch (err) {
 		return routeError(err);
 	}

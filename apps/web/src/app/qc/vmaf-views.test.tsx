@@ -143,6 +143,12 @@ describe("VmafReport", () => {
 				{
 					...result,
 					preview: { url: "/vmaf.mp4" },
+					comparison: {
+						version: 2,
+						clock: { fps: 24, startSeconds: 0, frameCount: 2 },
+						reference: null,
+						pairs: {},
+					},
 					localExecution: {
 						version: 1,
 						selection: { requested: "AUTO", reason: "GPU_PAIR_FRAME_TIMES" },

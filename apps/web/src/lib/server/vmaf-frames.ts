@@ -248,6 +248,7 @@ export async function readVmafChartData(
 	blob: Uint8Array,
 	cap: number = DOWNSAMPLE_CAP,
 	signal?: AbortSignal,
+	observePosition?: (frameNum: number) => void,
 ): Promise<{
 	frames: ChartFrame[];
 	frameCount: number;
@@ -261,6 +262,7 @@ export async function readVmafChartData(
 	for await (const frame of iterateFrames(blob, signal)) {
 		if (typeof frame.vmaf !== "number" || !Number.isFinite(frame.vmaf))
 			throw new Error("Invalid persisted VMAF score");
+		observePosition?.(frame.frameNum);
 		frameCount++;
 		min = Math.min(min, frame.vmaf);
 		max = Math.max(max, frame.vmaf);

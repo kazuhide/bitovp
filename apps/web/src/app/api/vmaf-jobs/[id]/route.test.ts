@@ -13,6 +13,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hdrMeasurementFixture } from "@/test/hdr-measurement";
 import { referencePreparationEvidence } from "@/test/vmaf-reference-preparation";
 
+const browser = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/server/storage", () => ({ browserForCredentialId: browser }));
+const compareFindMany = vi.fn();
 const findUnique = vi.fn();
 const credentialFindMany = vi.fn();
 const resultFindFirst = vi.fn(async (args) => {
@@ -46,7 +49,11 @@ vi.mock("@/lib/server/context", () => ({
 			appSetting: {
 				findUnique: async () => ({ value: { qcVmaf: qcVmafEnabled } }),
 			},
-			vmafJob: { findUnique, deleteMany: jobDeleteMany },
+			vmafJob: {
+				findUnique,
+				findMany: compareFindMany,
+				deleteMany: jobDeleteMany,
+			},
 			credential: { findMany: credentialFindMany },
 			vmafResult: { findFirst: resultFindFirst },
 			vmafComputeTask: { findMany: computeFindMany },
@@ -66,8 +73,10 @@ function frames(scores: number[]): VmafFrame[] {
 function gz(f: VmafFrame[]): Buffer {
 	return gzipSync(Buffer.from(JSON.stringify(f), "utf8"));
 }
-function req() {
-	return new Request(`http://test/api/vmaf-jobs/${JOB_ID}`);
+function req(v2 = false) {
+	return new Request(`http://test/api/vmaf-jobs/${JOB_ID}`, {
+		headers: v2 ? { "x-bitovp-vmaf": "2" } : {},
+	});
 }
 function params(id: string) {
 	return { params: Promise.resolve({ id }) };
@@ -241,7 +250,7 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		if (bandingOnly) expect(body.results[0]).not.toHaveProperty("preview");
 		else
 			expect(body.results[0].preview).toEqual({
-				unavailableReason: "MISSING_FPS",
+				unavailableReason: "RELOAD_REQUIRED",
 			});
 	});
 	it("returns full-frame CAMBI evidence with no VMAF model, pooled scores or fabricated frames", async () => {
@@ -509,7 +518,7 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 		const target = enumerateQcTargets(plan)[0];
 		if (!target) throw new Error("Missing fixture target");
 		const resultId = "00000000-0000-4000-8000-0000000000b1";
-		findUnique.mockResolvedValueOnce({
+		const job = {
 			id: JOB_ID,
 			encodingJobId: "00000000-0000-4000-8000-0000000000e1",
 			encodingJob: { name: "test", plan },
@@ -534,14 +543,20 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 					},
 				},
 			],
-		});
-		const res = await GET(req(), params(JOB_ID));
+		};
+
+		const headObject = vi
+			.fn()
+			.mockResolvedValue({ size: 10, etag: '"private-identity"' });
+		browser.mockResolvedValue({ headObject });
+		findUnique.mockResolvedValueOnce(job);
+		const res = await GET(req(true), params(JOB_ID));
 		expect(res.status).toBe(200);
 		const body = await res.json();
 		expect(body.results[0].preview).toEqual(
 			current === "S3" || current === "alpha"
 				? {
-						url: `/api/vmaf-jobs/${JOB_ID}/preview?resultId=${resultId}&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
+						url: `/api/vmaf-jobs/${JOB_ID}/preview?resultId=${resultId}&metric=vmaf2&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
 					}
 				: { unavailableReason: "UNSUPPORTED_SOURCE" },
 		);
@@ -555,6 +570,100 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 				results: { select: { provenance: true } },
 			},
 		});
+		if (current === "S3") {
+			findUnique.mockResolvedValue(job);
+			const old = await (await GET(req(), params(JOB_ID))).json();
+			expect(old.results[0].preview).not.toHaveProperty("url");
+			headObject.mockResolvedValue({ size: 10, etag: '"replacement"' });
+			const replaced = await (await GET(req(true), params(JOB_ID))).json();
+			expect(replaced.results[0].preview).not.toHaveProperty("url");
+		}
+	});
+	it("limits pair eligibility to authorized peers, and verifies recorded samples before offering a clock", async () => {
+		const peer = "00000000-0000-4000-8000-0000000000b1";
+		const row = {
+			id: "r1",
+			renditionRef: { height: 720 },
+			pooled: computePooled(frames([90, 80])),
+			framesGzip: gz(frames([90, 80])),
+			provenance: {
+				reference: {
+					pinned: true,
+					sha256: "d".repeat(64),
+					identity: { versionId: "private-version" },
+				},
+				rowEvidence: {
+					version: 2,
+					width: 3840,
+					height: 2160,
+					outputHeight: 540,
+					model: "test",
+					scoringVersion: 5,
+					color: "bt709",
+					clock: {
+						num: 1,
+						den: 30,
+						origin: 0,
+						start: 0,
+						end: 2,
+						stride: 1,
+						runs: [{ first: 0, count: 2 }],
+					},
+				},
+			},
+		};
+		const job = {
+			id: JOB_ID,
+			model: "test",
+			scoringVersion: 5,
+			mode: "VOD",
+			status: "FINISHED",
+			params: {},
+			createdAt: new Date(),
+			updatedAt: new Date(),
+			results: [row],
+		};
+		findUnique.mockResolvedValue(job);
+		const read = async (ids = peer) => {
+			const r = req(true);
+			r.headers.set("x-bitovp-compare-jobs", ids);
+			return GET(r, params(JOB_ID));
+		};
+		expect((await read("bad-id")).status).toBe(400);
+		expect(compareFindMany).not.toHaveBeenCalled();
+		compareFindMany.mockResolvedValueOnce([]);
+		const a = await (await read()).json();
+		expect(a.results[0].comparison.pairs).toEqual({});
+		expect(a.results[0].renditionRef.height).toBe(540);
+		expect(compareFindMany).toHaveBeenCalledWith(
+			expect.objectContaining({
+				where: {
+					id: { in: [peer] },
+					organizationId: "00000000-0000-4000-8000-000000000001",
+					mode: "VOD",
+					status: "FINISHED",
+				},
+			}),
+		);
+		compareFindMany.mockResolvedValue([
+			{ ...job, id: peer, results: [{ ...row, id: "r2" }] },
+		]);
+		const matched = await (await read()).json();
+		expect(matched.results[0].comparison.pairs.r2).toMatchObject({
+			sync: true,
+			rank: true,
+		});
+		expect(matched.results[0].comparison.clock.fps).toBe(30);
+		expect(JSON.stringify(matched)).not.toMatch(
+			/private-version|dddddddd|provenance/,
+		);
+		row.framesGzip = gz([
+			{ frameNum: 0, vmaf: 90 },
+			{ frameNum: 2, vmaf: 80 },
+		]);
+		const invalid = await (await read()).json();
+		expect(invalid.results[0].comparison.clock).toBeNull();
+		expect(invalid.results[0].comparison.pairs.r2.rank).toBe(false);
 	});
 	it("400s a non-uuid id", async () => {
 		const res = await GET(new Request("http://test/api/vmaf-jobs/nope"), {
@@ -645,7 +754,7 @@ describe("GET /api/vmaf-jobs/[id]", () => {
 
 		// frameCount discloses the true size; frames are downsampled (<= cap).
 		expect(result.frameCount).toBe(20_000);
-		expect(result.preview).toEqual({ unavailableReason: "MISSING_FPS" });
+		expect(result.preview).toEqual({ unavailableReason: "RELOAD_REQUIRED" });
 		expect(result.frames.length).toBeLessThanOrEqual(1500);
 		expect(result.frames.length).toBeGreaterThan(0);
 		expect(result.distribution).toMatchObject({

@@ -147,6 +147,7 @@ import {
 	type ResourceVideo,
 	resourceVideoFromProbe,
 } from "./resource-plan";
+import { vodRowEvidence } from "./row-evidence";
 import { bindWatchReference, type WatchReference } from "./watch-reference";
 
 /**
@@ -997,6 +998,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 		scorerRefusal?: NativePairRefusal,
 		hdrRequest?: { target: HlsQcTarget; referenceColor?: HdrReferenceColor },
 		verifiedReuse?: NativeScoreReuseContext,
+		scoringVersion?: number,
 	): Promise<void> {
 		const runner =
 			execution.backend === "LOCAL"
@@ -1539,6 +1541,22 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 						),
 					),
 				);
+				const evidence = await vodRowEvidence(
+					{
+						geometry,
+						model,
+						scoringVersion,
+						referenceProbe,
+						distortedProbe: resourceProbe?.stdout,
+						stride: scoringOptions.subsample ?? 1,
+						frames: parsed.inferredFrameNumbers ? [] : parsed.frames,
+					},
+					runner,
+					deps.ffprobePath,
+					referencePath,
+					distortedPath,
+					runSignal,
+				);
 				runSignal.throwIfAborted();
 				await assertOwned?.();
 				await deps.prisma.vmafResult.create({
@@ -1562,6 +1580,7 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 						//  slice 2: WHICH bytes this row compared — both
 						// sides' version identity (demanded at read) and digest.
 						provenance: {
+							rowEvidence: evidence,
 							reference: referenceProvenance,
 							...(referencePreparation ? { referencePreparation } : {}),
 							distorted: distortedProvenance,
@@ -1710,6 +1729,9 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 				banding,
 				referencePreparation,
 				error,
+				undefined,
+				undefined,
+				scoringVersion,
 			);
 		}
 	}
@@ -2970,6 +2992,9 @@ export function createVmafProcessor(deps: VmafProcessorDeps) {
 											}
 										: undefined,
 									verifiedReuse,
+									!isCloud && gpuGeneration
+										? gpuGeneration
+										: row.scoringVersion,
 								);
 							}
 							resultCount += 1;

@@ -1888,6 +1888,7 @@ export {
 	type VmafReferencePreparationEvidence,
 	vmafReferencePreparationEvidenceSchema,
 } from "./vmaf/reference-preparation";
+export * from "./vmaf/row-evidence";
 export {
 	VMAF_SPEED_CHROMA_PRESCALE,
 	type VmafChromaLayout,

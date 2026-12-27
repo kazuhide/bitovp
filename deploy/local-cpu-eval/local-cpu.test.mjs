@@ -449,3 +449,12 @@ test("LAN gateway forwards the real peer and refreshes Web DNS for HTTPS and int
 		/location \/ \{\s+(?:#[^\n]+\s+)?proxy_read_timeout 180s;/,
 	);
 });
+
+test("keep retired VMAF links closed across Web rollbacks while serving CAMBI", () => {
+	const gateway = readFileSync(join(here, "nginx-lan.conf.template"), "utf8");
+	assert.match(
+		gateway,
+		/map "\$uri:\$arg_metric" \$retired_vmaf_preview \{\s+default 0;\s+~\^\/api\/vmaf-jobs\/\[\^\/\]\+\/preview\/\?:\(banding\|vmaf2\)\$ 0;\s+~\^\/api\/vmaf-jobs\/\[\^\/\]\+\/preview\/\?: 1;/,
+	);
+	assert.match(gateway, /if \(\$retired_vmaf_preview\) \{ return 204; \}/);
+});

@@ -26,7 +26,7 @@ import { GET } from "./route";
 const id = "00000000-0000-4000-8000-000000000001";
 const resultId = "00000000-0000-4000-8000-000000000002";
 const path = `/api/vmaf-jobs/${id}/preview`;
-const call = (query = `resultId=${resultId}`, jobId = id) =>
+const call = (query = `resultId=${resultId}&metric=vmaf2`, jobId = id) =>
 	GET(new Request(`http://test/api/vmaf-jobs/${jobId}/preview?${query}`), {
 		params: Promise.resolve({ id: jobId }),
 	});
@@ -49,7 +49,7 @@ describe("GET report-scoped QC media (small, mocked DB/storage)", () => {
 		expect(
 			(
 				await call(
-					`resultId=${resultId}${metric === "banding" ? "&metric=banding" : ""}`,
+					`resultId=${resultId}${metric === "banding" ? "&metric=banding" : "&metric=vmaf2"}`,
 				)
 			).status,
 		).toBe(404);
@@ -95,7 +95,7 @@ describe("GET report-scoped QC media (small, mocked DB/storage)", () => {
 		resolveBanding.mockReturnValue({ key: "private" });
 		servePreview.mockResolvedValue(new Response("media", { status: 206 }));
 		const response = await call(
-			`resultId=${resultId}${metric === "banding" ? "&metric=banding" : ""}`,
+			`resultId=${resultId}${metric === "banding" ? "&metric=banding" : "&metric=vmaf2"}`,
 		);
 		expect(response.status).toBe(206);
 		expect(await response.text()).toBe("media");
@@ -210,6 +210,23 @@ describe("GET report-scoped QC media (small, mocked DB/storage)", () => {
 	});
 });
 
+it.each([
+	"",
+	"bytes=0-12",
+])("retires a saved legacy URL including Range requests (%s)", async (range) => {
+	const res = await GET(
+		new Request(
+			`http://test${path}?resultId=${resultId}&expectedOrganizationId=${id}`,
+			{ headers: range ? { Range: range } : {} },
+		),
+		{ params: Promise.resolve({ id }) },
+	);
+	expect(res.status).toBe(410);
+	expect(res.headers.get("cache-control")).toContain("no-store");
+	expect((await res.arrayBuffer()).byteLength).toBe(0);
+	expect(servePreview).not.toHaveBeenCalled();
+	expect(findUnique).not.toHaveBeenCalled();
+});
 it("retains result scoping and Range headers for an organization-bound native preview", async () => {
 	const row = {
 		mode: "VOD",
@@ -225,7 +242,7 @@ it("retains result scoping and Range headers for an organization-bound native pr
 	});
 	servePreview.mockResolvedValue(new Response(null, { status: 206 }));
 	const req = new Request(
-		`http://localhost${path}?resultId=${resultId}&expectedOrganizationId=${id}`,
+		`http://localhost${path}?resultId=${resultId}&metric=vmaf2&expectedOrganizationId=${id}`,
 		{ headers: { Range: "bytes=0-15" } },
 	);
 	expect((await GET(req, { params: Promise.resolve({ id }) })).status).toBe(

@@ -35,6 +35,7 @@ export function vmafSample(
 		request: job?.execution,
 		frameCount: result.frameCount,
 		referenceHeight:
+			result.comparison?.reference?.height ??
 			hdr?.reference.height ??
 			result.referencePreparation?.height ??
 			(single ? job.reference?.height : undefined),

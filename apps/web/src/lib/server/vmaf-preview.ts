@@ -19,7 +19,7 @@ import {
 } from "@bitovp/core";
 import { z } from "zod";
 import type { VmafResultDetail } from "@/app/qc/vmaf-shared";
-import { hasBanding } from "@/lib/qc-kind";
+import { hasBanding, isBandingOnly } from "@/lib/qc-kind";
 import type { ObjectPreviewTarget as Target } from "./object-preview";
 
 type PreviewJob = {
@@ -98,13 +98,8 @@ function resolvePreview(
 ): Target | Unavailable {
 	if (job.mode === "LIVE") return unavailable("LIVE_CAPTURE_NOT_RETAINED");
 	if (job.mode !== "VOD") return unavailable("UNSUPPORTED_SOURCE");
-	if (
-		metric === "VMAF" &&
-		!z
-			.object({ reference: z.object({ fps: z.number().finite().positive() }) })
-			.safeParse(job.params).success
-	)
-		return unavailable("MISSING_FPS");
+	if (metric === "VMAF" && isBandingOnly(job.params))
+		return unavailable("UNSUPPORTED_SOURCE");
 	const provenance = recorded.safeParse(result.provenance);
 	if (!provenance.success) return unavailable("MISSING_PROVENANCE");
 	const plan = historicalEncodingPlanSchema.safeParse(job.encodingJob?.plan);
@@ -259,7 +254,7 @@ export function previewDescriptor(
 		? target
 		: {
 				url: bindPassiveRequestUrl(
-					`/api/vmaf-jobs/${id}/preview?resultId=${result.id}`,
+					`/api/vmaf-jobs/${id}/preview?resultId=${result.id}&metric=vmaf2`,
 					organizationId,
 				),
 			};

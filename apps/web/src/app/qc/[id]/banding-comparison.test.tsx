@@ -173,7 +173,7 @@ describe("CAMBI comparison preview", () => {
 					{ id: "frame-a", label: "Frame A", url: "/frame-a.mp4" },
 					{ id: "frame-b", label: "Frame B", url: "/frame-b.mp4" },
 				]}
-				clock={{ kind: "frame", fps: 24, max: 240 }}
+				clock={{ kind: "frame", fps: 24, startSeconds: 0, max: 240 }}
 				metric="VMAF"
 				unavailableReason="Unavailable"
 				scoreAt={() => 90}

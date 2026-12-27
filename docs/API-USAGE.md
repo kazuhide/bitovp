@@ -976,19 +976,35 @@ curl -H "Authorization: Bearer $TOKEN" \
 ```
 
 Exports include all stored frames; `result=<resultId>` selects one rendition.
-JSON retains its two-space formatting. CSV keeps the `rendition,frameNum,vmaf,psnr`
-header and leaves PSNR empty when it was not measured. Downloads are streamed:
-check that the client completed successfully and discard partial files on error.
-The detail endpoint returns at most 1,500 chart points per result, with bucket
-minima and the first worst frame preserved; `frameCount` reports the full count.
+JSON retains its two-space formatting. The first CSV columns are
+`rendition,frameNum,vmaf,psnr`. Unmeasured PSNR is empty. With row evidence
+the export appends `referenceWidth,referenceHeight,referenceFps,frameCenterSeconds`
+after any metric-specific columns. JSON adds the rendition's `reference` and
+each VMAF frame's `frameCenterSeconds`. Unknown values stay empty or null.
+Times are relative to the measured presentation, including for the aligned
+Live clip. They do not identify a wall-clock broadcast time. Parse CSV by
+column name. Check that the download completed and discard partial files on
+error. The detail endpoint returns at most 1,500 chart points per result with
+bucket minima and the first worst frame preserved. `frameCount` reports the
+full count of scored samples.
 
 `qc.vmaf` enables automatic measurement. List rows expose `localRetryAvailable`. OPERATOR `POST /api/vmaf-jobs/<id>/retry` (no body) retries eligible ERROR/local/VOD reports:201 `{id,encodingJobId,status}`; active/ineligible409. Existing outputs and scoring settings are reused; encoding is not restarted.
 
-Detail results add optional `preview: {url} | {unavailableReason}` for fixed QC
-videos. `GET /api/vmaf-jobs/<id>/preview?resultId=<uuid>` is authenticated,
-feature-gated and version-pinned; no arbitrary URL/key input. Single byte ranges
-are capped at4MiB (206); invalid ranges return416, unavailable/changed media fails
-closed. Missing provenance/FPS and unretained Live captures have no preview.
+For measured video previews, request detail with `x-bitovp-vmaf: 2`.
+To compare reports, send the same `x-bitovp-compare-jobs` header on each
+detail request with up to six comma-separated report UUIDs including the
+current report. Each result carries `comparison.reference`, a nullable
+`comparison.clock` and `comparison.pairs` keyed by result ID. Only synchronize
+when both responses allow `sync` for the selected pair. Compare means directly
+only when both also allow `rank`. Missing evidence disables these operations.
+Independent playback can still be available without a frame clock.
+
+Use the returned `preview.url` verbatim, including organization binding and
+`metric=vmaf2`. Unversioned VMAF links are retired. Existing CAMBI links use
+`metric=banding`. The authenticated preview route accepts only measured
+objects and checks the version on each read. Single ranges are capped at
+4 MiB (206). Invalid ranges return 416. Changed objects, missing provenance
+and unretained Live captures cannot be played.
 
 ### File QC for stored media
 

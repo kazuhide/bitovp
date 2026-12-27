@@ -4,6 +4,48 @@ Use [Installation](./user-guide/INSTALLATION.md) for a new deployment.
 
 For an existing native Linux production host, see [on-demand updates from main](../deploy/main/README.md).
 
+## Live handoff and measured preview upgrade
+
+Pause new Live, inspection and verification requests. Drain in-flight work, record
+outstanding inspection and capture IDs, and back up the database before applying
+`20261227020000_inspection_handoff`. It changes a check constraint and adds
+indexes. Schedule a maintenance window for the migration on native hosts.
+Replace Web and Workers together and restart pending-delivery reconciliation.
+Review old pending work separately. Historical records without handoff evidence
+are outside automatic recovery. Reinspect older Slate inputs before registering
+them and resolve any pending mirror access choices before saving a Live plan.
+
+Install the preview guard **before** replacing Web. Keep the gateway configuration
+independent of application rollback. The LAN and AWS evaluation gateways include
+the guard. On other ingress paths apply the equivalent of the following nginx
+rules to every Web origin, disable caching of reports and previews and purge any
+cached responses. Prevent direct access to older origins.
+
+```nginx
+# http
+map "$uri:$arg_metric" $retired_vmaf_preview {
+    default 0;
+    ~^/api/vmaf-jobs/[^/]+/preview/?:(banding|vmaf2)$ 0;
+    ~^/api/vmaf-jobs/[^/]+/preview/?: 1;
+}
+# server
+if ($retired_vmaf_preview) { return 204; }
+```
+
+Test a saved unversioned preview URL with GET and with `Range: bytes=0-15`
+before reopening and after any rollback. Require zero response bytes for both.
+The gateway returns 204 and current Web returns 410 directly. Confirm an
+authorized CAMBI preview with `metric=banding` still plays. Reload old tabs.
+Previously downloaded bytes cannot be revoked. If the gateway cannot stay
+in place, keep traffic closed during rollback.
+
+To suspend paired playback and scoring comparisons set
+`BITOVP_DISABLE_VMAF_COMPARISON=1` on Web. To stop all VMAF previews
+also set `BITOVP_DISABLE_VMAF_PREVIEW=1` and restart Web. These switches
+do not remove stored results or affect CAMBI playback. Older Web builds
+do not honor them. Keep new Live requests closed on downgrade until
+schema, receipts and outstanding external requests have been reconciled.
+
 ## Upgrades
 
 For an existing database, read [Database upgrades](./DATABASE-UPGRADES.md) before

@@ -145,3 +145,12 @@ test("only launcher probes use the internal readiness gate while the Compose ser
 		else assert.match(sampler, /OnUnitInactiveSec=4s/);
 	}
 });
+
+test("keep retired VMAF links closed across Web rollbacks while serving CAMBI", () => {
+	const gateway = nginx;
+	assert.match(
+		gateway,
+		/map "\$uri:\$arg_metric" \$retired_vmaf_preview \{\s+default 0;\s+~\^\/api\/vmaf-jobs\/\[\^\/\]\+\/preview\/\?:\(banding\|vmaf2\)\$ 0;\s+~\^\/api\/vmaf-jobs\/\[\^\/\]\+\/preview\/\?: 1;/,
+	);
+	assert.match(gateway, /if \(\$retired_vmaf_preview\) \{ return 204; \}/);
+});

@@ -55,7 +55,10 @@ export function VmafReport({ id }: { id: string }) {
 	const router = useRouter();
 	const report = useQuery({
 		queryKey: ["vmaf-job", id],
-		queryFn: () => apiFetch<QcJobDetail>(`/api/vmaf-jobs/${id}`),
+		queryFn: () =>
+			apiFetch<QcJobDetail>(`/api/vmaf-jobs/${id}`, {
+				headers: { "x-bitovp-vmaf": "2" },
+			}),
 		...activityQuery("qc"),
 	});
 
@@ -442,7 +445,6 @@ function VmafResults({
 			)}
 			<FrameComparison
 				results={job.results}
-				fps={job.reference?.fps}
 				mode={job.mode}
 				renderChart={(selection) => (
 					<AnalysisChartLayout

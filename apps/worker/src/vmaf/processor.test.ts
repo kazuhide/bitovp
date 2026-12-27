@@ -4724,6 +4724,10 @@ describe("every result row records WHICH bytes it compared (ledger #199 slice 2)
 		v540.ingestKey = "video2";
 		const t = setup({ plan });
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
+		for (const r of t.results)
+			expect(r.provenance).toMatchObject({
+				rowEvidence: { version: 2, width: 1920, height: 1080 },
+			});
 		const byRendition = new Map(
 			t.results.map((r) => [
 				(r.renditionRef as { renditionKey: string }).renditionKey,

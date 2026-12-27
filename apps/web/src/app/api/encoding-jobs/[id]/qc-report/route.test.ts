@@ -107,6 +107,17 @@ function vmafRow(over: Record<string, unknown> = {}): Record<string, unknown> {
 		results: [
 			{
 				renditionRef: { renditionKey: "v360", height: 360, bitrate: 300000 },
+				provenance: {
+					rowEvidence: {
+						version: 2,
+						width: 1920,
+						height: 1080,
+						model: "vmaf_v0.6.1",
+						scoringVersion: 2,
+						color: null,
+						clock: null,
+					},
+				},
 				pooled: {
 					mean: 95.4321,
 					harmonicMean: 95.1,
@@ -366,6 +377,66 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		expect((await GET(req, params)).status).toBe(400);
 	});
 
+	it.each([
+		false,
+		true,
+	])("keeps mixed reference geometry local to each row (reversed=%s)", async (reverse) => {
+		const results = [
+			{
+				renditionRef: { renditionKey: "a", height: 540 },
+				pooled: { mean: 0 },
+				provenance: {
+					rowEvidence: {
+						version: 2,
+						width: 1920,
+						height: 1080,
+						model: "vmaf_v0.6.1",
+						scoringVersion: 2,
+						color: null,
+						clock: null,
+					},
+				},
+			},
+			{
+				renditionRef: { renditionKey: "b", height: 540 },
+				pooled: { mean: 80 },
+				provenance: {
+					rowEvidence: {
+						version: 2,
+						width: 3840,
+						height: 2160,
+						model: "vmaf_v0.6.1",
+						scoringVersion: 2,
+						color: null,
+						clock: null,
+					},
+				},
+			},
+		];
+		vmafFindFirst.mockResolvedValue(
+			vmafRow({
+				results: reverse ? results.reverse() : results,
+				totalUnits: 2,
+			}),
+		);
+		const json = await (await GET(...request("json"))).json();
+		expect(
+			json.renditions.find((r: { rendition: string }) => r.rendition === "b")
+				.upscale,
+		).toBe(4);
+		expect(
+			json.renditions.find((r: { rendition: string }) => r.rendition === "a")
+				.pooled.mean,
+		).toBe(0);
+		expect(json.measurement.reference).toBeNull();
+		expect(await (await GET(...request("csv"))).text()).toContain(
+			"b,,540,,4,80",
+		);
+		const print = await (await GET(...request("html"))).text();
+		expect(print).toContain("4×");
+		expect(print).not.toContain("<dt>Reference</dt><dd>1920×1080");
+		expect(print).toContain("3840×2160");
+	});
 	it("JSON: verdict, stable digest, upscale terms, reserved override flag", async () => {
 		const [req, params] = request("json");
 		const res = await GET(req, params);
@@ -414,7 +485,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		const text = await res.text();
 		const [pooledHeader] = text.split("\n");
 		expect(pooledHeader).toBe(
-			"rendition,variant,height,bitrate,upscale,vmafMean,vmafHarmonicMean,vmafLow1Percent,vmafMin,vmafMax,psnrMean",
+			"rendition,variant,height,bitrate,upscale,vmafMean,vmafHarmonicMean,vmafLow1Percent,vmafMin,vmafMax,psnrMean,referenceWidth,referenceHeight,referenceFps",
 		);
 		// The rule table follows after a blank line.
 		expect(text).toContain(

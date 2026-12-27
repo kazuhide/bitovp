@@ -216,7 +216,7 @@ describe("QualityMetricTabs", () => {
 					}))}
 					clock={
 						metric === "VMAF"
-							? { kind: "frame", fps: 24, max: 48 }
+							? { kind: "frame", fps: 24, startSeconds: 0, max: 48 }
 							: { kind: "time", timestamps: [0, 0.125, 1] }
 					}
 					metric={metric}

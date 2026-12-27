@@ -278,6 +278,9 @@ function setup(
 		}),
 		run: vi.fn(async (_bin: string, argv: string[]) => {
 			calls.push(argv);
+			const dest = argv.at(-1);
+			if (dest?.includes("/aligned-") && dest.endsWith(".mp4"))
+				await writeFile(dest, "measured-aligned-clip");
 			const joined = argv.join(" ");
 			// ffprobe on the downloaded source → the reference geometry the
 			// distorted side is conformed to (HIGH-1). Canned 1080p30 unless the
@@ -1257,6 +1260,19 @@ describe("live results record which bytes they scored (HIGH-1, ledger #199)", ()
 		const t = setup();
 		await t.processor.process({ vmafJobId: VMAF_JOB_ID });
 		const prov = t.results[0]?.provenance as Provenance;
+		expect(prov).toMatchObject({
+			alignedReference: {
+				sha256: createHash("sha256")
+					.update("measured-aligned-clip")
+					.digest("hex"),
+			},
+			rowEvidence: {
+				version: 2,
+				width: 1920,
+				height: 1080,
+				clock: { stride: 1, runs: [{ first: 0, count: 5 }] },
+			},
+		});
 		expect(prov.reference).toMatchObject({
 			bucket: "src-bucket",
 			key: "src/loop.mp4",

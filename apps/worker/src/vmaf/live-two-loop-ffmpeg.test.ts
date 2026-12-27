@@ -26,6 +26,7 @@ import { digestNormalizedLoop } from "../feeder/loop-digest";
 import { createNodeProcessRunner } from "../feeder/process-runner";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { createLiveVmafProcessor, type LiveMetadata } from "./live-processor";
+import { LIVE_FIXTURE_FEEDER, liveSourceFixture } from "./live-source-fixture";
 
 /**
  * , end to end with real ffmpeg + libvmaf: a source whose video
@@ -271,7 +272,7 @@ describe.skipIf(!HAVE_TOOLS)(
 			);
 			const spoolDir = join(root, "spool");
 			execFileSync("mkdir", ["-p", spoolDir]);
-			copyFileSync(loop, join(spoolDir, "feeder-norm.loop.mp4"));
+			copyFileSync(loop, join(spoolDir, `${LIVE_FIXTURE_FEEDER}.loop.mp4`));
 			return { loop, segDirNorm, profile, spoolDir };
 		}
 
@@ -345,13 +346,14 @@ describe.skipIf(!HAVE_TOOLS)(
 				dispose: () => {},
 			};
 
+			const admission = liveSourceFixture({ plan, bytes: readFileSync(src) });
 			const job: Row = {
 				id: "00000000-0000-4000-8000-0000000c2560",
 				mode: "LIVE",
 				model: "vmaf_v0.6.1",
 				status: "PENDING",
 				error: null,
-				params: { liveChannelId: "ch", windowSeconds: 120 },
+				...admission.job,
 			};
 			const results: Row[] = [];
 			const prisma = {
@@ -378,25 +380,10 @@ describe.skipIf(!HAVE_TOOLS)(
 						return { id: `r${results.length}`, ...data };
 					},
 				},
-				liveChannel: {
-					findUnique: async () => ({ id: "ch", status: "RUNNING", plan }),
-				},
-				feederSession: {
-					findFirst: async () => ({
-						id: "feeder",
-						liveChannelId: "ch",
-						status: "PUSHING",
-						sourceCredentialId: "cred-src",
-						sourceBucket: "src-bucket",
-						sourceKey: "src/loop.mp4",
-						loopBoundaries: [],
-						createdAt: new Date(),
-					}),
-				},
-				liveChannelRun: {
-					findFirst: async () => null,
-					findUnique: async () => null,
-				},
+				liveChannel: { findUnique: async () => admission.channel },
+				feederSession: { findMany: async () => [admission.feeder] },
+				feederPushAttempt: { findMany: async () => [admission.attempt] },
+				liveChannelRun: { findUnique: async () => admission.run },
 			} as unknown as AppPrismaClient;
 			const resolveCredential = async (
 				id: string,
@@ -579,13 +566,18 @@ describe.skipIf(!HAVE_TOOLS)(
 					},
 					dispose: () => {},
 				};
+				const admission = liveSourceFixture({
+					plan,
+					bytes: readFileSync(src),
+					loopProfile: fx.profile,
+				});
 				const job: Row = {
 					id: "00000000-0000-4000-8000-0000000c2561",
 					mode: "LIVE",
 					model: "vmaf_v0.6.1",
 					status: "PENDING",
 					error: null,
-					params: { liveChannelId: "ch", windowSeconds: 120 },
+					...admission.job,
 				};
 				const results: Row[] = [];
 				const prisma = {
@@ -612,27 +604,10 @@ describe.skipIf(!HAVE_TOOLS)(
 							return { id: `r${results.length}`, ...data };
 						},
 					},
-					liveChannel: {
-						findUnique: async () => ({ id: "ch", status: "RUNNING", plan }),
-					},
-					feederSession: {
-						findFirst: async () => ({
-							id: "feeder-norm",
-							liveChannelId: "ch",
-							status: "PUSHING",
-							protocol: "RTMP",
-							sourceCredentialId: "cred-src",
-							sourceBucket: "src-bucket",
-							sourceKey: "src/loop.mp4",
-							loopBoundaries: [],
-							loopProfile: fx.profile,
-							createdAt: new Date(),
-						}),
-					},
-					liveChannelRun: {
-						findFirst: async () => null,
-						findUnique: async () => null,
-					},
+					liveChannel: { findUnique: async () => admission.channel },
+					feederSession: { findMany: async () => [admission.feeder] },
+					feederPushAttempt: { findMany: async () => [admission.attempt] },
+					liveChannelRun: { findUnique: async () => admission.run },
 				} as unknown as AppPrismaClient;
 				const resolveCredential = async (
 					id: string,

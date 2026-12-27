@@ -26,6 +26,7 @@ import {
 	spliceDistortedInput,
 	windowFromNow,
 } from "./live-processor";
+import { liveSourceFixture } from "./live-source-fixture";
 import {
 	createLocalVmafResources,
 	type LocalVmafResources,
@@ -185,42 +186,30 @@ function setup(
 		segDir?: string;
 	} = {},
 ) {
+	const plan = opts.plan === undefined ? livePlan() : opts.plan;
+	const pinned = Object.values(opts.runById ?? {})[0] ?? opts.run;
+	const fixture = liveSourceFixture({
+		plan,
+		bytes: Buffer.from("bytes:src/loop.mp4"),
+		...(pinned ? { run: pinned } : {}),
+		...(opts.loopProfile ? { loopProfile: opts.loopProfile } : {}),
+		...(opts.feeder?.protocol === "SRT_CALLER"
+			? { protocol: "SRT_CALLER" }
+			: {}),
+	});
 	const job: Row = {
 		id: VMAF_JOB_ID,
 		mode: "LIVE",
 		model: "vmaf_v0.6.1",
 		status: "PENDING",
 		error: null,
-		params: { liveChannelId: CHANNEL_ID, windowSeconds: 120 },
+		...fixture.job,
 		...opts.job,
 	};
-	const plan = opts.plan === undefined ? livePlan() : opts.plan;
-	const channel: Row | null =
-		opts.channel === undefined
-			? { id: CHANNEL_ID, status: "RUNNING", plan }
-			: opts.channel;
-	const feeder: Row | null =
-		opts.feeder === undefined
-			? {
-					id: FEEDER_ID,
-					liveChannelId: CHANNEL_ID,
-					status: "PUSHING",
-					protocol: "RTMP",
-					sourceCredentialId: SRC_CRED,
-					sourceBucket: "src-bucket",
-					sourceKey: "src/loop.mp4",
-					loopBoundaries: [
-						{
-							loopIndex: 3,
-							wallClock: "2026-06-18T11:59:00.000Z",
-							streamTimeSec: 1.0,
-						},
-					],
-					...(opts.loopProfile ? { loopProfile: opts.loopProfile } : {}),
-					createdAt: new Date(),
-				}
-			: opts.feeder;
-
+	const channel = opts.channel === undefined ? fixture.channel : opts.channel;
+	const feeder = opts.feeder === null ? null : fixture.feeder;
+	const attempts: Row[] = [fixture.attempt];
+	const sessions: Row[] = feeder ? [feeder] : [];
 	const results: Row[] = [];
 	const vmafJob = {
 		findUnique: vi.fn(async (): Promise<Row | null> => ({ ...job })),
@@ -248,16 +237,49 @@ function setup(
 		findUnique: vi.fn(async () => (channel ? { ...channel } : null)),
 	};
 	const feederSession = {
-		findFirst: vi.fn(async () => (feeder ? { ...feeder } : null)),
+		findMany: vi.fn(
+			async ({
+				where,
+			}: {
+				where: {
+					liveChannelId: string;
+					organizationId: string;
+					OR: { liveChannelRunId: string | null }[];
+				};
+			}) =>
+				sessions.filter(
+					(row) =>
+						row.organizationId === where.organizationId &&
+						row.liveChannelId === where.liveChannelId &&
+						where.OR.some(
+							(candidate) =>
+								row.liveChannelRunId === candidate.liveChannelRunId,
+						),
+				),
+		),
 	};
-	// #155: the capture resolves the latest run to read the paths the run
-	// actually wrote; `run` in opts serves it (null = never-run / legacy,
-	// which keeps the plan's own paths).
+	const feederPushAttempt = {
+		findMany: vi.fn(
+			async ({ where }: { where: { organizationId: string; OR: Row[] } }) =>
+				attempts.filter(
+					(row) =>
+						row.organizationId === where.organizationId &&
+						where.OR.some(
+							(candidate) =>
+								candidate.liveChannelRunId === row.liveChannelRunId ||
+								candidate.feederSessionId === row.feederSessionId,
+						),
+				),
+		),
+	};
 	const liveChannelRun = {
 		findFirst: vi.fn(async () => opts.run ?? null),
-		findUnique: vi.fn(
-			async (args: { where: { id: string } }) =>
-				opts.runById?.[args.where.id] ?? null,
+		findUnique: vi.fn(async ({ where }: { where: Row }) =>
+			where.id === fixture.run.id &&
+			where.liveChannelId === CHANNEL_ID &&
+			where.organizationId === fixture.run.organizationId
+				? { ...fixture.run }
+				: null,
 		),
 	};
 	const prisma = {
@@ -265,6 +287,7 @@ function setup(
 		vmafResult,
 		liveChannel,
 		feederSession,
+		feederPushAttempt,
 		liveChannelRun,
 	} as unknown as AppPrismaClient;
 
@@ -405,15 +428,16 @@ function setup(
 		obj(`${segDir}/segment_1.m4s`, "2026-06-18T11:59:40.000Z"),
 		obj(`${segDir}/segment_2.m4s`, "2026-06-18T11:59:50.000Z"),
 	];
+	const getObject = vi.fn(async ({ key }: { key: string }) =>
+		Readable.from([Buffer.from(`bytes:${key}`)]),
+	);
 	const browser: ObjectStorageBrowser = {
 		listBuckets: vi.fn(async () => ["b"]),
 		listObjects: vi.fn(async () => ({
 			prefixes: [],
 			objects: listed,
 		})),
-		getObject: vi.fn(async ({ key }: { key: string }) =>
-			Readable.from([Buffer.from(`bytes:${key}`)]),
-		),
+		getObject,
 		dispose: vi.fn(),
 	};
 
@@ -458,6 +482,11 @@ function setup(
 
 	return {
 		processor: createLiveVmafProcessor(deps),
+		fixture,
+		sessions,
+		attempts,
+		liveChannelRun,
+		getObject,
 		job,
 		results,
 		runner,
@@ -477,6 +506,213 @@ afterEach(() => {
 	rmSync(workDir, { recursive: true, force: true });
 });
 
+describe("live reference admission across a queue delay", () => {
+	const runA = {
+		id: "cafebabe-0000-4000-8000-000000000000",
+		seq: 2,
+		outputPrefix: "out/runs/2-cafebabe",
+	};
+	const runB = {
+		id: "beefface-0000-4000-8000-000000000000",
+		seq: 3,
+		outputPrefix: "out/runs/3-beefface",
+	};
+	const job = { vmafJobId: VMAF_JOB_ID };
+	for (const state of ["DOWNLOADING", "PUSHING", "STOPPED"]) {
+		it.each([
+			"before dequeue",
+			"during source GET",
+			"on retry",
+		])(`keeps only A when B is ${state} %s`, async (when) => {
+			const t = setup({
+				runById: { [runA.id]: runA },
+				run: runB,
+				segDir: `${runA.outputPrefix}/v1080`,
+			});
+			function changeAiring() {
+				t.fixture.stop();
+				t.fixture.channel.bitmovinEncodingId = "encoder-B";
+				const b = {
+					...t.fixture.feeder,
+					id: "00000000-0000-4000-8000-0000000000f3",
+					liveChannelRunId: runB.id,
+					status: state,
+					sourceKey: "src/other.mp4",
+					sourceVersionId: "B-version",
+					sourceSha256: "b".repeat(64),
+				};
+				t.sessions.unshift(b);
+				if (state !== "DOWNLOADING")
+					t.attempts.unshift({
+						...t.fixture.attempt,
+						id: "00000000-0000-4000-8000-0000000000f4",
+						feederSessionId: b.id,
+						liveChannelRunId: runB.id,
+						sourceSha256: b.sourceSha256,
+					});
+			}
+			if (when === "during source GET") {
+				t.getObject.mockImplementationOnce(async ({ key }) => {
+					changeAiring();
+					return Readable.from([Buffer.from(`bytes:${key}`)]);
+				});
+			} else {
+				if (when === "on retry") {
+					t.getObject.mockRejectedValueOnce(new Error("storage unavailable"));
+					await expect(t.processor.process(job)).rejects.toThrow(
+						/exact feeder source version/,
+					);
+					expect(t.results).toHaveLength(0);
+					t.job.status = "PENDING";
+				}
+				changeAiring();
+			}
+			expect(await t.processor.process(job)).toMatchObject({
+				status: "FINISHED",
+				results: 1,
+			});
+			expect(await t.processor.process(job)).toMatchObject({
+				status: "FINISHED",
+				results: 0,
+			});
+			expect(t.results).toHaveLength(1);
+			expect(t.results[0]?.provenance).toMatchObject({
+				liveSource: t.fixture.job.params.liveSource,
+				reference: { key: "src/loop.mp4", pinned: true },
+			});
+			expect(t.liveChannelRun.findFirst).not.toHaveBeenCalled();
+			const requests = t.getObject.mock.calls.map(([request]) => request);
+			expect(requests[0]).toEqual({
+				bucket: "src-bucket",
+				key: "src/loop.mp4",
+				expect: { versionId: "A-version", etag: '"A-etag"' },
+				expectSize: Buffer.byteLength("bytes:src/loop.mp4"),
+			});
+			expect(
+				requests.every(
+					({ key }) =>
+						key === "src/loop.mp4" || key.startsWith(`${runA.outputPrefix}/`),
+				),
+			).toBe(true);
+		});
+	}
+	it.each([
+		"before dequeue",
+		"during source GET",
+		"during output GET",
+		"on retry",
+	])("holds an ambiguous switch within the same airing %s, including a deleted predecessor", async (when) => {
+		const t = setup();
+		const switchOnSameRun = () => {
+			t.attempts.push({
+				...t.fixture.attempt,
+				id: "another-attempt",
+				feederSessionId: "already-deleted",
+			});
+		};
+		if (when === "during source GET" || when === "during output GET") {
+			t.getObject.mockImplementation(async ({ key }) => {
+				if ((when === "during source GET") === (key === "src/loop.mp4"))
+					switchOnSameRun();
+				return Readable.from([Buffer.from(`bytes:${key}`)]);
+			});
+		} else {
+			if (when === "on retry") {
+				t.getObject.mockRejectedValueOnce(new Error("temporary failure"));
+				await expect(t.processor.process(job)).rejects.toThrow();
+				t.job.status = "PENDING";
+			}
+			switchOnSameRun();
+		}
+		await expect(t.processor.process(job)).rejects.toThrow(
+			/reference cannot be verified/,
+		);
+		expect(t.job.status).toBe("ERROR");
+		expect(t.results).toHaveLength(0);
+		if (when === "before dequeue")
+			expect(t.resolveCredential).not.toHaveBeenCalled();
+	});
+	it.each([
+		"lost attempt",
+		"retaken claim",
+		"wrong tenant",
+		"run moved",
+		"run rebuilt",
+		"version",
+		"other credential",
+		"expired lease",
+		"invalid stop",
+		"changed receipt",
+		"late confirmation",
+		"incomplete receipt",
+	])("fails before opening an object for %s", async (change) => {
+		const t = setup();
+		const { attempt, feeder, run } = t.fixture;
+		if (change === "lost attempt") t.attempts.pop();
+		if (change === "retaken claim")
+			feeder.publisherGeneration = attempt.publisherGeneration = 2;
+		if (change === "wrong tenant") t.job.organizationId = "another-org";
+		if (change === "run moved") run.liveChannelId = "another-channel";
+		if (change === "run rebuilt") run.bitmovinEncodingId = "another-encoder";
+		if (change === "version") feeder.sourceVersionId = "B-version";
+		if (change === "other credential") feeder.sourceCredentialId = OUT_CRED;
+		if (change === "expired lease")
+			feeder.ownerLeaseAt = new Date(Date.now() - 91000);
+		if (change === "invalid stop") {
+			t.fixture.stop();
+			feeder.processGoneAt = null;
+		}
+		if (change === "changed receipt")
+			t.fixture.job.params.liveSource.proofSha256 = "d".repeat(64);
+		if (change === "late confirmation") attempt.providerAcceptedAt = new Date();
+		if (change === "incomplete receipt")
+			t.job.params = { ...t.fixture.job.params, liveSource: undefined };
+		await expect(t.processor.process(job)).rejects.toThrow();
+		expect(t.job.status).toBe("ERROR");
+		expect(t.resolveCredential).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
+	it.each([
+		"credential",
+		"GET",
+	])("does not leak SDK errors or fall back to the latest version after a failed %s", async (stage) => {
+		const t = setup();
+		const error = new Error("s3://sensitive/?X-Amz-Credential=do-not-store");
+		if (stage === "credential")
+			t.resolveCredential.mockRejectedValueOnce(error);
+		else t.getObject.mockRejectedValueOnce(error);
+		await expect(t.processor.process(job)).rejects.toThrow(
+			/exact feeder source version/,
+		);
+		expect(t.job.error).not.toMatch(/sensitive|do-not-store/);
+		expect(t.getObject).toHaveBeenCalledTimes(stage === "credential" ? 0 : 1);
+		expect(t.calls).toEqual([]);
+	});
+	it("demands an exact GCS generation and refuses a selector the credential cannot enforce", async () => {
+		const t = setup();
+		const { feeder } = t.fixture;
+		feeder.sourceVersionId = null;
+		feeder.sourceGeneration = "1712345678901234";
+		t.fixture.job.params.liveSource = t.fixture.receipt();
+		await expect(t.processor.process(job)).rejects.toThrow(
+			/exact feeder source version/,
+		);
+		expect(t.getObject).not.toHaveBeenCalled();
+		t.job.status = "PENDING";
+		t.resolveCredential.mockResolvedValueOnce({
+			provider: "GCS_SERVICE_ACCOUNT",
+			config: {},
+			secret: {},
+		});
+		expect(await t.processor.process(job)).toMatchObject({
+			status: "FINISHED",
+			results: 1,
+		});
+		expect(t.getObject.mock.calls[0]?.[0]).toMatchObject({
+			expect: { generation: feeder.sourceGeneration, etag: feeder.sourceEtag },
+		});
+	});
+});
 describe("live local resource policy", () => {
 	it("forwards the abort grace only for scoring while retaining its liveness signal", async () => {
 		const t = setup();
@@ -900,6 +1136,29 @@ describe("createLiveVmafProcessor", () => {
 		expect(String(t.job.error)).toMatch(/libvmaf failed/);
 	});
 
+	it("never guesses the latest feeder for jobs missing an admission receipt", async () => {
+		const t = setup({
+			job: { params: { liveChannelId: CHANNEL_ID, windowSeconds: 120 } },
+		});
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/reference.*receipt/);
+		expect(t.job.status).toBe("ERROR");
+		expect(t.browser.getObject).not.toHaveBeenCalled();
+		expect(t.results).toHaveLength(0);
+	});
+	it.each([
+		"bytes:src/evil.mp4",
+		"short",
+	])("rejects a changed source transfer %# before decoding", async (bytes) => {
+		const t = setup();
+		t.getObject.mockResolvedValueOnce(Readable.from([Buffer.from(bytes)]));
+		await expect(
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/source.*bytes/);
+		expect(t.calls).toEqual([]);
+		expect(t.results).toHaveLength(0);
+	});
 	it("ERRORs when the channel has no attached feeder session", async () => {
 		const t = setup({ feeder: null });
 		await expect(
@@ -943,18 +1202,6 @@ describe("createLiveVmafProcessor", () => {
 			outputPrefix: "out/runs/2-cafebabe",
 		};
 		const t = setup({
-			job: {
-				id: VMAF_JOB_ID,
-				mode: "LIVE",
-				model: "vmaf_v0.6.1",
-				status: "PENDING",
-				error: null,
-				params: {
-					liveChannelId: CHANNEL_ID,
-					windowSeconds: 120,
-					liveChannelRunId: pinned.id,
-				},
-			},
 			runById: { [pinned.id]: pinned },
 			// The LATEST run is already the NEXT airing — a latest-run read
 			// here would list run 3's subtree and score the wrong content.
@@ -979,20 +1226,8 @@ describe("createLiveVmafProcessor", () => {
 	});
 
 	it("ERRORs when the pinned run row is GONE — its segments went with it (review-284 m4)", async () => {
-		const t = setup({
-			job: {
-				id: VMAF_JOB_ID,
-				mode: "LIVE",
-				model: "vmaf_v0.6.1",
-				status: "PENDING",
-				error: null,
-				params: {
-					liveChannelId: CHANNEL_ID,
-					windowSeconds: 120,
-					liveChannelRunId: "99999999-0000-4000-8000-000000000000",
-				},
-			},
-		});
+		const t = setup();
+		t.liveChannelRun.findUnique.mockResolvedValue(null);
 		await expect(
 			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
 		).rejects.toThrow(/no longer exists/);
@@ -1321,9 +1556,12 @@ describe("live results record which bytes they scored (HIGH-1, ledger #199)", ()
 		expect(prov.reference).toMatchObject({
 			bucket: "src-bucket",
 			key: "src/loop.mp4",
-			// The live source read is unconditional (no `expect`), and the row says
-			// so rather than implying a pinned version it never demanded.
-			pinned: false,
+			identity: {
+				etag: '"A-etag"',
+				versionId: "A-version",
+				size: Buffer.byteLength("bytes:src/loop.mp4"),
+			},
+			pinned: true,
 		});
 		// The digest of the SOURCE'S OWN BYTES, not merely a well-formed hash: a
 		// constant (or the digest of an empty stream) is also 64 hex chars, so a
@@ -1646,7 +1884,7 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		normalise: {
 			width: 1920,
 			height: 1080,
-			frameRate: 29.97,
+			frameRate: 30,
 			profile: "main",
 			sampleRate: 48000,
 			channels: 2,
@@ -1711,19 +1949,20 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		expect(prov.referenceSource).toBe("renormalized-source");
 	});
 
-	it("permits a legacy loop only while its spool copy is available", async () => {
-		const loopProfile = { ...PROFILE, normalizer: { version: 1 } };
-		const fromSpool = setup({ loopProfile, spoolLoop: true });
-		expect(
-			(await fromSpool.processor.process({ vmafJobId: VMAF_JOB_ID })).status,
-		).toBe("FINISHED");
-		const missing = setup({ loopProfile });
+	it.each([
+		true,
+		false,
+	])("refuses an unverifiable legacy loop, even from a spool (%s)", async (spoolLoop) => {
+		const t = setup({
+			loopProfile: { ...PROFILE, normalizer: { version: 1 } },
+			spoolLoop,
+		});
 		await expect(
-			missing.processor.process({ vmafJobId: VMAF_JOB_ID }),
-		).rejects.toThrow(/different normalizer/);
-		expect(normalizeOf(missing.calls)).toBeUndefined();
+			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
+		).rejects.toThrow(/reference cannot be verified/);
+		expect(t.calls).toEqual([]);
+		expect(t.browser.getObject).not.toHaveBeenCalled();
 	});
-
 	it("refuses a rebuild with a different hardware backend", async () => {
 		const encoder =
 			resolveAvcHardware().encoder === "h264_vaapi"
@@ -1767,7 +2006,7 @@ describe("row #256 follow-up: the normalized loop is the reference", () => {
 		});
 		await expect(
 			t.processor.process({ vmafJobId: VMAF_JOB_ID }),
-		).rejects.toThrow(/are not the ones the feeder normalized/);
+		).rejects.toThrow(/reference cannot be verified/);
 		expect(t.results).toHaveLength(0);
 		expect(normalizeOf(t.calls)).toBeUndefined();
 	});

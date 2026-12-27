@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const channelFindUnique = vi.fn();
-const feederFindFirst = vi.fn();
+const feederFindMany = vi.fn();
+const attemptFindMany = vi.fn();
+const sourceTables = {
+	feederSession: { findMany: feederFindMany },
+	feederPushAttempt: { findMany: attemptFindMany },
+};
 const runFindFirst = vi.fn();
 const vmafCreate = vi.fn();
 const vmafUpdate = vi.fn();
@@ -27,6 +32,7 @@ vi.mock("@/lib/server/context", () => ({
 			$transaction: async (fn: (tx: unknown) => unknown) =>
 				fn({
 					$queryRaw: locks,
+					...sourceTables,
 					liveChannel: { findUnique: txChannelRead },
 					liveChannelRun: { findFirst: txRunRead },
 					vmafJob: { create: vmafCreate },
@@ -39,7 +45,7 @@ vi.mock("@/lib/server/context", () => ({
 			},
 			liveChannel: { findUnique: channelFindUnique },
 			liveChannelRun: { findFirst: runFindFirst },
-			feederSession: { findFirst: feederFindFirst },
+			...sourceTables,
 			vmafJob: { create: vmafCreate, findUnique: vmafRead, update: vmafUpdate },
 		},
 	}),
@@ -54,13 +60,79 @@ import { POST } from "./route";
 
 const CHANNEL_ID = "00000000-0000-4000-8000-0000000000bb";
 const VMAF_JOB_ID = "00000000-0000-4000-8000-0000000000aa";
+const ORG = "00000000-0000-4000-8000-0000000000cc";
 const RUN = {
-	id: "run-current",
+	id: "00000000-0000-4000-8000-0000000000dd",
+	organizationId: ORG,
+	liveChannelId: CHANNEL_ID,
 	seq: 1,
 	status: "RUNNING",
 	bitmovinEncodingId: "encoding-current",
 	outputPrefix: "",
 	createdAt: new Date("2026-09-01T00:00:00Z"),
+};
+const FEEDER = {
+	id: "00000000-0000-4000-8000-0000000000ee",
+	liveChannelId: CHANNEL_ID,
+	organizationId: ORG,
+	liveChannelRunId: RUN.id,
+	status: "PUSHING",
+	protocol: "RTMP",
+	playbackMode: "LOOP",
+	publisherGeneration: 1,
+	ownerGeneration: 1,
+	publisherClaimedAt: new Date("2026-09-01T00:01:00Z"),
+	publisherReleasedAt: null,
+	committedAt: null,
+	commitAt: null,
+	startedAt: new Date("2026-09-01T00:01:02Z"),
+	stoppedAt: null,
+	processGoneAt: null,
+	pid: 135,
+	ownerId: "owner",
+	ownerLeaseAt: new Date(),
+	sourceCredentialId: "00000000-0000-4000-8000-000000000001",
+	sourceBucket: "private-bucket",
+	sourceKey: "private-source.mp4",
+	sourceEtag: '"quoted-source-etag"',
+	sourceVersionId: "private-version",
+	sourceGeneration: null,
+	sourceSize: 5000000000n,
+	sourceSha256: "a".repeat(64),
+	loopProfile: {
+		version: 1,
+		mode: "normalized",
+		fps: 30,
+		frames: 300,
+		loopSeconds: 10,
+		audioEndSec: 10,
+		sourceSha256: "a".repeat(64),
+		normalizer: {
+			version: 2,
+			encoder: "h264_nvenc",
+			loopSha256: "c".repeat(64),
+		},
+		recordedAt: "2026-09-01T00:00:59.000Z",
+	},
+};
+const ATTEMPT = {
+	id: "00000000-0000-4000-8000-0000000000ff",
+	organizationId: ORG,
+	liveChannelRunId: RUN.id,
+	feederSessionId: FEEDER.id,
+	ownerGeneration: 1,
+	publisherGeneration: 1,
+	attemptNo: 1,
+	pid: 135,
+	startedAt: new Date("2026-09-01T00:01:00Z"),
+	processSpawnedAt: new Date("2026-09-01T00:01:01Z"),
+	evidenceNotBefore: new Date("2026-09-01T00:01:01Z"),
+	sourceSha256: FEEDER.sourceSha256,
+	codecDecision: { mode: "copy", reasons: [], normalise: null },
+	endedAt: null,
+	providerStatus: "CONNECTED",
+	providerSampleAt: new Date("2026-09-01T00:01:04Z"),
+	providerAcceptedAt: new Date("2026-09-01T00:01:05Z"),
 };
 const PLAN = {
 	planVersion: 1,
@@ -121,9 +193,12 @@ beforeEach(() => {
 	expect(validated.error?.issues).toBeUndefined();
 	qcVmafEnabled = true;
 	vi.clearAllMocks();
+	feederFindMany.mockReset();
+	attemptFindMany.mockReset();
 	vi.stubEnv("MASTER_KEY", Buffer.alloc(32, 7).toString("base64"));
 	channelFindUnique.mockResolvedValue({
 		id: CHANNEL_ID,
+		organizationId: ORG,
 		status: "RUNNING",
 		bitmovinEncodingId: RUN.bitmovinEncodingId,
 		plan: PLAN,
@@ -143,7 +218,8 @@ beforeEach(() => {
 	);
 	txRunRead.mockImplementation(() => runFindFirst.mock.results.at(-1)?.value);
 	locks.mockResolvedValue([{ id: CHANNEL_ID }]);
-	feederFindFirst.mockResolvedValue({ id: "feeder-1" });
+	feederFindMany.mockResolvedValue([{ ...FEEDER, ownerLeaseAt: new Date() }]);
+	attemptFindMany.mockResolvedValue([ATTEMPT]);
 	vmafCreate.mockResolvedValue({ id: VMAF_JOB_ID });
 	queueAdd.mockResolvedValue(undefined);
 });
@@ -163,6 +239,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		muxing.segmentNamingTemplate = `part_${token}_%number%.mp4`;
 		channelFindUnique.mockResolvedValue({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "RUNNING",
 			bitmovinEncodingId: RUN.bitmovinEncodingId,
 			plan,
@@ -204,6 +281,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		expect(target.segmentNaming).toContain("%number%");
 		channelFindUnique.mockResolvedValue({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "RUNNING",
 			bitmovinEncodingId: RUN.bitmovinEncodingId,
 			plan,
@@ -216,7 +294,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 			code: "LIVE_VMAF_SEGMENT_NUMBER_REQUIRED",
 			rendition: index === 0 ? "v720" : "v360",
 		});
-		expect(feederFindFirst).not.toHaveBeenCalled();
+		expect(feederFindMany).not.toHaveBeenCalled();
 		expect(runFindFirst).not.toHaveBeenCalled();
 		expect(listObjects).not.toHaveBeenCalled();
 		expect(vmafCreate).not.toHaveBeenCalled();
@@ -252,6 +330,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		}
 		channelFindUnique.mockResolvedValue({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "RUNNING",
 			bitmovinEncodingId: RUN.bitmovinEncodingId,
 			plan: mirrored,
@@ -276,6 +355,8 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it.each([
 		"LiveChannel",
 		"LiveChannelRun",
+		"FeederSession",
+		"FeederPushAttempt",
 	])("refuses a capture without waiting on a concurrent %s writer", async (busyTable) => {
 		// Terminal reconciliation owns run → channel; Start/revive owns
 		// channel → run. Model either writer already owning its first row.
@@ -299,7 +380,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		expect(queueAdd).not.toHaveBeenCalled();
 	});
 	it.each([
-		0, 1,
+		0, 1, 2, 3,
 	])("refuses when lock query %i returns no exact row", async (index) => {
 		locks.mockImplementation(async () =>
 			locks.mock.calls.length === index + 1 ? [] : [{ id: CHANNEL_ID }],
@@ -338,6 +419,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it("refuses a changed plan under the channel lock", async () => {
 		txChannelRead.mockResolvedValue({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "RUNNING",
 			bitmovinEncodingId: RUN.bitmovinEncodingId,
 			plan: { ...PLAN, name: "edited" },
@@ -352,7 +434,11 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		expect(listObjects.mock.invocationCallOrder[0]).toBeLessThan(
 			locks.mock.invocationCallOrder[0] ?? 0,
 		);
-		expect(locks.mock.invocationCallOrder[1]).toBeLessThan(
+		expect(String(locks.mock.calls[2]?.[0])).toContain('FROM "FeederSession"');
+		expect(String(locks.mock.calls[3]?.[0])).toContain(
+			'FROM "FeederPushAttempt"',
+		);
+		expect(locks.mock.invocationCallOrder[3]).toBeLessThan(
 			vmafCreate.mock.invocationCallOrder[0] ?? 0,
 		);
 	});
@@ -402,6 +488,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		video.presetConfiguration = "LIVE_LOWER_LATENCY";
 		channelFindUnique.mockResolvedValue({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "RUNNING",
 			bitmovinEncodingId: RUN.bitmovinEncodingId,
 			plan,
@@ -439,7 +526,15 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 					params: {
 						liveChannelId: CHANNEL_ID,
 						windowSeconds: 120,
-						liveChannelRunId: "run-current",
+						liveChannelRunId: RUN.id,
+						liveSource: expect.objectContaining({
+							version: 1,
+							feederSessionId: FEEDER.id,
+							feederPushAttemptId: ATTEMPT.id,
+							sourceSha256: FEEDER.sourceSha256,
+							loopSha256: FEEDER.loopProfile.normalizer.loopSha256,
+							proofSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+						}),
 					},
 				}),
 			}),
@@ -455,6 +550,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it("refuses a non-S3 capture target at REQUEST time — the worker's late throw, moved to the click (ledger #137(d))", async () => {
 		channelFindUnique.mockResolvedValueOnce({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "RUNNING",
 			plan: {
 				planVersion: 1,
@@ -521,6 +617,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it("ACCEPTS an Akamai Object Storage target — GENERIC_S3 is the S3 family (C10), ledger #190", async () => {
 		channelFindUnique.mockResolvedValueOnce({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			bitmovinEncodingId: RUN.bitmovinEncodingId,
 			status: "RUNNING",
 			plan: {
@@ -579,6 +676,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it("refuses when a LATER rendition lands on an unreadable output — the worker scores every target, not just the first (review of #190)", async () => {
 		channelFindUnique.mockResolvedValueOnce({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "RUNNING",
 			plan: {
 				planVersion: 1,
@@ -672,7 +770,15 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 					params: {
 						liveChannelId: CHANNEL_ID,
 						windowSeconds: 60,
-						liveChannelRunId: "run-current",
+						liveChannelRunId: RUN.id,
+						liveSource: expect.objectContaining({
+							version: 1,
+							feederSessionId: FEEDER.id,
+							feederPushAttemptId: ATTEMPT.id,
+							sourceSha256: FEEDER.sourceSha256,
+							loopSha256: FEEDER.loopProfile.normalizer.loopSha256,
+							proofSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+						}),
 					},
 				}),
 			}),
@@ -688,6 +794,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 	it("409s when the channel is not RUNNING", async () => {
 		channelFindUnique.mockResolvedValueOnce({
 			id: CHANNEL_ID,
+			organizationId: ORG,
 			status: "STOPPED",
 		});
 		const res = await postCapture();
@@ -777,8 +884,151 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		}
 	});
 
+	it("binds exactly one current-run publisher and never returns private coordinates", async () => {
+		const res = await postCapture();
+		expect(res.status).toBe(201);
+		expect(feederFindMany).toHaveBeenCalledTimes(2);
+		expect(attemptFindMany).toHaveBeenCalledTimes(2);
+		for (const [query] of feederFindMany.mock.calls)
+			expect(query).toMatchObject({
+				where: { organizationId: ORG, liveChannelId: CHANNEL_ID },
+				take: 2,
+			});
+		for (const [query] of attemptFindMany.mock.calls)
+			expect(query).toMatchObject({
+				where: {
+					organizationId: ORG,
+					OR: expect.arrayContaining([
+						{ liveChannelRunId: RUN.id },
+						{ feederSessionId: FEEDER.id },
+					]),
+				},
+				take: 2,
+			});
+		expect(await res.text()).not.toMatch(
+			/private-|sourceSha256|liveSource|feeder(S|P)|loopSha256/,
+		);
+		expect(JSON.stringify(vmafCreate.mock.calls[0])).not.toMatch(
+			/private-|quoted-source-etag|capturekey/,
+		);
+	});
+	it.each([
+		{ status: "STOPPED" },
+		{ status: "DOWNLOADING" },
+		{ playbackMode: "ONCE" },
+		{ liveChannelRunId: null },
+		{ liveChannelRunId: "foreign" },
+		{ organizationId: "foreign" },
+		{ sourceSize: null },
+		{ sourceSize: BigInt(Number.MAX_SAFE_INTEGER) + 1n },
+		{ sourceSha256: null },
+		{ sourceEtag: null, sourceVersionId: null },
+		{ ownerLeaseAt: new Date(Date.now() - 91000) },
+		{ publisherReleasedAt: new Date() },
+		{ loopProfile: { ...FEEDER.loopProfile, sourceSha256: "b".repeat(64) } },
+		{ loopProfile: { ...FEEDER.loopProfile, normalizer: { version: 1 } } },
+		{ loopProfile: { ...FEEDER.loopProfile, loopSeconds: 11 } },
+	])("refuses missing, expired or ambiguous publisher evidence %# before storage", async (change) => {
+		feederFindMany.mockResolvedValueOnce([{ ...FEEDER, ...change }]);
+		const res = await postCapture();
+		expect(res.status).toBe(409);
+		expect(await res.text()).not.toMatch(/private-|capturekey/);
+		expect(listObjects).not.toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it.each([
+		{ id: "foreign", liveChannelRunId: "foreign" },
+		{ organizationId: "foreign" },
+		{ feederSessionId: "foreign" },
+		{ ownerGeneration: 2 },
+		{ publisherGeneration: 2 },
+		{ attemptNo: 2 },
+		{ processSpawnedAt: null },
+		{ evidenceNotBefore: null },
+		{ pid: 136 },
+		{ endedAt: new Date() },
+		{ providerAcceptedAt: null },
+		{ providerStatus: "UNKNOWN" },
+		{ providerSampleAt: null },
+		{ sourceSha256: "b".repeat(64) },
+		{ codecDecision: { mode: "transcode", normalise: null } },
+		{ codecDecision: { mode: "copy", normalise: { height: 720 } } },
+	])("refuses invalid attempt evidence %# before storage", async (change) => {
+		attemptFindMany.mockResolvedValueOnce([{ ...ATTEMPT, ...change }]);
+		expect((await postCapture()).status).toBe(409);
+		expect(listObjects).not.toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+	});
+	it.each([
+		"other session",
+		"other attempt",
+		"takeover",
+		"source version",
+		"source hash",
+		"profile",
+		"confirmation",
+		"claim",
+	])("rejects %s during storage read even when the run is unchanged", async (change) => {
+		const prospect = { ...FEEDER };
+		const nextAttempt = { ...ATTEMPT };
+		const feeders = [prospect];
+		const attempts = [nextAttempt];
+		if (change === "other session")
+			feeders.push({ ...FEEDER, id: "another-session" });
+		if (change === "other attempt")
+			attempts.push({ ...ATTEMPT, id: "another-attempt" });
+		if (change === "takeover")
+			prospect.ownerGeneration = nextAttempt.ownerGeneration = 2;
+		if (change === "source version") prospect.sourceVersionId = "new-version";
+		if (change === "source hash") {
+			prospect.sourceSha256 = nextAttempt.sourceSha256 = "f".repeat(64);
+			prospect.loopProfile = {
+				...prospect.loopProfile,
+				sourceSha256: prospect.sourceSha256,
+			};
+		}
+		if (change === "profile")
+			prospect.loopProfile = {
+				...prospect.loopProfile,
+				normalizer: {
+					...prospect.loopProfile.normalizer,
+					loopSha256: "d".repeat(64),
+				},
+			};
+		if (change === "confirmation")
+			nextAttempt.providerAcceptedAt = new Date("2026-09-01T00:02:00Z");
+		if (change === "claim")
+			prospect.publisherGeneration = nextAttempt.publisherGeneration = 2;
+		feederFindMany
+			.mockResolvedValueOnce([FEEDER])
+			.mockResolvedValueOnce(feeders);
+		attemptFindMany
+			.mockResolvedValueOnce([ATTEMPT])
+			.mockResolvedValueOnce(attempts);
+		expect((await postCapture()).status).toBe(409);
+		expect(listObjects).toHaveBeenCalled();
+		expect(vmafCreate).not.toHaveBeenCalled();
+		expect(queueAdd).not.toHaveBeenCalled();
+	});
+	it("rechecks the readiness deadline after the final source read", async () => {
+		const started = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+		attemptFindMany
+			.mockResolvedValueOnce([ATTEMPT])
+			.mockImplementationOnce(async () => {
+				clock.mockReturnValue(started + 15001);
+				return [ATTEMPT];
+			});
+		try {
+			expect((await postCapture()).status).toBe(409);
+			expect(vmafCreate).not.toHaveBeenCalled();
+		} finally {
+			clock.mockRestore();
+		}
+	});
 	it("409s when the channel has no attached feeder (not pseudo-live)", async () => {
-		feederFindFirst.mockResolvedValueOnce(null);
+		feederFindMany.mockResolvedValueOnce([]);
 		const res = await postCapture();
 		expect(res.status).toBe(409);
 		const body = await res.json();

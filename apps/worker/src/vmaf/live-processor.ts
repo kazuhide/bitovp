@@ -8,6 +8,7 @@ import {
 	type AlignmentResult,
 	alignLoopedSegments,
 	buildVmafCommand,
+	canonicalJson,
 	effectiveLivePlanForRun,
 	enumerateLiveCaptureTargets,
 	estimatePeriodFrames,
@@ -15,9 +16,7 @@ import {
 	isLocalGpuEnabled,
 	type LiveCaptureTarget,
 	type LiveScoring,
-	type LoopProfile,
 	type LoopTimeline,
-	loopProfileSchema,
 	maskedOutputFrames,
 	parseVmafJson,
 	redactSecrets,
@@ -32,8 +31,15 @@ import {
 	vmafSizeLimitMessage,
 } from "@bitovp/core";
 import { localGpuAllows } from "@bitovp/core/local-gpu";
-import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	LIVE_VMAF_RUN_SELECT,
+	type LiveVmafSource,
+	type Prisma,
+	readLiveVmafSource,
+} from "@bitovp/db";
 import { type DigestedTransfer, pipeWithDigest } from "@bitovp/storage";
+import { z } from "zod";
 import {
 	buildNormalizeCommand,
 	loopProfileFromProbe,
@@ -112,7 +118,7 @@ import {
  *      segments, reference runs, masked/excluded counts, capture selection,
  *      drift) in pooled.live.
  *
- * The job's `params` carry `{ liveChannelId, windowSeconds }`. The live
+ * The job's `params` bind a channel, run, feeder, attempt and source. The live
  * metadata is stored in the existing JSON columns (params + pooled) — NO
  * migration. Secret discipline matches the VOD processor: credentials resolved
  * at use, ffmpeg stderr redacted before it enters any error string.
@@ -213,17 +219,27 @@ export type LiveVmafResult = {
 	results: number;
 };
 
-/** Params persisted on a LIVE VmafJob row. */
-type LiveVmafParams = {
-	liveChannelId?: string;
-	windowSeconds?: number;
-	/**
-	 * The run this capture was created FOR (review-284 m4): pinned by the
-	 * capture route so a re-air between queue and processing cannot swap
-	 * the subtree under the job. Absent on legacy jobs → latest-run read.
-	 */
-	liveChannelRunId?: string;
-};
+/** A pre-receipt job cannot safely reconstruct its publisher from today's rows. */
+const liveVmafParams = z
+	.object({
+		liveChannelId: z.string().uuid(),
+		liveChannelRunId: z.string().uuid(),
+		windowSeconds: z.number().int().min(10).max(600),
+		liveSource: z
+			.object({
+				version: z.literal(1),
+				feederSessionId: z.string().uuid(),
+				feederPushAttemptId: z.string().uuid(),
+				sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+				loopSha256: z
+					.string()
+					.regex(/^[a-f0-9]{64}$/)
+					.nullable(),
+				proofSha256: z.string().regex(/^[a-f0-9]{64}$/),
+			})
+			.strict(),
+	})
+	.passthrough();
 
 /** Which signature variant won the alignment (luma default, enriched fallback). */
 export type SignatureMode = "luma" | "enriched";
@@ -783,45 +799,59 @@ function createLiveVmafProcessorRun(
 		return { acknowledged: true, vmafJobId, status, results: resultCount };
 	}
 
-	/**
-	 * Downloads the feeder source MP4 (reference) via the capture browser and
-	 * returns its provenance: bucket/key plus a streaming SHA-256 of the bytes
-	 * that arrived
-
-	 *
-	 * `pinned: false`, always, and that is the honest value rather than a
-	 * placeholder: this read is unconditional (`getObject` with no `expect`), so
-	 * a same-size replacement of the looping source between capture and scoring
-	 * is not detected here. Pinning the live legs is slice 3, which
-	 * is still open; recording the digest is what makes that slice checkable.
+	/** Demand the admission-time selector, then prove what actually arrived.
+	 * Never retry an unsupported or mismatched selector with an unpinned GET.
 	 */
 	async function downloadSourceMp4(
-		credential: ResolvedCredential,
-		bucket: string,
-		key: string,
+		source: LiveVmafSource,
 		destPath: string,
 	): Promise<DownloadProvenance> {
-		const browser = makeBrowser(credential);
+		const { feeder, identity } = source;
+		const { sourceBucket: bucket, sourceKey: key } = feeder;
+		const { size, ...expect } = identity;
+		let transfer: DigestedTransfer;
 		try {
-			if (!browser.getObject) {
-				throw new Error(
-					"live VMAF reference download needs a download-capable credential (S3 family or GCS)",
-				);
-			}
-			const transfer = await streamToFile(
-				await browser.getObject({ bucket, key }),
-				destPath,
+			const credential = await deps.resolveCredential(
+				feeder.sourceCredentialId,
 			);
-			return {
-				bucket,
-				key,
-				pinned: false,
-				sha256: transfer.sha256,
-				bytes: transfer.bytes,
-			};
-		} finally {
-			browser.dispose?.();
+			// GCS enforces only generation. S3/Azure cannot enforce generation.
+			if (
+				(credential.provider === "GCS_SERVICE_ACCOUNT") !==
+				!!expect.generation
+			)
+				throw new Error();
+			const browser = makeBrowser(credential);
+			try {
+				if (!browser.getObject) throw new Error();
+				transfer = await streamToFile(
+					await browser.getObject({ bucket, key, expect, expectSize: size }),
+					destPath,
+				);
+			} finally {
+				browser.dispose?.();
+			}
+		} catch {
+			signal.throwIfAborted();
+			// Provider errors can contain a signed URL, headers or secret-bearing paths.
+			throw new Error(
+				"Cannot read the exact feeder source version for this live VMAF reference. Check storage access and retention.",
+			);
 		}
+		if (
+			transfer.bytes !== size ||
+			transfer.sha256 !== source.receipt.sourceSha256
+		)
+			throw new Error(
+				"The downloaded source bytes do not match the feeder's recorded size and SHA-256. Capture again with the original source.",
+			);
+		return {
+			bucket,
+			key,
+			identity,
+			pinned: true,
+			sha256: transfer.sha256,
+			bytes: transfer.bytes,
+		};
 	}
 
 	/**
@@ -958,6 +988,8 @@ function createLiveVmafProcessorRun(
 		referenceGeometry: Geometry;
 		/** The source object this reference was built from (null when the spool loop was used). */
 		sourceProvenance: DownloadProvenance | null;
+		liveSource: LiveVmafSource["receipt"];
+		assertSource(): Promise<void>;
 		/** Where the reference came from . */
 		referenceSource: ReferenceSource;
 		/** The signature grid for this job: the feeder profile's fps, else the default. */
@@ -1311,6 +1343,7 @@ function createLiveVmafProcessorRun(
 						Buffer.from(JSON.stringify(parsed.frames)),
 					);
 					runSignal.throwIfAborted();
+					await args.assertSource();
 					await assertOwned?.();
 					await deps.prisma.vmafResult.create({
 						data: {
@@ -1318,7 +1351,7 @@ function createLiveVmafProcessorRun(
 							renditionRef: renditionRef(target) as Prisma.InputJsonValue,
 							pooled: pooled as unknown as Prisma.InputJsonValue,
 							framesGzip,
-							// Object selectors and keys belong to internal provenance only.
+							// Bind even a spool-only loop to its feeder. Keep object selectors internal.
 							provenance: {
 								/**
 								 * WHICH window this row was captured over.
@@ -1336,6 +1369,7 @@ function createLiveVmafProcessorRun(
 								}),
 								captureWindow: window,
 								reference: args.sourceProvenance,
+								liveSource: args.liveSource,
 								alignedReference,
 								referenceSource: args.referenceSource,
 								distorted: {
@@ -1428,11 +1462,20 @@ function createLiveVmafProcessorRun(
 		let resultCount = 0;
 		const jobDir = join(deps.workDir, vmafJobId);
 		try {
-			const params = (row.params ?? {}) as LiveVmafParams;
-			if (!params.liveChannelId) {
-				throw new Error("live VMAF job carries no liveChannelId in params");
+			const parsedParams = liveVmafParams.safeParse(row.params);
+			if (
+				!parsedParams.success ||
+				!row.organizationId ||
+				!(row.createdAt instanceof Date)
+			) {
+				throw new Error(
+					"The live VMAF reference receipt is missing or invalid. Capture again from the running pseudo-live feeder.",
+				);
 			}
-			const windowSeconds = params.windowSeconds ?? 120;
+			const params = parsedParams.data;
+			const { windowSeconds, liveChannelId, liveChannelRunId, liveSource } =
+				params;
+			const organizationId = row.organizationId;
 
 			/**
 			 * Record the subsample stride here too. The live path APPLIES `n_subsample`
@@ -1468,67 +1511,61 @@ function createLiveVmafProcessorRun(
 					});
 			}
 
-			const channel = await deps.prisma.liveChannel.findUnique({
-				where: { id: params.liveChannelId },
-			});
-			if (!channel) {
-				throw new Error("live channel no longer exists");
-			}
-			// : the capture must list the paths the CURRENT run
-			// writes — a re-aired run's own subtree, or the plan's paths for
-			// seq 1 / pre-#155 runs. A prefix this build cannot re-derive
-			// means guessed paths, and "no segments found" hours later; the
-			// named error here is the honest version of that failure.
-			const parsedPlan = historicalLiveChannelPlanSchema.parse(channel.plan);
-			// The run whose subtree the capture lists: the one PINNED at job
-			// creation (review-284 m4 — a re-air between queue and processing
-			// must not swap the paths under the job), falling back to the
-			// newest run only for legacy jobs that predate the pin.
-			const captureRun = params.liveChannelRunId
-				? await deps.prisma.liveChannelRun.findUnique({
-						where: { id: params.liveChannelRunId },
-						select: { id: true, seq: true, outputPrefix: true },
-					})
-				: await deps.prisma.liveChannelRun.findFirst({
-						where: { liveChannelId: params.liveChannelId },
-						orderBy: { seq: "desc" },
-						select: { id: true, seq: true, outputPrefix: true },
-					});
-			if (params.liveChannelRunId && !captureRun) {
-				throw new Error(
-					"the run this capture was created for no longer exists — its segments are gone with it",
+			// A later airing may be current by now. Read only the named run and
+			// check it still belongs to this tenant and channel, including on retry.
+			const loadSource = async () => {
+				const channel = await deps.prisma.liveChannel.findUnique({
+					where: { id: liveChannelId, organizationId },
+					select: { id: true, organizationId: true, plan: true },
+				});
+				if (
+					!channel ||
+					channel.id !== liveChannelId ||
+					channel.organizationId !== organizationId
+				)
+					throw new Error("The live channel no longer exists.");
+				const run = await deps.prisma.liveChannelRun.findUnique({
+					where: { id: liveChannelRunId, liveChannelId, organizationId },
+					select: LIVE_VMAF_RUN_SELECT,
+				});
+				if (
+					!run ||
+					run.id !== liveChannelRunId ||
+					run.liveChannelId !== liveChannelId ||
+					run.organizationId !== organizationId
+				)
+					throw new Error(
+						"The run this capture was created for no longer exists.",
+					);
+				const source = await readLiveVmafSource(
+					deps.prisma,
+					{ run, plan: channel.plan },
+					row.createdAt,
 				);
-			}
-			const plan = captureRun
-				? effectiveLivePlanForRun(parsedPlan, captureRun)
-				: parsedPlan;
-			if (!plan) {
+				if (
+					!source ||
+					canonicalJson(source.receipt) !== canonicalJson(liveSource)
+				)
+					throw new Error(
+						"The live VMAF reference cannot be verified. There is no attached feeder matching the recorded airing, push attempt and source. Capture again with a single confirmed feeder.",
+					);
+				return { run, source, channel };
+			};
+			const assertSource = async () => {
+				await loadSource();
+			};
+			const { channel, run: captureRun, source } = await loadSource();
+			const { feeder, profile } = source;
+			const parsedPlan = historicalLiveChannelPlanSchema.safeParse(
+				channel.plan,
+			);
+			if (!parsedPlan.success)
+				throw new Error("The recorded live channel plan is invalid.");
+			const plan = effectiveLivePlanForRun(parsedPlan.data, captureRun);
+			if (!plan)
 				throw new Error(
 					"the run's recorded output prefix does not match this build's rebase derivation — cannot locate the run's segments",
 				);
-			}
-
-			// The reference + loop boundaries come from the channel's attached
-			// feeder session (the source MP4 + the loop-boundary anchor). A LIVE
-			// VMAF capture is only meaningful for a pseudo-live (feeder-backed)
-			// channel — a real external feed has no known looping source.
-			// Same reasoning as the vmafJob query above: no `as …Row` cast, so
-			// a `select` added here later is checked rather than asserted away.
-			const feeder = await deps.prisma.feederSession.findFirst({
-				where: {
-					liveChannelId: params.liveChannelId,
-					// A DOWNLOADING session has pushed nothing yet (it is fetching or
-					// normalizing); the segments in the window came from the newest
-					// session that did push.
-					status: { in: ["PUSHING", "STOPPED"] },
-				},
-				orderBy: { createdAt: "desc" },
-			});
-			if (!feeder) {
-				throw new Error(
-					"live channel has no attached feeder session — VMAF capture needs the looping source MP4 as the reference",
-				);
-			}
 
 			const targets = enumerateLiveCaptureTargets(plan);
 			await writeProgress(vmafJobId, targets.length, 0);
@@ -1550,12 +1587,9 @@ function createLiveVmafProcessorRun(
 					// runs the feeder, else the same loop rebuilt from the same source
 					// with the profile's pins. A session that pushed before the feeder
 					// normalized (no profile) keeps the raw-source reproduction below.
-					const profileParsed = loopProfileSchema.safeParse(feeder.loopProfile);
-					if (feeder.loopProfile != null && !profileParsed.success)
-						throw new Error("The feeder loop profile is invalid");
-					const profile: LoopProfile | null = profileParsed.success
-						? profileParsed.data
-						: null;
+					// Recheck after waiting for resources, before reading a credential
+					// or copying a spool from a potentially superseded owner.
+					await assertSource();
 					const fps = profile?.fps ?? defaultFps;
 					const inheritedWarnings: string[] = [];
 					const sourcePath = join(jobDir, "source.mp4");
@@ -1576,7 +1610,9 @@ function createLiveVmafProcessorRun(
 								// The feeder's own `finally` removes the loop when the session
 								// ends; losing that race is not an error, the rebuild below is.
 								if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-									throw err;
+									throw new Error(
+										"Cannot safely copy the recorded feeder loop.",
+									);
 								}
 							}
 						}
@@ -1591,20 +1627,8 @@ function createLiveVmafProcessorRun(
 								throw new Error(
 									"Cannot rebuild the feeder loop with a different normalizer",
 								);
-							const sourceCredential = await deps.resolveCredential(
-								feeder.sourceCredentialId,
-							);
-							sourceProvenance = await downloadSourceMp4(
-								sourceCredential,
-								feeder.sourceBucket,
-								feeder.sourceKey,
-								sourcePath,
-							);
-							if (sourceProvenance.sha256 !== profile.sourceSha256) {
-								throw new Error(
-									`the source object's bytes (sha256 ${sourceProvenance.sha256.slice(0, 12)}…) are not the ones the feeder normalized (${profile.sourceSha256.slice(0, 12)}…) — the object changed since the push, so its loop cannot be rebuilt (row #256)`,
-								);
-							}
+							sourceProvenance = await downloadSourceMp4(source, sourcePath);
+							await assertSource();
 							const sourceProbe = await deps.runner.run(
 								deps.ffprobePath,
 								probeArgs(sourcePath),
@@ -1671,7 +1695,7 @@ function createLiveVmafProcessorRun(
 							);
 						}
 						if (
-							profile.normalizer.version === 2 &&
+							profile.normalizer.version !== 2 ||
 							(await digestNormalizedLoop(deps, loopPath)) !==
 								profile.normalizer.loopSha256
 						)
@@ -1680,20 +1704,13 @@ function createLiveVmafProcessorRun(
 							);
 						referencePath = loopPath;
 					} else {
-						const sourceCredential = await deps.resolveCredential(
-							feeder.sourceCredentialId,
-						);
-						sourceProvenance = await downloadSourceMp4(
-							sourceCredential,
-							feeder.sourceBucket,
-							feeder.sourceKey,
-							sourcePath,
-						);
+						sourceProvenance = await downloadSourceMp4(source, sourcePath);
 						referenceSource = "raw-source";
 						referencePath = sourcePath;
 					}
 					// The geometry every rendition's distorted clip is scaled to — probed
 					// once, here, for the same reason the stats below are extracted once.
+					await assertSource();
 					const referenceGeometry = await probeSourceGeometry(referencePath);
 					// libvmaf does not score every picture size with a VMAF v1 model
 					// (see the VOD runner). Every rendition is compared at this size, so
@@ -1791,6 +1808,7 @@ function createLiveVmafProcessorRun(
 						ringStart + periodFrames,
 					);
 					const sourceMask = sourceMaskOf(timeline);
+					await assertSource();
 
 					const captureDeps: CaptureDeps = {
 						signal,
@@ -1841,6 +1859,8 @@ function createLiveVmafProcessorRun(
 								sourceStats,
 								referenceGeometry,
 								sourceProvenance,
+								liveSource: source.receipt,
+								assertSource,
 								referenceSource,
 								fps,
 								inheritedWarnings,
@@ -1906,6 +1926,7 @@ function createLiveVmafProcessorRun(
 							`live VMAF capture-window seal failed: rendition(s) ${drifted.join(", ")} were not captured over the job's single window ${jobWindow.captureWindowId} [${jobWindow.from}, ${jobWindow.to}] — a multi-rendition set over drifting windows is not comparable and is not sealed FINISHED (row #273)`,
 						);
 					}
+					await assertSource();
 					return await markTerminal(vmafJobId, "FINISHED", resultCount);
 				} finally {
 					await rm(jobDir, { recursive: true, force: true }).catch(() => {});

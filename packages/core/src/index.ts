@@ -170,6 +170,10 @@ export {
 	feederErrorEnglish,
 	parseFeederError,
 } from "./feeder/error";
+export {
+	FEEDER_LEASE_RENEWAL_MS,
+	FEEDER_LEASE_TAKEOVER_MS,
+} from "./feeder/lease";
 export type {
 	FeederActiveStatus,
 	FeederActiveUncoordinatedWhere,

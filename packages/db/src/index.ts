@@ -268,6 +268,12 @@ export {
 	liveVerificationReceipt,
 	readExecutionEvents,
 } from "./live-verification";
+export {
+	LIVE_VMAF_RUN_SELECT,
+	type LiveVmafSource,
+	liveVmafSourceReceipt,
+	readLiveVmafSource,
+} from "./live-vmaf-source";
 export type {
 	CreateRemediationJobInput,
 	RemediationLease,

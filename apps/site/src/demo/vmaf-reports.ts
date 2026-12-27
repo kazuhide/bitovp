@@ -261,6 +261,7 @@ export function reportDetail(job: ReportJob, stage: 0 | 1 | 2): QcJobDetail {
 				...(vod
 					? {}
 					: {
+							comparison: { ...row.comparison, pairs: {} },
 							live: {
 								offset: 0,
 								confidence: 1,

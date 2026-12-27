@@ -8,6 +8,28 @@ import { expect, it } from "vitest";
 import { validVmafDistribution } from "@/app/qc/vmaf-violin-geometry";
 import { demoVmafReport } from "./fixtures";
 
+it.each([
+	24, 60,
+])("offers only same-report stills with the selected %i fps VMAF clock", (fps) => {
+	const report = demoVmafReport(0, 0, fps);
+	for (const row of report.results) {
+		expect(row.comparison).toEqual({
+			version: 2,
+			reference: { width: 1920, height: 1080, fps },
+			clock: { fps, startSeconds: 0, frameCount: row.frames.length },
+			pairs: Object.fromEntries(
+				report.results
+					.filter((peer) => peer.id !== row.id)
+					.map((peer) => [
+						peer.id,
+						{ sync: true, rank: false, reason: "SCORING" },
+					]),
+			),
+		});
+		expect(row.preview).not.toHaveProperty("url");
+	}
+});
+
 it("charts all illustrative VMAF and PSNR scores across the bitrate ladder", () => {
 	const job = demoVmafReport();
 	expect(job.results.map((row) => row.renditionRef.height)).toEqual([

@@ -16,7 +16,8 @@ const stills = {
 /** Pages uses three representative stills. Chart positions and scores still
  * come from the active report, on each metric's own clock. */
 export function MeasuredMediaComparison({
-	clock,
+	clock: baseClock,
+	frameSelection,
 	initialIds,
 	metric,
 	scoreAt,
@@ -29,6 +30,11 @@ export function MeasuredMediaComparison({
 		renditions[2],
 	]);
 	const [selected, setSelected] = useState<number>();
+	const [left, right] = pair;
+	const clock =
+		frameSelection && left && right && !initialIds
+			? frameSelection([left.id, right.id]).clock
+			: baseClock;
 	const maximum =
 		clock?.kind === "frame" ? clock.max : (clock?.timestamps.length ?? 0) - 1;
 	// Cross-report charts qualify rendition IDs with the job. Their synchronized
@@ -41,7 +47,7 @@ export function MeasuredMediaComparison({
 	const index =
 		selected ??
 		(clock.kind === "frame"
-			? Math.min(138, maximum)
+			? Math.min(Math.floor(5.75 * clock.fps), maximum)
 			: Math.max(
 					0,
 					clock.timestamps.findIndex((time) => time >= 7),
@@ -49,7 +55,10 @@ export function MeasuredMediaComparison({
 	const position = clock.kind === "frame" ? index : clock.timestamps[index];
 	if (position === undefined)
 		return renderChart({ onPositionSelect: setSelected });
-	const seconds = clock.kind === "frame" ? position / clock.fps : position;
+	const seconds =
+		clock.kind === "frame"
+			? clock.startSeconds + (position + 0.5) / clock.fps
+			: position;
 	const scene = seconds < 3 ? 1 : seconds < 6 ? 3 : 5;
 	const timing = `${clock.kind === "frame" ? `#${position} · ` : ""}${seconds.toFixed(3)}${ja ? "秒" : "s"}`;
 	const title = ja ? "静止画で画質を比較" : "Compare sample stills";

@@ -151,6 +151,7 @@ it("keeps CPU, cloud, HDR and CAMBI-only scores distinct and rejects incompatibl
 	});
 	expect(bands.results[0].bandingFrames).toHaveLength(240);
 	expect(bands.results[0]).not.toHaveProperty("frames");
+	expect(bands.results[0]).not.toHaveProperty("comparison");
 	expect(bands.results[0].pooled).not.toHaveProperty("mean");
 	const colorReport = await get(color.id);
 	expect(colorReport.scoringVersion).toBe(HDR_VMAF_SCORING_VERSION);
@@ -227,6 +228,7 @@ it("turns a Live capture into a report with timing rather than a linked VOD", as
 		encodingJobId: null,
 		status: "FINISHED",
 	});
+	expect(report.results[0].comparison.pairs).toEqual({});
 	expect(report.results[0].live).toMatchObject({
 		fps: 24,
 		sourceFrames: 240,

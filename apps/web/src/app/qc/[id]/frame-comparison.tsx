@@ -30,6 +30,7 @@ export function FrameComparison({
 	unavailableReason?: string;
 	renderChart?: (selection: {
 		selectedFrame?: number;
+		playbackFps?: number;
 		onFrameSelect: (frame: number) => void;
 	}) => ReactNode;
 }) {
@@ -133,9 +134,10 @@ export function FrameComparison({
 					.find((result) => result.id === id)
 					?.frames.find((point) => point.frameNum === frame)?.vmaf
 			}
-			renderChart={({ selectedPosition, onPositionSelect }) => {
+			renderChart={({ selectedPosition, playbackFps, onPositionSelect }) => {
 				const selection = {
 					selectedFrame: selectedPosition,
+					playbackFps,
 					onFrameSelect: onPositionSelect,
 				};
 				return renderChart ? (

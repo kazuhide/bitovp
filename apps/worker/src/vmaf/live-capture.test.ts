@@ -9,6 +9,7 @@ import type { ResolvedCredential } from "../orchestrator/executor";
 import {
 	type CaptureDeps,
 	captureRenditionWindow,
+	defaultCaptureBrowserFactory,
 	listAllUnderPrefix,
 	segmentNamePattern,
 	selectWindowSegments,
@@ -42,6 +43,26 @@ const TS_TARGET: LiveCaptureTarget = {
 function obj(key: string, lastModified?: string): StorageObject {
 	return { key, size: 1000, ...(lastModified ? { lastModified } : {}) };
 }
+
+it("refuses GCS emulator overrides for both Live reference and rendition reads", () => {
+	vi.stubEnv("STORAGE_EMULATOR_HOST", "http://127.0.0.1:17777");
+	try {
+		expect(() =>
+			defaultCaptureBrowserFactory({
+				provider: "GCS_SERVICE_ACCOUNT",
+				config: {},
+				secret: {
+					serviceAccountJson: JSON.stringify({
+						client_email: "fixture@example.invalid",
+						private_key: "fixture",
+					}),
+				},
+			}),
+		).toThrow(/endpoint/i);
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});
 
 describe("segmentNamePattern", () => {
 	it("matches a %number% template and captures the sequence", () => {

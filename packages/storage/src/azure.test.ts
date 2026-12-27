@@ -399,6 +399,30 @@ describe("createAzureBrowser", () => {
 		expect(result.nextCursor).toBeUndefined();
 	});
 
+	it.each([
+		true,
+		false,
+	])("includes Azure ETags for capture only on request (%j)", async (includeEtag) => {
+		const item = blob("video/part.ts", 10);
+		listBlobsFlat.mockReturnValueOnce(
+			pager([
+				{
+					segment: {
+						blobItems: [
+							{ ...item, properties: { ...item.properties, etag: '"azure"' } },
+						],
+					},
+				},
+			]),
+		);
+		const result = await createAzureBrowser(options).listObjects({
+			bucket: "media",
+			recursive: true,
+			includeEtag,
+		});
+		expect(result.objects[0]?.etag).toBe(includeEtag ? '"azure"' : undefined);
+	});
+
 	it("lists flat when recursive, returning deeply-nested keys and no prefixes", async () => {
 		listBlobsFlat.mockReturnValueOnce(
 			pager([

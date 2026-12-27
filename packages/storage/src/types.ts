@@ -8,13 +8,13 @@ export type StorageObject = {
 	key: string;
 	size: number;
 	lastModified?: string;
-	/** Only returned for opt-in S3 metadata comparisons. */
+	/** Only returned for opt-in metadata comparisons. */
 	etag?: string;
 };
 
 export type ListObjectsInput = {
 	bucket: string;
-	/** Include the S3 ETag to check agreement with a preceding HEAD. */
+	/** Include the ETag to check agreement with HEAD. */
 	includeEtag?: boolean;
 	prefix?: string;
 	cursor?: string;

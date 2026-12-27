@@ -977,7 +977,7 @@ The detail page groups information into operations, program, input, output, diag
 
 The DNS section lets you view and copy hostnames pointing to the running channel's encoder. Create and delete mappings in the account-level Live settings. These hostnames serve a different purpose from public playback URLs.
 
-If there is a problem, review alerts, broadcast-run history, step logs, the ladder, heartbeat logs and provider diagnostics in order. Live VMAF capture is for a running channel with a file-input source available as the reference. It covers the most recent 10–600 seconds. See Chapter 11 for results and measurement conditions.
+If there is a problem, review alerts, broadcast-run history, step logs, the ladder, heartbeat logs and provider diagnostics in order. Live VMAF capture requires a running channel with one confirmed looping file feed. Request the most recent 10–600 seconds. Review coverage in the export. An unaligned window has no representative score. See Chapter 11 for results and measurement conditions.
 
 ### Stop, startup cancellation, and repeat broadcasts
 
@@ -1186,7 +1186,9 @@ The “Frame index · BT.709 · 10-bit” option under “Measurement method” 
 
 ### Live capture
 
-Live measurement compares pseudo-live output with the known MP4 sent by the feeder. It cannot infer the original video from an external live input with no reference video.
+Live measurement compares pseudo-live output with the known MP4 sent by the feeder. It cannot infer the original video from an external live input with no reference video. Wait for one confirmed looping feed and readable output. If a switch or reconnect makes the feed ambiguous, measure a new broadcast run.
+
+The capture covers media from the confirmed connection up to the request. When HLS program dates or dynamic DASH timing cannot verify the interval, the report withholds the score and keeps diagnostic readings. The chart aligns renditions at the start of their verified common window. Group CSV rows by `resultId` to distinguish repeated labels and aggregate only rows with `included=true`.
 
 On a `RUNNING` channel's detail page, open “VMAF capture”, enter an integer from 10–600 in “Capture window (s)” and select “Capture VMAF”. The initial value is 120 seconds. Output segments corresponding to the current broadcast run must be available and readable for every video rendition. If they are not ready yet, check input and output, wait briefly and retry.
 

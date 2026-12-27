@@ -13,8 +13,8 @@ import {
 	YAxis,
 } from "recharts";
 import { useT } from "@/lib/i18n/context";
-import type { ChartFrame } from "@/lib/server/vmaf-frames";
-import { VMAF_AXIS_MAX } from "../vmaf-shared";
+import { frameAxis } from "../vmaf-frame-axis";
+import { VMAF_AXIS_MAX, type VmafResultDetail } from "../vmaf-shared";
 import type { CompareSeries } from "./compare-client";
 
 /**
@@ -25,17 +25,40 @@ import type { CompareSeries } from "./compare-client";
  */
 type MergedPoint = { frameNum: number } & Record<string, number | undefined>;
 
-/** Keep each sampled score on its original frame number on the shared axis. */
+/** A Live sample can start inside a VOD frame. Keep the chart's fractional
+ * position and seek the player to the frame containing that instant. */
+export function comparisonSeekFrame(label: unknown) {
+	if (typeof label !== "number" && (typeof label !== "string" || !label.trim()))
+		return undefined;
+	const position = Number(label);
+	return Number.isFinite(position) && position >= 0
+		? Math.floor(position)
+		: undefined;
+}
+
+type FrameSeries = {
+	key: string;
+	result: Pick<VmafResultDetail, "frames" | "live" | "comparison">;
+};
+
+/** Hidden series must not change the grid for those still visible. */
 export function mergeComparisonFrames(
-	series: readonly { key: string; result: { frames: ChartFrame[] } }[],
+	series: readonly FrameSeries[],
+	allSeries: readonly FrameSeries[] = series,
+	playbackFps?: number,
 ): MergedPoint[] {
+	const position = frameAxis(
+		allSeries.map((item) => item.result),
+		playbackFps,
+	);
 	const byFrame = new Map<number, MergedPoint>();
 	for (const item of series) {
 		for (const frame of item.result.frames) {
-			let point = byFrame.get(frame.frameNum);
+			const frameNum = position(item.result, frame.frameNum);
+			let point = byFrame.get(frameNum);
 			if (!point) {
-				point = { frameNum: frame.frameNum };
-				byFrame.set(frame.frameNum, point);
+				point = { frameNum };
+				byFrame.set(frameNum, point);
 			}
 			point[item.key] = frame.vmaf;
 		}
@@ -54,10 +77,14 @@ export function mergeComparisonFrames(
  */
 export function CompareFrameChart({
 	series,
+	allSeries = series,
+	playbackFps,
 	selectedFrame,
 	onFrameSelect,
 }: {
 	series: CompareSeries[];
+	allSeries?: CompareSeries[];
+	playbackFps?: number;
 	selectedFrame?: number;
 	onFrameSelect?: (frame: number) => void;
 }) {
@@ -67,7 +94,10 @@ export function CompareFrameChart({
 		[series],
 	);
 
-	const data = useMemo(() => mergeComparisonFrames(withFrames), [withFrames]);
+	const data = useMemo(
+		() => mergeComparisonFrames(withFrames, allSeries, playbackFps),
+		[withFrames, allSeries, playbackFps],
+	);
 
 	if (series.length === 0) {
 		return (
@@ -91,10 +121,8 @@ export function CompareFrameChart({
 				<LineChart
 					data={data}
 					onClick={(state) => {
-						if (state?.activeLabel === undefined || state.activeLabel === null)
-							return;
-						const frame = Number(state.activeLabel);
-						if (Number.isInteger(frame) && frame >= 0) onFrameSelect?.(frame);
+						const frame = comparisonSeekFrame(state?.activeLabel);
+						if (frame !== undefined) onFrameSelect?.(frame);
 					}}
 					margin={{ top: 8, right: 16, bottom: 8, left: 0 }}
 				>

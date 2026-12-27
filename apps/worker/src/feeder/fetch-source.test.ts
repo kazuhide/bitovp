@@ -25,19 +25,20 @@ const mocks = vi.hoisted(() => ({
  */
 vi.mock("@bitovp/storage", async (importOriginal) => ({
 	...((await importOriginal()) as Record<string, unknown>),
-	createBrowserForCredential: () => ({
+	createBrowserForCredential: vi.fn(() => ({
 		getObject: mocks.getObject,
 		headObject: mocks.headObject,
 		dispose: mocks.dispose,
-	}),
+	})),
 }));
 
 import {
+	createBrowserForCredential,
 	ObjectVersionMismatchError,
 	ShortReadError,
 	VersionExpectationUnsupportedError,
 } from "@bitovp/storage";
-import { createDefaultFetchSource } from "./fetch-source";
+import { createDefaultFetchSource, sealSourceIdentity } from "./fetch-source";
 
 const credential: ResolvedCredential = {
 	provider: "AWS_S3",
@@ -79,6 +80,27 @@ const SEAL = {
 };
 
 describe("createDefaultFetchSource", () => {
+	it("guards the same endpoint while sealing and reading the feeder source", async () => {
+		mocks.headObject.mockResolvedValue({ ...SEAL });
+		const seal = await sealSourceIdentity(
+			credential,
+			args().bucket,
+			args().key,
+		);
+		if (!seal) throw Error("Expected a sealed identity");
+		mocks.getObject.mockResolvedValueOnce(Readable.from([Buffer.from(BYTES)]));
+		const fetched = await createDefaultFetchSource(spoolDir)({
+			...args(),
+			expect: seal,
+		});
+		await fetched.cleanup();
+		for (const i of [1, 2])
+			expect(createBrowserForCredential).toHaveBeenNthCalledWith(
+				i,
+				credential,
+				expect.objectContaining({ requireCredentialEndpoint: true }),
+			);
+	});
 	it("spools the object to <sessionId><ext> and cleanup() removes it", async () => {
 		mocks.getObject.mockResolvedValueOnce(
 			Readable.from([Buffer.from("mp4-bytes")]),
@@ -145,15 +167,30 @@ describe("source identity seal", () => {
 		expect(mocks.getObject).toHaveBeenCalledWith(
 			expect.objectContaining({
 				expect: { etag: '"abc123"', versionId: "v-1" },
+				expectSize: SEAL.size,
 			}),
 		);
 		expect(fetched.pinned).toBe(true);
+		expect(fetched.verifiedIdentity).toEqual(SEAL);
 		// The audit trail: what actually arrived.
 		expect(fetched.sha256).toBe(BYTES_SHA256);
 		expect(fetched.bytes).toBe(BYTES.length);
 		expect((await readFile(fetched.path)).toString()).toBe(BYTES);
 	});
 
+	it("does not accept a same-size replacement when a compatible endpoint ignores the selector", async () => {
+		mocks.headObject.mockResolvedValueOnce({ ...SEAL });
+		mocks.getObject.mockImplementationOnce(async (input) => {
+			if ((input as { expectSize?: number }).expectSize === SEAL.size)
+				throw new ObjectVersionMismatchError("media", "loops/source.mp4", SEAL);
+			return Readable.from([Buffer.from("wrong-mp4")]);
+		});
+		await expect(
+			createDefaultFetchSource(spoolDir)({ ...args(), expect: SEAL }),
+		).rejects.toBeInstanceOf(ObjectVersionMismatchError);
+		expect(mocks.getObject).toHaveBeenCalledTimes(1);
+		expect(await readdir(spoolDir)).toEqual([]);
+	});
 	it("an ETag change REFUSES before any bytes move, naming sealed AND observed", async () => {
 		mocks.headObject.mockResolvedValueOnce({
 			...SEAL,
@@ -207,8 +244,25 @@ describe("source identity seal", () => {
 		expect(await readdir(spoolDir)).toEqual([]);
 	});
 
-	it("a driver that cannot express the expectation reads unconditionally and says pinned: false", async () => {
+	it("never retries an S3 response with missing version metadata as an unconditional GET", async () => {
 		mocks.headObject.mockResolvedValueOnce({ ...SEAL });
+		const error = new VersionExpectationUnsupportedError(
+			"media",
+			"loops/source.mp4",
+			SEAL,
+			"the GET response omitted the required identity metadata",
+		);
+		mocks.getObject.mockRejectedValueOnce(error);
+		await expect(
+			createDefaultFetchSource(spoolDir)({ ...args(), expect: SEAL }),
+		).rejects.toBe(error);
+		expect(mocks.getObject).toHaveBeenCalledTimes(1);
+		expect(await readdir(spoolDir)).toEqual([]);
+	});
+
+	it("GCS with only an ETag reads unconditionally and says pinned: false", async () => {
+		const etagOnly = { etag: SEAL.etag, size: SEAL.size };
+		mocks.headObject.mockResolvedValueOnce(etagOnly);
 		mocks.getObject.mockRejectedValueOnce(
 			new VersionExpectationUnsupportedError(
 				"media",
@@ -219,9 +273,14 @@ describe("source identity seal", () => {
 		);
 		mocks.getObject.mockResolvedValueOnce(Readable.from([Buffer.from(BYTES)]));
 		const fetchSource = createDefaultFetchSource(spoolDir);
-		const fetched = await fetchSource({ ...args(), expect: SEAL });
+		const fetched = await fetchSource({
+			...args(),
+			credential: { ...credential, provider: "GCS_SERVICE_ACCOUNT" },
+			expect: etagOnly,
+		});
 		// Named, not hidden: layers 1 and 3 still ran.
 		expect(fetched.pinned).toBe(false);
+		expect(fetched.verifiedIdentity).toBeUndefined();
 		expect(fetched.sha256).toBe(BYTES_SHA256);
 		expect(mocks.getObject).toHaveBeenCalledTimes(2);
 	});
@@ -236,6 +295,7 @@ describe("source identity seal", () => {
 			key: "loops/source.mp4",
 		});
 		expect(fetched.pinned).toBe(false);
+		expect(fetched.verifiedIdentity).toBeUndefined();
 		// The digest is recorded regardless — it is the only identity an
 		// unsealed feed has.
 		expect(fetched.sha256).toBe(BYTES_SHA256);

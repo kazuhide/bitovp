@@ -147,7 +147,11 @@ export function ReportFrameComparison({
 												})}
 											</span>
 										</h2>
-										<CompareFrameChart series={shownSeries} {...selection} />
+										<CompareFrameChart
+											series={shownSeries}
+											allSeries={series}
+											{...selection}
+										/>
 									</>
 								}
 								distribution={distribution}

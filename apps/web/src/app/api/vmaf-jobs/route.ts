@@ -26,6 +26,7 @@ import {
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+	liveComparableMeans,
 	type RenditionRef,
 	renditionLabel,
 	type VmafJobListItem,
@@ -49,6 +50,7 @@ import {
 	labMeasurementTargets,
 	validHdrLabIntent,
 } from "@/lib/server/vmaf-lab-targets";
+import { liveScoreReader } from "@/lib/server/vmaf-live-scoring";
 import { requiredForQc } from "@/lib/server/vmaf-retention";
 
 import {
@@ -116,11 +118,35 @@ export async function GET(req: Request) {
 				createdAt: true,
 				results: {
 					orderBy: { createdAt: "asc" },
-					select: { renditionRef: true, pooled: true, provenance: true },
+					select: {
+						id: true,
+						renditionRef: true,
+						pooled: true,
+						provenance: true,
+					},
 				},
 			},
 		});
 		const page = rows.slice(0, limit);
+		// Fetch checksums only for Live rows carrying the new scoring evidence.
+		// The RLS-scoped database client returns no frame bytes to the index.
+		const liveIds = page
+			.filter(
+				(job) =>
+					job.mode === "LIVE" &&
+					job.results.some(
+						(row) =>
+							(row.pooled as { live?: { scoring?: unknown } } | null)?.live
+								?.scoring,
+					),
+			)
+			.map((job) => job.id);
+		const digests = liveIds.length
+			? await ctx.prisma.$queryRaw<
+					{ id: string; digest: string | null }[]
+				>`SELECT id, encode(sha256("framesGzip"), 'hex') AS digest FROM "VmafResult" WHERE "vmafJobId" = ANY(${liveIds}::uuid[])`
+			: [];
+		const byId = new Map(digests.map((row) => [row.id, row.digest]));
 		const cloudIds = page
 			.filter((job) => {
 				if (job.status !== "PENDING" && job.status !== "RUNNING") return false;
@@ -138,6 +164,30 @@ export async function GET(req: Request) {
 					select: publicVmafTaskSelect,
 				})
 			: [];
+		function means(job: (typeof page)[number]) {
+			if (isBandingOnly(job.params)) return { renditionMeans: [] };
+			const label = (row: (typeof job.results)[number], index: number) =>
+				renditionLabel(
+					measuredRendition(row, row.renditionRef as RenditionRef),
+					index,
+				);
+			if (job.mode !== "LIVE")
+				return {
+					renditionMeans: job.results.map((row, index) => ({
+						label: label(row, index),
+						mean: (row.pooled as PooledMetrics).mean,
+					})),
+				};
+			const liveResults = job.results.map((row, index) => {
+				const reader = liveScoreReader(row.pooled, byId.get(row.id) ?? null);
+				return {
+					label: label(row, index),
+					mean: reader.pooled?.mean ?? null,
+					scoring: reader.summary(),
+				};
+			});
+			return { liveResults, renditionMeans: liveComparableMeans(liveResults) };
+		}
 		const items: VmafJobListItem[] = page.map((job) => ({
 			id: job.id,
 			...(requiredForQc(job, job.encodingJob?.status)
@@ -197,15 +247,7 @@ export async function GET(req: Request) {
 			status: job.status,
 			error: job.error,
 			createdAt: job.createdAt.toISOString(),
-			renditionMeans: isBandingOnly(job.params)
-				? []
-				: job.results.map((r, i) => ({
-						label: renditionLabel(
-							measuredRendition(r, r.renditionRef as RenditionRef),
-							i,
-						),
-						mean: (r.pooled as PooledMetrics).mean,
-					})),
+			...means(job),
 		}));
 		return NextResponse.json({
 			items,

@@ -45,7 +45,12 @@ vi.mock("recharts", async () => {
 
 import { VmafReport } from "./[id]/vmaf-report";
 import { VmafLabClient } from "./vmaf-lab-client";
-import type { VmafJobDetail, VmafJobListItem } from "./vmaf-shared";
+import {
+	comparableRows,
+	sortedRenditions,
+	type VmafJobDetail,
+	type VmafJobListItem,
+} from "./vmaf-shared";
 
 function frames(scores: number[]): VmafFrame[] {
 	return scores.map((vmaf, frameNum) => ({ frameNum, vmaf }));
@@ -95,6 +100,116 @@ afterEach(() => {
 });
 
 describe("VmafReport", () => {
+	it("preserves the original Live chart colour and fallback label after withholding the first rendition", () => {
+		const job = detail({ mode: "LIVE" });
+		const sample = job.results[0];
+		if (!sample) throw new Error("Missing score");
+		const row = {
+			...sample,
+			renditionRef: {},
+			diagnosticFrames: [],
+			diagnosticFrameCount: 5,
+		};
+		job.liveResults = [
+			{
+				...row,
+				id: "a",
+				pooled: null,
+				scoring: { version: null, status: "unknown", issues: ["unknown-mask"] },
+			},
+			{
+				...row,
+				id: "b",
+				scoring: {
+					version: 1,
+					status: "comparable",
+					scored: 5,
+					included: 5,
+					stride: 1,
+					total: 5,
+					sampledOut: 0,
+					missing: 0,
+					commonSeconds: 1,
+					issues: [],
+					counts: {
+						included: 5,
+						unaligned: 0,
+						"unknown-position": 0,
+						"outside-window": 0,
+						"reference-hole": 0,
+					},
+				},
+			},
+		];
+		expect(sortedRenditions(comparableRows(job))).toMatchObject([
+			{ index: 1, result: { id: "b" } },
+		]);
+	});
+	it.each([
+		"legacy",
+		"unavailable",
+		"reference",
+	])("respects Live scoring in the existing summary and export links (%s)", async (version) => {
+		const job = detail({ mode: "LIVE" });
+		const row = job.results[0];
+		if (!row) throw new Error("Missing row");
+		if (version !== "legacy") {
+			job.results = [];
+			job.liveResults = [
+				{
+					...row,
+					diagnosticFrames: [],
+					diagnosticFrameCount: 5,
+					pooled: version === "reference" ? row.pooled : null,
+					scoring:
+						version === "reference"
+							? {
+									version: 1,
+									status: "reference",
+									included: 5,
+									scored: 5,
+									total: 5,
+									stride: 1,
+									missing: 0,
+									sampledOut: 0,
+									counts: {
+										included: 5,
+										"reference-hole": 0,
+										"outside-window": 0,
+										"unknown-position": 0,
+										unaligned: 0,
+									},
+									issues: ["unverified-window"],
+									commonSeconds: null,
+								}
+							: {
+									version: null,
+									status: "unavailable",
+									issues: ["pooled-without-alignment"],
+								},
+				},
+			];
+		}
+		apiFetch.mockResolvedValue(job);
+		const { container } = wrap(<VmafReport id={job.id} />);
+		await screen.findByText("Windowed VMAF");
+		expect(screen.getByText("CSV").closest("a")).toHaveAttribute(
+			"href",
+			`/api/vmaf-jobs/${job.id}/export?format=csv`,
+		);
+		expect(screen.getByText("JSON").closest("a")).toHaveAttribute(
+			"href",
+			`/api/vmaf-jobs/${job.id}/export?format=json`,
+		);
+		expect(container.querySelector("tbody")).toHaveTextContent("360p");
+		if (version === "reference") {
+			expect(container.querySelector("tbody")).toHaveTextContent("83.0");
+			expect(screen.getByRole("alert")).toHaveTextContent(/reference only/i);
+		} else {
+			expect(container.querySelector("[data-score]")).toBeNull();
+			expect(container.querySelector("tbody")).toHaveTextContent("—");
+		}
+	});
 	it("keeps pooled-only VMAF distinct from a measurement of zero frames", async () => {
 		const job = detail();
 		job.results = job.results.map((r) => ({
@@ -880,6 +995,34 @@ describe("VmafLabClient (index)", () => {
 				name: /Delete report 22222222 \(disabled\)/,
 			}),
 		).toBeDisabled();
+	});
+
+	it("keeps legacy Live scoring out of the index means and comparison selection", async () => {
+		apiFetch.mockResolvedValue(
+			page([
+				listItem({
+					id: "11111111-1111-4111-8111-111111111111",
+					mode: "LIVE",
+					renditionMeans: [{ label: "Legacy", mean: 11.3 }],
+				}),
+				listItem({ id: "22222222-2222-4222-8222-222222222222" }),
+			]),
+		);
+		wrap(<VmafLabClient />);
+		const user = userEvent.setup();
+		await user.click(
+			await screen.findByRole("checkbox", { name: "Select report 11111111" }),
+		);
+		await user.click(
+			screen.getByRole("checkbox", { name: "Select report 22222222" }),
+		);
+		expect(screen.queryByText("11.3")).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Compare selected" }),
+		).toBeDisabled();
+		expect(
+			screen.getByRole("button", { name: "Delete report 11111111" }),
+		).toBeEnabled();
 	});
 
 	it("selects terminal reports and navigates to the compare view", async () => {

@@ -4,6 +4,10 @@ import { cloneElement, isValidElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderLocalized as renderL } from "@/test/render";
 import {
+	comparisonSeekFrame,
+	mergeComparisonFrames,
+} from "../compare/compare-frame-chart";
+import {
 	renditionColor,
 	sortedRenditions,
 	type VmafResultDetail,
@@ -258,7 +262,200 @@ describe("PooledTable", () => {
 	});
 });
 
+function timedResult(
+	id: string,
+	fps: number,
+	frames: number[],
+	ptsStartSec: number,
+	presentationShiftSec = 0,
+): VmafResultDetail {
+	const samples = frames.map((frameNum, i) => ({
+		frameNum,
+		vmaf: i === 1 ? 50 : 95,
+		psnr: 40 - i,
+	}));
+	const instant = "2026-12-27T10:00:00Z";
+	return {
+		id,
+		renditionRef: { label: id },
+		frames: samples,
+		frameCount: samples.length,
+		pooled: computePooled(samples),
+		live: {
+			offset: 0,
+			confidence: 1,
+			lowConfidence: false,
+			fps,
+			sourceFrames: 500,
+			distortedFrames: 3 * fps,
+			coarseOffset: 0,
+			drift: { detected: false, maxDriftFrames: 0, perSegmentOffsets: [] },
+			loopMap: [],
+			captureSelection: {
+				mode: "window",
+				contiguous: true,
+				segmentCount: 3,
+				droppedForGap: 0,
+				timing: {
+					startedAt: instant,
+					completedAt: instant,
+					versionVerified: true,
+					ptsStartSec,
+					ptsEndSec: ptsStartSec + 3,
+					presentationShiftSec,
+					commonStartSec: 5,
+					commonEndSec: 6,
+					commonDurationSec: 1,
+					retainedShare: 1 / 3,
+					comparable: true,
+					disjoint: false,
+					reasons: [],
+				},
+			},
+		},
+	};
+}
+
 describe("FrameChart", () => {
+	it("overlays Live lines and worst dots on the same verified presentation second without changing local frame numbers", () => {
+		const a = timedResult("a", 25, [50, 62, 74], 103, -100);
+		const b = timedResult("b", 25, [0, 12, 24], 5);
+		const { container } = renderL(<FrameChart results={[a, b]} />);
+		const paths = Array.from(
+			container.querySelectorAll(".recharts-line-curve"),
+			(path) => path.getAttribute("d"),
+		);
+		expect(paths[0]).toBeTruthy();
+		expect(paths[1]).toBe(paths[0]);
+		const dots = Array.from(
+			container.querySelectorAll(
+				".recharts-reference-dot circle, circle.recharts-reference-dot",
+			),
+			(dot) => dot.getAttribute("cx"),
+		);
+		expect(dots[0]).toBeTruthy();
+		expect(dots[1]).toBe(dots[0]);
+		expect(screen.getByLabelText("Start frame")).toHaveValue(0);
+		expect(screen.getByLabelText("End frame")).toHaveValue(24);
+		expect(a.frames.map((frame) => frame.frameNum)).toEqual([50, 62, 74]);
+		expect(a.pooled.worstFrame.frameNum).toBe(62);
+	});
+
+	it("keeps sparse Live scores at their true positions on a mixed-FPS comparison axis", () => {
+		const a = timedResult("a", 25, [50, 51, 55], 103, -100);
+		const b = timedResult("b", 30, [0, 1, 6], 5);
+		const series = [
+			{ key: "A", result: a },
+			{ key: "B", result: b },
+		];
+		const expected = [
+			{ frameNum: 0, A: 95, B: 95 },
+			{ frameNum: 1, B: 50 },
+			{ frameNum: 1.2, A: 50 },
+			{ frameNum: 6, A: 95, B: 95 },
+		];
+		expect(mergeComparisonFrames(series)).toEqual(expected);
+		expect(mergeComparisonFrames(series.toReversed())).toEqual(expected);
+		// Hiding the faster line must not stretch the remaining one.
+		expect(
+			mergeComparisonFrames(series.slice(0, 1), series).map((p) => p.frameNum),
+		).toEqual([0, 1.2, 6]);
+	});
+
+	it("keeps half a second aligned with the selected player when reports include two VOD rates", () => {
+		const live = timedResult("live", 30, [0, 15, 30], 5);
+		const vod = (fps: number) => {
+			const item = result(String(fps), "720p", 720, 1_000_000, [95, 84]);
+			item.frames = [{ frameNum: fps / 2, vmaf: 84 }];
+			item.comparison = {
+				version: 2,
+				clock: { fps, startSeconds: 4, frameCount: 100 },
+				reference: null,
+				pairs: {},
+			};
+			return item;
+		};
+		const series = [
+			{ key: "live", result: live },
+			{ key: "slow", result: vod(24) },
+			{ key: "fast", result: vod(60) },
+		];
+		for (const fps of [24, 60]) {
+			expect(
+				mergeComparisonFrames(series, series, fps).find(
+					(p) => p.frameNum === fps / 2,
+				),
+			).toMatchObject({ live: 50, slow: 84, fast: 84 });
+			expect(
+				mergeComparisonFrames(series.slice(0, 2), series, fps).find(
+					(p) => p.frameNum === fps / 2,
+				),
+			).toMatchObject({ live: 50, slow: 84 });
+		}
+		expect(series[1]?.result.frames[0]?.frameNum).toBe(12);
+		expect(
+			mergeComparisonFrames(series.slice(1)).map((p) => p.frameNum),
+		).toEqual([12, 30]);
+	});
+	it("seeks the active VOD frame containing a fractional Live point", () => {
+		const live = timedResult("a", 30, [0, 16, 30], 5);
+		const series = [{ key: "live", result: live }];
+		const x = mergeComparisonFrames(series, series, 24)[1]?.frameNum;
+		expect(x).toBe(12.8);
+		expect(comparisonSeekFrame(x)).toBe(12);
+		expect(comparisonSeekFrame("24")).toBe(24);
+		for (const invalid of [null, undefined, -1, NaN, Infinity, ""])
+			expect(comparisonSeekFrame(invalid)).toBeUndefined();
+	});
+	it("preserves the VOD playback frame on mixed Live and VOD charts", () => {
+		const live = timedResult("a", 30, [0, 1, 15], 5);
+		const vod = result("vod", "720p", 720, 1_000_000, [95, 85, 89]);
+		vod.frames = [
+			{ frameNum: 0, vmaf: 95 },
+			{ frameNum: 12, vmaf: 85 },
+		];
+		vod.comparison = {
+			version: 2,
+			clock: { fps: 24, startSeconds: 4, frameCount: 100 },
+			reference: null,
+			pairs: {},
+		};
+		expect(
+			mergeComparisonFrames([
+				{ key: "live", result: live },
+				{ key: "vod", result: vod },
+			]),
+		).toEqual([
+			{ frameNum: 0, live: 95, vod: 95 },
+			{ frameNum: 0.8, live: 50 },
+			{ frameNum: 12, live: 95, vod: 85 },
+		]);
+	});
+
+	it("supports fractional Live grid bounds and preserves unverified clip-local positions", () => {
+		const a = timedResult("a", 25, [50, 51, 54], 3);
+		const b = timedResult("b", 30, [0, 1, 3], 5);
+		renderL(<FrameChart results={[a, b]} />);
+		expect(screen.getByLabelText("End frame")).toHaveValue(4.8);
+		expect(screen.getByLabelText("End frame")).toHaveAttribute(
+			"aria-invalid",
+			"false",
+		);
+		fireEvent.change(screen.getByLabelText("Start frame"), {
+			target: { value: "1.2" },
+		});
+		expect(screen.getByLabelText("Start frame")).toHaveAttribute(
+			"aria-invalid",
+			"false",
+		);
+		const timing = a.live?.captureSelection?.timing;
+		if (!timing) throw Error("Expected timing");
+		timing.comparable = false;
+		expect(
+			mergeComparisonFrames([{ key: "A", result: a }]).map((p) => p.frameNum),
+		).toEqual([50, 51, 54]);
+	});
+
 	it("uses labelled native inputs as the keyboard range control and rejects an inverted range", async () => {
 		const { container } = renderL(<FrameChart results={RESULTS} />);
 		const start = screen.getByLabelText("Start frame");

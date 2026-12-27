@@ -6,10 +6,10 @@ import {
 	anyHasPsnr,
 	fmtPsnr,
 	fmtScore,
+	type ReportRow,
 	renditionColor,
 	renditionLabel,
 	sortedRenditions,
-	type VmafResultDetail,
 } from "../vmaf-shared";
 import { LocalExecutionSummary } from "./local-execution-summary";
 
@@ -72,7 +72,7 @@ function DbTd({ value }: { value: number | undefined }) {
  * max) appear after the VMAF aggregates. They render only if at least one
  * result carries PSNR; a result without it shows em-dashes in those cells.
  */
-export function PooledTable({ results }: { results: VmafResultDetail[] }) {
+export function PooledTable({ results }: { results: ReportRow[] }) {
 	const { t } = useT();
 	const [direction, setDirection] = useState<"asc" | "desc">("asc");
 	const showPsnr = anyHasPsnr(results);
@@ -192,32 +192,43 @@ export function PooledTable({ results }: { results: VmafResultDetail[] }) {
 											) : null}
 											<LocalExecutionSummary execution={r.localExecution} />
 										</td>
-										<ScoreTd value={p.mean} />
-										<ScoreTd value={p.harmonicMean} />
-										<ScoreTd value={p.low1Percent} />
-										<ScoreTd value={p.percentiles.p1} />
-										<ScoreTd value={p.percentiles.p5} />
-										<ScoreTd value={p.percentiles.p10} />
-										<ScoreTd value={p.percentiles.p25} />
-										<ScoreTd value={p.percentiles.p50} />
-										<ScoreTd value={p.min} />
-										<ScoreTd value={p.max} />
-										<td
-											data-score={fmtScore(p.worstFrame.vmaf)}
-											className="px-3 py-2 text-right text-zinc-400 tabular-nums"
-										>
-											#{p.worstFrame.frameNum}{" "}
-											<span className="text-zinc-300">
-												({fmtScore(p.worstFrame.vmaf)})
-											</span>
-										</td>
-										{showPsnr ? (
+										{!p ? (
+											<td
+												colSpan={showPsnr ? 14 : 11}
+												className="px-3 py-2 text-zinc-400"
+											>
+												—
+											</td>
+										) : (
 											<>
-												<DbTd value={p.psnr?.mean} />
-												<DbTd value={p.psnr?.min} />
-												<DbTd value={p.psnr?.max} />
+												<ScoreTd value={p.mean} />
+												<ScoreTd value={p.harmonicMean} />
+												<ScoreTd value={p.low1Percent} />
+												<ScoreTd value={p.percentiles.p1} />
+												<ScoreTd value={p.percentiles.p5} />
+												<ScoreTd value={p.percentiles.p10} />
+												<ScoreTd value={p.percentiles.p25} />
+												<ScoreTd value={p.percentiles.p50} />
+												<ScoreTd value={p.min} />
+												<ScoreTd value={p.max} />
+												<td
+													data-score={fmtScore(p.worstFrame.vmaf)}
+													className="px-3 py-2 text-right text-zinc-400 tabular-nums"
+												>
+													#{p.worstFrame.frameNum}{" "}
+													<span className="text-zinc-300">
+														({fmtScore(p.worstFrame.vmaf)})
+													</span>
+												</td>
+												{showPsnr ? (
+													<>
+														<DbTd value={p.psnr?.mean} />
+														<DbTd value={p.psnr?.min} />
+														<DbTd value={p.psnr?.max} />
+													</>
+												) : null}
 											</>
-										) : null}
+										)}
 									</tr>
 								);
 							},

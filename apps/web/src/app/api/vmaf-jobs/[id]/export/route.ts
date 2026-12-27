@@ -21,6 +21,8 @@ const querySchema = z.object({
  *   - CSV: `rendition,frameNum,vmaf,psnr` rows across every rendition. The psnr
  *     column is always present in the header; it is empty for frames/runs
  *     without PSNR (so the column layout is stable across mixed jobs).
+ * LIVE keeps accepted scores in the standard fields. All measured samples
+ * and their decisions are available in diagnosticFrames or the CSV suffix.
  * Pass `?result=<uuid>` to scope to one rendition. Served as a file download.
  */
 export async function GET(req: Request, { params }: RouteParams) {
@@ -52,6 +54,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 			select: {
 				id: true,
 				model: true,
+				mode: true,
 				params: true,
 				results: {
 					orderBy: { createdAt: "asc" },

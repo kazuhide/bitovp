@@ -103,6 +103,9 @@ export function createGcsBrowser(
 					)
 					.map((file) => ({
 						key: file.name,
+						...(input.includeEtag && file.metadata.etag
+							? { etag: file.metadata.etag }
+							: {}),
 						size: Number(file.metadata.size ?? 0),
 						lastModified:
 							typeof file.metadata.updated === "string"

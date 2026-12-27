@@ -1,0 +1,287 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildVmafCommand, parseVmafJson, scoreLiveFrames } from "@bitovp/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { alignWithFallback, LOW_CONFIDENCE_THRESHOLD } from "./live-processor";
+import {
+	liveSignatureFilter,
+	referenceJoinArgs,
+	referenceList,
+	referencePieceArgs,
+} from "./live-reference";
+import { parseSignalstats } from "./signatures";
+
+let dir = "";
+const run = (bin: string, args: string[]) =>
+	execFileSync(bin, args, {
+		cwd: dir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+		timeout: 30000,
+	});
+const ff = (...args: string[]) =>
+	run("ffmpeg", ["-v", "error", "-nostdin", "-y", ...args]);
+const stamps = (file: string): number[] =>
+	JSON.parse(
+		run("ffprobe", [
+			"-v",
+			"error",
+			"-select_streams",
+			"v:0",
+			"-show_entries",
+			"frame=pts_time",
+			"-of",
+			"json",
+			file,
+		]),
+	).frames.map((frame: { pts_time: string }) => Number(frame.pts_time));
+const crc = (file: string) =>
+	ff(
+		"-i",
+		file,
+		"-map",
+		"0:v",
+		"-fps_mode",
+		"passthrough",
+		"-f",
+		"framecrc",
+		"-",
+	)
+		.trim()
+		.split("\n")
+		.filter((s) => !s.startsWith("#"))
+		.map((s) => s.split(",").at(-1)?.trim());
+const signature = (file: string, fps: number) =>
+	parseSignalstats(
+		ff("-i", file, "-vf", liveSignatureFilter(fps), "-an", "-f", "null", "-"),
+	);
+function toolsAvailable() {
+	try {
+		execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
+		return execFileSync("ffmpeg", ["-hide_banner", "-filters"], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).includes("libvmaf");
+	} catch {
+		return false;
+	}
+}
+function fixture(rate: string, frames: number, name: string, filter?: string) {
+	ff(
+		"-f",
+		"lavfi",
+		"-i",
+		`testsrc2=size=320x180:rate=${rate}`,
+		...(filter ? ["-vf", filter] : []),
+		"-frames:v",
+		String(frames),
+		"-pix_fmt",
+		"yuv420p",
+		"-c:v",
+		"ffv1",
+		"-threads",
+		"2",
+		name,
+	);
+}
+
+describe.skipIf(!toolsAvailable())(
+	"Live VMAF timing and one-frame defects",
+	() => {
+		beforeEach(() => {
+			dir = mkdtempSync(join(tmpdir(), "bitovp-accuracy-"));
+		});
+		afterEach(() => {
+			rmSync(dir, { force: true, recursive: true });
+		});
+
+		it("preserves exact pictures and cadence across repeated cuts, including a single-frame tail", () => {
+			for (const [rate, fps] of [
+				["24", 24],
+				["25", 25],
+				["30000/1001", 30000 / 1001],
+				["30", 30],
+				["50", 50],
+				["60000/1001", 60000 / 1001],
+			] as const) {
+				fixture(rate, 150, "ring.nut");
+				const frames = crc("ring.nut");
+				const expected: (string | undefined)[] = [];
+				const entries = [
+					[114, 1],
+					[10, 19],
+					[48, 61],
+					[0, 24],
+					[10, 19],
+					[10, 19],
+					[100, 1],
+					[0, 13],
+				] as const;
+				const pieces = entries.map(([from, count], i) => {
+					const path = `cut-${i}.nut`;
+					run("ffmpeg", [
+						"-y",
+						...referencePieceArgs("ring.nut", from, count, path, fps),
+					]);
+					expected.push(...frames.slice(from, from + count));
+					return { path, frames: count };
+				});
+				writeFileSync(join(dir, "list.txt"), referenceList(pieces, fps));
+				run("ffmpeg", ["-y", ...referenceJoinArgs("list.txt", "result.nut")]);
+				expect(crc("result.nut"), rate).toEqual(expected);
+				const pts = stamps("result.nut");
+				expect(pts).toHaveLength(expected.length);
+				expect(
+					Math.max(...pts.map((s, i) => Math.abs(s * fps - i))),
+					rate,
+				).toBeLessThan(0.001);
+			}
+		}, 120000);
+
+		it("rebases the signature grid to the first video frame despite early audio and missing video slots", () => {
+			const fps = 30000 / 1001;
+			ff(
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:duration=3",
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc2=size=160x96:rate=30000/1001:duration=2",
+				"-vf",
+				"select='not(eq(n,14)+eq(n,41))',settb=1/1000,setpts=PTS+17",
+				"-fps_mode",
+				"passthrough",
+				"-enc_time_base:v",
+				"1/1000",
+				"-c:v",
+				"ffv1",
+				"-c:a",
+				"pcm_s16le",
+				"lead.mkv",
+			);
+			const times = stamps("lead.mkv");
+			expect(times[0]).toBeGreaterThan(0);
+			expect(
+				times.some((t, i) => i > 0 && (t - (times[i - 1] ?? 0)) * fps > 1.5),
+			).toBe(true);
+			const signal = signature("lead.mkv", fps);
+			const expected = parseSignalstats(
+				ff(
+					"-i",
+					"lead.mkv",
+					"-vf",
+					"setpts=PTS-STARTPTS,fps=30000/1001,signalstats,metadata=print:file=-",
+					"-an",
+					"-f",
+					"null",
+					"-",
+				),
+			);
+			expect(signal).toHaveLength(60);
+			expect(signal).toEqual(expected);
+			expect(signal[14]?.yavg).toBe(signal[13]?.yavg);
+			expect(signal[41]?.yavg).toBe(signal[40]?.yavg);
+		}, 30000);
+
+		it("records an odd black frame only at full cadence and never scores an unaligned window", () => {
+			for (const [rate, fps, n] of [
+				["30000/1001", 30000 / 1001, 120],
+				["60000/1001", 60000 / 1001, 240],
+			] as const) {
+				fixture(rate, 2 * n, "long.nut");
+				fixture(rate, n, "reference.nut");
+				const ring = signature("long.nut", fps);
+				const original = crc("reference.nut");
+				for (const parity of [0, 1]) {
+					const at = n / 2 + parity;
+					fixture(
+						rate,
+						n,
+						"output.nut",
+						"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='eq(n," +
+							at +
+							")'",
+					);
+					expect(
+						crc("output.nut").flatMap((hash, i) =>
+							hash !== original[i] ? [i] : [],
+						),
+					).toEqual([at]);
+					const clip = signature("output.nut", fps);
+					const aligned = (seconds: number) =>
+						alignWithFallback(ring, clip, {
+							segmentFrames: Math.round(seconds * fps),
+							mask: Array(ring.length).fill(false),
+							includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+						}).alignment.segments.flatMap((s) =>
+							Array<boolean>(s.frameEnd - s.frameStart).fill(s.included),
+						);
+					const scope = {
+						masked: Array<boolean>(n).fill(false),
+						window: {
+							comparable: true,
+							disjoint: false,
+							include: Array<boolean>(n).fill(true),
+							commonSeconds: n / fps,
+							reasons: [],
+						},
+					};
+					for (const stride of [1, 2]) {
+						const logPath = join(dir, "score.json");
+						ff(
+							...buildVmafCommand({
+								referencePath: "reference.nut",
+								distortedPath: "output.nut",
+								model: "vmaf_v0.6.1",
+								logPath,
+								scaleToReference: { width: 320, height: 180 },
+								fpsConform: fps,
+								threads: 2,
+								subsample: stride,
+							}),
+						);
+						const { frames } = parseVmafJson(
+							JSON.parse(readFileSync(logPath, "utf8")),
+						);
+						const full = scoreLiveFrames({
+							...scope,
+							frames,
+							stride,
+							aligned: Array<boolean>(n).fill(true),
+						});
+						expect(full.scoring.included).toBe(n / stride);
+						const detected = stride === 1 || parity === 0;
+						expect(frames.some((f) => f.frameNum === at)).toBe(detected);
+						if (detected) {
+							expect(full.pooled?.worstFrame.frameNum).toBe(at);
+							expect(full.pooled?.min).toBeLessThan(10);
+						} else expect(full.pooled?.min).toBeGreaterThan(80);
+						if (stride === 1) {
+							const split = scoreLiveFrames({
+								...scope,
+								frames,
+								stride,
+								aligned: aligned(1),
+							});
+							expect(split.scoring.status).toBe("reference");
+							expect(split.scoring.included).toBe((3 * n) / 4);
+							expect(split.pooled?.min).toBeGreaterThan(80);
+							const whole = scoreLiveFrames({
+								...scope,
+								frames,
+								stride,
+								aligned: aligned(4),
+							});
+							expect(whole.scoring.status).toBe("unavailable");
+							expect(whole.pooled).toBeUndefined();
+						}
+					}
+				}
+			}
+		}, 120000);
+	},
+);

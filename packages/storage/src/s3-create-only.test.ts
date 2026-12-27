@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { S3ClientConfig } from "@aws-sdk/client-s3";
 import { MAX_VOD_INPUT_PREPARATION_BYTES } from "@bitovp/core/vod-input-timeline";
 import { afterEach, expect, it, vi } from "vitest";
+import { createBrowserForCredential } from "./factory";
 import { createS3Browser } from "./s3";
 import {
 	ObjectCreateConflictError,
@@ -546,6 +547,54 @@ it("treats the S3 null version marker consistently for create and readback", asy
 	expect(f.requests.map(({ method }) => method)).toEqual(["PUT", "HEAD"]);
 });
 
+it.each([
+	"AWS_ENDPOINT_URL",
+	"AWS_ENDPOINT_URL_S3",
+])("blocks %s for Live AWS listing, identity checks and downloads", async (variable) => {
+	const f = await fixture();
+	vi.stubEnv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "false");
+	vi.stubEnv(variable, f.endpoint);
+	const reader = createBrowserForCredential(
+		{
+			provider: "AWS_S3",
+			config: { region: "us-east-1" },
+			secret: credentials,
+		},
+		{ requireCredentialEndpoint: true },
+	);
+	cleanup.push(async () => reader.dispose?.());
+	await expect(
+		reader.listObjects({ bucket: f.input.bucket, prefix: "live/" }),
+	).rejects.toBeInstanceOf(UnsupportedBrowseError);
+	await expect(reader.headObject?.(f.input)).rejects.toBeInstanceOf(
+		UnsupportedBrowseError,
+	);
+	await expect(reader.getObject?.(f.input)).rejects.toBeInstanceOf(
+		UnsupportedBrowseError,
+	);
+	expect(f.requests).toHaveLength(0);
+});
+it("keeps a credential-defined S3 endpoint usable for Live reads", async () => {
+	const f = await fixture();
+	const endpoint = new URL(f.endpoint);
+	const reader = createBrowserForCredential(
+		{
+			provider: "GENERIC_S3",
+			config: {
+				host: endpoint.hostname,
+				port: Number(endpoint.port),
+				ssl: false,
+			},
+			secret: credentials,
+		},
+		{ requireCredentialEndpoint: true, endpointAllowlist: [endpoint.hostname] },
+	);
+	cleanup.push(async () => reader.dispose?.());
+	await expect(reader.headObject?.(f.input)).resolves.toMatchObject({
+		etag: '"fixture-created"',
+	});
+	expect(f.requests).toHaveLength(1);
+});
 it("rejects SDK endpoint overrides before a native-only recovery read", async () => {
 	const f = await fixture();
 	vi.stubEnv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "false");

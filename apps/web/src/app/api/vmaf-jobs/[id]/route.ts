@@ -12,6 +12,7 @@ import { NextResponse } from "next/server";
 import type {
 	BandingResultDetail,
 	LiveReportMetadata,
+	LiveResultDetail,
 	QcJobDetail,
 	RenditionRef,
 	VmafResultDetail,
@@ -41,6 +42,7 @@ import {
 	downsampleBandingFrameBlob,
 	readVmafChartData,
 } from "@/lib/server/vmaf-frames";
+import { liveScoreReader } from "@/lib/server/vmaf-live-scoring";
 import { bandingPreviewDescriptor } from "@/lib/server/vmaf-preview";
 import { requiredForQc } from "@/lib/server/vmaf-retention";
 import { needsAzureAccountCheck } from "@/lib/vod-azure-outputs";
@@ -133,6 +135,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 		const bandingOnly = isBandingOnly(job.params);
 		const bandingEnabled = hasBanding(job.params);
 		const results: VmafResultDetail[] = [];
+		const liveResults: LiveResultDetail[] = [];
 		const bandingResults: BandingResultDetail[] = [];
 		// Resolve public metadata once for all results. A missing credential
 		// removes its media links without hiding the historical measurements.
@@ -244,6 +247,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 			if (!stored) throw new Error("VMAF result is no longer available");
 			const evidence = v2 && !bandingOnly ? measurementOf(r) : null;
 			const check = sampleCheck(evidence);
+			const reader =
+				job.mode === "LIVE" && !bandingOnly
+					? liveScoreReader(r.pooled, stored.framesGzip)
+					: undefined;
+			if (!stored.framesGzip) reader?.finish();
 			const series =
 				!bandingOnly && stored.framesGzip
 					? await readVmafChartData(
@@ -251,8 +259,15 @@ export async function GET(req: Request, { params }: RouteParams) {
 							undefined,
 							req.signal,
 							evidence?.clock ? check.observe : undefined,
+							reader,
 						)
-					: { frames: [], frameCount: 0, distribution: null };
+					: {
+							frames: [],
+							frameCount: 0,
+							distribution: null,
+							diagnosticFrames: [],
+							diagnosticFrameCount: 0,
+						};
 			// LIVE results carry the PR6a alignment block in pooled.live; lift it
 			// out so the report can render the live panels (VOD pooled has no live).
 			const bandingSeries =
@@ -299,13 +314,13 @@ export async function GET(req: Request, { params }: RouteParams) {
 				continue;
 			}
 			if (!check.valid()) measured.set(r.id, null);
-			const pooledRaw = r.pooled as PooledMetrics & {
+			const pooledRaw = (r.pooled ?? {}) as PooledMetrics & {
 				live?: LiveReportMetadata;
 				banding?: unknown;
 				bandingAssessment?: unknown;
 			};
 			const {
-				live,
+				live: _rawLive,
 				banding: _banding,
 				bandingAssessment: _assessment,
 				...pooled
@@ -314,13 +329,10 @@ export async function GET(req: Request, { params }: RouteParams) {
 			const referencePreparation = referencePreparationOf(r.provenance);
 			const hdrMeasurement = hdrMeasurementOf(r.provenance);
 			const hlsSource = publicHlsQcEvidenceOf(r.provenance);
-			results.push({
+			const live = reader?.alignment;
+			const row: Omit<VmafResultDetail, "pooled"> = {
 				id: r.id,
 				renditionRef: measuredRendition(r, r.renditionRef as RenditionRef),
-				pooled: {
-					...pooled,
-					...(bandingPooled ? { banding: bandingPooled } : {}),
-				},
 				...bandingData,
 				frames: series.frames,
 				frameCount: series.frameCount,
@@ -341,7 +353,31 @@ export async function GET(req: Request, { params }: RouteParams) {
 				...(hdrMeasurement ? { hdrMeasurement } : {}),
 				...(hlsSource ? { hlsSource } : {}),
 				...(live ? { live } : {}),
-			});
+			};
+			if (reader) {
+				const scoring = reader.summary();
+				liveResults.push({
+					...row,
+					scoring,
+					pooled: reader.pooled,
+					diagnosticPooled: reader.diagnosticPooled,
+					diagnosticFrameCount: series.diagnosticFrameCount ?? 0,
+					diagnosticFrames: (series.diagnosticFrames ?? []).map(
+						reader.diagnostic,
+					),
+				});
+				// Older clients compare every result unconditionally.
+				if (scoring.status === "comparable" && reader.pooled)
+					results.push({ ...row, pooled: reader.pooled });
+			} else {
+				results.push({
+					...row,
+					pooled: {
+						...pooled,
+						...(bandingPooled ? { banding: bandingPooled } : {}),
+					},
+				});
+			}
 		}
 
 		// Both detail responses must agree before a cross-report comparison is
@@ -422,6 +458,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 					model: job.model,
 					...(bandingEnabled ? { banding: true } : {}),
 					results,
+					...(job.mode === "LIVE" && { liveResults }),
 				};
 		return NextResponse.json(payload, {
 			headers: {

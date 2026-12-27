@@ -1,10 +1,165 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { hdrMeasurementFixture } from "@/test/hdr-measurement";
+import { liveScoreJob } from "@/test/vmaf-live-scoring";
 import { referencePreparationEvidence } from "@/test/vmaf-reference-preparation";
 import { vmafExportStream } from "./vmaf-export";
 
 describe("streamed VMAF export bytes", () => {
+	it("does not export a comparable Live score for an unpinned replacement blob", async () => {
+		const source = liveScoreJob();
+		const row = source.results[0];
+		if (!row) throw Error("Expected a Live result");
+		const result = {
+			...row,
+			pooled: {
+				...row.pooled,
+				live: {
+					...row.pooled.live,
+					scoring: {
+						...row.pooled.live.scoring,
+						framesGzipSha256: "0".repeat(64),
+					},
+				},
+			},
+		};
+		const csv = await new Response(
+			vmafExportStream(
+				{ ...source, results: [result] },
+				"csv",
+				async () => row.framesGzip,
+				new AbortController().signal,
+			),
+		).text();
+		const [header, ...lines] = csv.split("\n");
+		const fields = header?.split(",") ?? [];
+		expect(lines).toHaveLength(3);
+		for (const line of lines) {
+			const values = line.split(",");
+			expect(values[fields.indexOf("status")]).toBe("unknown");
+			expect(values[fields.indexOf("vmaf")]).toBe("");
+		}
+	});
+
+	it("appends a stable Live result ID for equal rendition labels including empty diagnostics", async () => {
+		const source = liveScoreJob();
+		const results = source.results.slice(0, 3).map((r, i) => ({
+			...r,
+			id: `result-${i}`,
+			renditionRef: {
+				height: 720,
+				bitrate: 2_000_000,
+				codec: ["H264", "H265", "AV1"][i],
+			},
+		}));
+		const csv = await new Response(
+			vmafExportStream(
+				{ ...source, results },
+				"csv",
+				async (id) =>
+					id === "result-2"
+						? null
+						: (results.find((r) => r.id === id)?.framesGzip ?? null),
+				new AbortController().signal,
+			),
+		).text();
+		const [header, ...lines] = csv.split("\n");
+		const fields = header?.split(",") ?? [];
+		expect(fields.slice(-2)).toEqual(["issues", "resultId"]);
+		const rows = lines.map((line) => {
+			const values = line.split(",");
+			expect(values).toHaveLength(fields.length);
+			return Object.fromEntries(
+				values.map((value, index) => [fields[index], value]),
+			);
+		});
+		expect(new Set(rows.map((r) => r.rendition))).toEqual(
+			new Set(["720p · 2000k"]),
+		);
+		expect(
+			rows
+				.filter((r) => r.included === "true")
+				.map((r) => [r.resultId, r.frameNum]),
+		).toEqual([
+			["result-0", "0"],
+			["result-0", "1"],
+			["result-0", "2"],
+			["result-1", "0"],
+			["result-1", "2"],
+		]);
+		expect(rows[4]).toMatchObject({ resultId: "result-1", included: "false" });
+		expect(rows.at(-1)).toMatchObject({
+			resultId: "result-2",
+			frameNum: "",
+			vmaf: "",
+		});
+	});
+
+	it("exports Live scoring as accepted rows plus all diagnostic values with reasons", async () => {
+		const job = liveScoreJob();
+		const download = (format: "json" | "csv") =>
+			new Response(
+				vmafExportStream(
+					job,
+					format,
+					async (id) =>
+						job.results.find((r) => r.id === id)?.framesGzip ?? null,
+					new AbortController().signal,
+				),
+			);
+		const { renditions } = await download("json").json();
+		expect(renditions[1]).toMatchObject({
+			scoring: { status: "reference", included: 2, scored: 3 },
+			frames: [
+				{ frameNum: 0, vmaf: 96 },
+				{ frameNum: 2, vmaf: 94 },
+			],
+			diagnosticFrames: [
+				{ included: true },
+				{
+					frameNum: 1,
+					vmaf: 0,
+					psnr: 0,
+					included: false,
+					reason: "reference-hole",
+				},
+				{ included: true },
+			],
+		});
+		expect(renditions[0]).toMatchObject({
+			scoring: { status: "comparable" },
+			frames: [{ vmaf: 96 }, { vmaf: 95 }, { vmaf: 94 }],
+		});
+		for (const row of renditions.slice(2)) {
+			expect(row.frames).toEqual([]);
+			expect(row.diagnosticFrames).toHaveLength(3);
+		}
+		const [header, ...lines] = (await download("csv").text()).split("\n");
+		const columns = header?.split(",") ?? [];
+		const rows = lines.map((line) =>
+			Object.fromEntries(line.split(",").map((v, i) => [columns[i], v])),
+		);
+		expect(rows).toHaveLength(15);
+		expect(rows[4]).toMatchObject({
+			frameNum: "1",
+			vmaf: "",
+			psnr: "",
+			diagnosticVmaf: "0",
+			diagnosticPsnr: "0",
+			included: "false",
+			reason: "reference-hole",
+			status: "reference",
+		});
+		expect(rows[9]).toMatchObject({
+			vmaf: "",
+			included: "",
+			reason: "unknown",
+			status: "unknown",
+		});
+		expect(
+			rows.filter((row) => row.vmaf !== "").map((row) => row.vmaf),
+		).toEqual(["96", "95", "94", "96", "94"]);
+	});
 	it("exports validated HDR measurement conditions in JSON and per-frame CSV", async () => {
 		const evidence = hdrMeasurementFixture(true);
 		const job = {

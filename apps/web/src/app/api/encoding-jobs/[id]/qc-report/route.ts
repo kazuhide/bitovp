@@ -222,8 +222,11 @@ export async function GET(req: Request, { params }: RouteParams) {
 		// #254), and here a filter that silently matched nothing would not
 		// 409 — it would fall through to "the newest measurement" and show a
 		// gated job's numbers without its verdict.
+		// This evidence document is VOD-only. A Live capture must never
+		// contribute a score via a stale or imported encoding-job association.
+		const measurementScope = { encodingJobId: id, mode: "VOD" as const };
 		const autoRunRow = await ctx.prisma.vmafJob.findFirst({
-			where: { encodingJobId: id, triggerKey: autoTriggerKey(id) },
+			where: { ...measurementScope, triggerKey: autoTriggerKey(id) },
 			select: MEASUREMENT_FIELDS,
 		});
 		const autoRun = autoRunRow?.gateVerdict != null ? autoRunRow : null;
@@ -232,7 +235,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 		const vmaf =
 			autoRun ??
 			(await ctx.prisma.vmafJob.findFirst({
-				where: { encodingJobId: id },
+				where: measurementScope,
 				orderBy: { createdAt: "desc" },
 				select: MEASUREMENT_FIELDS,
 			}));
@@ -240,7 +243,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 		// shape smuggled into the gate's own measurement block.
 		const otherRunRows = await ctx.prisma.vmafJob.findMany({
 			where: {
-				encodingJobId: id,
+				...measurementScope,
 				...(vmaf ? { id: { not: vmaf.id } } : {}),
 			},
 			orderBy: { createdAt: "desc" },

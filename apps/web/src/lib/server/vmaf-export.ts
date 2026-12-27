@@ -21,8 +21,15 @@ import {
 } from "./vmaf-comparison";
 import { iterateBandingFrames, iterateFrames } from "./vmaf-frames";
 
+import {
+	type LiveScoreReader,
+	type LiveScoreSummary,
+	liveScoreReader,
+} from "./vmaf-live-scoring";
+
 type ExportJob = {
 	id: string;
+	mode?: string;
 	model: string;
 	params?: unknown;
 	results: {
@@ -41,6 +48,33 @@ function csvCell(value: string): string {
 		: guarded;
 }
 
+const liveColumns =
+	"status,included,reason,diagnosticVmaf,diagnosticPsnr,totalFrames,scoredFrames,includedFrames,sampledOutFrames,missingFrames,stride,commonSeconds,issues";
+function liveCells(
+	scoring: LiveScoreSummary,
+	frame?: ReturnType<LiveScoreReader["diagnostic"]>,
+) {
+	const count = scoring.version === 1 ? scoring : undefined;
+	return (
+		"," +
+		[
+			scoring.status,
+			frame?.included ?? "",
+			frame?.reason ?? "",
+			frame?.vmaf ?? "",
+			frame?.psnr ?? "",
+			count?.total ?? "",
+			count?.scored ?? "",
+			count?.included ?? "",
+			count?.sampledOut ?? "",
+			count?.missing ?? "",
+			count?.stride ?? "",
+			count?.commonSeconds ?? "",
+			csvCell(scoring.issues.join("|")),
+		].join(",")
+	);
+}
+
 const indent = (value: unknown, spaces: number) =>
 	JSON.stringify(value, null, 2).replace(/^/gm, " ".repeat(spaces));
 
@@ -52,13 +86,14 @@ async function* fragments(
 ): AsyncGenerator<string> {
 	const bandingOnly = isBandingOnly(job.params);
 	const banding = hasBanding(job.params);
+	const live = job.mode === "LIVE" && !bandingOnly;
 	const withReference =
 		!bandingOnly && job.results.some((row) => measurementOf(row));
 	const hdr =
 		!bandingOnly &&
 		job.results.some((result) => hdrMeasurementOf(result.provenance));
 	if (format === "csv")
-		yield `rendition,frameNum,vmaf,psnr${banding ? ",timestampSeconds,durationSeconds,cambi,computedCambi,cpu_reference_cambi,metric" : ""}${hdr ? ",hdrMethod,hdrComparison,hdrReferenceTransfer,hdrDistortedTransfer,hlgDisplayPeakNits,modelSha256" : ""}${withReference ? ",referenceWidth,referenceHeight,referenceFps,frameCenterSeconds" : ""}`;
+		yield `rendition,frameNum,vmaf,psnr${banding ? ",timestampSeconds,durationSeconds,cambi,computedCambi,cpu_reference_cambi,metric" : ""}${hdr ? ",hdrMethod,hdrComparison,hdrReferenceTransfer,hdrDistortedTransfer,hlgDisplayPeakNits,modelSha256" : ""}${withReference ? ",referenceWidth,referenceHeight,referenceFps,frameCenterSeconds" : ""}${live ? `,${liveColumns},resultId` : ""}`;
 	else
 		yield `${JSON.stringify({ vmafJobId: job.id, model: bandingOnly ? null : job.model, ...(bandingOnly ? { kind: "BANDING", detector: "CAMBI" } : banding ? { banding: true } : {}) }, null, 2).slice(0, -2)},\n  "renditions": [`;
 	for (const [index, result] of job.results.entries()) {
@@ -69,15 +104,22 @@ async function* fragments(
 		const reference = withReference ? rowReference(job, result) : null;
 		const measurement = withReference ? measurementOf(result) : null;
 		const check = sampleCheck(measurement);
-		if (blob && measurement?.clock) {
+		const reader = live ? liveScoreReader(result.pooled, blob) : undefined;
+		if (blob && (measurement?.clock || reader)) {
 			// Verify every sample before emitting the first timestamp. Keep the
 			// same memory bound as chart reads and preserve raw scores on mismatch.
-			for await (const frame of iterateFrames(blob, signal))
+			for await (const frame of iterateFrames(blob, signal)) {
 				check.observe(frame.frameNum);
+				reader?.observe(frame);
+			}
 		}
+		reader?.finish();
+		const scoring = reader?.summary();
 		const clock = check.valid() ? publicClock(measurement) : null;
 		const label = renditionLabel(ref, index);
 		const csvLabel = format === "csv" ? csvCell(label) : "";
+		const resultIdCell =
+			live && format === "csv" ? `,${csvCell(result.id)}` : "";
 		const hdrMeasurement = !bandingOnly && hdrMeasurementOf(result.provenance);
 		const hlsSource = publicHlsQcEvidenceOf(result.provenance);
 		const hdrCells = hdr
@@ -93,21 +135,44 @@ async function* fragments(
 			const bandingExecution = banding && bandingExecutionOf(result.provenance);
 			const pooled = banding && bandingPooledOf(result.pooled);
 			const assessment = banding && bandingAssessmentOf(result.pooled);
-			yield `${index ? ",\n" : "\n"}${indent({ id: result.id, label, renditionRef: ref, ...(withReference ? { reference } : {}), ...(localExecution ? { localExecution } : {}), ...(referencePreparation ? { referencePreparation } : {}), ...(hdrMeasurement ? { hdrMeasurement } : {}), ...(hlsSource ? { hlsSource } : {}), ...(bandingExecution ? { bandingExecution } : {}), ...(pooled ? { banding: pooled } : {}), ...(assessment ? { bandingAssessment: assessment } : {}) }, 4).slice(0, -6)},\n      "${bandingOnly ? "bandingFrames" : "frames"}": [`;
+			yield `${index ? ",\n" : "\n"}${indent({ id: result.id, label, renditionRef: ref, ...(reader && { live: reader.alignment, scoring, pooled: reader.pooled, diagnosticPooled: reader.diagnosticPooled }), ...(withReference ? { reference } : {}), ...(localExecution ? { localExecution } : {}), ...(referencePreparation ? { referencePreparation } : {}), ...(hdrMeasurement ? { hdrMeasurement } : {}), ...(hlsSource ? { hlsSource } : {}), ...(bandingExecution ? { bandingExecution } : {}), ...(pooled ? { banding: pooled } : {}), ...(assessment ? { bandingAssessment: assessment } : {}) }, 4).slice(0, -6)},\n      "${bandingOnly ? "bandingFrames" : "frames"}": [`;
 		}
 		let first = true;
 		if (blob && !bandingOnly)
 			for await (const frame of iterateFrames(blob, signal)) {
+				const decision = reader?.diagnostic(frame);
+				const frameNum = decision ? decision.frameNum : frame.frameNum;
 				const frameCenterSeconds =
-					clock && frame.frameNum >= 0 && frame.frameNum < clock.frameCount
-						? clock.startSeconds + (frame.frameNum + 0.5) / clock.fps
+					clock &&
+					frameNum != null &&
+					frameNum >= 0 &&
+					frameNum < clock.frameCount
+						? clock.startSeconds + (frameNum + 0.5) / clock.fps
 						: null;
-				if (format === "csv")
-					yield `\n${csvLabel},${frame.frameNum},${frame.vmaf},${typeof frame.psnr === "number" ? frame.psnr : ""}${banding ? ",,,,,,VMAF" : ""}${hdrCells}${withReference ? `,${reference?.width ?? ""},${reference?.height ?? ""},${reference?.fps ?? ""},${frameCenterSeconds ?? ""}` : ""}`;
-				else
-					yield `${first ? "\n" : ",\n"}${indent(withReference ? { ...frame, frameCenterSeconds } : frame, 8)}`;
+				const accepted = !decision || decision.included === true;
+				if (format === "csv") {
+					yield `\n${csvLabel},${frameNum ?? ""},${accepted ? frame.vmaf : ""},${accepted && typeof frame.psnr === "number" ? frame.psnr : ""}${banding ? ",,,,,,VMAF" : ""}${hdrCells}${withReference ? `,${reference?.width ?? ""},${reference?.height ?? ""},${reference?.fps ?? ""},${frameCenterSeconds ?? ""}` : ""}${scoring ? liveCells(scoring, decision) : ""}${resultIdCell}`;
+				} else if (accepted) {
+					const sample = decision ?? frame;
+					yield `${first ? "\n" : ",\n"}${indent(withReference ? { ...sample, frameCenterSeconds } : sample, 8)}`;
+				} else continue;
 				first = false;
 			}
+		if (reader && scoring) {
+			if (format === "json") {
+				yield `${first ? "" : "\n      "}],\n      "diagnosticFrames": [`;
+				first = true;
+				if (blob)
+					for await (const frame of iterateFrames(blob, signal)) {
+						yield `${first ? "\n" : ",\n"}${indent(reader.diagnostic(frame), 8)}`;
+						first = false;
+					}
+			} else if (first) {
+				// An empty Live diagnostic still needs its reason. No frame number
+				// or scores are invented for this metadata-only record.
+				yield `\n${csvLabel},,,${banding ? ",,,,,,VMAF" : ""}${hdrCells}${withReference ? ",,,," : ""}${liveCells(scoring)}${resultIdCell}`;
+			}
+		}
 		if (banding) {
 			if (!bandingOnly && format === "json")
 				yield `${first ? "" : "\n      "}],\n      "bandingFrames": [`;
@@ -115,7 +180,7 @@ async function* fragments(
 			if (blob)
 				for await (const frame of iterateBandingFrames(blob, signal)) {
 					if (format === "csv")
-						yield `\n${csvLabel},${frame.frameNum},,,${frame.timestampSeconds},${frame.durationSeconds},${frame.cambi},${frame.computedCambi ?? ""},${frame.cpuReferenceCambi ?? ""},CAMBI${hdrCells}${withReference ? ",,,," : ""}`;
+						yield `\n${csvLabel},${frame.frameNum},,,${frame.timestampSeconds},${frame.durationSeconds},${frame.cambi},${frame.computedCambi ?? ""},${frame.cpuReferenceCambi ?? ""},CAMBI${hdrCells}${withReference ? ",,,," : ""}${live ? ",".repeat(liveColumns.split(",").length) : ""}${resultIdCell}`;
 					else yield `${first ? "\n" : ",\n"}${indent(frame, 8)}`;
 					first = false;
 				}

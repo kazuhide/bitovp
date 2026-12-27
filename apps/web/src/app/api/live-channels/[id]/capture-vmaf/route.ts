@@ -5,13 +5,19 @@ import {
 	handOffInspection,
 	historicalLiveChannelPlanSchema,
 	isLocalGpuEnabled,
+	liveOutputFingerprint,
 	masterKeyFromEnv,
 	VMAF_SCORING_VERSION,
 	vmafModelNameSchema,
 	vmafSourceFor,
 } from "@bitovp/core";
 import { localGpuAllows } from "@bitovp/core/local-gpu";
-import type { Prisma } from "@bitovp/db";
+import {
+	LIVE_VMAF_RUN_SELECT,
+	type Prisma,
+	readLiveVmafOutputs,
+	readLiveVmafSource,
+} from "@bitovp/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { customerErrorDetails } from "@/lib/customer-error";
@@ -39,20 +45,13 @@ import { browserForCredentialId } from "@/lib/server/storage";
 type RouteParams = { params: Promise<{ id: string }> };
 const channelSelect = {
 	stepLog: true,
+	organizationId: true,
 	id: true,
 	origin: true,
 	runs: latestScheduleBinding,
 	status: true,
 	plan: true,
 	bitmovinEncodingId: true,
-} as const;
-const runSelect = {
-	id: true,
-	seq: true,
-	status: true,
-	bitmovinEncodingId: true,
-	outputPrefix: true,
-	createdAt: true,
 } as const;
 const unobservable = () =>
 	jsonError(
@@ -175,47 +174,77 @@ export async function POST(req: Request, { params }: RouteParams) {
 				}
 			}
 		}
-		// Pseudo-live only: the capture aligns the looping feeder source. Require
-		// at least one feeder session that has (or had) a source on this channel.
-		const feeder = await ctx.prisma.feederSession.findFirst({
-			where: {
-				liveChannelId: id,
-				status: { in: ["PUSHING", "DOWNLOADING", "STOPPED"] },
-			},
-			select: { id: true },
-		});
-		if (!feeder) {
-			return jsonError(
-				409,
-				"VMAF capture needs an attached pseudo-live feeder (the looping source is the reference) — this channel has none",
-				customerErrorDetails("LIVE_VMAF_FEEDER_REQUIRED"),
-			);
-		}
-
 		// Pin the exact running generation before any storage I/O.
 		const currentRun = await ctx.prisma.liveChannelRun.findFirst({
-			where: { liveChannelId: id },
+			where: { liveChannelId: id, organizationId: channel.organizationId },
 			orderBy: { seq: "desc" },
-			select: runSelect,
+			select: LIVE_VMAF_RUN_SELECT,
 		});
 
 		if (
 			currentRun?.status !== "RUNNING" ||
+			currentRun.organizationId !== channel.organizationId ||
+			currentRun.liveChannelId !== id ||
 			!currentRun.bitmovinEncodingId ||
 			currentRun.bitmovinEncodingId !== channel.bitmovinEncodingId
 		)
 			return unobservable();
 		const effectivePlan = effectiveLivePlanForRun(parsedPlan.data, currentRun);
 		if (!effectivePlan) return unobservable();
+		// The source and output must come from the same airing. Only the server
+		// chooses the feeder and the attempt. Revalidate both after storage I/O.
+		const outputs = await readLiveVmafOutputs(
+			ctx.prisma,
+			currentRun,
+			effectivePlan,
+		);
+		if (!outputs) return unobservable();
+		const airing = { run: currentRun, plan: channel.plan, outputs };
+		const source = await readLiveVmafSource(ctx.prisma, airing);
+		if (!source)
+			return jsonError(
+				409,
+				"VMAF capture needs one confirmed pseudo-live feeder for this airing. Check that the looping source is connected and has not switched.",
+				customerErrorDetails("LIVE_VMAF_FEEDER_REQUIRED"),
+			);
 		// #253: the HLS observer's sticky, any-rendition publish flag is not
 		// capture readiness. Inspect the worker's actual TS/fMP4 targets instead.
 		const readiness = await checkLiveCaptureReadiness(
 			effectivePlan,
-			currentRun.createdAt,
-			(credentialId) =>
-				browserForCredentialId(ctx, credentialId, undefined, {
-					readTimeoutMs: LIVE_CAPTURE_READ_TIMEOUT_MS,
-				}),
+			{
+				createdAt: currentRun.createdAt,
+				providerAcceptedAt: source.providerAcceptedAt,
+				windowSeconds,
+			},
+			async (credentialId) => {
+				const locations = outputs.filter(
+					(o) => o.credentialId === credentialId,
+				);
+				const expected = locations[0];
+				if (!expected) return null;
+				const browser = await browserForCredentialId(
+					ctx,
+					credentialId,
+					(config) =>
+						locations.some(
+							(o) =>
+								liveOutputFingerprint(
+									{ provider: o.provider, config },
+									credentialId,
+									o.bucket,
+								) !== o.fingerprint,
+						),
+					{
+						expectedCredential: {
+							provider: expected.provider,
+							updatedAt: expected.updatedAt,
+						},
+						requireCredentialEndpoint: true,
+						readTimeoutMs: LIVE_CAPTURE_READ_TIMEOUT_MS,
+					},
+				);
+				return browser === "stopped" ? null : browser;
+			},
 		);
 		if (readiness.kind === "unobservable") return unobservable();
 		if (readiness.kind === "awaiting") {
@@ -238,23 +267,53 @@ export async function POST(req: Request, { params }: RouteParams) {
 				{ id: string }[]
 			>`SELECT "id" FROM "LiveChannelRun" WHERE "id" = ${currentRun.id}::uuid FOR UPDATE SKIP LOCKED`;
 			if (runs.length !== 1) return null;
+			const publishers = await tx.$queryRaw<
+				{ id: string }[]
+			>`SELECT "id" FROM "FeederSession" WHERE "id" = ${source.receipt.feederSessionId}::uuid AND "liveChannelRunId" = ${currentRun.id}::uuid FOR UPDATE SKIP LOCKED`;
+			if (publishers.length !== 1) return null;
+			const attempts = await tx.$queryRaw<
+				{ id: string }[]
+			>`SELECT "id" FROM "FeederPushAttempt" WHERE "id" = ${source.receipt.feederPushAttemptId}::uuid AND "feederSessionId" = ${source.receipt.feederSessionId}::uuid AND "liveChannelRunId" = ${currentRun.id}::uuid FOR UPDATE SKIP LOCKED`;
+			if (attempts.length !== 1) return null;
 			const latestChannel = await tx.liveChannel.findUnique({
 				where: { id },
 				select: channelSelect,
 			});
 			const latestRun = await tx.liveChannelRun.findFirst({
-				where: { liveChannelId: id },
+				where: { liveChannelId: id, organizationId: channel.organizationId },
 				orderBy: { seq: "desc" },
-				select: runSelect,
+				select: LIVE_VMAF_RUN_SELECT,
 			});
+			// Bind immutable run fields via the receipt. A playlist poll can
+			// update originObservation between these two reads without changing them.
 			if (
-				Date.now() >= readiness.expiresAt ||
-				JSON.stringify(latestChannel) !== JSON.stringify(channel) ||
-				JSON.stringify(latestRun) !== JSON.stringify(currentRun)
+				latestRun?.status !== "RUNNING" ||
+				JSON.stringify(latestChannel) !== JSON.stringify(channel)
+			)
+				return null;
+			const lockedOutputs = await readLiveVmafOutputs(
+				tx,
+				latestRun,
+				effectivePlan,
+			);
+			if (!lockedOutputs) return null;
+			const lockedSource = await readLiveVmafSource(tx, {
+				run: latestRun,
+				plan: channel.plan,
+				outputs: lockedOutputs,
+			});
+			const admittedAt = Date.now();
+			if (
+				!lockedSource ||
+				lockedSource.receipt.proofSha256 !== source.receipt.proofSha256 ||
+				!readiness.readyAt(admittedAt)
 			)
 				return null;
 			return tx.vmafJob.create({
 				data: {
+					// The worker freezes the window at createdAt. Persist the same
+					// instant that passed the final checks, after any lock wait.
+					createdAt: new Date(admittedAt),
 					mode: "LIVE",
 					model,
 					// Explicit, not the column default: the default is 1 so the migration
@@ -267,6 +326,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 						liveChannelId: id,
 						windowSeconds,
 						liveChannelRunId: currentRun.id,
+						liveSource: source.receipt,
 					} as Prisma.InputJsonValue,
 				},
 				select: { id: true },

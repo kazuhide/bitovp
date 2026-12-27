@@ -189,6 +189,19 @@ afterEach(() => {
 });
 
 describe("CompareClient", () => {
+	it("requires verified Live scoring before adding a legacy row to a comparison", async () => {
+		searchParams = new URLSearchParams({ jobs: `${JOB_A.id},${JOB_B.id}` });
+		serve([JOB_A, { ...JOB_B, mode: "LIVE", encodingJobId: null }]);
+		wrap(<CompareClient />);
+		await screen.findByRole("checkbox", { name: /Toggle series clip-low/ });
+		expect(screen.getByTestId("compare-counts")).toHaveTextContent(
+			"2 reports · 1 series",
+		);
+		expect(
+			screen.queryByRole("checkbox", { name: /Toggle series clip-high/ }),
+		).toBeNull();
+		expect(screen.queryByText("93.6")).toBeNull();
+	});
 	it("embeds three source outputs while keeping HDR and SDR score panels separate", async () => {
 		const reports = [
 			{

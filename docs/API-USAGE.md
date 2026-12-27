@@ -1005,7 +1005,63 @@ Live clip. They do not identify a wall-clock broadcast time. Parse CSV by
 column name. Check that the download completed and discard partial files on
 error. The detail endpoint returns at most 1,500 chart points per result with
 bucket minima and the first worst frame preserved. `frameCount` reports the
-full count of scored samples.
+full count of scored samples for VOD.
+
+### Live VMAF
+
+For pseudo-live channels, `POST /api/live-channels/<id>/capture-vmaf`
+accepts a JSON body such as `{"windowSeconds":120}` (10–600 seconds).
+Wait for one confirmed looping file feed on the current airing. A single
+play, multiple possible publishers, a change of attempt or insufficient
+source evidence can prevent admission. Resolve a conflict before making a
+new request. If the queue acknowledgement is uncertain, keep the returned
+job ID and query its status. Each capture uses its original run, push
+attempt and source version, even after another broadcast starts. The
+capture window ends at admission. Media written later cannot substitute
+for expired segments. An attempt must have verifiable source and ingest
+evidence, and its output destination must still match the airing.
+The worker requires a versioned or conditional read of each selected
+object. For an admitted capture, `capture-attempt-clock-unknown` means
+the media timestamps could not be mapped to the confirmed feed interval.
+The worker withholds the mean and preserves diagnostic readings. Check
+HLS program dates or the dynamic DASH availability and Period clocks.
+
+For a LIVE job, read `liveResults` in both list and detail responses.
+The legacy summary arrays only carry comparable rows. In the detail
+response, `frames`, `frameCount`, the distribution and the worst frame
+refer to samples accepted for aggregation. The chart may downsample
+those samples. Use the export for exact frame-level analysis.
+
+- `scoring.status` is `comparable` for verified samples, `reference` for
+  estimates with limitations, `unavailable` when no score can be reported
+  or `unknown` for historical decisions without sufficient evidence.
+  Check the model, cadence and sampling stride before comparing scores.
+  An unavailable mean has no numeric value. A measured zero is still zero.
+- `scoring.total` counts output positions. `scored` counts actual samples,
+  `included` counts those pooled, `sampledOut` counts intentional gaps
+  and `missing` counts unexpected gaps. When sample positions cannot be
+  verified, the two gap counts are null. A missing frame number remains
+  null in diagnostics and blank in CSV. `commonSeconds` describes the confirmed overlap
+  in the captured media timelines, independent of the requested interval.
+  A frame number is local to its rendition. On a verified grid, add
+  `presentationShiftSec` (zero if omitted) to `ptsStartSec` and
+  `frameNum / fps` to locate the frame start on the presentation timeline.
+  Subtract `commonStartSec` to measure time from the shared interval.
+- JSON exports retain accepted samples in `frames` and all stored samples
+  in `diagnosticFrames` with an inclusion decision and reason. In CSV,
+  group rows by `resultId`, since labels may repeat. Filter each group on
+  `included=true` to recompute its pooled statistics. Excluded
+  samples have empty `vmaf` and `psnr` cells. Inspect `diagnosticVmaf`
+  and `diagnosticPsnr` for the original readings. Missing historical
+  decisions stay unknown. Look for `reference-hole`, `unaligned`,
+  `outside-window` or `unknown-position` when investigating omissions.
+
+For example, if the scores are 96, 0 and 94 and the middle frame cannot
+be aligned, two samples contribute to a mean of 95 and a minimum of 94.
+The diagnostic export preserves all three readings and the reason for
+excluding the zero.
+
+### VOD execution and measured previews
 
 `qc.vmaf` enables automatic measurement. List rows expose `localRetryAvailable`. OPERATOR `POST /api/vmaf-jobs/<id>/retry` (no body) retries eligible ERROR/local/VOD reports:201 `{id,encodingJobId,status}`; active/ineligible409. Existing outputs and scoring settings are reused; encoding is not restarted.
 

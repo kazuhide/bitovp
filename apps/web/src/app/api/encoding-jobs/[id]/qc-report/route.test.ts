@@ -347,6 +347,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		expect(queries).toHaveLength(2);
 		expect((queries[0] as { where: Record<string, unknown> }).where).toEqual({
 			encodingJobId: JOB_ID,
+			mode: "VOD",
 			triggerKey: autoTriggerKey(JOB_ID),
 		});
 		// A null-verdict AUTO row is not the verdict carrier: the fallback ran
@@ -958,12 +959,13 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		// read from the row and checked in JS.
 		expect(gateQuery.where).toEqual({
 			encodingJobId: JOB_ID,
+			mode: "VOD",
 			triggerKey: autoTriggerKey(JOB_ID),
 		});
 		// The fallback: every measurement for the job, NEWEST first. The
 		// ordering is the whole point — it decides which measurement an
 		// operator is shown when nothing gated.
-		expect(fallbackQuery.where).toEqual({ encodingJobId: JOB_ID });
+		expect(fallbackQuery.where).toEqual({ encodingJobId: JOB_ID, mode: "VOD" });
 		expect(fallbackQuery.orderBy).toEqual({ createdAt: "desc" });
 	});
 
@@ -982,6 +984,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		};
 		expect(withGate.where).toEqual({
 			encodingJobId: JOB_ID,
+			mode: "VOD",
 			id: { not: VMAF_ID },
 		});
 
@@ -994,7 +997,7 @@ describe("GET /api/encoding-jobs/[id]/qc-report", () => {
 		const withoutGate = vmafFindMany.mock.calls[0]?.[0] as {
 			where: Record<string, unknown>;
 		};
-		expect(withoutGate.where).toEqual({ encodingJobId: JOB_ID });
+		expect(withoutGate.where).toEqual({ encodingJobId: JOB_ID, mode: "VOD" });
 	});
 
 	it("a truncated run list SAYS SO in all three formats — the cap is not silent", async () => {

@@ -14,6 +14,7 @@ import { parseOutputJobIds } from "../../vod/compare/output-selection";
 import { VmafScoreLegend } from "../vmaf-score-legend";
 import {
 	type BandingJobDetail,
+	comparableRows,
 	comparedModels,
 	comparedSubsamples,
 	fmtScore,
@@ -116,7 +117,11 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 			results.forEach((q, i) => {
 				const id = jobIds[i] as string;
 				if (q.data) {
-					jobs.push(q.data);
+					jobs.push(
+						q.data.mode === "LIVE" && q.data.kind !== "BANDING"
+							? { ...q.data, results: comparableRows(q.data) }
+							: q.data,
+					);
 				}
 				if (q.isError) {
 					failed.push(id);
@@ -177,7 +182,8 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 				(labelCounts.get(base) ?? 0) > 1
 					? `${base} · ${shortJobId(job.id)}`
 					: base;
-			job.results.forEach((result, rIdx) => {
+			job.results.forEach((result, index) => {
+				const rIdx = result.reportIndex ?? index;
 				out.push({
 					key: `${job.id}:${result.id}`,
 					jobId: job.id,

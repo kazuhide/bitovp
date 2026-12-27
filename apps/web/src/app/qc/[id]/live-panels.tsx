@@ -2,8 +2,8 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { useT } from "@/lib/i18n/context";
 import {
 	type LiveReportMetadata,
+	type ReportRow,
 	renditionLabel,
-	type VmafResultDetail,
 } from "../vmaf-shared";
 
 /**
@@ -25,22 +25,33 @@ function confidenceTone(lowConfidence: boolean): string {
 	return lowConfidence ? "text-amber-400" : "text-emerald-400";
 }
 
-function LiveWarnings({ live }: { live: LiveReportMetadata }) {
+function LiveWarnings({
+	live,
+	message,
+}: {
+	live?: LiveReportMetadata;
+	message?: string | null;
+}) {
 	const { t } = useT();
 	return (
 		<>
-			{live.lowConfidence || live.pooledWithoutAlignment || live.warning ? (
+			{live?.lowConfidence ||
+			live?.pooledWithoutAlignment ||
+			live?.warning ||
+			message ? (
 				<div
 					role="alert"
 					className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300 text-xs"
 				>
-					{live.lowConfidence || live.pooledWithoutAlignment ? (
+					{live?.lowConfidence || live?.pooledWithoutAlignment ? (
 						<p>{t("qc.alignmentUnverified")}</p>
+					) : message ? (
+						<p>{message}</p>
 					) : null}
-					{live.warning ? <p>{live.warning}</p> : null}
+					{live?.warning ? <p>{live.warning}</p> : null}
 				</div>
 			) : null}
-			{live.drift.detected ? (
+			{live?.drift.detected ? (
 				<p
 					role="alert"
 					className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300 text-xs"
@@ -61,24 +72,28 @@ function LiveWarnings({ live }: { live: LiveReportMetadata }) {
 }
 
 /** Quality caveats stay visible beside scores even when diagnostics are closed. */
-export function LiveQualityWarnings({
-	results,
-}: {
-	results: VmafResultDetail[];
-}) {
+export function LiveQualityWarnings({ results }: { results: ReportRow[] }) {
 	const { t } = useT();
 	return (
 		<>
 			{results.map((result, index) => {
 				const live = result.live;
+				const status = "scoring" in result ? result.scoring.status : undefined;
+				const message =
+					status === "reference"
+						? t("qc.liveReferenceWarning")
+						: status === "unavailable" || status === "unknown"
+							? t("qc.liveWithheldWarning")
+							: null;
 				if (
-					!live ||
-					!(
-						live.lowConfidence ||
-						live.pooledWithoutAlignment ||
-						live.warning ||
-						live.drift.detected
-					)
+					!message &&
+					(!live ||
+						!(
+							live.lowConfidence ||
+							live.pooledWithoutAlignment ||
+							live.warning ||
+							live.drift.detected
+						))
 				)
 					return null;
 				return (
@@ -90,7 +105,7 @@ export function LiveQualityWarnings({
 								t("common.renditionNumbered", { n: index + 1 }),
 							)}
 						</p>
-						<LiveWarnings live={live} />
+						<LiveWarnings live={live} message={message} />
 					</div>
 				);
 			})}
@@ -103,7 +118,7 @@ function LiveResultPanel({
 	index,
 	showWarnings,
 }: {
-	result: VmafResultDetail;
+	result: ReportRow;
 	index: number;
 	showWarnings: boolean;
 }) {
@@ -144,7 +159,9 @@ function LiveResultPanel({
 					</div>
 					<div
 						className={`mt-0.5 font-semibold text-lg tabular-nums ${confidenceTone(
-							live.lowConfidence,
+							live.lowConfidence ||
+								!!live.pooledWithoutAlignment ||
+								("scoring" in result && result.scoring.status !== "comparable"),
 						)}`}
 					>
 						{fmtConfidence(live.confidence)}
@@ -250,7 +267,7 @@ export function LivePanels({
 	results,
 	showWarnings = true,
 }: {
-	results: VmafResultDetail[];
+	results: ReportRow[];
 	showWarnings?: boolean;
 }) {
 	const liveResults = results.filter((r) => r.live);

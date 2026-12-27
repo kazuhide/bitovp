@@ -6,6 +6,8 @@ import {
 	HDR_VMAF_SCORING_VERSION,
 	hdrMeasurementSchema,
 	isHdrVmafModel,
+	publicLiveScoring,
+	scoreLiveFrames,
 	VMAF_FRAME_INDEX_SCORING_VERSION,
 	vmafExecutionSchema,
 	vmafModelNameSchema,
@@ -13,6 +15,7 @@ import {
 import { z } from "zod";
 import type {
 	QcJobDetail,
+	VmafJobDetail,
 	VmafJobListItem,
 	VmafResultDetail,
 } from "@/app/qc/vmaf-shared";
@@ -207,7 +210,7 @@ export function reportDetail(job: ReportJob, stage: 0 | 1 | 2): QcJobDetail {
 	const auto = execution.backend === "LOCAL" && execution.localMode === "AUTO";
 	const psnr = !hdr && vod?.psnr !== false;
 	const banding = vod?.banding === true;
-	return {
+	const detail: VmafJobDetail = {
 		...base,
 		banding,
 		scoringVersion: hdr
@@ -298,12 +301,50 @@ export function reportDetail(job: ReportJob, stage: 0 | 1 | 2): QcJobDetail {
 			};
 		}),
 	};
+	// Illustrative captures have one aligned sample for each position.
+	if (!vod)
+		detail.liveResults = detail.results.map((row) => {
+			const all = row.frames.map(() => true);
+			const { scoring } = scoreLiveFrames({
+				frames: row.frames,
+				stride: 1,
+				masked: row.frames.map(() => false),
+				aligned: all,
+				window: {
+					comparable: true,
+					disjoint: false,
+					include: all,
+					commonSeconds: row.frameCount / fps,
+					reasons: [],
+				},
+			});
+			return {
+				...row,
+				scoring: publicLiveScoring(scoring),
+				diagnosticFrameCount: row.frameCount,
+				diagnosticFrames: row.frames.map((frame) => ({
+					...frame,
+					included: true,
+					reason: "included" as const,
+				})),
+			};
+		});
+	return detail;
 }
 
 export function reportSummary(report: QcJobDetail): VmafJobListItem {
-	const { results, kind, ...summary } = report;
+	const { results, kind, liveResults, ...summary } = report;
 	return {
 		...summary,
+		...(liveResults
+			? {
+					liveResults: liveResults.map(({ renditionRef, pooled, scoring }) => ({
+						label: renditionRef.label ?? "",
+						mean: pooled?.mean ?? null,
+						scoring,
+					})),
+				}
+			: {}),
 		...(kind === "BANDING" ? { kind, detector: "CAMBI" } : {}),
 		renditionMeans: results.flatMap(({ pooled, renditionRef }) =>
 			"mean" in pooled

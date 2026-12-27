@@ -11,6 +11,7 @@ import {
 } from "@bitovp/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hdrMeasurementFixture } from "@/test/hdr-measurement";
+import { liveScoreJob } from "@/test/vmaf-live-scoring";
 import { referencePreparationEvidence } from "@/test/vmaf-reference-preparation";
 
 const browser = vi.hoisted(() => vi.fn());
@@ -97,6 +98,55 @@ beforeEach(() => {
 });
 
 describe("GET /api/vmaf-jobs/[id]", () => {
+	it.each([
+		true,
+		false,
+	])("uses the same Live scoring population for every chart and the stored metrics (v2=%s)", async (v2) => {
+		findUnique.mockResolvedValueOnce(liveScoreJob());
+		const res = await GET(req(v2), params(JOB_ID));
+		expect(res.status).toBe(200);
+		const { results, liveResults } = await res.json();
+		expect(results).toHaveLength(1);
+		expect(results[0]).toMatchObject({ frameCount: 3, pooled: { mean: 95 } });
+		expect(liveResults[1]).toMatchObject({
+			frameCount: 2,
+			pooled: { mean: 95, min: 94, psnr: { mean: 31 } },
+			frames: [
+				{ frameNum: 0, vmaf: 96 },
+				{ frameNum: 2, vmaf: 94, worst: true },
+			],
+			distribution: { frameCount: 2, mean: 95, min: 94 },
+		});
+		expect(liveResults).toHaveLength(5);
+		expect(liveResults[1]).toMatchObject({
+			scoring: { status: "reference", scored: 3, included: 2 },
+			diagnosticFrameCount: 3,
+			diagnosticFrames: [
+				{ frameNum: 0, reason: "included" },
+				{ frameNum: 1, vmaf: 0, reason: "reference-hole" },
+				{ frameNum: 2, reason: "included" },
+			],
+		});
+		expect(liveResults[1]).toMatchObject({
+			scoring: { status: "reference" },
+			pooled: { mean: 95 },
+		});
+		for (const row of liveResults.slice(2)) {
+			expect(row).toMatchObject({
+				pooled: null,
+				frames: [],
+				distribution: null,
+				diagnosticFrameCount: 3,
+			});
+		}
+		expect(liveResults[3]).toMatchObject({
+			scoring: { status: "unknown" },
+			diagnosticPooled: { min: 0 },
+		});
+		expect(liveResults[3].diagnosticFrames[0].reason).toBe("unknown");
+		expect(liveResults[4].scoring.status).toBe("unavailable");
+		expect(JSON.stringify(liveResults)).not.toContain('"runs"');
+	});
 	it.each([
 		true,
 		false,

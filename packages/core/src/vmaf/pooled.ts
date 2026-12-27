@@ -39,6 +39,9 @@ function capPsnr(value: number): number {
  */
 export type VmafFrame = {
 	frameNum: number;
+	/** In an unpositioned Live series frameNum is only the storage ordinal.
+	 * Expose the runner's number, or null for an unlocated observation. */
+	reportedFrameNum?: number | null;
 	vmaf: number;
 	psnr?: number;
 };
@@ -165,7 +168,10 @@ const libvmafJsonSchema = z
  * (capped to [0, PSNR_MAX_DB] — see capPsnr; an identical-frame inf becomes
  * PSNR_MAX_DB). VMAF-only logs leave `psnr` absent on every frame.
  */
-export function parseVmafJson(raw: unknown): ParsedVmaf {
+export function parseVmafJson(
+	raw: unknown,
+	options?: { livePositions?: boolean },
+): ParsedVmaf {
 	const parsed = libvmafJsonSchema.parse(raw);
 	const frames: VmafFrame[] = [];
 	let inferred = false;
@@ -176,11 +182,23 @@ export function parseVmafJson(raw: unknown): ParsedVmaf {
 			const psnr = f.metrics?.psnr_y;
 			frames.push({
 				frameNum: f.frameNum ?? index,
+				...(options?.livePositions && f.frameNum === undefined
+					? { reportedFrameNum: null }
+					: {}),
 				vmaf,
 				...(typeof psnr === "number" ? { psnr: capPsnr(psnr) } : {}),
 			});
 		}
 	});
+	if (inferred && options?.livePositions) {
+		// A fallback index can collide with an explicit libvmaf frameNum
+		// when subsampling. Keep order without inventing a media position.
+		for (const [index, frame] of frames.entries()) {
+			if (frame.reportedFrameNum !== null)
+				frame.reportedFrameNum = frame.frameNum;
+			frame.frameNum = index;
+		}
+	}
 	const p = parsed.pooled_metrics?.vmaf;
 	return {
 		...(inferred ? { inferredFrameNumbers: true as const } : {}),

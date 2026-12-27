@@ -11,6 +11,7 @@ import {
 import Assembler from "stream-json/assembler.js";
 import { parser, type Token } from "stream-json/parser.js";
 import { streamArray } from "stream-json/streamers/stream-array.js";
+import type { LiveScoreReader } from "./vmaf-live-scoring";
 
 /**
  * Server-side helpers for the persisted per-frame VMAF blob.
@@ -241,21 +242,63 @@ export type VmafScoreDistribution = {
 
 const DISTRIBUTION_BIN_COUNT = 64;
 
-/** Two streaming passes produce the line's bucket minima and the distribution
- * of ALL measured frames. Retain at most `cap` line points plus 64 counters;
- * never use the deliberately pessimistic line samples as a distribution. */
+/** One bounded line sample. Keep independent minima for accepted scores and
+ * the diagnostic timeline so an excluded dip cannot displace a scored one. */
+function lineSample(frameCount: number, cap: number) {
+	const buckets = frameCount <= cap ? frameCount : Math.max(1, cap - 1);
+	const size = frameCount / Math.max(1, buckets);
+	const selected: { frame: VmafFrame; index: number }[] = [];
+	let index = 0;
+	let bucket = 0;
+	let minimum: { frame: VmafFrame; index: number } | undefined;
+	let worst: { frame: VmafFrame; index: number } | undefined;
+	function observe(frame: VmafFrame) {
+		if (index >= Math.floor((bucket + 1) * size)) {
+			if (minimum) selected.push(minimum);
+			minimum = undefined;
+			bucket++;
+		}
+		// The final floor endpoint may exclude a tail frame; only worst pinning scans it.
+		if (bucket < buckets && (!minimum || frame.vmaf < minimum.frame.vmaf))
+			minimum = { frame, index };
+		if (!worst || frame.vmaf < worst.frame.vmaf) worst = { frame, index };
+		index++;
+	}
+	function finish(): ChartFrame[] {
+		if (minimum) selected.push(minimum);
+		const frames: ChartFrame[] = selected.map(({ frame, index }) =>
+			index === worst?.index ? { ...frame, worst: true } : { ...frame },
+		);
+		if (
+			worst &&
+			!frames.some((frame) => frame.frameNum === worst?.frame.frameNum)
+		) {
+			frames.push({ ...worst.frame, worst: true });
+			frames.sort((a, b) => a.frameNum - b.frameNum);
+		}
+		return frames;
+	}
+	return { observe, finish };
+}
+
+/** Two streaming passes produce bucket minima and an exact histogram.
+ * A Live reader validates the full series before the second pass. */
 export async function readVmafChartData(
 	blob: Uint8Array,
 	cap: number = DOWNSAMPLE_CAP,
 	signal?: AbortSignal,
 	observePosition?: (frameNum: number) => void,
+	live?: LiveScoreReader,
 ): Promise<{
 	frames: ChartFrame[];
 	frameCount: number;
 	distribution: VmafScoreDistribution | null;
+	diagnosticFrames?: ChartFrame[];
+	diagnosticFrameCount?: number;
 }> {
 	if (cap < 1) throw new Error("downsampleFrames cap must be >= 1");
 	let frameCount = 0;
+	let diagnosticFrameCount = 0;
 	let min = Number.POSITIVE_INFINITY;
 	let max = Number.NEGATIVE_INFINITY;
 	let mean = 0;
@@ -263,6 +306,11 @@ export async function readVmafChartData(
 		if (typeof frame.vmaf !== "number" || !Number.isFinite(frame.vmaf))
 			throw new Error("Invalid persisted VMAF score");
 		observePosition?.(frame.frameNum);
+		if (live) {
+			diagnosticFrameCount++;
+			live.observe(frame);
+			if (!live.decision(frame.frameNum).included) continue;
+		}
 		frameCount++;
 		min = Math.min(min, frame.vmaf);
 		max = Math.max(max, frame.vmaf);
@@ -271,29 +319,39 @@ export async function readVmafChartData(
 			? mean + delta / frameCount
 			: mean * (1 - 1 / frameCount) + frame.vmaf / frameCount;
 	}
-	if (!frameCount) return { frames: [], frameCount: 0, distribution: null };
+	if (live) {
+		live.finish();
+		if (!live.pooled) frameCount = 0;
+		// The first pass checked the same ordered sum used by computePooled.
+		else mean = live.pooled.mean;
+	}
+	if (!frameCount && !live)
+		return { frames: [], frameCount: 0, distribution: null };
 	const constant = min === max;
 	const binWidth = constant
 		? 0
 		: max / DISTRIBUTION_BIN_COUNT - min / DISTRIBUTION_BIN_COUNT;
-	const distribution: VmafScoreDistribution = {
-		frameCount,
-		min,
-		max,
-		mean,
-		binWidth,
-		bins: Array.from(
-			{ length: constant ? 1 : DISTRIBUTION_BIN_COUNT },
-			(_, index) => {
-				const fraction = (index + 0.5) / DISTRIBUTION_BIN_COUNT;
-				return {
-					score: constant ? min : min * (1 - fraction) + max * fraction,
-					count: 0,
-				};
-			},
-		),
-	};
+	const distribution: VmafScoreDistribution | null = !frameCount
+		? null
+		: {
+				frameCount,
+				min,
+				max,
+				mean,
+				binWidth,
+				bins: Array.from(
+					{ length: constant ? 1 : DISTRIBUTION_BIN_COUNT },
+					(_, index) => {
+						const fraction = (index + 0.5) / DISTRIBUTION_BIN_COUNT;
+						return {
+							score: constant ? min : min * (1 - fraction) + max * fraction,
+							count: 0,
+						};
+					},
+				),
+			};
 	const countScore = (score: number) => {
+		if (!distribution) return;
 		const range = max - min;
 		const fraction = constant
 			? 0
@@ -311,46 +369,33 @@ export async function readVmafChartData(
 		if (!bin) throw new Error("Invalid persisted VMAF histogram position");
 		bin.count++;
 	};
-	if (frameCount <= cap) {
-		const frames: VmafFrame[] = [];
-		for await (const frame of iterateFrames(blob, signal)) {
-			frames.push(frame);
-			countScore(frame.vmaf);
-		}
-		return { frames: downsampleFrames(frames, cap), frameCount, distribution };
-	}
-	const buckets = Math.max(1, cap - 1);
-	const size = frameCount / buckets;
-	const selected: { frame: VmafFrame; index: number }[] = [];
-	let index = 0;
-	let bucket = 0;
-	let minimum: { frame: VmafFrame; index: number } | undefined;
-	let worst: { frame: VmafFrame; index: number } | undefined;
+	const accepted = lineSample(frameCount, cap);
+	const diagnostic = live ? lineSample(diagnosticFrameCount, cap) : null;
 	for await (const frame of iterateFrames(blob, signal)) {
+		const sample = live
+			? {
+					frameNum: frame.frameNum,
+					...(frame.reportedFrameNum !== undefined && {
+						reportedFrameNum: frame.reportedFrameNum,
+					}),
+					vmaf: frame.vmaf,
+					...(typeof frame.psnr === "number" && { psnr: frame.psnr }),
+				}
+			: frame;
+		diagnostic?.observe(sample);
+		if (live && !live.decision(frame.frameNum).included) continue;
 		countScore(frame.vmaf);
-		if (index >= Math.floor((bucket + 1) * size)) {
-			if (minimum) selected.push(minimum);
-			minimum = undefined;
-			bucket++;
-		}
-		// The final floor endpoint may exclude a tail frame; only worst pinning scans it.
-		if (bucket < buckets && (!minimum || frame.vmaf < minimum.frame.vmaf))
-			minimum = { frame, index };
-		if (!worst || frame.vmaf < worst.frame.vmaf) worst = { frame, index };
-		index++;
+		accepted.observe(sample);
 	}
-	if (minimum) selected.push(minimum);
-	const frames: ChartFrame[] = selected.map(({ frame, index }) =>
-		index === worst?.index ? { ...frame, worst: true } : { ...frame },
-	);
-	if (
-		worst &&
-		!frames.some((frame) => frame.frameNum === worst.frame.frameNum)
-	) {
-		frames.push({ ...worst.frame, worst: true });
-		frames.sort((a, b) => a.frameNum - b.frameNum);
-	}
-	return { frames, frameCount, distribution };
+	return {
+		frames: accepted.finish(),
+		frameCount,
+		distribution,
+		...(diagnostic && {
+			diagnosticFrames: diagnostic.finish(),
+			diagnosticFrameCount,
+		}),
+	};
 }
 
 /** Preserve the established helper shape for callers needing only line data. */

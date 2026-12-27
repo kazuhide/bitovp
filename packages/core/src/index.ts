@@ -80,6 +80,7 @@ export type { BucketAddressing } from "./credentials/addressing";
 export {
 	akamaiRegionFromHost,
 	bucketAddressing,
+	liveOutputFingerprint,
 	resolveAwsS3CloudRegion,
 	slateS3InputEndpoint,
 } from "./credentials/addressing";
@@ -170,6 +171,10 @@ export {
 	feederErrorEnglish,
 	parseFeederError,
 } from "./feeder/error";
+export {
+	FEEDER_LEASE_RENEWAL_MS,
+	FEEDER_LEASE_TAKEOVER_MS,
+} from "./feeder/lease";
 export type {
 	FeederActiveStatus,
 	FeederActiveUncoordinatedWhere,
@@ -439,6 +444,7 @@ export {
 } from "./live/auto-shutdown";
 export {
 	compileLiveChannel,
+	liveHlsEntryUris,
 	selectLiveManifestMuxings,
 } from "./live/compiler";
 export type { LiveCostEstimate, RateCard } from "./live/cost";
@@ -1839,6 +1845,8 @@ export {
 } from "./vmaf/command";
 export * from "./vmaf/hdr";
 export * from "./vmaf/hls-source";
+export * from "./vmaf/live-media-window";
+export * from "./vmaf/live-scoring";
 export type {
 	LiveCaptureTarget,
 	LiveSegmentKind,

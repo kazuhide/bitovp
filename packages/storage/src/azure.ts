@@ -125,6 +125,7 @@ async function firstPage<T>(
 function mapBlobs(
 	items: BlobItem[] | undefined,
 	prefix: string | undefined,
+	includeEtag?: boolean,
 ): StorageObject[] {
 	return (
 		(items ?? [])
@@ -133,6 +134,9 @@ function mapBlobs(
 			.filter((item) => !(item.name === prefix && item.name.endsWith("/")))
 			.map((item) => ({
 				key: item.name,
+				...(includeEtag && item.properties.etag
+					? { etag: item.properties.etag }
+					: {}),
 				size: item.properties.contentLength ?? 0,
 				lastModified: item.properties.lastModified?.toISOString(),
 			}))
@@ -181,7 +185,11 @@ export function createAzureBrowser(
 				);
 				return {
 					prefixes: [],
-					objects: mapBlobs(page?.segment.blobItems, input.prefix),
+					objects: mapBlobs(
+						page?.segment.blobItems,
+						input.prefix,
+						input.includeEtag,
+					),
 					// Azure signals end-of-listing with an EMPTY continuation token,
 					// not an absent one (C23).
 					nextCursor: page?.continuationToken || undefined,
@@ -194,7 +202,11 @@ export function createAzureBrowser(
 			);
 			return {
 				prefixes: (page?.segment.blobPrefixes ?? []).map((p) => p.name),
-				objects: mapBlobs(page?.segment.blobItems, input.prefix),
+				objects: mapBlobs(
+					page?.segment.blobItems,
+					input.prefix,
+					input.includeEtag,
+				),
 				// Same empty-token terminator as the recursive branch above — this is
 				// the branch folder-by-folder browsing uses, and a "" reaching the UI
 				// makes hasNextPage true while "Load more" re-sends no cursor.

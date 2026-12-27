@@ -1,6 +1,7 @@
 import { gzipSync } from "node:zlib";
 import type { VmafFrame } from "@bitovp/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { liveScoreJob } from "@/test/vmaf-live-scoring";
 
 const findUnique = vi.fn();
 const resultFindFirst = vi.fn(async (args) => {
@@ -67,6 +68,26 @@ beforeEach(() => {
 });
 
 describe("GET /api/vmaf-jobs/[id]/export", () => {
+	it("selects job mode for Live scoring even when legacy rows have no live evidence", async () => {
+		findUnique.mockResolvedValueOnce({
+			...liveScoreJob(),
+			id: JOB_ID,
+			results: [
+				{ id: "a", renditionRef: {}, pooled: {}, framesGzip: gz(frames([0])) },
+			],
+		});
+		const res = await GET(
+			new Request(`http://test/api/vmaf-jobs/${JOB_ID}/export`),
+			params(),
+		);
+		const [row] = (await res.json()).renditions;
+		expect(findUnique.mock.calls[0]?.[0].select.mode).toBe(true);
+		expect(row).toMatchObject({
+			frames: [],
+			scoring: { status: "unknown" },
+			diagnosticFrames: [{ vmaf: 0, reason: "unknown", included: null }],
+		});
+	});
 	it("exports each measured reference and exact frame center without copying it to an unknown row", async () => {
 		const job = jobWithTwoRenditions();
 		const first = job.results[0];

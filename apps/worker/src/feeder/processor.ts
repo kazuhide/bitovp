@@ -37,6 +37,7 @@ import {
 	failUnstartedLoopFeederHandoff,
 	hasSupersedingFeederStop,
 	type LiveEffectClaimHandle,
+	liveVmafPushProof,
 	loadLiveEffectTargetClaim,
 	markLiveEffectAcked,
 	markLiveEffectAmbiguous,
@@ -2016,6 +2017,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 					durationSec,
 					sourcePackets,
 					normalise,
+					pushLoopSha256,
 				} = await (async () => {
 					if (playbackMode === "ONCE") {
 						if (row.commitAt !== null && row.commitAt !== undefined) {
@@ -2094,6 +2096,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 							durationSec,
 							sourcePackets,
 							normalise: undefined,
+							pushLoopSha256: null,
 						};
 					}
 					const normalise = reference
@@ -2236,6 +2239,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 						durationSec: loopProfile.loopSeconds,
 						sourcePackets: undefined,
 						normalise,
+						pushLoopSha256: loopSha256,
 					};
 				})();
 				const sourceAttributes = sourceMediaAttributes(pushProbe);
@@ -2246,6 +2250,25 @@ export function createFeederProcessor(deps: FeederDeps) {
 					target,
 				});
 
+				// resolveTarget parsed this session's strict target into the argv
+				// above. Bind that snapshot, never the resolved SRT passphrase. Keep
+				// legacy/unconditional feeds running without claiming a verified source.
+				const liveVmafPushV1 =
+					playbackMode === "LOOP" &&
+					running.bitmovinEncodingId &&
+					row.liveChannelRunId &&
+					pushLoopSha256 &&
+					fetched.pinned &&
+					fetched.verifiedIdentity &&
+					fetched.verifiedIdentity.size === fetched.bytes
+						? liveVmafPushProof(
+								row,
+								running.bitmovinEncodingId,
+								fetched.verifiedIdentity,
+								fetched.sha256,
+								pushLoopSha256,
+							)
+						: null;
 				let seamBase: Date | null = null;
 				let attemptEvidenceNotBefore: Date | null = null;
 				if (singlePass)
@@ -2579,6 +2602,7 @@ export function createFeederProcessor(deps: FeederDeps) {
 										mode: decision.mode,
 										reasons: decision.reasons,
 										normalise: normalise ?? null,
+										...(liveVmafPushV1 ? { liveVmafPushV1 } : {}),
 									} as Prisma.InputJsonValue,
 									sourceSha256: fetched.sha256,
 								},

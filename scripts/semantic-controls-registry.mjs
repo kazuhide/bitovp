@@ -171,12 +171,13 @@ const controls = [
 		workspace: "@bitovp/web",
 		directory: "apps/web",
 		files: {
-			"src/app/qc/compare/compare-views.test.tsx": 36,
+			"src/app/qc/compare/compare-views.test.tsx": 37,
 		},
 		source: "apps/web/src/app/qc/compare/compare-client.tsx",
 		anchor: "const context = hdrMeasurementContext(job, item.result);",
 		replacement: "const context = hdrMeasurementContext(job, job.results[0]);",
 		cases: [
+			"CompareClient requires verified Live scoring before adding a legacy row to a comparison",
 			"CompareClient embeds three source outputs while keeping HDR and SDR score panels separate",
 			"CompareClient does not silently omit a live report from source-output playback",
 			"CompareClient separates incompatible HDR measurement contexts (HLG=false)",

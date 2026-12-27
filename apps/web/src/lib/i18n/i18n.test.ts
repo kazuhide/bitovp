@@ -203,7 +203,8 @@ describe("catalogue parity", () => {
 		// Measured VOD hints for PRIVATE and restored ACL omissions.
 		// Archive run selection warns when a recording cannot be linked to its run.
 		// Live mirror review, draft recovery and inspection guidance.
-		pinWithDriftAid(long.length, 2123, "long");
+		// The existing Live quality warning distinguishes reference and withheld scores.
+		pinWithDriftAid(long.length, 2125, "long");
 		/* Assert the measured number of unique short Japanese strings. Duplicate translations count once, including singular and plural keys with the same Japanese value. */
 		// Runtime measurement includes three-way output labels (deduplicated).
 		// The two MoQ authorization labels add two unique short Japanese values.

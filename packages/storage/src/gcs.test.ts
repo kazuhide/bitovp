@@ -108,6 +108,22 @@ describe("createGcsBrowser", () => {
 			"out/archive.mp4",
 		]);
 	});
+	it.each([
+		true,
+		false,
+	])("includes GCS ETags for capture only on request (%j)", async (includeEtag) => {
+		getFiles.mockResolvedValueOnce([
+			[{ name: "video/part.ts", metadata: { size: "10", etag: "gcs" } }],
+			null,
+			{},
+		]);
+		const result = await createGcsBrowser(KEY).listObjects({
+			bucket: "media",
+			recursive: true,
+			includeEtag,
+		});
+		expect(result.objects[0]?.etag).toBe(includeEtag ? "gcs" : undefined);
+	});
 	it("rejects a service-account key that is not JSON", () => {
 		expect(() => createGcsBrowser("not json")).toThrow(UnsupportedBrowseError);
 	});

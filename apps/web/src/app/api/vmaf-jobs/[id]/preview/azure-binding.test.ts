@@ -91,7 +91,7 @@ function fixture(
 const call = (query = "") =>
 	GET(
 		new Request(
-			`http://test/api/vmaf-jobs/${id}/preview?resultId=${resultId}${query}`,
+			`http://test/api/vmaf-jobs/${id}/preview?resultId=${resultId}${query || "&metric=vmaf2"}`,
 			{ headers: { range: "bytes=1-3" } },
 		),
 		{ params: Promise.resolve({ id }) },

@@ -38,10 +38,19 @@ export async function GET(
 		) ||
 		query.getAll("resultId").length !== 1 ||
 		query.getAll("metric").length > 1 ||
-		(query.has("metric") && query.get("metric") !== "banding") ||
+		(query.has("metric") &&
+			query.get("metric") !== "banding" &&
+			query.get("metric") !== "vmaf2") ||
 		passiveOrganizationBinding(new URL(req.url), req.method).kind === "invalid"
 	)
 		return finish(jsonError(400, "Invalid preview query"));
+	// Old URLs never enter the resolver, even with a Range header.
+	if (
+		!query.has("metric") ||
+		(query.get("metric") === "vmaf2" &&
+			process.env.BITOVP_DISABLE_VMAF_PREVIEW === "1")
+	)
+		return finish(new Response(null, { status: 410 }));
 	try {
 		const ctx = await getServerContext();
 		const job = await ctx.prisma.vmafJob.findUnique({

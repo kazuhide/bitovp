@@ -439,15 +439,20 @@ async function verifyOwnMedia(page: Page, tenant: TenantFixture) {
 	await expect(
 		page.getByRole("heading", { name: tenant.qcLabel, exact: true }),
 	).toBeVisible();
-	const { clip, qc } = await page.evaluate(
+	const { clip, qc, legacyPreview } = await page.evaluate(
 		async ({ runId, qcId }) => {
-			const [clip, qc] = await Promise.all([
+			const [clip, qc, legacy] = await Promise.all([
 				fetch(`/api/library/renders/${runId}`),
+				fetch(`/api/vmaf-jobs/${qcId}`, { headers: { "x-bitovp-vmaf": "2" } }),
 				fetch(`/api/vmaf-jobs/${qcId}`),
 			]);
-			if (!clip.ok || !qc.ok)
+			if (!clip.ok || !qc.ok || !legacy.ok)
 				throw new Error("Own report and clip must be readable");
-			return { clip: await clip.json(), qc: await qc.json() };
+			return {
+				clip: await clip.json(),
+				qc: await qc.json(),
+				legacyPreview: (await legacy.json()).results[0].preview,
+			};
 		},
 		{ runId: tenant.runId, qcId: tenant.qcId },
 	);
@@ -456,6 +461,7 @@ async function verifyOwnMedia(page: Page, tenant: TenantFixture) {
 		state: "SUCCEEDED",
 		artifact: { id: tenant.clipId },
 	});
+	expect(legacyPreview).toEqual({ unavailableReason: "RELOAD_REQUIRED" });
 	expect(qc.results).toHaveLength(1);
 	expect(qc.results[0]).toMatchObject({
 		id: tenant.resultId,
@@ -474,6 +480,22 @@ async function verifyOwnMedia(page: Page, tenant: TenantFixture) {
 				: `/api/vmaf-jobs/${tenant.qcId}/preview`,
 		);
 		expect(url.searchParams.get(organizationParam)).toBe(tenant.id);
+		if (index === 1) {
+			expect(url.searchParams.get("metric")).toBe("vmaf2");
+			const saved = new URL(url);
+			saved.searchParams.delete("metric");
+			const retired = await page.evaluate(
+				async ({ path, range }) => {
+					const res = await fetch(path, { headers: { Range: range } });
+					return {
+						status: res.status,
+						size: (await res.arrayBuffer()).byteLength,
+					};
+				},
+				{ path: saved.href, range },
+			);
+			expect(retired).toEqual({ status: 410, size: 0 });
+		}
 		const response = await page.evaluate(
 			async ({ path, range }) => {
 				const response = await fetch(path, { headers: { Range: range } });

@@ -82,7 +82,122 @@ function collectDestinations(node: unknown, out: string[] = []): string[] {
 	return out;
 }
 
+function publicMirrorTemplate() {
+	const body = liveChannelPlanSchema.parse(LIVE_BODY);
+	const primary = body.outputs[0];
+	if (primary?.kind !== "S3") throw new Error("fixture");
+	body.outputs.push({
+		...primary,
+		key: "secondary",
+		bucket: "second-bucket",
+	});
+	body.deliveryMirrors = [{ outputKey: "secondary" }];
+	for (const m of body.liveManifests) m.destination.acl = "PUBLIC_READ";
+	return body;
+}
+
 describe("LiveLaunchDialog (ledger #109 §4.2)", () => {
+	it("reviews the final expanded S3 paths, invalidates edits and binds the launched revision", async () => {
+		const body = publicMirrorTemplate();
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === "/api/presets/" + ID)
+				return { id: ID, name: "demo", body, revision: 3 };
+			if (init?.method === "POST") return { id: ID };
+			return [];
+		});
+		renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const submit = await screen.findByRole("button", {
+			name: /Create channel/i,
+		});
+		expect(submit).toBeDisabled();
+		const confirm = await screen.findByRole("checkbox", {
+			name: /confirm public read/i,
+		});
+		fireEvent.click(confirm);
+		expect(submit).toBeEnabled();
+		fireEvent.change(screen.getByLabelText(/Output prefix/i), {
+			target: { value: "other/{uuid}" },
+		});
+		expect(submit).toBeDisabled();
+		expect(confirm).not.toBeChecked();
+		fireEvent.click(confirm);
+		fireEvent.click(submit);
+		await waitFor(() => expect(routerPush).toHaveBeenCalled());
+		const post = apiFetch.mock.calls.find(
+			([, init]) => init?.method === "POST",
+		);
+		const submitted = JSON.parse(post?.[1].body);
+		const { liveMirrorConfirmation } = await import(
+			"@/lib/live-mirror-confirmation"
+		);
+		expect(submitted.mode).toBe("confirmPublicLiveMirrors");
+		expect(submitted.request.plan.muxings[0].destination.path).toContain(
+			"other/",
+		);
+		expect(submitted.confirmation).toBe(
+			liveMirrorConfirmation(
+				liveChannelPlanSchema.parse(submitted.request.plan),
+				["org", "user:user"],
+				{ action: "create", presetId: ID, presetRevision: 3 },
+			),
+		);
+	});
+	it("previews a fresh public S3 launch after correction and replays the retained request unchanged", async () => {
+		const body = publicMirrorTemplate();
+		const posts: RequestInit[] = [];
+		apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === `/api/presets/${ID}`)
+				return { id: ID, name: "demo", body, revision: 3 };
+			if (url === "/api/live-channels" && init?.method === "POST") {
+				posts.push(init);
+				if (posts.length === 1) throw new ApiError(422, "Invalid launch");
+				return { id: ID };
+			}
+			return [];
+		});
+		const open = () =>
+			renderWithQuery(<LiveLaunchDialog presetId={ID} onClose={() => {}} />);
+		const launch = async (name: string) => {
+			const input = await screen.findByLabelText(/Channel name/i);
+			await waitFor(() => expect(input).not.toHaveValue(""));
+			fireEvent.change(input, { target: { value: name } });
+			const confirm = await screen.findByRole("checkbox", {
+				name: /confirm public read/i,
+			});
+			expect(confirm).not.toBeChecked();
+			fireEvent.click(confirm);
+			const submit = screen.getByRole("button", { name: /Create channel/i });
+			expect(submit).toBeEnabled();
+			fireEvent.click(submit);
+		};
+		const first = open();
+		await launch("Rejected");
+		await screen.findByText("Create failed");
+		await launch("Corrected");
+		await waitFor(() => expect(routerPush).toHaveBeenCalledTimes(1));
+		first.unmount();
+
+		// Repeating the accepted form is a new launch, with its own output paths.
+		const second = open();
+		await launch("Corrected");
+		await waitFor(() => expect(routerPush).toHaveBeenCalledTimes(2));
+		second.unmount();
+		const key = (index: number) =>
+			new Headers(posts[index]?.headers).get("Idempotency-Key");
+		const paths = (index: number) =>
+			collectDestinations(
+				JSON.parse(posts[index]?.body as string).request.plan,
+			);
+		expect(key(2)).not.toBe(key(1));
+		expect(paths(2)).not.toEqual(paths(1));
+
+		// The earlier 422 still has its own exact key, prefix and confirmation.
+		open();
+		await launch("Rejected");
+		await waitFor(() => expect(routerPush).toHaveBeenCalledTimes(3));
+		expect(key(3)).toBe(key(0));
+		expect(posts[3]?.body).toBe(posts[0]?.body);
+	});
 	it("explains a saved template's Custom settings inline before the create action", async () => {
 		apiFetch.mockResolvedValue({
 			id: ID,

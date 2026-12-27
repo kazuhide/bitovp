@@ -2124,12 +2124,16 @@ it("persists the ninth Live step without remapping it on reload", () => {
 	);
 	expect(readWizardDraft("live-review", "live", localStorage, 101)).toEqual({
 		step: 8,
-		value: { name: "Ready to review", segmentLength: 6 },
+		value: {
+			name: "Ready to review",
+			segmentLength: 6,
+			mirrorSet: { firstKey: null, order: [], rows: [] },
+		},
 	});
 	expect(
 		JSON.parse(localStorage.getItem("live-review") ?? "null"),
 	).toMatchObject({
-		version: 2,
+		version: 4,
 		kind: "live",
 		step: 8,
 	});

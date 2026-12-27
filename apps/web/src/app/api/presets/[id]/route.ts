@@ -22,6 +22,10 @@ import {
 	validationError,
 } from "@/lib/server/http";
 import {
+	liveMirrorWriteGate,
+	liveWriteEnvelope,
+} from "@/lib/server/live-mirror-gate";
+import {
 	resolveAzureDeliveryPlan,
 	serverPlanValidationOptions,
 } from "@/lib/server/plan-validation";
@@ -124,7 +128,9 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 	if (invalid) {
 		return invalid;
 	}
-	const rawBody = await readJson(req);
+	const { request: rawBody, confirmation } = liveWriteEnvelope(
+		await readJson(req),
+	);
 	try {
 		const ctx = await getServerContext();
 		return await editWatchConfiguration(ctx.prisma, async (tx, actions) => {
@@ -180,6 +186,19 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 						);
 				if (planHasErrors(gate)) {
 					return jsonError(400, "Plan has validation errors");
+				}
+				if (isLive) {
+					const blocked = liveMirrorWriteGate(
+						ctx.tenant,
+						parsed.data.plan as Parameters<typeof validateLiveChannel>[0],
+						{
+							action: "replace",
+							presetId: id,
+							expectedUpdatedAt: parsed.data.expectedUpdatedAt,
+						},
+						confirmation,
+					);
+					if (blocked) return blocked;
 				}
 				/**
 				 * A watch rule's self-intersection check runs when the RULE is saved

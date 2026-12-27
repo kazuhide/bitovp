@@ -135,6 +135,7 @@ export const REDIS = {
 			"src/tenant/redis.integration.test.ts": 1,
 			"src/system-sweeps.redis.integration.test.ts": 2,
 			"src/lifecycle.redis.integration.test.ts": 3,
+			"src/inspect/pending-delivery.redis.integration.test.ts": 3,
 		},
 	},
 	web: {

@@ -208,6 +208,13 @@ export type SlatePreflightStandDown =
 	| "INSPECTION_FAILED";
 
 export type SlatePreflightDto = {
+	/** An unresolved inspection or source always blocks both registration shapes. */
+	code?:
+		| "QUEUE_ACK_UNCONFIRMED"
+		| "QUEUE_DELIVERY_FAILED"
+		| "SLATE_SOURCE_UNVERIFIED"
+		| "SLATE_RESELECT_REQUIRED"
+		| "SLATE_RECHECK_REQUIRED";
 	/** PENDING: an inspection is running — poll again. */
 	status: "PENDING" | "DONE";
 	verdict?: SlatePreflightVerdict;

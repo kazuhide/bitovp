@@ -257,6 +257,7 @@ describe("GET /schedules", () => {
 			error: null,
 		};
 		const otherOutput = `delivery/live/slates/${output}`;
+		const versioned = output.slice(0, -3) + ".i-" + "ab".repeat(16) + ".ts";
 		const rows = [
 			row,
 			{ ...row, note: prefix + otherOutput + suffix },
@@ -264,6 +265,13 @@ describe("GET /schedules", () => {
 				...row,
 				slateSource: { ...source, key: "//slates/bumper?cut@2026.mp4" },
 				note: prefix + otherOutput.replace("bumper@", "bumper?cut@") + suffix,
+			},
+			{ ...row, note: prefix + versioned + suffix },
+			{ ...row, note: prefix + "delivery/live/slates/" + versioned },
+			{ ...row, note: prefix + versioned.replace(".i-", ".i-not-") + suffix },
+			{
+				...row,
+				note: prefix + versioned.replace("@2026", "@different") + suffix,
 			},
 			{ ...row, note: prefix + output.replace("@2026", "@different") + suffix },
 			{ ...row, note: `${prefix + output}?auth=fake` },
@@ -284,7 +292,9 @@ describe("GET /schedules", () => {
 			row.note,
 			prefix + otherOutput + suffix,
 			rows[2]?.note,
-			...rows.slice(3).map(() => "[withheld]"),
+			prefix + versioned + suffix,
+			prefix + "delivery/live/slates/" + versioned,
+			...rows.slice(5).map(() => "[withheld]"),
 		]);
 		expect(actual.every((r) => r.outcomeNote === "[withheld]")).toBe(true);
 	});

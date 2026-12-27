@@ -4,6 +4,7 @@ import { projectSelected } from "@bitovp/db";
 import { describe, expect, it, vi } from "vitest";
 import type { SdkOps } from "./sdk-ops";
 import {
+	createSourceInput,
 	preflightUnverifiedReason,
 	registerSlateContent,
 	slateContentName,
@@ -118,6 +119,81 @@ const ARGS = {
 	source: SOURCE,
 	encodingId: ENCODING_ID,
 };
+
+describe("Slate provider input for the inspected storage location", () => {
+	it.each([
+		{
+			provider: "GENERIC_S3",
+			config: { host: "storage.example.org" },
+			host: "storage.example.org",
+			port: 443,
+			ssl: true,
+			region: "us-east-1",
+		},
+		{
+			provider: "GENERIC_S3",
+			config: { host: "storage.example.org", ssl: false },
+			host: "storage.example.org",
+			port: 80,
+			ssl: false,
+			region: "us-east-1",
+		},
+		{
+			provider: "GENERIC_S3",
+			config: {
+				host: "storage.example.org",
+				port: 8443,
+				accessStyle: "VIRTUAL_HOSTED",
+				signingRegion: "eu-west-1",
+				signatureVersion: "S3_V2",
+			},
+			host: "storage.example.org",
+			port: 8443,
+			ssl: true,
+			region: "eu-west-1",
+		},
+		{
+			provider: "OCI_OBJECT_STORAGE",
+			config: { namespace: "ns", region: "ap-osaka-1" },
+			host: "ns.compat.objectstorage.ap-osaka-1.oraclecloud.com",
+			port: 443,
+			ssl: true,
+			region: "ap-osaka-1",
+		},
+		{
+			provider: "AKAMAI_OBJECT_STORAGE",
+			config: { host: "jp-osa-1.linodeobjects.com" },
+			host: "jp-osa-1.linodeobjects.com",
+			port: 443,
+			ssl: true,
+			region: "jp-osa-1",
+		},
+	])("sends $provider to the inspected host and port $port", async ({
+		provider,
+		config,
+		host,
+		port,
+		ssl,
+		region,
+	}) => {
+		const { deps, sdk } = makeDeps({ provider, config });
+		const result = await createSourceInput(deps, SCHEDULE_ID, SOURCE);
+		expect(result).toEqual({ inputId: "input-1" });
+		expect(sdk.createGenericS3Input).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				host,
+				port,
+				ssl,
+				signingRegion: region,
+				bucketName: SOURCE.bucket,
+				accessStyle: "accessStyle" in config ? config.accessStyle : "PATH",
+				signatureVersion: "signatureVersion" in config ? "V2" : "V4",
+				accessKey: "ak",
+				secretKey: "sk",
+			}),
+		);
+	});
+});
 
 describe("registerSlateContent", () => {
 	it("creates input + content, waits READY, then links the row — the fire gate", async () => {

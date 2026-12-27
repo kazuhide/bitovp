@@ -4,6 +4,12 @@ worker_processes 1;
 error_log /dev/stderr crit;
 events { worker_connections 1024; }
 http {
+  # Preserve this rule across a Web rollback. Retired VMAF URLs carry no metric.
+  map "$uri:$arg_metric" $retired_vmaf_preview {
+    default 0;
+    ~^/api/vmaf-jobs/[^/]+/preview/?:(banding|vmaf2)$ 0;
+    ~^/api/vmaf-jobs/[^/]+/preview/?: 1;
+  }
   client_body_temp_path /var/cache/nginx/client;
   proxy_temp_path /var/cache/nginx/proxy;
   fastcgi_temp_path /var/cache/nginx/fastcgi;
@@ -60,6 +66,7 @@ http {
       add_header x-bitovp-launcher-ready 1;
       proxy_pass $backend/api/health;
     }
+    if ($retired_vmaf_preview) { return 204; }
     location ^~ /api/webhooks/ {
       client_max_body_size 2m;
       proxy_request_buffering on;

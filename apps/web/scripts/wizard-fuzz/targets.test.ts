@@ -44,6 +44,28 @@ test("the actual VOD and Live readers yield new coverage and guide the selection
 	}
 });
 
+test("draft fixtures cover all supported versions and reject cross-kind or future versions", async () => {
+	const { seedInputs, verifyInput } = await import("./targets.js");
+	const seeds = seedInputs();
+	for (const target of ["live-draft", "vod-draft"] as const) {
+		const seed = seeds.find((x) => x.target === target);
+		assert.ok(seed);
+		const fixture = JSON.parse(seed.raw);
+		assert.equal(fixture.version, target === "live-draft" ? 4 : 3);
+		for (const version of [0, 1, 2, 3, 4, 5]) {
+			const restored = verifyInput({
+				target,
+				raw: JSON.stringify({ ...fixture, version }),
+			});
+			assert.equal(
+				!!restored,
+				(target === "live-draft" ? [1, 2, 3, 4] : [1, 3]).includes(version),
+				`${target} v${version}`,
+			);
+		}
+	}
+});
+
 test("the oracle detects a dangling or duplicate operation step", async () => {
 	const { checkOperations } = await import("./targets.js");
 	assert.throws(

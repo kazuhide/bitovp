@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { LiveEvidenceLeg } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
 import type { VerificationReport } from "./engine";
+import { completeLiveResult } from "./live-execution-fixture";
 import {
 	outcomeFromLiveResult,
 	vodOutcomeForReport,
@@ -38,21 +38,6 @@ const reportOf = (counts: {
 		failed: counts.FAIL,
 	}) as unknown as VerificationReport;
 
-/** These tests isolate report floors; satisfy the independent EV-02 gate. */
-const completeEvidence = [
-	{
-		version: 1,
-		outputLeg: "hls@origin",
-		role: "ORIGIN",
-		kind: "HLS",
-		complete: true,
-		missing: [],
-		children: [],
-		probes: [],
-		progression: { detail: "complete fixture" },
-	},
-] as unknown as LiveEvidenceLeg[];
-
 describe("Live archive-only completeness floor", () => {
 	function outcome(archiveVerdicts: ("PASS" | "SKIP" | "WARN" | "FAIL")[]) {
 		const report = reportOf({
@@ -71,7 +56,7 @@ describe("Live archive-only completeness floor", () => {
 			})),
 		];
 		return outcomeFromLiveResult(
-			{ report, evidence: completeEvidence },
+			{ report, ...completeLiveResult("live-archive") },
 			{ scenario: "live-archive" },
 			"live-archive",
 		);
@@ -388,7 +373,7 @@ describe("a live run that observed no delivery is not a pass", () => {
 					{ id: "live:manifest:hls", verdict: "PASS" },
 					{ id: "live:manifest:dash", verdict: "SKIP" },
 				]),
-				evidence: completeEvidence,
+				...completeLiveResult("live-rtmp-simple"),
 			},
 			{ scenario: "live-rtmp-simple" },
 			"live-rtmp-simple",
@@ -405,7 +390,7 @@ describe("a live run that observed no delivery is not a pass", () => {
 				report: withChecks({ PASS: 3, WARN: 0, FAIL: 0, SKIP: 0 }, [
 					{ id: "live:readable", verdict: "PASS" },
 				]),
-				evidence: completeEvidence,
+				...completeLiveResult("live-rtmp-simple"),
 			},
 			{ scenario: "live-rtmp-simple" },
 			"live-rtmp-simple",
@@ -477,7 +462,7 @@ describe("an origin + MSL-mirror run must not pass on the origin alone", () => {
 					{ id: "live:mirror:hls:mirror-1", verdict: "PASS" },
 					{ id: "live:mirror:dash:mirror-1", verdict: "PASS" },
 				]),
-				evidence: completeEvidence,
+				...completeLiveResult("live-akamai-msl-storage"),
 			},
 			{ scenario: "live-akamai-msl-storage" },
 			"live-akamai-msl-storage",
@@ -532,7 +517,7 @@ describe("an origin + MSL-mirror run must not pass on the origin alone", () => {
 				report: withChecks({ PASS: 8, WARN: 0, FAIL: 0, SKIP: 2 }, [
 					{ id: "live:manifest:hls", verdict: "PASS" },
 				]),
-				evidence: completeEvidence,
+				...completeLiveResult("live-rtmp-simple"),
 			},
 			{ scenario: "live-rtmp-simple" },
 			"live-rtmp-simple",

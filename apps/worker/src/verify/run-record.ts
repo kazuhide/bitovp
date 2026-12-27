@@ -11,6 +11,7 @@ import {
 	verificationRunKind,
 } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
+import { liveExecutionGate } from "./live-execution";
 import {
 	evidenceValuesEqual,
 	type ResumeReport,
@@ -339,6 +340,7 @@ export function createRunRecorder(
 	const cleanups: CleanupEntry[] = [];
 	const providerReadback: Record<string, string> = {};
 	/** Per scenario, the evidence summary the recorder itself wrote (EV-02). */
+	const liveTuples = new Map<string, readonly LiveEvidenceLeg[]>();
 	const liveEvidenceByScenario = new Map<string, LiveEvidenceSummary>();
 	/**
 	 * Names selected as LIVE before spend. Outcome shape is not an identity:
@@ -526,6 +528,17 @@ export function createRunRecorder(
 					`refusing to seal the verification run: live scenario ${outcome.scenario} is ${outcome.verdict} with no durably persisted live evidence tuple`,
 				);
 			}
+			if (outcome.verdict === "PASS" || outcome.verdict === "WARN") {
+				const verdict = liveExecutionGate(
+					outcome,
+					liveTuples.get(outcome.scenario) ?? [],
+					envelope.report.resourceIntents,
+				);
+				if (verdict !== "MATCH")
+					throw new Error(
+						`refusing to seal ${outcome.scenario}: Live execution ${verdict}, v1 evidence required`,
+					);
+			}
 		}
 		const [bitmovinAccountId] = accounts;
 		return { fingerprint, bitmovinAccountId };
@@ -686,6 +699,7 @@ export function createRunRecorder(
 			// propagate failure and remember the summary only AFTER the DB commit.
 			const durable = queue.then(async () => {
 				await write(rows);
+				liveTuples.set(input.scenario, structuredClone(input.legs));
 				liveEvidenceByScenario.set(
 					input.scenario,
 					summarizeLiveEvidence(input.legs),

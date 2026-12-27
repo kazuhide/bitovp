@@ -567,3 +567,27 @@ export async function enqueueFeederJob(
 		removeOnFail: 1000,
 	});
 }
+
+/** A failed add can mean Redis accepted the job and its reply was lost.
+ * Only the owner of the original queue may retire a pending delivery. */
+export async function handOffInspection<T extends { status: string }>(
+	pending: T,
+	add: () => Promise<unknown>,
+	read: () => Promise<T | null>,
+) {
+	try {
+		await add();
+		return { row: pending, status: 201 };
+	} catch {
+		const current = await Promise.resolve()
+			.then(read)
+			.catch(() => null);
+		if (current && current.status !== "PENDING")
+			return { row: current, status: 200 };
+		return {
+			row: pending,
+			status: 202,
+			code: "QUEUE_ACK_UNCONFIRMED" as const,
+		};
+	}
+}

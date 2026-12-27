@@ -206,10 +206,12 @@ export type MeasuredMediaPreview =
 				| "LIVE_CAPTURE_NOT_RETAINED"
 				| "MISSING_PROVENANCE"
 				| "MISSING_FPS"
+				| "RELOAD_REQUIRED"
 				| "UNSUPPORTED_SOURCE";
 	  };
 
 export type VmafResultDetail = BandingResultData & {
+	comparison?: import("@bitovp/core").VmafRowComparison;
 	hdrMeasurement?: HdrMeasurement;
 	hlsSource?: Pick<
 		HlsQcEvidence,

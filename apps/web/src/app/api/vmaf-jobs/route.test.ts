@@ -368,6 +368,7 @@ describe("GET /api/vmaf-jobs", () => {
 				encodingJobId: "00000000-0000-4000-8000-0000000000e1",
 				encodingJob: { name: "bbb-pte-crf-17", status: "AWAITING_QC" },
 				triggerKey: "vod-auto:00000000-0000-4000-8000-0000000000e1",
+				params: { banding: true },
 				mode: "VOD",
 				model: "vmaf_v0.6.1",
 				scoringVersion: 2,
@@ -380,6 +381,32 @@ describe("GET /api/vmaf-jobs", () => {
 						renditionRef: { height: 1080, bitrate: 4_500_000 },
 						pooled: { mean: 96.1 },
 					},
+					...[720, null].map((outputHeight) => ({
+						renditionRef: { height: 540, bitrate: 4_500_000 },
+						pooled: {
+							mean: 0,
+							banding: {
+								mean: 1,
+								min: 0,
+								max: 2,
+								frameCount: 30,
+								durationSeconds: 1,
+							},
+						},
+						provenance: {
+							private: "never-emit-provenance",
+							rowEvidence: {
+								version: 2,
+								width: 3840,
+								height: 2160,
+								outputHeight,
+								model: "vmaf_v0.6.1",
+								scoringVersion: 2,
+								color: null,
+								clock: null,
+							},
+						},
+					})),
 				],
 			},
 			{
@@ -411,7 +438,14 @@ describe("GET /api/vmaf-jobs", () => {
 		expect(body.items[0].renditionMeans).toEqual([
 			{ label: "360p", mean: 84.2 },
 			{ label: "1080p · 4500k", mean: 96.1 },
+			{ label: "720p · 4500k", mean: 0 },
+			{ label: "4500k", mean: 0 },
 		]);
+		expect(body.items[0].renditionBanding).toEqual([
+			{ label: "720p · 4500k", mean: 1, max: 2 },
+			{ label: "4500k", mean: 1, max: 2 },
+		]);
+		expect(JSON.stringify(body)).not.toContain("never-emit-provenance");
 		/**
 		 * The scoring generation must SURVIVE the response, not merely be selected.
 		 *
@@ -430,6 +464,7 @@ describe("GET /api/vmaf-jobs", () => {
 		const arg = findMany.mock.calls[0]?.[0] as {
 			select: { results: { select: Record<string, boolean> } };
 		};
+		expect(arg.select.results.select.provenance).toBe(true);
 		expect(arg.select.results.select).not.toHaveProperty("framesGzip");
 		expect(arg.select.results.select).not.toHaveProperty("frames");
 	});

@@ -19,9 +19,11 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type {
 	EncodingPlan,
 	LiveChannelPlan,
+	LiveVerificationTarget,
 	VerificationDispatchFence,
 	VerificationEncodingIdentity,
 } from "@bitovp/core";
@@ -42,9 +44,12 @@ import {
 } from "@bitovp/core";
 import {
 	autoTriggerKey,
+	bindRecoveredLiveAiring,
 	createBitmovinAccountStore,
 	createCredentialStore,
 	createPrismaClient,
+	LiveVerificationConflict,
+	liveJournal,
 } from "@bitovp/db";
 import { createBrowserForCredential } from "@bitovp/storage";
 import { makeWorkerSdk } from "../orchestrator/make-sdk";
@@ -87,6 +92,7 @@ import {
 	resolveLiveMslEdgeAllowedRoots,
 	resolveLiveMslEdgeBaseUrl,
 } from "./live-evidence-options";
+import { liveExecutionGate } from "./live-execution";
 import type { Capability, ScenarioPlan } from "./preflight";
 import {
 	bucketFromLabel,
@@ -338,21 +344,19 @@ export async function resolveLiveFeed(
 	return { credentialId, bucket: config.inputBucket, key: config.sourceObject };
 }
 
-/** Validate ONCE before spending a slot. There is no await between
- * validation, reservation and dispatch, including for concurrent callers. */
+/** Validate every rewrite before spending a slot. LOOP mirrors can also
+ * collapse to one destination. Keep validation and reservation synchronous. */
 export function admitLiveSpend(
 	input: Parameters<typeof prepareLiveScenarioForRun>[0],
 	spend: ReturnType<typeof createSubmitBudget>["spend"],
 ) {
-	if (input.feedOnce) {
-		try {
-			prepareLiveScenarioForRun(input);
-		} catch (error) {
-			return {
-				verdict: "INVALID" as const,
-				reason: `live preparation failed: ${error instanceof Error ? error.message : String(error)}`,
-			};
-		}
+	try {
+		prepareLiveScenarioForRun(input);
+	} catch (error) {
+		return {
+			verdict: "INVALID" as const,
+			reason: `live preparation failed: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 	const slot = spend();
 	return slot.ok
@@ -474,6 +478,7 @@ async function runLive(
 	);
 	const result = await runLiveScenario(
 		{
+			journal: liveJournal(config.prisma, intentKey),
 			verifyArchives: (input) => verifyLiveArchives(config.prisma, input),
 			api,
 			readText: async (outputKey, key) =>
@@ -529,6 +534,7 @@ async function runLive(
 						api,
 						channelId,
 						{
+							verificationKey: intentKey,
 							product: {
 								cleanup: product.cleanup,
 								stopFailures: [...product.stopFailures],
@@ -569,7 +575,7 @@ async function runLive(
 	if (result.report) {
 		await writeFile(
 			join(config.runDir, `${scenario.name}.report.json`),
-			`${JSON.stringify({ scenario: scenario.name, channelId: result.channelId, firstPublish: result.firstPublish, report: result.report, evidence: result.evidence }, null, "\t")}\n`,
+			`${JSON.stringify({ scenario: scenario.name, channelId: result.channelId, firstPublish: result.firstPublish, report: result.report, evidence: result.evidence, execution: result.cleanup?.execution }, null, "\t")}\n`,
 		);
 	}
 	// The evidence TUPLE, durably, per scenario as it completes,
@@ -1049,6 +1055,8 @@ type LiveVerificationProviderContext = {
 	identityComplete: boolean;
 	providerProofUncertain: boolean;
 	row: {
+		bitmovinAccountId?: string;
+		firstRunId?: string;
 		status: string;
 		bitmovinEncodingId: string | null;
 		verificationKey: string | null;
@@ -1066,6 +1074,11 @@ async function liveVerificationProviderContext(
 			status: true,
 			stepLog: true,
 			bitmovinAccountId: true,
+			runs: {
+				orderBy: { seq: "desc" },
+				take: 1,
+				select: { id: true, seq: true },
+			},
 			bitmovinEncodingId: true,
 			verificationKey: true,
 			verificationRequestSha256: true,
@@ -1161,6 +1174,8 @@ async function liveVerificationProviderContext(
 			!found.providerProofUncertain,
 		providerProofUncertain: found.providerProofUncertain,
 		row: {
+			bitmovinAccountId: row.bitmovinAccountId,
+			...(row.runs[0]?.seq === 1 && { firstRunId: row.runs[0].id }),
 			status: String(row.status),
 			bitmovinEncodingId: row.bitmovinEncodingId,
 			verificationKey: row.verificationKey,
@@ -1171,6 +1186,34 @@ async function liveVerificationProviderContext(
 
 const LIVE_PROVIDER_DISCOVERY_BUDGET_MS = 60_000;
 
+// Never discard an observed ID or uncertainty when provider visibility changes.
+function mergeLiveProviderEvidence(
+	aggregate: LiveVerificationProviderContext | undefined,
+	current: LiveVerificationProviderContext,
+): LiveVerificationProviderContext {
+	return aggregate
+		? {
+				...current,
+				ids: [...new Set([...aggregate.ids, ...current.ids])].sort(),
+				identities: [
+					...new Map(
+						[...aggregate.identities, ...current.identities].map((identity) => [
+							identity.encodingId,
+							identity,
+						]),
+					).values(),
+				].sort((a, b) => a.encodingId.localeCompare(b.encodingId)),
+				requireGoneIds: [
+					...new Set([...aggregate.requireGoneIds, ...current.requireGoneIds]),
+				].sort(),
+				identityConflict:
+					aggregate.identityConflict || current.identityConflict,
+				providerProofUncertain:
+					aggregate.providerProofUncertain || current.providerProofUncertain,
+			}
+		: current;
+}
+
 /**
  * Re-scan the eventually-consistent label index before Live closure. Every
  * exact id already visible is stopped immediately, while the set must remain
@@ -1179,10 +1222,17 @@ const LIVE_PROVIDER_DISCOVERY_BUDGET_MS = 60_000;
 async function stabilizeLiveVerificationProviderContext(
 	load: () => Promise<LiveVerificationProviderContext>,
 	initial: LiveVerificationProviderContext | undefined,
-	options: { now: () => number; sleep: (ms: number) => Promise<void> },
+	options: {
+		now: () => number;
+		sleep: (ms: number) => Promise<void>;
+		ownedEncodingId?: string | null;
+		stabilityBudgetMs?: number;
+	},
 ): Promise<LiveVerificationProviderContext> {
 	const stability = verificationProviderDiscoveryStability(options.now);
-	const deadline = options.now() + LIVE_PROVIDER_DISCOVERY_BUDGET_MS;
+	const deadline =
+		options.now() +
+		(options.stabilityBudgetMs ?? LIVE_PROVIDER_DISCOVERY_BUDGET_MS);
 	let aggregate = initial;
 	let current = initial;
 	let lastError: unknown;
@@ -1195,33 +1245,16 @@ async function stabilizeLiveVerificationProviderContext(
 			}
 		}
 		if (current) {
-			aggregate = aggregate
-				? {
-						...current,
-						ids: [...new Set([...aggregate.ids, ...current.ids])].sort(),
-						identities: [
-							...new Map(
-								[...aggregate.identities, ...current.identities].map(
-									(identity) => [identity.encodingId, identity],
-								),
-							).values(),
-						].sort((a, b) => a.encodingId.localeCompare(b.encodingId)),
-						requireGoneIds: [
-							...new Set([
-								...aggregate.requireGoneIds,
-								...current.requireGoneIds,
-							]),
-						].sort(),
-						identityConflict:
-							aggregate.identityConflict || current.identityConflict,
-						providerProofUncertain:
-							aggregate.providerProofUncertain ||
-							current.providerProofUncertain,
-					}
-				: current;
+			aggregate = mergeLiveProviderEvidence(aggregate, current);
 			const known = aggregate;
 			await Promise.allSettled(
-				known.ids.map((id) => known.sdk.stopLiveEncoding(id)),
+				known.ids
+					.filter(
+						(id) =>
+							options.ownedEncodingId === undefined ||
+							id === options.ownedEncodingId,
+					)
+					.map((id) => known.sdk.stopLiveEncoding(id)),
 			);
 			const stable = stability.observe(current.ids);
 			if (
@@ -1240,7 +1273,9 @@ async function stabilizeLiveVerificationProviderContext(
 				lastError ?? new Error("live provider identity remained undiscoverable")
 			);
 		}
-		await options.sleep(10_000);
+		await options.sleep(
+			Math.min(10_000, Math.max(0, deadline - options.now())),
+		);
 		try {
 			current = await load();
 		} catch (err) {
@@ -1259,6 +1294,7 @@ export async function stopAndReadLiveVerificationProviders(
 		requireGoneIds?: readonly string[];
 		identityConflict?: boolean;
 		identityComplete?: boolean;
+		ownedEncodingId?: string | null;
 	},
 ): Promise<ProviderEncodingStatus[]> {
 	const deadline = options.now() + ABANDON_CLEANUP_BUDGET_MS;
@@ -1269,7 +1305,15 @@ export async function stopAndReadLiveVerificationProviders(
 	for (;;) {
 		// Stop is idempotent and retried with each status poll. A transient
 		// provider failure must not consume the only cost-safety attempt.
-		await Promise.allSettled(ids.map((id) => sdk.stopLiveEncoding(id)));
+		await Promise.allSettled(
+			ids
+				.filter(
+					(id) =>
+						options.ownedEncodingId === undefined ||
+						id === options.ownedEncodingId,
+				)
+				.map((id) => sdk.stopLiveEncoding(id)),
+		);
 		statuses = [];
 		for (const encodingId of ids) {
 			try {
@@ -1291,6 +1335,8 @@ export async function stopAndReadLiveVerificationProviders(
 			}
 		}
 		if (
+			// Without an owner, repeated status checks cannot authorize a stop or closure.
+			options.ownedEncodingId === null ||
 			(!identityConflict &&
 				identityComplete &&
 				statuses.every((status) =>
@@ -1319,7 +1365,7 @@ export async function stopAndReadLiveVerificationProviders(
 type LiveProductCleanup = Awaited<ReturnType<typeof teardownAdoptedChannel>>;
 
 const redundantLiveStopConflict = (failure: string): boolean =>
-	/^(?:channel|feeder) .+ refused the stop: HTTP 409$/.test(failure);
+	/^channel .+ refused the stop: HTTP 409$/.test(failure);
 
 const exactResourceSet = (
 	possible: readonly string[],
@@ -1331,12 +1377,14 @@ const exactResourceSet = (
 /**
  * One closure algorithm for every Live intent exit (normal scenario finally,
  * run-level teardown, and process-death recovery). It discovers the exact
- * marker-bound provider SET until stable, stops every member, reads every
- * member terminal, and only then constructs the set-equality dossier.
+ * marker-bound provider set until stable, stops only authorized encodings and
+ * requires terminal readback of the complete set before closing the intent.
  */
 export async function resolveLiveVerificationIntentCleanup(input: {
 	channelId: string;
 	product: LiveProductCleanup;
+	ownedEncodingId?: string | null;
+	stabilityBudgetMs?: number;
 	loadProviderContext: () => Promise<LiveVerificationProviderContext>;
 	initialProvider?: LiveVerificationProviderContext;
 	now: () => number;
@@ -1344,14 +1392,27 @@ export async function resolveLiveVerificationIntentCleanup(input: {
 }): Promise<IntentReadback> {
 	let provider = input.initialProvider;
 	let providerLookupError: string | undefined;
-	try {
-		provider = await stabilizeLiveVerificationProviderContext(
-			input.loadProviderContext,
-			provider,
-			{ now: input.now, sleep: input.sleep },
-		);
-	} catch (err) {
-		providerLookupError = recordableError(err);
+	if (input.ownedEncodingId === null) {
+		// Ownership discovery already exhausted the shared window or hit a
+		// permanent fence. Never run another lookup that cannot authorize a stop.
+		if (provider) provider = { ...provider, identityComplete: false };
+		else
+			providerLookupError = "Live verification target could not be established";
+	} else {
+		try {
+			provider = await stabilizeLiveVerificationProviderContext(
+				input.loadProviderContext,
+				provider,
+				{
+					now: input.now,
+					sleep: input.sleep,
+					ownedEncodingId: input.ownedEncodingId,
+					stabilityBudgetMs: input.stabilityBudgetMs,
+				},
+			);
+		} catch (err) {
+			providerLookupError = recordableError(err);
+		}
 	}
 	const localKey = verificationLocalResourceKey(
 		"LIVE_CHANNEL",
@@ -1390,6 +1451,7 @@ export async function resolveLiveVerificationIntentCleanup(input: {
 			now: input.now,
 			sleep: input.sleep,
 			requireGoneIds: provider.requireGoneIds,
+			ownedEncodingId: input.ownedEncodingId,
 			identityConflict: provider.identityConflict,
 			identityComplete: provider.identityComplete,
 		},
@@ -1411,6 +1473,10 @@ export async function resolveLiveVerificationIntentCleanup(input: {
 		providerIds.length > 0 &&
 		providerIds.every((id) => terminalProviderIds.has(id));
 	const exactProviderSetTerminal =
+		(input.ownedEncodingId === undefined ||
+			(!!input.ownedEncodingId &&
+				provider.ids.includes(input.ownedEncodingId) &&
+				provider.row.bitmovinEncodingId === input.ownedEncodingId)) &&
 		providerTerminal &&
 		provider.identityComplete === true &&
 		provider.identityConflict !== true &&
@@ -1480,25 +1546,182 @@ export async function resolveLiveVerificationIntentCleanup(input: {
 	};
 }
 
-async function resolveLiveVerificationIntent(
+// A complete marker may be visible only once. Retain its coordinates for
+// transactional rechecks without treating a later failed scan as a clean seal.
+function firstAiringMarker(
+	candidate: LiveVerificationProviderContext | undefined,
+	verificationKey: string,
+) {
+	const identity = candidate?.identities[0];
+	if (
+		!candidate ||
+		!identity ||
+		!candidate.identityComplete ||
+		candidate.identityConflict ||
+		candidate.providerProofUncertain ||
+		candidate.ids.length !== 1 ||
+		candidate.ids[0] !== identity.encodingId ||
+		candidate.identities.length !== 1 ||
+		!candidate.row.firstRunId ||
+		!candidate.row.bitmovinAccountId
+	)
+		return undefined;
+	if (
+		candidate.row.verificationKey !== verificationKey ||
+		candidate.row.verificationRequestSha256 !== identity.requestSha256
+	)
+		throw new LiveVerificationConflict();
+	return {
+		runId: candidate.row.firstRunId,
+		bitmovinAccountId: candidate.row.bitmovinAccountId,
+		identity,
+	};
+}
+
+function checkOriginalAiring(
+	channelId: string,
+	target: LiveVerificationTarget | undefined,
+	observed: ReturnType<typeof firstAiringMarker>,
+	product: LiveProductCleanup | undefined,
+) {
+	if (target && target.channelId !== channelId)
+		throw new LiveVerificationConflict();
+	if (
+		target &&
+		observed &&
+		(target.runId !== observed.runId ||
+			target.encodingId !== observed.identity.encodingId)
+	)
+		throw new LiveVerificationConflict();
+	const runId = target?.runId ?? observed?.runId;
+	const encodingId = target?.encodingId ?? observed?.identity.encodingId;
+	if (
+		runId &&
+		encodingId &&
+		((product?.cleanup.liveChannelRunId &&
+			product.cleanup.liveChannelRunId !== runId) ||
+			(product?.cleanup.providerEncodingId &&
+				product.cleanup.providerEncodingId !== encodingId) ||
+			(product?.providerId && product.providerId !== encodingId))
+	)
+		throw new LiveVerificationConflict();
+}
+
+export async function resolveLiveVerificationIntent(
 	config: Pick<RunnerConfig, "prisma">,
 	api: ReturnType<typeof liveApiFor>,
 	channelId: string,
 	options: {
 		product?: LiveProductCleanup;
+		verificationKey: string;
+		claim?: Pick<IntentRow, "recoveryOwner" | "recoveryGeneration">;
+		/** In-process fixture for delayed provider marker visibility. */
+		loadProviderContext?: () => Promise<LiveVerificationProviderContext>;
 		now: () => number;
 		sleep: (ms: number) => Promise<void>;
 		log?: (line: string) => void;
 	},
 ): Promise<IntentReadback> {
+	const loadProviderContext =
+		options.loadProviderContext ??
+		(() => liveVerificationProviderContext(config, channelId));
 	let initialProvider: LiveVerificationProviderContext | undefined;
 	try {
-		initialProvider = await liveVerificationProviderContext(config, channelId);
+		initialProvider = await loadProviderContext();
 	} catch {
 		// The shared resolver below retries discovery for its full bounded window.
 	}
+	const journal = liveJournal(config.prisma, options.verificationKey);
+	let product = options.product;
+	let reservation = product?.cleanup.execution;
+	const loadReservation = async () => {
+		const snapshot = await journal.load();
+		if (
+			reservation &&
+			(snapshot.verificationId !== reservation.verificationId ||
+				snapshot.organizationId !== reservation.organizationId ||
+				snapshot.scenario !== reservation.scenario)
+		)
+			throw new LiveVerificationConflict();
+		reservation ??= snapshot;
+		return snapshot;
+	};
+	let expected = reservation?.target;
+	let stabilityBudgetMs = LIVE_PROVIDER_DISCOVERY_BUDGET_MS;
+	if (!expected) {
+		// A lost create response may race CREATE_ENCODING. Use both the discovery
+		// and stability windows for ownership while reserving only the remaining
+		// time for stabilization. A late first sighting still merits a stop.
+		const deadline = options.now() + 2 * LIVE_PROVIDER_DISCOVERY_BUDGET_MS;
+		let candidate = initialProvider;
+		let observed: ReturnType<typeof firstAiringMarker>;
+		const readOriginal = async () => {
+			const { target } = await loadReservation();
+			checkOriginalAiring(channelId, target, observed, product);
+			return target;
+		};
+		for (;;) {
+			if (candidate)
+				initialProvider = mergeLiveProviderEvidence(initialProvider, candidate);
+			try {
+				const marker = firstAiringMarker(candidate, options.verificationKey);
+				if (observed && marker && !isDeepStrictEqual(marker, observed))
+					throw new LiveVerificationConflict();
+				observed ??= marker;
+				// A timeout can follow a committed bind. Check for a durable event
+				// before every attempt. Never follow a different airing on retry.
+				const target = await readOriginal();
+				if (target) {
+					expected = target;
+				} else if (
+					initialProvider?.identityConflict ||
+					(initialProvider && initialProvider.ids.length > 1)
+				) {
+					throw new LiveVerificationConflict();
+				} else if (observed) {
+					expected = await bindRecoveredLiveAiring(config.prisma, {
+						verificationKey: options.verificationKey,
+						channelId,
+						...observed,
+						claim: options.claim,
+					}).catch((error: unknown) => {
+						if (error instanceof LiveVerificationConflict) throw error;
+						// COMMIT may be durable even when the last discovery poll loses
+						// its reply. Recheck this reservation before testing the deadline.
+						return readOriginal();
+					});
+				}
+			} catch (error) {
+				if (error instanceof LiveVerificationConflict) {
+					options.log?.(
+						`[verify] original Live airing for ${channelId} failed its ownership fence`,
+					);
+					break;
+				}
+				// Only retry unreadable evidence within the discovery window.
+			}
+			if (expected) {
+				if (initialProvider?.ids.includes(expected.encodingId)) {
+					await initialProvider.sdk
+						.stopLiveEncoding(expected.encodingId)
+						.catch(() => {});
+				}
+				product = undefined;
+				break;
+			}
+			if (options.now() >= deadline) break;
+			await options.sleep(5_000);
+			candidate = await loadProviderContext().catch(() => undefined);
+		}
+		stabilityBudgetMs = Math.min(
+			stabilityBudgetMs,
+			Math.max(0, deadline - options.now()),
+		);
+	}
 	if (
-		!options.product &&
+		!product &&
+		expected?.channelId === channelId &&
+		initialProvider?.ids[0] === expected.encodingId &&
 		initialProvider?.row.bitmovinEncodingId === null &&
 		initialProvider.ids.length === 1 &&
 		initialProvider.row.status === "ERROR" &&
@@ -1512,6 +1735,14 @@ async function resolveLiveVerificationIntent(
 				id: channelId,
 				status: "ERROR",
 				bitmovinEncodingId: null,
+				runs: {
+					some: {
+						id: expected.runId,
+						seq: 1,
+						bitmovinEncodingId: expected.encodingId,
+					},
+					none: { seq: { gt: 1 } },
+				},
 				verificationKey: initialProvider.row.verificationKey,
 				verificationRequestSha256:
 					initialProvider.row.verificationRequestSha256,
@@ -1519,22 +1750,35 @@ async function resolveLiveVerificationIntent(
 			data: { bitmovinEncodingId: initialProvider.ids[0] },
 		});
 	}
-	const product =
-		options.product ??
-		(await teardownAdoptedChannel(
-			{
-				api,
-				now: options.now,
-				sleep: options.sleep,
-				...(options.log ? { log: options.log } : {}),
-			},
-			channelId,
-		));
+	product ??= await teardownAdoptedChannel(
+		{
+			api,
+			// Teardown must not independently adopt a different event after
+			// an inconclusive or conflicting ownership read.
+			journal: expected
+				? {
+						...journal,
+						load: async () => {
+							const snapshot = await loadReservation();
+							if (!isDeepStrictEqual(snapshot.target, expected))
+								throw new LiveVerificationConflict();
+							return snapshot;
+						},
+					}
+				: undefined,
+			now: options.now,
+			sleep: options.sleep,
+			...(options.log ? { log: options.log } : {}),
+		},
+		channelId,
+	);
 	return resolveLiveVerificationIntentCleanup({
+		stabilityBudgetMs,
+		ownedEncodingId:
+			expected?.channelId === channelId ? expected.encodingId : null,
 		channelId,
 		product,
-		loadProviderContext: () =>
-			liveVerificationProviderContext(config, channelId),
+		loadProviderContext,
 		...(initialProvider ? { initialProvider } : {}),
 		now: options.now,
 		sleep: options.sleep,
@@ -1664,12 +1908,24 @@ export function outcomeFromLiveResult(
 	const evidence = result.evidence
 		? summarizeLiveEvidence(result.evidence)
 		: undefined;
+	// Keep the report-only decision for operators even when a failed
+	// teardown prevents acceptance. It cannot override either evidence gate.
+	const outcome = liveReportOutcome(result.report, base, publish, scenarioName);
+	const attribution = liveExecutionGate(
+		{ ...base, liveCleanup: result.cleanup, liveFeed: result.liveFeed },
+		result.evidence ?? [],
+	);
 	// The seal and the evidence summary ride onto every outcome, whatever the
 	// verdict — the run row must carry the teardown and delivery evidence for
 	// a PASS as much as for an INVALID.
-	const withCleanup = (outcome: ScenarioOutcome): ScenarioOutcome => ({
-		...outcome,
-		...(result.cleanup ? { liveCleanup: result.cleanup } : {}),
+	const withCleanup = (final: ScenarioOutcome): ScenarioOutcome => ({
+		...final,
+		...(result.cleanup
+			? {
+					liveCleanup: result.cleanup,
+					liveExecutionReview: { reportVerdict: outcome.verdict, attribution },
+				}
+			: {}),
 		...(result.liveFeed ? { liveFeed: result.liveFeed } : {}),
 		...(evidence ? { liveEvidence: evidence } : {}),
 	});
@@ -1696,7 +1952,6 @@ export function outcomeFromLiveResult(
 			...(result.report ? { checks: result.report.counts } : {}),
 		});
 	}
-	const outcome = liveReportOutcome(result.report, base, publish, scenarioName);
 	/**
 	 * The evidence gate: a green live
 	 * outcome must be BACKED by a complete tuple — source, plan, provider
@@ -1714,6 +1969,12 @@ export function outcomeFromLiveResult(
 				reason: `the live evidence tuple for ${scenarioName} is not complete, so this ${outcome.verdict} is not sealed — ${gate.reason}`,
 			});
 		}
+		if (attribution !== "MATCH")
+			return withCleanup({
+				...outcome,
+				verdict: "INVALID",
+				reason: `Live execution ${attribution}: previous verdict ${outcome.verdict} lacks matching airing, source, recording or cleanup proof`,
+			});
 	}
 	return withCleanup(outcome);
 }
@@ -1722,9 +1983,8 @@ export function outcomeFromLiveResult(
  * The live report → verdict decision, split out so the durable cleanup seal
  * is attached to EVERY outcome by the one
  * `withCleanup` in `outcomeFromLiveResult` rather than repeated on each return
- * below. Every branch here is reached only after the seal proved clean (an
- * unclean seal seals INVALID before this runs), so the verdict logic is
- * unchanged from before the seal existed.
+ * below. This is the legacy report-only decision used in the comparison.
+ * An unclean seal still prevents acceptance.
  */
 function liveReportOutcome(
 	report: VerificationReport | undefined,
@@ -2480,6 +2740,8 @@ export async function recoverVerificationRun(
 					liveApiFor(config, session),
 					row.localId,
 					{
+						verificationKey: row.verificationKey,
+						claim: row,
 						now: options.now ?? Date.now,
 						sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 						...(config.log ? { log: config.log } : {}),
@@ -4166,6 +4428,8 @@ async function runVerificationRecorded(
 				liveApiFor(config, session),
 				row.localId,
 				{
+					verificationKey: row.verificationKey,
+					claim: row,
 					now: Date.now,
 					sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 					log,

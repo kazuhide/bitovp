@@ -71,8 +71,8 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/lib/server/create-request.test.ts": 11,
 				"src/app/api/encoding-jobs/route.test.ts": 102,
-				"src/app/api/live-channels/route.test.ts": 114,
-				"src/app/api/feeder-sessions/route.test.ts": 51,
+				"src/app/api/live-channels/route.test.ts": 116,
+				"src/app/api/feeder-sessions/route.test.ts": 54,
 			},
 		},
 		{
@@ -97,7 +97,7 @@ export const FEATURES = Object.freeze(
 				"src/app/vod/new/vod-plan.property.test.ts": 10,
 				"src/lib/wizard-draft-vod.fuzz.test.ts": 4,
 				"src/lib/wizard-draft.test.ts": 148,
-				"src/lib/wizard-draft-hook.test.tsx": 49,
+				"src/lib/wizard-draft-hook.test.tsx": 90,
 			},
 		},
 		{
@@ -173,8 +173,8 @@ export const FEATURES = Object.freeze(
 			files: {
 				"src/verify/runner-release-acceptance.test.ts": 38,
 				"src/verify/release-publication.test.ts": 27,
-				"src/verify/run-record.test.ts": 74,
-				"src/verify/resume-evidence.test.ts": 44,
+				"src/verify/run-record.test.ts": 75,
+				"src/verify/resume-evidence.test.ts": 48,
 				"src/verify/runner-recovery.test.ts": 9,
 				"src/verify/runner-vod-verdict.test.ts": 29,
 			},

@@ -814,6 +814,15 @@ Stop also stops attached feeders. `DELETE /api/live-channels/<id>` removes a sto
 [single-pass contract](feeder-single-pass.md) for the request, retry responses,
 source validation, EOF evidence and encoder shutdown.
 
+The paid verification runner uses the operator-only
+`/api/live-channels/verification/v1` protocol for creation, recording and
+stops. A GET with `verificationId` and `requestId` reads an existing receipt
+without submitting work. For LOOP inputs check the dispatch state before
+considering the request delivered. On `FEEDER_ENQUEUE_UNCONFIRMED`, check
+the existing feeder and avoid creating another session. The feeder list accepts `snapshot=1` together with
+`liveChannelId` and `queue=1` to return a generation and total across cursor
+pages. See [Live execution and recovery](VERIFY-ENVIRONMENT.md#live-execution-and-recovery).
+
 The status body's `playbackLinks[]` carries one entry per manifest with `url`
 (or `null` plus a coded `reason`) and `via`. For an Akamai MSL output the URL
 is derived from the `AKAMAI_MSL` credential's optional `config.edgeBaseUrl`
@@ -830,13 +839,23 @@ link is the viewer's edge, not proof that the encoder is publishing.
 # storage inspection the worker runs on it.
 #
 # 1. preflight — 202 {status:"PENDING", inspectionId} while the inspection runs
-#    (poll the same call); 200 {status:"DONE", verdict, differences, probe, ...}
+#    Poll with the returned inspectionId at the top level, alongside
+#    bitmovinAccountId and source (or input). Keep this ID on registration.
+#    A 200 response carries {status:"DONE", verdict, differences, probe, ...}
 #    once it lands. verdict ∈ OK | INCOMPATIBLE | UNVERIFIED; UNVERIFIED carries
 #    `standDown` (NO_INGEST_REFERENCE, NO_PROBE, NO_CREDENTIAL, INPUT_UNRESOLVED,
 #    INSPECTION_FAILED) and a `note`. Nothing is created at Bitmovin.
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
   --data '{"bitmovinAccountId":"<accountId>","source":{"credentialId":"<credId>","bucket":"in","key":"slates/brb.mp4"}}' \
   "https://ovp.example.com/api/live-channels/<id>/insertable-content/preflight"
+#    Poll only the original inspection while pending, including after
+#    QUEUE_ACK_UNCONFIRMED. Wait for DONE and check the verdict and code.
+#    To retry a terminal delivery failure or inspect a new version at the
+#    same location, send that location's inspectionId and reselect=true to
+#    preflight. Use the new ID it returns. A code blocks registration.
+#    For a different source or input path, start preflight without the old
+#    inspectionId or reselect. If the new location has its own history,
+#    use the inspectionId returned for that location.
 # 2. register — `content.source` (the server mints the Bitmovin input from the
 #    vaulted credential) OR the raw `content.inputs:[{inputId,inputPath}]`,
 #    exactly one of the two. A leading "/" on the path is stripped and echoed
@@ -853,7 +872,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/jso
 #    file, or a raw `inputs` mismatch (an MKV blocks), is 422
 #    SLATE_INCOMPATIBLE.
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
-  --data '{"bitmovinAccountId":"<accountId>","content":{"name":"brb","source":{"credentialId":"<credId>","bucket":"in","key":"slates/brb.mp4"}}}' \
+  --data '{"bitmovinAccountId":"<accountId>","inspectionId":"<inspectionId>","content":{"name":"brb","source":{"credentialId":"<credId>","bucket":"in","key":"slates/brb.mp4"}}}' \
   "https://ovp.example.com/api/live-channels/<id>/insertable-content"
 ```
 
@@ -976,19 +995,35 @@ curl -H "Authorization: Bearer $TOKEN" \
 ```
 
 Exports include all stored frames; `result=<resultId>` selects one rendition.
-JSON retains its two-space formatting. CSV keeps the `rendition,frameNum,vmaf,psnr`
-header and leaves PSNR empty when it was not measured. Downloads are streamed:
-check that the client completed successfully and discard partial files on error.
-The detail endpoint returns at most 1,500 chart points per result, with bucket
-minima and the first worst frame preserved; `frameCount` reports the full count.
+JSON retains its two-space formatting. The first CSV columns are
+`rendition,frameNum,vmaf,psnr`. Unmeasured PSNR is empty. With row evidence
+the export appends `referenceWidth,referenceHeight,referenceFps,frameCenterSeconds`
+after any metric-specific columns. JSON adds the rendition's `reference` and
+each VMAF frame's `frameCenterSeconds`. Unknown values stay empty or null.
+Times are relative to the measured presentation, including for the aligned
+Live clip. They do not identify a wall-clock broadcast time. Parse CSV by
+column name. Check that the download completed and discard partial files on
+error. The detail endpoint returns at most 1,500 chart points per result with
+bucket minima and the first worst frame preserved. `frameCount` reports the
+full count of scored samples.
 
 `qc.vmaf` enables automatic measurement. List rows expose `localRetryAvailable`. OPERATOR `POST /api/vmaf-jobs/<id>/retry` (no body) retries eligible ERROR/local/VOD reports:201 `{id,encodingJobId,status}`; active/ineligible409. Existing outputs and scoring settings are reused; encoding is not restarted.
 
-Detail results add optional `preview: {url} | {unavailableReason}` for fixed QC
-videos. `GET /api/vmaf-jobs/<id>/preview?resultId=<uuid>` is authenticated,
-feature-gated and version-pinned; no arbitrary URL/key input. Single byte ranges
-are capped at4MiB (206); invalid ranges return416, unavailable/changed media fails
-closed. Missing provenance/FPS and unretained Live captures have no preview.
+For measured video previews, request detail with `x-bitovp-vmaf: 2`.
+To compare reports, send the same `x-bitovp-compare-jobs` header on each
+detail request with up to six comma-separated report UUIDs including the
+current report. Each result carries `comparison.reference`, a nullable
+`comparison.clock` and `comparison.pairs` keyed by result ID. Only synchronize
+when both responses allow `sync` for the selected pair. Compare means directly
+only when both also allow `rank`. Missing evidence disables these operations.
+Independent playback can still be available without a frame clock.
+
+Use the returned `preview.url` verbatim, including organization binding and
+`metric=vmaf2`. Unversioned VMAF links are retired. Existing CAMBI links use
+`metric=banding`. The authenticated preview route accepts only measured
+objects and checks the version on each read. Single ranges are capped at
+4 MiB (206). Invalid ranges return 416. Changed objects, missing provenance
+and unretained Live captures cannot be played.
 
 ### File QC for stored media
 

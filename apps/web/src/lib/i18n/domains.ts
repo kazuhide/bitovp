@@ -56,7 +56,6 @@ const groups: { domains: Domain[]; namespaces: (keyof Messages)[] }[] = [
 			"liveDvb",
 			"liveHelp",
 			"liveLayer",
-			"liveMirror",
 			"liveNav",
 			"liveOutputs",
 			"liveProtection",
@@ -85,7 +84,10 @@ const groups: { domains: Domain[]; namespaces: (keyof Messages)[] }[] = [
 		domains: ["live", "presets", "qc", "settings", "vod"],
 		namespaces: ["liveWizard", "wizard"],
 	},
-	{ domains: ["live", "presets", "vod"], namespaces: ["templates"] },
+	{
+		domains: ["live", "presets", "vod"],
+		namespaces: ["liveMirror", "templates"],
+	},
 	{ domains: ["live", "qc", "settings", "vod"], namespaces: ["settings"] },
 	{
 		domains: ["live", "qc", "vod"],

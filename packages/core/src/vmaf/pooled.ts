@@ -56,6 +56,8 @@ export type VmafPooled = {
 };
 
 export type ParsedVmaf = {
+	/** Index fallback is useful for charts but cannot establish sampling phase. */
+	inferredFrameNumbers?: true;
 	frames: VmafFrame[];
 	pooled?: VmafPooled;
 };
@@ -166,9 +168,11 @@ const libvmafJsonSchema = z
 export function parseVmafJson(raw: unknown): ParsedVmaf {
 	const parsed = libvmafJsonSchema.parse(raw);
 	const frames: VmafFrame[] = [];
+	let inferred = false;
 	(parsed.frames ?? []).forEach((f, index) => {
 		const vmaf = f.metrics?.vmaf;
 		if (typeof vmaf === "number") {
+			if (f.frameNum === undefined) inferred = true;
 			const psnr = f.metrics?.psnr_y;
 			frames.push({
 				frameNum: f.frameNum ?? index,
@@ -179,6 +183,7 @@ export function parseVmafJson(raw: unknown): ParsedVmaf {
 	});
 	const p = parsed.pooled_metrics?.vmaf;
 	return {
+		...(inferred ? { inferredFrameNumbers: true as const } : {}),
 		frames,
 		...(p
 			? {

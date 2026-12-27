@@ -449,7 +449,7 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 			},
 		);
 		expect(resolveVmafPreview(job, f.result)).toEqual({
-			unavailableReason: "MISSING_FPS",
+			unavailableReason: "UNSUPPORTED_SOURCE",
 		});
 	});
 	it("only offers time-based previews for reports that requested banding", () => {
@@ -538,7 +538,7 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 				"00000000-0000-4000-8000-000000000001",
 			),
 		).toEqual({
-			url: `/api/vmaf-jobs/${reportId}/preview?resultId=${resultId}&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
+			url: `/api/vmaf-jobs/${reportId}/preview?resultId=${resultId}&metric=vmaf2&expectedOrganizationId=00000000-0000-4000-8000-000000000001`,
 		});
 		expect(resolveVmafPreview(f, f.result)).toMatchObject({
 			credentialId: f.encodingJob.plan.outputs[0]?.credentialId,
@@ -552,11 +552,11 @@ describe("VMAF preview resolution (small, no I/O)", () => {
 		-1,
 		Number.NaN,
 		undefined,
-	])("refuses missing/invalid FPS %s", (fps) => {
+	])("permits pinned individual playback without a valid job FPS %s", (fps) => {
 		const f = fixture();
 		expect(
 			resolveVmafPreview({ ...f, params: { reference: { fps } } }, f.result),
-		).toEqual({ unavailableReason: "MISSING_FPS" });
+		).toMatchObject({ key: f.result.provenance.distorted.key });
 	});
 	it("never substitutes a live stream for discarded captures", () => {
 		const f = fixture();

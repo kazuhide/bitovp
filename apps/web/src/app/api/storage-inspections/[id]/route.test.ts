@@ -75,6 +75,7 @@ describe("GET /api/storage-inspections/[id]", () => {
 			"createdAt",
 			"credentialId",
 			"error",
+			"handoffFailure",
 			"id",
 			"objectKey",
 			"probe",
@@ -85,6 +86,22 @@ describe("GET /api/storage-inspections/[id]", () => {
 		]);
 	});
 
+	it("reports confirmed delivery failures separately from probe errors", async () => {
+		findUnique.mockResolvedValueOnce({
+			id: ID,
+			status: "ERROR",
+			handoffFailure: "QUEUE_DELIVERY_FAILED",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		});
+		const body = await (await get()).json();
+		expect(body).toMatchObject({
+			id: ID,
+			status: "ERROR",
+			code: "QUEUE_DELIVERY_FAILED",
+		});
+		expect(body).not.toHaveProperty("handoffFailure");
+	});
 	it("normalizes a still-pending row (probe null, bytesRead null)", async () => {
 		findUnique.mockResolvedValueOnce({
 			id: ID,

@@ -1,6 +1,6 @@
 "use client";
 
-import type { CredentialSummaryWire } from "@bitovp/core";
+import type { CredentialSummaryWire, LiveMirrorWrite } from "@bitovp/core";
 import {
 	BROWSABLE_STORAGE_PROVIDERS,
 	liveOutputKindForProvider,
@@ -13,6 +13,7 @@ import { HelpOverlay } from "@/components/ui/help-overlay";
 import { Input, SelectNative } from "@/components/ui/input";
 import { NewCredentialLink } from "@/components/ui/new-credential-link";
 import { useT } from "@/lib/i18n/context";
+import { sameMirrorDestination } from "@/lib/live-mirror-draft";
 import {
 	DEFAULT_LIVE_WIZARD_STATE,
 	type LiveWizardState,
@@ -22,6 +23,7 @@ import { useLiveStoragePicker } from "./use-live-storage-picker";
 
 export function LiveMirrorSection({
 	state,
+	writes,
 	credentials,
 	onPatch,
 	idPrefix = "lw-mirror",
@@ -30,6 +32,7 @@ export function LiveMirrorSection({
 	onRemove,
 }: {
 	state: LiveWizardState;
+	writes?: LiveMirrorWrite[];
 	credentials: Pick<CredentialSummaryWire, "id" | "label" | "provider">[];
 	onPatch: (patch: Partial<LiveWizardState>) => void;
 	idPrefix?: string;
@@ -40,9 +43,30 @@ export function LiveMirrorSection({
 	const { t } = useT();
 	const mirror = state.mirror;
 	const browser = useLiveStoragePicker(mirror, credentials);
-	//  (owner): the bucket is picked in the same storage browser the
-	// primary output uses. The mirror writes the primary's paths and ACL
-	// (liveMirror.help), so only credential, kind and bucket are taken.
+	const pending = mirror?.mirrorReview === "required";
+	const effective = [...new Set(writes?.map((w) => w.acl))].join(" / ");
+	function changeTarget(next: LiveWizardState["output"]) {
+		if (!mirror || sameMirrorDestination(mirror, next)) return;
+		const {
+			privateS3Mirror: _private,
+			mirrorReview: _review,
+			...target
+		} = next;
+		onPatch({
+			mirror: {
+				...target,
+				...(target.kind !== mirror.kind && {
+					privateOnS3: undefined,
+					explicitPrivateAcl: undefined,
+				}),
+				...((target.kind === "S3" ||
+					Boolean(mirror.credentialId && mirror.kind === "S3") ||
+					(pending && mirror.kind !== "S3")) && {
+					mirrorReview: "required" as const,
+				}),
+			},
+		});
+	}
 
 	const choices = credentials.filter((c) =>
 		liveStorageKind(liveOutputKindForProvider(c.provider)),
@@ -108,7 +132,7 @@ export function LiveMirrorSection({
 									value={mirror.credentialId}
 									onChange={(e) => {
 										const next = browser.select(e.target.value);
-										if (next) onPatch({ mirror: next });
+										if (next) changeTarget(next);
 									}}
 								>
 									<option value="">{t("ui.selectCredential")}</option>
@@ -137,7 +161,7 @@ export function LiveMirrorSection({
 									id={`${idPrefix}-bucket`}
 									value={mirror.bucket}
 									onChange={(e) =>
-										onPatch({ mirror: { ...mirror, bucket: e.target.value } })
+										changeTarget({ ...mirror, bucket: e.target.value })
 									}
 								/>
 								{mirror.kind !== "AKAMAI_MSL" &&
@@ -149,6 +173,64 @@ export function LiveMirrorSection({
 							</div>
 						</Field>
 					</div>
+					{!mirror.credentialId ? null : mirror.kind === "S3" ? (
+						<div className="grid items-end gap-2 sm:grid-cols-2">
+							<Field
+								label={t("liveMirror.access")}
+								htmlFor={idPrefix + "-access"}
+							>
+								<SelectNative
+									id={idPrefix + "-access"}
+									value={
+										pending
+											? ""
+											: mirror.privateS3Mirror
+												? "PRIVATE"
+												: "INHERIT"
+									}
+									onChange={(e) =>
+										onPatch({
+											mirror: {
+												...mirror,
+												mirrorReview: "confirmed",
+												privateS3Mirror: e.target.value === "PRIVATE",
+											},
+										})
+									}
+								>
+									{pending && (
+										<option disabled value="">
+											{t("liveMirror.choose")}
+										</option>
+									)}
+									<option value="PRIVATE">{t("liveMirror.private")}</option>
+									<option value="INHERIT">{t("liveMirror.inherit")}</option>
+								</SelectNative>
+							</Field>
+							{!pending && effective ? (
+								<p className="pb-2 text-xs text-zinc-300">
+									{t("liveMirror.effective", { access: effective })}
+								</p>
+							) : null}
+						</div>
+					) : (
+						pending && (
+							<Button
+								size="sm"
+								variant="secondary"
+								onClick={() =>
+									onPatch({ mirror: { ...mirror, mirrorReview: "confirmed" } })
+								}
+							>
+								{t("liveMirror.confirmTarget")}
+							</Button>
+						)
+					)}
+					{pending && mirror.credentialId ? (
+						<p role="alert" className="text-amber-300 text-xs">
+							{t("liveMirror.review", { keys: state.mirrorKey ?? "mirror-1" })}
+						</p>
+					) : null}
 					<StoragePicker
 						open={browser.open}
 						mode="prefix"
@@ -158,7 +240,7 @@ export function LiveMirrorSection({
 						onClose={browser.close}
 						onSelect={(selection) => {
 							const next = browser.accept(selection);
-							if (next) onPatch({ mirror: next });
+							if (next) changeTarget(next);
 						}}
 					/>
 					{problem &&

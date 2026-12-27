@@ -99,8 +99,14 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 	const enabled = jobIds.length >= MIN_JOBS;
 	const { loadedReports, failedIds, loading, fetching } = useQueries({
 		queries: jobIds.map((id) => ({
-			queryKey: ["vmaf-job", id],
-			queryFn: () => apiFetch<QcJobDetail>(`/api/vmaf-jobs/${id}`),
+			queryKey: ["vmaf-job", id, "compare-v2", jobIds.join(",")],
+			queryFn: () =>
+				apiFetch<QcJobDetail>(`/api/vmaf-jobs/${id}`, {
+					headers: {
+						"x-bitovp-vmaf": "2",
+						"x-bitovp-compare-jobs": jobIds.join(","),
+					},
+				}),
 			staleTime: 30_000,
 			enabled,
 		})),
@@ -203,7 +209,7 @@ export function CompareClient({ player }: { player?: PlayerClientConfig }) {
 	function retryFailed() {
 		for (const id of failedIds)
 			void queryClient.refetchQueries({
-				queryKey: ["vmaf-job", id],
+				queryKey: ["vmaf-job", id, "compare-v2", jobIds.join(",")],
 				exact: true,
 			});
 	}

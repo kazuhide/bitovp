@@ -148,6 +148,7 @@ describe("parseVmafJson", () => {
 			{ frameNum: 0, vmaf: 50 },
 			{ frameNum: 2, vmaf: 60 },
 		]);
+		expect(parsed.inferredFrameNumbers).toBe(true);
 		expect(parsed.pooled).toBeUndefined();
 	});
 

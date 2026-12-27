@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { extname, join } from "node:path";
@@ -12,6 +13,7 @@ import {
 	type SlateConversionDestination,
 	type SlateNormalizationTarget,
 	type SlateSource,
+	type SourceIdentity,
 	slateDestinationKey,
 	slateFrameRateToken,
 	slateNormalizedKey,
@@ -25,7 +27,7 @@ import {
 } from "@bitovp/storage";
 import type { ProcessRunner } from "../feeder/supervisor";
 import type { BoundedObjectProbe } from "../inspect/processor";
-import type { ResolvedCredential } from "../orchestrator/executor";
+import type { ResolvedSlateCredential } from "../orchestrator/slate-register";
 
 /**
  * The slate PREPARER : the one piece of work both registration
@@ -52,7 +54,7 @@ import type { ResolvedCredential } from "../orchestrator/executor";
 
 export type SlatePreparerDeps = {
 	prisma: AppPrismaClient;
-	resolveCredential(credentialId: string): Promise<ResolvedCredential>;
+	resolveCredential(credentialId: string): Promise<ResolvedSlateCredential>;
 	/** Fallback probe when no FINISHED inspection is on record. */
 	probeObject: BoundedObjectProbe;
 	runner: ProcessRunner;
@@ -76,6 +78,8 @@ export type PreparedSlate =
 			 */
 			source: SlateSource;
 			normalized: boolean;
+			/** Revision used by the uploader. Never send the credential to the provider as metadata. */
+			uploadCredentialUpdatedAt?: Date;
 			target: SlateNormalizationTarget | null;
 			/** Plain English for the row/description — what was done and why. */
 			note: string;
@@ -87,6 +91,11 @@ export type SlatePreparer = (args: {
 	/** Names the scratch files; never customer-derived. */
 	label: string;
 	source: SlateSource;
+	checked?: {
+		probe: ProbeResult;
+		identity: SourceIdentity;
+		credentialUpdatedAt: Date;
+	};
 	ingest: MediaAttributes | null;
 	/**
 	 * Where a converted file is written (`slateConversionDestination` of the
@@ -137,6 +146,7 @@ async function downloadWhole(args: {
 	key: string;
 	path: string;
 	maxBytes: number;
+	identity?: SourceIdentity;
 }): Promise<number> {
 	if (!args.browser.getObject) {
 		throw new PrepareError(
@@ -146,6 +156,10 @@ async function downloadWhole(args: {
 	const stream = await args.browser.getObject({
 		bucket: args.bucket,
 		key: args.key,
+		...(args.identity && {
+			expect: args.identity,
+			expectSize: args.identity.size,
+		}),
 	});
 	// mode 0600: customer media bytes in a shared work dir.
 	const sink = createWriteStream(args.path, { mode: 0o600 });
@@ -179,6 +193,10 @@ async function downloadWhole(args: {
 	await new Promise<void>((resolve, reject) => {
 		sink.end((err?: Error | null) => (err ? reject(err) : resolve()));
 	});
+	if (args.identity && bytes !== args.identity.size)
+		throw new PrepareError(
+			"The Slate download did not match the inspected object size.",
+		);
 	return bytes;
 }
 
@@ -221,11 +239,13 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 	return async function prepare({
 		label,
 		source,
+		checked,
 		ingest,
 		destination,
 		onProgress,
 	}) {
 		const probe =
+			checked?.probe ??
 			(await recordedProbe(deps.prisma, source, new Date())) ??
 			(await deps.probeObject({
 				label: `slate-prep-${label}`,
@@ -273,6 +293,16 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 			await rm(srcPath, { force: true });
 			await rm(destPath, { force: true });
 			const credential = await deps.resolveCredential(source.credentialId);
+			if (
+				checked &&
+				credential.updatedAt?.getTime() !==
+					checked.credentialUpdatedAt.getTime()
+			) {
+				throw new PrepareError(
+					"The selected Slate credential changed before download. Check it again.",
+				);
+			}
+			let uploadCredentialUpdatedAt = credential.updatedAt;
 			browser = createBrowserForCredential({
 				provider: credential.provider as BrowserCredential["provider"],
 				config: credential.config,
@@ -287,10 +317,29 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 						key: slateDestinationKey(destination, source, target),
 					}
 				: { ...source, key: slateNormalizedKey(source.key, target) };
+			// An older conversion may finish after a newer inspection of the
+			// same key. Only retries of this exact input and job share a target.
+			if (checked) {
+				const suffix = createHash("sha256")
+					.update(
+						JSON.stringify([
+							label,
+							source.credentialId,
+							source.bucket,
+							source.key,
+							checked.identity.versionId,
+							checked.identity.generation,
+						]),
+					)
+					.digest("hex")
+					.slice(0, 32);
+				out.key = out.key.replace(/\.ts$/u, `.i-${suffix}.ts`);
+			}
 			if (destination && destination.credentialId !== source.credentialId) {
 				const outCredential = await deps.resolveCredential(
 					destination.credentialId,
 				);
+				uploadCredentialUpdatedAt = outCredential.updatedAt;
 				uploader = createBrowserForCredential({
 					provider: outCredential.provider as BrowserCredential["provider"],
 					config: outCredential.config,
@@ -312,6 +361,7 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 				key: source.key,
 				path: srcPath,
 				maxBytes: maxBytes,
+				identity: checked?.identity,
 			});
 			// Best-effort: a touch that fails must not discard the work it
 			// protects (a missed touch only risks a stale-looking claim).
@@ -337,6 +387,19 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 			await onProgress?.(
 				`converted, uploading the MPEG-TS to ${out.bucket}/${out.key}`,
 			)?.catch(() => {});
+			// The conversion can outlive a credential edit. Do not switch the
+			// destination or keep writing with an obsolete credential.
+			if (
+				checked &&
+				(!uploadCredentialUpdatedAt ||
+					(
+						await deps.resolveCredential(out.credentialId)
+					).updatedAt?.getTime() !== uploadCredentialUpdatedAt.getTime())
+			) {
+				throw new PrepareError(
+					"The Slate upload credential changed during conversion. Check it again.",
+				);
+			}
 			await uploader.putObject({
 				bucket: out.bucket,
 				key: out.key,
@@ -347,6 +410,7 @@ export function createSlatePreparer(deps: SlatePreparerDeps): SlatePreparer {
 				kind: "READY",
 				source: out,
 				normalized: true,
+				...(checked && { uploadCredentialUpdatedAt }),
 				target,
 				note: `converted to MPEG-TS ${target.width}x${target.height} ${slateFrameRateToken(target.frameRate)} fps, AAC ${target.sampleRate} Hz ${target.channels}ch to match the live input (${reasons.join(", ")}) → ${out.bucket}/${out.key}${
 					target.channelsAssumed

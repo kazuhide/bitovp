@@ -82,6 +82,40 @@ beforeEach(() => {
 });
 
 describe("InspectDialog", () => {
+	it("offers a new check for a delivery failure without media repair advice", async () => {
+		const failed = row({
+			status: "ERROR",
+			code: "QUEUE_DELIVERY_FAILED",
+			error: "The queue did not deliver the inspection.",
+		});
+		apiFetch.mockImplementation(async (url: string) =>
+			url.startsWith("/api/storage-inspections?") ? { latest: failed } : failed,
+		);
+		renderDialog();
+		const alert = await screen.findByRole("alert");
+		expect(alert).toHaveTextContent(/The inspection was not delivered/);
+		expect(alert).not.toHaveTextContent(/faststart/);
+		expect(postCalls()).toHaveLength(0);
+	});
+	it("polls the same ID after HTTP 202 and never submits a replacement", async () => {
+		apiFetch.mockImplementation(async (url: string, options?: RequestInit) =>
+			url.startsWith("/api/storage-inspections?")
+				? { latest: null }
+				: options?.method === "POST"
+					? row({ code: "QUEUE_ACK_UNCONFIRMED" })
+					: row(),
+		);
+		renderDialog();
+		expect(
+			await screen.findByText(/Waiting for queue confirmation/),
+		).toBeInTheDocument();
+		expect(
+			apiFetch.mock.calls.some(
+				([url]) => url === `/api/storage-inspections/${INSPECTION_ID}`,
+			),
+		).toBe(true);
+		expect(postCalls()).toHaveLength(1);
+	});
 	it.each([
 		[
 			"ja",

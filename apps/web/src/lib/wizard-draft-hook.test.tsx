@@ -2,8 +2,15 @@ import { webcrypto } from "node:crypto";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { newLiveState } from "@/app/live/new/live-presets";
+import { EMPTY_SCHEDULE_DRAFT } from "@/app/live/new/schedule-section";
 import { DEFAULT_WIZARD_STATE } from "@/app/vod/new/build-plan";
-import { draftKey, readWizardDraft, writeWizardDraft } from "./wizard-draft";
+import { creationIntentDigest } from "./creation-submission-digest";
+import {
+	draftKey,
+	readWizardDraft,
+	restoreLiveWizardDraft,
+	writeWizardDraft,
+} from "./wizard-draft";
 
 const { session } = vi.hoisted(() => ({
 	session: {
@@ -38,6 +45,501 @@ beforeEach(() => {
 	session.data.isImpersonating = false;
 });
 afterEach(() => vi.useRealTimers());
+
+const legacyLiveKey = 'bitovp.wizard-draft:["org","user","live","new"]';
+const liveDraftKey = draftKey(["org", "user"], "live", "new");
+const legacyValue = {
+	name: "Submitted",
+	inputKind: "RTMP",
+	mirror: { kind: "S3", bucket: "first", basePath: "live/a" },
+};
+function oldLiveRecord(value = legacyValue, step = 3) {
+	return JSON.stringify({
+		version: 2,
+		kind: "live",
+		savedAt: Date.now(),
+		step,
+		value,
+	});
+}
+function mountLiveDraft() {
+	return renderHook(
+		(name: string) =>
+			useWizardDraft({
+				kind: "live",
+				context: "new",
+				value: { ...newLiveState("ott-1080p-abr", "live/test"), name },
+				step: 3,
+				onRestore: vi.fn(),
+			}),
+		{ initialProps: "Initial" },
+	);
+}
+
+it.each([
+	"autosave",
+	"discard",
+])("waits for an older tab's Live lock and rechecks its replacement before %s", (action) => {
+	localStorage.setItem(legacyLiveKey, oldLiveRecord());
+	const hook = mountLiveDraft();
+	expect(hook.result.current.pending?.value.name).toBe("Submitted");
+	if (action === "autosave") act(() => hook.result.current.restore());
+	// The released client holds this origin lock until its replacement is saved.
+	const waiting: (() => void)[] = [];
+	const request = vi.spyOn(navigator.locks, "request").mockImplementation(((
+		scope: string,
+		apply: () => void,
+	) => {
+		if (scope === legacyLiveKey) waiting.push(apply);
+		else apply();
+		return Promise.resolve();
+	}) as LockManager["request"]);
+	try {
+		if (action === "autosave") {
+			hook.rerender("Edited");
+			act(() => vi.advanceTimersByTime(301));
+		} else act(() => hook.result.current.discard());
+		expect(waiting).toHaveLength(1);
+		const sibling = oldLiveRecord({ ...legacyValue, name: "Sibling" });
+		localStorage.setItem(legacyLiveKey, sibling);
+		act(() => waiting[0]?.());
+		expect(localStorage.getItem(liveDraftKey)).toBeNull();
+		expect(localStorage.getItem(legacyLiveKey)).toBe(sibling);
+		expect(hook.result.current.pending?.value.name).toBe("Sibling");
+	} finally {
+		request.mockRestore();
+	}
+});
+
+it.each([
+	"",
+	":working",
+])("clears the exact pre-v4 Live receipt in '%s' without reviving the offer", async (suffix) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const slot = legacyLiveKey + suffix;
+		localStorage.setItem(slot, oldLiveRecord());
+		const hook = mountLiveDraft();
+		expect(hook.result.current.pending?.value).toHaveProperty("mirrorSet");
+		const digest = await creationIntentDigest([legacyLiveKey, legacyValue]);
+		await act(async () => hook.result.current.finishRecoveredLive(digest));
+		expect(hook.result.current.available).toBe(false);
+		expect(localStorage.getItem(slot)).toBeNull();
+		act(() => vi.advanceTimersByTime(500));
+		hook.unmount();
+		expect(mountLiveDraft().result.current.available).toBe(false);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"",
+	":working",
+])("retires a submitted pre-v4 Live draft hidden behind a newer editor's '%s' slot", async (suffix) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const current = liveDraftKey + suffix;
+		const previous = legacyLiveKey + suffix;
+		const saved = writeWizardDraft(
+			current,
+			"live",
+			{ name: "Other editor" },
+			1,
+		);
+		localStorage.setItem(previous, oldLiveRecord());
+		const hook = mountLiveDraft();
+		expect(hook.result.current.pending?.value.name).toBe("Other editor");
+		const digest = await creationIntentDigest([legacyLiveKey, legacyValue]);
+		await act(async () => hook.result.current.finishRecoveredLive(digest));
+		expect(hook.result.current.pending?.value.name).toBe("Other editor");
+		expect(localStorage.getItem(current)).toBe(saved);
+		expect(localStorage.getItem(previous)).toBeNull();
+		// The visible v4 draft is still the same revision, and removing it
+		// must not resurrect a submission from the old tab.
+		act(() => hook.result.current.discard());
+		expect(localStorage.getItem(current)).toBeNull();
+		hook.unmount();
+		expect(mountLiveDraft().result.current.available).toBe(false);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"before lookup",
+	"during lookup",
+	"v4 arrives",
+	"v4 changes",
+])("preserves independent edits while checking physical Live slots (%s)", async (scenario) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const saveCurrent = (name: string) =>
+			writeWizardDraft(liveDraftKey, "live", { name }, 2);
+		let current = scenario === "v4 arrives" ? null : saveCurrent("New editor");
+		const replacement = oldLiveRecord({ ...legacyValue, name: "Later edit" });
+		localStorage.setItem(
+			legacyLiveKey,
+			scenario === "before lookup" ? replacement : oldLiveRecord(),
+		);
+		const hook = mountLiveDraft();
+		const digest = await creationIntentDigest([legacyLiveKey, legacyValue]);
+		let older = scenario === "before lookup" ? replacement : null;
+		await act(async () => {
+			const pending = hook.result.current.finishRecoveredLive(digest);
+			if (scenario === "during lookup") {
+				older = oldLiveRecord(legacyValue, 4);
+				localStorage.setItem(legacyLiveKey, older);
+			}
+			if (scenario.startsWith("v4 ")) current = saveCurrent("Updated");
+			await pending;
+		});
+		expect(localStorage.getItem(liveDraftKey)).toBe(current);
+		expect(localStorage.getItem(legacyLiveKey)).toBe(older);
+		if (scenario === "v4 arrives")
+			expect(hook.result.current.pending?.value.name).toBe("Updated");
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"unchanged",
+	"working",
+	"before debounce",
+	"reopened",
+	"edited before autosave",
+	"reverted",
+	"reverted working",
+	"reverted after reopen",
+	"reverted after legacy step",
+	"reverted after legacy step working",
+	"reverted after reopen and legacy step",
+	"reverted after separate legacy edit",
+	"reverted after legacy removal",
+	"reverted preset",
+	"reverted preset working",
+	"reverted after reopen preset",
+	"reverted after legacy step preset",
+	"reverted preset then new edit",
+	"unsaved edit",
+	"changed defaults",
+	"changed mirror",
+	"concurrent v4",
+	"replaced source",
+])("checks the exact restored projection when a pre-v4 Live receipt is recovered (%s)", async (scenario) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const suffix = scenario.endsWith("working") ? ":working" : "";
+		const slot = liveDraftKey + suffix;
+		const previous = legacyLiveKey + suffix;
+		const base = {
+			...newLiveState("ott-1080p-abr", "live/test"),
+			schedule: EMPTY_SCHEDULE_DRAFT,
+		};
+		const submitted = {
+			...legacyValue,
+			mirror: {
+				...base.output,
+				kind: "S3",
+				bucket: "first",
+				basePath: "live/a",
+			},
+		};
+		const serialized = oldLiveRecord(submitted);
+		localStorage.setItem(previous, serialized);
+		let materialized = base;
+		const preset = scenario.includes("preset");
+		const mount = (defaults = base, resume?: LiveDraftRevision) =>
+			renderHook(
+				(value: typeof base) =>
+					useWizardDraft({
+						kind: "live",
+						liveRestoreBase: defaults,
+						livePreset: preset ? { resume } : undefined,
+						context: "new",
+						value,
+						step: 3,
+						onRestore: (saved) => {
+							materialized = restoreLiveWizardDraft(base, saved);
+						},
+					}),
+				{ initialProps: defaults },
+			);
+		let hook = mount();
+		act(() => hook.result.current.restore());
+		expect(materialized.mirror?.mirrorReview).toBe("required");
+		const initial =
+			scenario === "edited before autosave"
+				? { ...materialized, name: "Edited" }
+				: materialized;
+		hook.rerender(initial);
+		if (scenario !== "before debounce") {
+			act(() => vi.advanceTimersByTime(301));
+			expect(JSON.parse(localStorage.getItem(slot) ?? "{}")).toMatchObject({
+				version: 4,
+				legacyRevision: expect.any(String),
+				legacyProjection: expect.any(String),
+				value: { name: initial.name, schedule: expect.any(Object) },
+			});
+		}
+		const reverted = scenario.startsWith("reverted");
+		if (reverted || scenario === "unsaved edit") {
+			hook.rerender({ ...materialized, name: "Saved edit" });
+			act(() => vi.advanceTimersByTime(301));
+			expect(readWizardDraft(slot, "live")?.value.name).toBe("Saved edit");
+			if (scenario.startsWith("reverted after reopen")) {
+				hook.unmount();
+				hook = mount();
+				act(() => hook.result.current.restore());
+				expect(materialized.name).toBe("Saved edit");
+			}
+			// Recovery runs before the next debounce. Reverting to the
+			// submitted form must not displace a different saved revision.
+			hook.rerender(reverted ? initial : { ...initial, name: "Unsaved edit" });
+		}
+		if (scenario === "changed defaults" || scenario === "changed mirror") {
+			if (!materialized.mirror) throw new Error("missing restored mirror");
+			hook.rerender(
+				scenario === "changed defaults"
+					? {
+							...materialized,
+							output: { ...materialized.output, bucket: "Edited" },
+						}
+					: {
+							...materialized,
+							mirror: {
+								...materialized.mirror,
+								mirrorReview: "confirmed",
+								privateS3Mirror: true,
+							},
+						},
+			);
+			act(() => vi.advanceTimersByTime(301));
+		}
+		if (scenario === "reopened" || scenario === "changed defaults") {
+			hook.unmount();
+			// A fresh load may generate a different folder, or supply defaults
+			// that now coincide with an edit. Use the original restoration.
+			const output =
+				scenario === "reopened"
+					? { ...base.output, basePath: "live/new-page" }
+					: { ...base.output, bucket: "Edited" };
+			hook = mount({ ...base, output });
+			expect(hook.result.current.available).toBe(true);
+		}
+		if (scenario === "replaced source" || scenario.includes("legacy step"))
+			localStorage.setItem(previous, oldLiveRecord(submitted, 4));
+		const separate =
+			scenario === "reverted after separate legacy edit"
+				? oldLiveRecord({ ...submitted, name: "Other tab" })
+				: null;
+		if (separate) localStorage.setItem(previous, separate);
+		if (scenario === "reverted after legacy removal")
+			localStorage.removeItem(previous);
+		const digest = await creationIntentDigest([legacyLiveKey, submitted]);
+		let retained =
+			reverted ||
+			[
+				"edited before autosave",
+				"changed defaults",
+				"changed mirror",
+				"replaced source",
+			].includes(scenario)
+				? localStorage.getItem(slot)
+				: null;
+		await act(async () => {
+			const pending = hook.result.current.finishRecoveredLive(digest);
+			if (scenario === "concurrent v4")
+				retained =
+					writeWizardDraft(
+						slot,
+						"live",
+						{ ...materialized, name: "Sibling" },
+						4,
+					) ?? null;
+			await pending;
+		});
+		expect(localStorage.getItem(previous)).toBe(separate);
+		if (scenario === "unsaved edit") {
+			expect(readWizardDraft(slot, "live")?.value.name).toBe("Unsaved edit");
+			retained = localStorage.getItem(slot);
+		}
+		expect(localStorage.getItem(slot)).toBe(retained);
+		act(() => vi.advanceTimersByTime(500));
+		expect(readWizardDraft(slot, "live")?.value).toEqual(
+			retained ? JSON.parse(retained).value : undefined,
+		);
+		if (!retained) expect(hook.result.current.available).toBe(false);
+		if (preset) {
+			const changed = scenario.endsWith("then new edit");
+			if (changed) hook.rerender({ ...initial, name: "Late edit" });
+			const revision =
+				await hook.result.current.prepareLivePreset("preset:moq");
+			if (!revision) throw new Error("Preset switch failed");
+			if (changed) {
+				expect(readWizardDraft(slot, "live")?.value.name).toBe("Late edit");
+			} else {
+				expect(localStorage.getItem(slot)).toBe(retained);
+				// Undo returns to the submitted form, not the saved edit.
+				hook.unmount();
+				hook = mount(initial, revision);
+				expect(hook.result.current.pending?.value.name).toBe("Saved edit");
+			}
+		}
+		hook.unmount();
+		expect(mount().result.current.available).toBe(!!retained);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"other scope",
+	"other edit",
+	"concurrent step",
+])("keeps a different legacy Live revision after recovery (%s)", async (scenario) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const value =
+			scenario === "other edit"
+				? { ...legacyValue, name: "Sibling" }
+				: legacyValue;
+		localStorage.setItem(legacyLiveKey, oldLiveRecord());
+		const hook = mountLiveDraft();
+		// Another editor may replace the offered revision before lookup starts.
+		if (scenario === "other edit")
+			localStorage.setItem(legacyLiveKey, oldLiveRecord(value));
+		const originalKey =
+			scenario === "other scope"
+				? legacyLiveKey.replace("user", "other")
+				: legacyLiveKey;
+		const digest = await creationIntentDigest([originalKey, legacyValue]);
+		let expected = localStorage.getItem(legacyLiveKey);
+		await act(async () => {
+			const lookup = hook.result.current.finishRecoveredLive(digest);
+			if (scenario === "concurrent step") {
+				expected = oldLiveRecord(legacyValue, 4);
+				localStorage.setItem(legacyLiveKey, expected);
+			}
+			await lookup;
+		});
+		expect(localStorage.getItem(legacyLiveKey)).toBe(expected);
+		expect(hook.result.current.available).toBe(true);
+		expect(hook.result.current.pending?.value.name).toBe(value.name);
+		if (scenario === "concurrent step")
+			expect(hook.result.current.pending?.step).toBe(4);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+it.each([
+	"receipt",
+	"direct success",
+	"discard",
+	"newer working edit",
+	"preset undo",
+])("keeps the other Live working draft when restoring a newer original (%s)", async (action) => {
+	vi.stubGlobal("crypto", webcrypto);
+	try {
+		const base = {
+			...newLiveState("ott-1080p-abr", "live/test"),
+			schedule: EMPTY_SCHEDULE_DRAFT,
+		};
+		const submitted = {
+			...legacyValue,
+			mirror: { ...base.output, ...legacyValue.mirror },
+		};
+		const mount = (resume?: LiveDraftRevision, initialProps = base) => {
+			const livePreset = { resume };
+			return renderHook(
+				(value: typeof base) =>
+					useWizardDraft({
+						kind: "live",
+						liveRestoreBase: base,
+						livePreset,
+						context: "new",
+						value,
+						step: 3,
+						onRestore: vi.fn(),
+					}),
+				{ initialProps },
+			);
+		};
+		localStorage.setItem(
+			legacyLiveKey,
+			oldLiveRecord({ ...submitted, name: "Original" }),
+		);
+		const first = mount();
+		act(() => first.result.current.continueLive());
+		first.rerender({ ...base, name: "Working" });
+		act(() => vi.advanceTimersByTime(301));
+		first.unmount();
+		const working = `${liveDraftKey}:working`;
+		let saved = localStorage.getItem(working);
+		expect(readWizardDraft(working, "live")?.value.name).toBe("Working");
+
+		// A tab still running the released client sees only the original.
+		localStorage.setItem(legacyLiveKey, oldLiveRecord(submitted));
+		let view = mount();
+		const offered = view.result.current.pending;
+		expect(offered?.value.name).toBe("Submitted");
+		if (!offered) throw new Error("Missing original");
+		if (action === "discard") {
+			act(() => view.result.current.discard());
+			view.rerender({ ...base, name: "Fresh" });
+			act(() => vi.advanceTimersByTime(301));
+			expect(readWizardDraft(liveDraftKey, "live")?.value.name).toBe("Fresh");
+			expect(localStorage.getItem(working)).toBe(saved);
+			return;
+		}
+		act(() => view.result.current.restore());
+		const restored = restoreLiveWizardDraft(base, offered);
+		view.rerender(restored);
+		if (action === "newer working edit") {
+			saved =
+				writeWizardDraft(working, "live", { ...base, name: "Edited" }, 4) ??
+				null;
+		}
+		if (action === "preset undo") {
+			const revision =
+				await view.result.current.prepareLivePreset("preset:moq");
+			expect(revision?.writeKey).toBe(liveDraftKey);
+			view.unmount();
+			if (!revision) throw new Error("Missing revision");
+			view = mount(revision, restored);
+		}
+		act(() => vi.advanceTimersByTime(301));
+		expect(localStorage.getItem(working)).toBe(saved);
+		expect(
+			JSON.parse(localStorage.getItem(liveDraftKey) ?? "{}"),
+		).toMatchObject({
+			version: 4,
+			legacyRevision: expect.any(String),
+			legacyProjection: expect.any(String),
+			value: { name: "Submitted" },
+		});
+		if (action === "direct success") {
+			await act(async () => {
+				await view.result.current.afterSubmission()?.();
+			});
+		} else {
+			const digest = await creationIntentDigest([legacyLiveKey, submitted]);
+			await act(async () => view.result.current.finishRecoveredLive(digest));
+			expect(localStorage.getItem(legacyLiveKey)).toBeNull();
+		}
+		act(() => vi.advanceTimersByTime(500));
+		expect(readWizardDraft(liveDraftKey, "live")).toBeNull();
+		expect(localStorage.getItem(working)).toBe(saved);
+		view.unmount();
+		expect(mount().result.current.pending?.value.name).toBe(
+			action === "newer working edit" ? "Edited" : "Working",
+		);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
 
 it("never claims an unaccepted original when undoing to a fresh Live working copy", async () => {
 	const original = draftKey(["org", "user"], "live", "preset:moq");
@@ -152,7 +654,7 @@ it.for([
 		if (writer === "edited form") hook.rerender({ step: 8, name: "Edited" });
 		let last: string | null = null;
 		request.mockImplementationOnce(((scope: string, apply: () => void) => {
-			expect(scope).toBe(liveKey);
+			expect(scope).toBe(legacyLiveKey);
 			// A debounce which fires during recovery must leave the record
 			// intact until receipt verification decides what to keep.
 			vi.advanceTimersByTime(301);

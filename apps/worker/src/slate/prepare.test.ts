@@ -137,6 +137,7 @@ function makeDeps(over: {
 		prisma,
 		resolveCredential: vi.fn(async (credentialId: string) => ({
 			provider: "AWS_S3",
+			updatedAt: new Date(credentialId === DEST.credentialId ? 2000 : 1000),
 			config: {},
 			secret: {
 				accessKeyId: credentialId === DEST.credentialId ? "ak-out" : "ak",
@@ -166,6 +167,101 @@ beforeEach(() => {
 });
 
 describe("createSlatePreparer", () => {
+	it("uses the admitted probe and the pinned download even when another inspection is newer", async () => {
+		const { deps, probeObject } = makeDeps({ recorded: TS });
+		const identity = { versionId: "v1", size: 1024 };
+		const result = await createSlatePreparer(deps)({
+			label: "bound",
+			source: SOURCE,
+			ingest: INGEST,
+			checked: { credentialUpdatedAt: new Date(1000), probe: MP4, identity },
+		});
+		expect(result).toMatchObject({ kind: "READY", normalized: true });
+		expect(getObject).toHaveBeenCalledWith(
+			expect.objectContaining({ expect: identity, expectSize: 1024 }),
+		);
+		expect(probeObject).not.toHaveBeenCalled();
+	});
+	it.each([
+		true,
+		false,
+	])("isolates converted files across replaced source inspections (delivery=%s)", async (useOutput) => {
+		const { deps } = makeDeps({});
+		const prepare = createSlatePreparer(deps);
+		const convert = async (versionId: string) => {
+			const result = await prepare({
+				label: "job-" + versionId,
+				source: SOURCE,
+				ingest: INGEST,
+				...(useOutput ? { destination: DEST } : {}),
+				checked: {
+					credentialUpdatedAt: new Date(1000),
+					probe: MP4,
+					identity: { versionId, size: 1024 },
+				},
+			});
+			if (result.kind !== "READY" || !result.normalized)
+				throw new Error("Expected conversion");
+			expect(result.uploadCredentialUpdatedAt).toEqual(
+				new Date(useOutput ? 2000 : 1000),
+			);
+			return result.source.key;
+		};
+		const b = await convert("two");
+		const lateA = await convert("one");
+		expect(lateA).not.toEqual(b);
+		expect(await convert("two")).toBe(b);
+		expect(putObject).toHaveBeenCalledWith(
+			expect.objectContaining({ key: lateA }),
+		);
+		expect(b).not.toContain("two");
+	});
+	it("stops before download when the selected endpoint changed after the version check", async () => {
+		const { deps } = makeDeps({});
+		const result = await createSlatePreparer(deps)({
+			source: SOURCE,
+			label: "changed",
+			ingest: INGEST,
+			destination: DEST,
+			checked: {
+				credentialUpdatedAt: new Date(999),
+				probe: MP4,
+				identity: { versionId: "same", size: 1024 },
+			},
+		});
+		expect(result.kind).toBe("REFUSED");
+		expect(getObject).not.toHaveBeenCalled();
+		expect(putObject).not.toHaveBeenCalled();
+	});
+	it("stops before upload if the destination changes while converting", async () => {
+		const { deps } = makeDeps({});
+		const resolve = deps.resolveCredential.getMockImplementation();
+		if (!resolve) throw new Error("missing fixture");
+		let changed = false;
+		deps.resolveCredential.mockImplementation(async (id) => {
+			const initial = await resolve(id);
+			return changed && id === DEST.credentialId
+				? { ...initial, updatedAt: new Date(3000) }
+				: initial;
+		});
+		const result = await createSlatePreparer(deps)({
+			source: SOURCE,
+			label: "changed-output",
+			ingest: INGEST,
+			destination: DEST,
+			checked: {
+				credentialUpdatedAt: new Date(1000),
+				probe: MP4,
+				identity: { versionId: "same", size: 1024 },
+			},
+			onProgress: async (note) => {
+				if (note.includes("uploading")) changed = true;
+			},
+		});
+		expect(result.kind).toBe("REFUSED");
+		expect(getObject).toHaveBeenCalledOnce();
+		expect(putObject).not.toHaveBeenCalled();
+	});
 	it("passes a still image through without touching storage, with or without a reference", async () => {
 		const { deps, runner } = makeDeps({ recorded: PNG });
 		const prepare = createSlatePreparer(deps);

@@ -4,7 +4,51 @@ Use [Installation](./user-guide/INSTALLATION.md) for a new deployment.
 
 For an existing native Linux production host, see [on-demand updates from main](../deploy/main/README.md).
 
+## Live handoff and measured preview upgrade
+
+Pause new Live, inspection and verification requests. Drain in-flight work, record
+outstanding inspection and capture IDs, and back up the database before applying
+`20261227020000_inspection_handoff`. It changes a check constraint and adds
+indexes. Schedule a maintenance window for the migration on native hosts.
+Replace Web and Workers together and restart pending-delivery reconciliation.
+Review old pending work separately. Historical records without handoff evidence
+are outside automatic recovery. Reinspect older Slate inputs before registering
+them and resolve any pending mirror access choices before saving a Live plan.
+
+Install the preview guard **before** replacing Web. Keep the gateway configuration
+independent of application rollback. The LAN and AWS evaluation gateways include
+the guard. On other ingress paths apply the equivalent of the following nginx
+rules to every Web origin, disable caching of reports and previews and purge any
+cached responses. Prevent direct access to older origins.
+
+```nginx
+# http
+map "$uri:$arg_metric" $retired_vmaf_preview {
+    default 0;
+    ~^/api/vmaf-jobs/[^/]+/preview/?:(banding|vmaf2)$ 0;
+    ~^/api/vmaf-jobs/[^/]+/preview/?: 1;
+}
+# server
+if ($retired_vmaf_preview) { return 204; }
+```
+
+Test a saved unversioned preview URL with GET and with `Range: bytes=0-15`
+before reopening and after any rollback. Require zero response bytes for both.
+The gateway returns 204 and current Web returns 410 directly. Confirm an
+authorized CAMBI preview with `metric=banding` still plays. Reload old tabs.
+Previously downloaded bytes cannot be revoked. If the gateway cannot stay
+in place, keep traffic closed during rollback.
+
+To suspend paired playback and scoring comparisons set
+`BITOVP_DISABLE_VMAF_COMPARISON=1` on Web. To stop all VMAF previews
+also set `BITOVP_DISABLE_VMAF_PREVIEW=1` and restart Web. These switches
+do not remove stored results or affect CAMBI playback. Older Web builds
+do not honor them. Keep new Live requests closed on downgrade until
+schema, receipts and outstanding external requests have been reconciled.
+
 ## Upgrades
+
+For Live channels, follow the [mirror access rollout and rollback steps](./LIVE-MIRROR-ACCESS.md) before replacing the web service.
 
 For an existing database, read [Database upgrades](./DATABASE-UPGRADES.md) before
 applying pending migrations. Some older schemas require a writer pause, data
@@ -70,6 +114,35 @@ image's FFmpeg again, which takes several minutes.
 Never run web or worker with a PostgreSQL superuser or BYPASSRLS role. An image
 rollback may be incompatible with an already-applied migration. Preserve the
 new worker while it owns pending cleanup or cancellation work.
+
+### Recover unclaimed inspections and live VMAF captures
+
+Apply `20261227020000_inspection_handoff` and upgrade Web and both worker
+roles together. Refresh open Slate forms. The new forms carry the inspection
+ID through polling, registration and any queued conversion. Slate files need
+a readable object version ID or generation. An old form without an ID must
+recheck a file if it has an earlier receipt, even after inspection pruning.
+
+A `202 QUEUE_ACK_UNCONFIRMED` means the queue may have accepted the request.
+Follow the original inspection or QC report ID. Never resubmit a pending
+capture. Allow workers to run in the default observe mode first. Check the
+`[inspection] pending delivery` logs by organization and queue for oldest
+age in milliseconds, missing jobs, unavailable lookups and claim races.
+Verify both Web and the consuming worker use the same Redis endpoint and
+queue, and confirm an ordinary request is claimed once before enabling writes.
+
+Set `BITOVP_INSPECTION_RECOVERY=enforce` on the consuming workers and restart
+them to enable recovery. Each minute the owner checks at most 100 pending
+rows per organization older than 120 seconds. Only new deliveries missing or
+terminal on two checks at least 30 seconds apart may become
+`QUEUE_DELIVERY_FAILED`. Waiting, active, delayed, unavailable or foreign jobs
+break the sequence. Only an operator can request another inspection or capture.
+Automatic VOD measurements use their existing recovery path.
+
+To stop recovery writes, unset the variable on all consuming workers and
+restart them. Keep the schema, Web and inspection receipts in place so clients
+can keep reading by ID. Check Redis connectivity and ownership before
+re-enabling writes.
 
 ### Post-deployment smoke
 

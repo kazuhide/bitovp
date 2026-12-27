@@ -84,6 +84,7 @@ import { workerHealthServer } from "./health";
 import { HEARTBEAT_SWEEP_INTERVAL_MS } from "./heartbeat-cadence";
 import { pruneTenantHistory } from "./history-retention";
 import { createIngressMonitor } from "./ingress/monitor";
+import { createPendingDeliverySweep } from "./inspect/pending-delivery";
 import {
 	createBoundedObjectProbe,
 	createStorageInspectProcessor,
@@ -1423,6 +1424,20 @@ const reconcileStrandedInspections = tenantService(() =>
 		queue: storageInspectQueue,
 	}),
 );
+// A Redis-backed election cannot observe its own outage. The database
+// generation fences overlapping sweepers, including during Redis failover.
+const pendingInspectionLoop = tenantService(() =>
+	createSweepLoop(
+		createPendingDeliverySweep({
+			prisma,
+			queue: storageInspectQueue,
+			live: false,
+		}),
+		() => console.error("[inspect] pending delivery sweep failed"),
+	),
+);
+setTenantInterval(() => pendingInspectionLoop.run(), 60_000).unref();
+runTenantTick(() => pendingInspectionLoop.run());
 const strandedInspectionSweep = coordinate("inspection", 60_000, async () => {
 	const retired = await reconcileStrandedInspections();
 	if (retired > 0) {
@@ -2340,6 +2355,11 @@ const shutdown = createShutdown({
 	// `queue.add` finishes BEFORE the queue closes — the ordinary stop must
 	// not manufacture the lost handoff the outbox exists to recover from.
 	drains: [
+		{
+			name: "pending inspections",
+			run: () => drainTenantLoop(pendingInspectionLoop),
+			recovery: "the next worker resumes pending inspection checks",
+		},
 		{
 			name: "live STOP reconciliation",
 			run: () => drainTenantLoop(uncertainStopLoop),

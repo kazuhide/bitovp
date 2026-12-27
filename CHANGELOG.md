@@ -6,8 +6,20 @@ with versions based on [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+**Upgrade** — Pause writers and schedule the
+[Live handoff migration and preview cutover](./docs/OPERATIONS.md#live-handoff-and-measured-preview-upgrade)
+before upgrading Web and Workers together. Reload open Live and QC tabs.
+
+### Fixed
+
+- Keep each Live mirror's access choice through draft edits and template reuse. Require confirmation before a mirror can become public.
+- Keep the same inspection or Live VMAF request after a queue acknowledgement is lost. Bind Slate registration to the inspected object version.
+- Bind Live verification, recording and cleanup to the accepted broadcast and request. Leave cleanup unconfirmed when evidence is incomplete.
+- Calculate VMAF report dimensions and scaling per rendition. Use the selected videos' measured timing and source versions for playback and score comparisons.
+
 ### Changed
 
+- Include row-level reference dimensions and measured frame times in VMAF exports when available. Read CSV fields by column name.
 - Update the Web, Worker and local evaluation images to Node.js 24.24.0 and the editing gateway to nginx 1.31.11.
 
 ## [1.5.0] - 2026-12-23

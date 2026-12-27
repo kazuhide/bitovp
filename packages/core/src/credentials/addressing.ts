@@ -178,3 +178,37 @@ export function bucketAddressing(
 		}
 	}
 }
+
+/** Bitmovin defaults GenericS3Input to port 8000. An inspected Slate has to
+ * read the storage driver's origin, including the scheme's default port.
+ * Keep the explicit Bitmovin signing version separate from SDK defaults. */
+export function slateS3InputEndpoint(
+	provider: "GENERIC_S3" | "AKAMAI_OBJECT_STORAGE" | "OCI_OBJECT_STORAGE",
+	config: Record<string, unknown>,
+) {
+	const address = bucketAddressing(provider, config);
+	if (!address || address.missing) return null;
+	const origin = URL.parse(address.origin);
+	if (
+		!origin ||
+		origin.username ||
+		origin.password ||
+		origin.search ||
+		origin.hash ||
+		origin.pathname !== "/" ||
+		!["https:", "http:"].includes(origin.protocol)
+	)
+		return null;
+	const ssl = origin.protocol === "https:";
+	return {
+		host: origin.hostname,
+		port: Number(origin.port || (ssl ? 443 : 80)),
+		ssl,
+		accessStyle: address.pathStyle ? "PATH" : "VIRTUAL_HOSTED",
+		signingRegion: address.region,
+		signatureVersion:
+			provider === "GENERIC_S3" && config.signatureVersion === "S3_V2"
+				? "S3_V2"
+				: "S3_V4",
+	} as const;
+}

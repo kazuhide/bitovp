@@ -2,6 +2,7 @@ import { QUEUE_NAMES } from "@bitovp/core";
 import type { AppPrismaClient, Prisma } from "@bitovp/db";
 import { autoTriggerKey } from "@bitovp/db";
 import type { Queue } from "bullmq";
+import { createPendingDeliverySweep } from "../inspect/pending-delivery";
 import { createSweepLoop } from "../lifecycle";
 import { terminalAutomaticReport } from "../orchestrator/delivery";
 import {
@@ -84,10 +85,17 @@ export function startOwnedVmafReconciliation(
 	deps: Parameters<typeof createStrandedVmafReconciler>[0],
 ) {
 	const reconcile = tenantService(() => createStrandedVmafReconciler(deps));
+	const pending = tenantService(() =>
+		createPendingDeliverySweep({ ...deps, live: true, owns }),
+	);
 	const loop = createSweepLoop(
 		async () => {
 			if (!(await owns())) return;
 			await forEachOrganization(async () => {
+				// Observe Redis even if a stranded-RUNNING lookup fails this tick.
+				await pending().catch(() =>
+					console.error("[vmaf] pending delivery sweep failed"),
+				);
 				const retired = await reconcile();
 				if (retired > 0)
 					console.warn(`[vmaf] retired ${retired} stranded RUNNING report(s)`);

@@ -17,10 +17,15 @@ type RouteParams = { params: Promise<{ id: string }> };
 const bodySchema = z
 	.strictObject({
 		bitmovinAccountId: z.uuid(),
+		inspectionId: z.uuid().optional(),
+		reselect: z.boolean().optional(),
 		/** The picker's shape. */
 		source: slateSourceSchema.optional(),
 		/** The raw shape (advanced disclosure / API clients). */
 		input: insertableContentInputSchema.optional(),
+	})
+	.refine((value) => !value.reselect || !!value.inspectionId, {
+		message: "Reselection needs the previous inspection ID",
 	})
 	.refine(
 		(value) => (value.source !== undefined) !== (value.input !== undefined),
@@ -37,8 +42,8 @@ const bodySchema = z
  * BEFORE the register button enables.
  *
  * Idempotent and poll-friendly: the first call adopts the object's latest
- * inspection or starts one and answers `PENDING` with its id; later calls
- * answer `PENDING` while it runs and `DONE` with the verdict once it lands.
+ * inspection or starts one. Later calls must carry the same inspectionId
+ * until a DONE verdict or an explicit recheck of that selection.
  * Nothing is created at Bitmovin. RUNNING-gated like the registration it
  * precedes, because the ingest reference is the running encoder's.
  *
@@ -72,6 +77,9 @@ export async function POST(req: Request, { params }: RouteParams) {
 		const preflight = await runSlatePreflight({
 			ctx,
 			api: resolved.api,
+			bitmovinAccountId,
+			inspectionId: parsed.data.inspectionId,
+			reselect: parsed.data.reselect,
 			channelId: id,
 			request: source
 				? { kind: "source", source }

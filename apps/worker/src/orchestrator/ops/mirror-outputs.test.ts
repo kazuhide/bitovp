@@ -6,6 +6,8 @@ import {
 	compilePlan,
 	encodingPlanSchema,
 	liveChannelPlanSchema,
+	liveMirrorAccess,
+	validateLiveChannel,
 } from "@bitovp/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ExecutorContext, executeStep } from "../executor";
@@ -173,6 +175,118 @@ describe("destinationOf mirror resolution (ledger #115)", () => {
 			),
 		).toThrow(MissingRefError);
 	});
+});
+
+it("matches the reviewed S3 access on the SDK outputs for Live video, audio, DVB, DRM, HLS and DASH", () => {
+	const base = liveChannelPlanSchema.parse(
+		JSON.parse(
+			readFileSync(
+				resolve(
+					__dirname,
+					"../../../../../packages/core/src/live/__fixtures__/live-srt-listener.plan.json",
+				),
+				"utf8",
+			),
+		),
+	);
+	const origin = base.outputs[0];
+	const muxing = base.muxings[0];
+	if (origin?.kind !== "S3" || !muxing) throw new Error("missing SRT fixture");
+	for (const m of [...base.muxings, ...base.liveManifests])
+		if (m.destination) m.destination.acl = "PUBLIC_READ";
+	const plan = liveChannelPlanSchema.parse({
+		...base,
+		outputs: [
+			...base.outputs,
+			{ ...origin, key: "c", bucket: "private-c" },
+			{ ...origin, key: "d", bucket: "public-d" },
+		],
+		deliveryMirrors: [{ outputKey: "d" }, { outputKey: "c", acl: "PRIVATE" }],
+		dvbSubtitles: [
+			{
+				key: "jpn",
+				position: 2,
+				inputPath: "/",
+				language: "ja",
+				label: "Japanese",
+				packaging: "CHUNKED_TEXT",
+				segmentLength: 6,
+				destination: {
+					outputKey: "origin",
+					path: "output/live-srt-listener/subtitles/jpn",
+					acl: "PUBLIC_READ",
+				},
+			},
+		],
+		drm: [
+			{
+				key: "protected",
+				kind: "CENC",
+				kid: "a".repeat(32),
+				muxingKey: muxing.key,
+				credentialId: "00000000-0000-4000-8000-000000000008",
+				destination: {
+					outputKey: "origin",
+					path: "output/live-srt-listener/encrypted",
+					acl: "PUBLIC_READ",
+				},
+			},
+		],
+	});
+	expect(
+		validateLiveChannel(plan).filter((issue) => issue.level === "error"),
+	).toEqual([]);
+	const ops = compileLiveChannel(plan);
+	const expected = liveMirrorAccess(plan, ops);
+	expect(expected.requiresConfirmation).toBe(true);
+	const writes = ops.filter((op) => op.refs.outputId);
+	expect(writes.map((op) => op.step)).toEqual(
+		expect.arrayContaining([
+			"muxing:v720",
+			"muxing:a128",
+			"dvb:jpn:muxing",
+			"drm:protected",
+			"manifest:hls",
+			"manifest:dash",
+		]),
+	);
+	for (const op of writes) {
+		const wire = JSON.parse(
+			JSON.stringify(
+				outputs(
+					destinationOf(
+						op,
+						ctx({
+							"output:origin": "origin",
+							"output:c": "c",
+							"output:d": "d",
+						}),
+					),
+				),
+			),
+		);
+		expect(wire).toEqual(
+			expected.writes
+				.filter((w) => w.step === op.step)
+				.map((w) => ({
+					outputId: w.key,
+					outputPath: w.path,
+					acl: [{ permission: w.acl }],
+				})),
+		);
+		expect(wire).toContainEqual(
+			expect.objectContaining({
+				outputId: "c",
+				acl: [{ permission: "PRIVATE" }],
+			}),
+		);
+		expect(wire).toContainEqual(
+			expect.objectContaining({
+				outputId: "d",
+				acl: [{ permission: "PUBLIC_READ" }],
+			}),
+		);
+	}
 });
 
 describe("outputs() mirror expansion (ledger #115)", () => {

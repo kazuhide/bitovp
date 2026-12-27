@@ -43,7 +43,7 @@ export function publicSlateRegistrationNote(row: RetainedSlateNote) {
 			media,
 		);
 	if (!target) return projected;
-	const normalized = slateNormalizedKeyWithRateToken(
+	const baseKey = slateNormalizedKeyWithRateToken(
 		source.data.key,
 		{
 			width: Number(target[1]),
@@ -56,6 +56,10 @@ export function publicSlateRegistrationNote(row: RetainedSlateNote) {
 	const stereo = "; channel count assumed stereo (the live input reports none)";
 	const suffix = destination.endsWith(stereo) ? stereo : "";
 	const output = destination.slice(0, destination.length - suffix.length);
+	// Version-bound conversions have an opaque job suffix. Keep the same
+	// exact source and destination checks as for historical conversions.
+	const version = /\.i-[a-f0-9]{32}\.ts$/u.exec(output);
+	const normalized = version ? baseKey.slice(0, -3) + version[0] : baseKey;
 	const { bucket } = source.data;
 	const besideSource = `${bucket}/${normalized}`;
 	const onDeliveryOutput = `/slates/${bucket}/${normalized.replace(/^\/+/, "")}`;

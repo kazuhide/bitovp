@@ -65,6 +65,10 @@ import {
 import { latestRunsFor } from "@/lib/server/latest-runs";
 import { deliveryWhere } from "@/lib/server/live-delivery-filter";
 import {
+	liveMirrorWriteGate,
+	liveWriteEnvelope,
+} from "@/lib/server/live-mirror-gate";
+import {
 	observeChannelKeys,
 	writeLiveStart,
 } from "@/lib/server/live-stream-key-admission";
@@ -450,22 +454,30 @@ const CREATE_SELECT = {
  * answered as the create would have (with its schedule rows) — or 409.
  */
 async function verificationKeyReplay(
+	actor: string | null,
 	prisma: ServerContext["prisma"],
 	verificationKey: string,
 	requestSha256: string,
 ) {
 	const existing = await prisma.liveChannel.findUnique({
 		where: { verificationKey },
-		select: { ...CREATE_SELECT, verificationRequestSha256: true },
+		select: {
+			...CREATE_SELECT,
+			verificationRequestSha256: true,
+			createdBy: true,
+		},
 	});
+	if (existing && (!actor || existing.createdBy !== actor))
+		return createRequestConflictResponse();
 	const verdict = verificationReplay(existing, requestSha256);
 	if (verdict.kind === "replay") {
+		const { createdBy: _owner, ...row } = verdict.row;
 		const [schedules, publicRows] = await Promise.all([
 			prisma.liveSchedule.findMany({
 				where: { liveChannelId: verdict.row.id },
 				orderBy: { fireAt: "asc" },
 			}),
-			publicMoqListErrors(prisma, "channel", [verdict.row]),
+			publicMoqListErrors(prisma, "channel", [row]),
 		]);
 		// 200, not 201: nothing was created by THIS request.
 		return NextResponse.json(
@@ -490,17 +502,20 @@ async function verificationKeyReplay(
 
 /** A receipt remains spent even when its resource has been deleted. */
 async function ordinaryCreateReplay(
+	actor: string | null,
 	prisma: Awaited<ReturnType<typeof getServerContext>>["prisma"],
 	identity: CreateRequestIdentity,
 ) {
 	const receipt = await lookupCreateRequest(prisma, "LIVE_CHANNEL", identity);
 	if (receipt.kind === "none") return undefined;
 	if (receipt.kind === "conflict") return createRequestConflictResponse();
-	const row = await prisma.liveChannel.findUnique({
+	const existing = await prisma.liveChannel.findUnique({
 		where: { id: receipt.resourceId },
-		select: CREATE_SELECT,
+		select: { ...CREATE_SELECT, createdBy: true },
 	});
-	if (!row) return createRequestGoneResponse();
+	if (!existing) return createRequestGoneResponse();
+	const { createdBy, ...row } = existing;
+	if (!actor || createdBy !== actor) return createRequestConflictResponse();
 	const [schedules, publicRows] = await Promise.all([
 		prisma.liveSchedule.findMany({
 			where: { liveChannelId: row.id },
@@ -551,9 +566,11 @@ async function inspectLiveCreation(req: Request, raw: unknown) {
 			});
 		const row = await ctx.prisma.liveChannel.findUnique({
 			where: { id: receipt.resourceId },
-			select: { id: true, plan: true },
+			select: { id: true, plan: true, createdBy: true },
 		});
 		if (!row) return createRequestGoneResponse();
+		if (!row.createdBy || row.createdBy !== actorFrom(req))
+			return createRequestConflictResponse();
 		if (isAisaManagedLivePlan(row.plan) && !aisaLiveAccessAllowed(ctx.tenant))
 			return jsonError(404, "Not found");
 		return NextResponse.json({ id: row.id });
@@ -570,7 +587,9 @@ async function inspectLiveCreation(req: Request, raw: unknown) {
  * HTTP retries; the row id dedupes queue deliveries of that channel.
  */
 export async function POST(req: Request) {
-	const rawBody = await readJson(req);
+	const { request: rawBody, confirmation } = liveWriteEnvelope(
+		await readJson(req),
+	);
 	if (rawBody && typeof rawBody === "object" && "mode" in rawBody) {
 		const response = await inspectLiveCreation(req, rawBody);
 		response.headers.set("Cache-Control", "no-store");
@@ -622,6 +641,7 @@ export async function POST(req: Request) {
 		// response was lost gets its channel back, never a second billed one.
 		try {
 			const replay = await verificationKeyReplay(
+				actorFrom(req),
 				ctx.prisma,
 				verificationKey,
 				requestSha256,
@@ -645,7 +665,11 @@ export async function POST(req: Request) {
 	}
 	if (ordinaryIdentity) {
 		try {
-			const replay = await ordinaryCreateReplay(ctx.prisma, ordinaryIdentity);
+			const replay = await ordinaryCreateReplay(
+				actorFrom(req),
+				ctx.prisma,
+				ordinaryIdentity,
+			);
 			if (replay) return replay;
 		} catch (err) {
 			return routeError(err);
@@ -677,6 +701,17 @@ export async function POST(req: Request) {
 		return jsonError(400, "Live channel plan validation failed", { issues });
 	}
 
+	const blocked = liveMirrorWriteGate(
+		ctx.tenant,
+		plan,
+		{
+			action: "create",
+			presetId: body.data.presetId,
+			presetRevision: body.data.presetRevision,
+		},
+		confirmation,
+	);
+	if (blocked) return blocked;
 	if (!plan.bitmovin.accountId) {
 		return jsonError(
 			400,
@@ -1024,7 +1059,11 @@ export async function POST(req: Request) {
 			(isCreateRequestUniqueConflict(err) || err instanceof LiveStreamKeyError)
 		) {
 			try {
-				const replay = await ordinaryCreateReplay(ctx.prisma, ordinaryIdentity);
+				const replay = await ordinaryCreateReplay(
+					actorFrom(req),
+					ctx.prisma,
+					ordinaryIdentity,
+				);
 				if (replay) return replay;
 			} catch (lookupErr) {
 				return routeError(lookupErr);
@@ -1050,6 +1089,7 @@ export async function POST(req: Request) {
 			// half-created schedule rows). The winner's channel is the answer.
 			try {
 				const replay = await verificationKeyReplay(
+					actorFrom(req),
 					ctx.prisma,
 					verificationKey,
 					requestSha256,

@@ -626,6 +626,7 @@ export const DEMO_QUALITY_RENDITIONS = [
 export function demoVmafReport(now = Date.now(), variation = 0, fps = 24) {
 	const model = "vmaf_v0.6.1";
 	const frameCount = 10 * fps;
+	const reference = { width: 1920, height: 1080, fps };
 	const thresholds = { warningThreshold: 5, failureThreshold: 10 };
 	const preview = { unavailableReason: "MISSING_PROVENANCE" } as const;
 	const results = DEMO_QUALITY_RENDITIONS.map(
@@ -702,6 +703,21 @@ export function demoVmafReport(now = Date.now(), variation = 0, fps = 24) {
 						: {}),
 				})),
 				frameCount,
+				// These rows share a ten-second sample. The stills can move together,
+				// but illustrative scores cannot establish a measured ranking.
+				comparison: {
+					version: 2,
+					reference,
+					clock: { fps, startSeconds: 0, frameCount },
+					pairs: Object.fromEntries(
+						DEMO_QUALITY_RENDITIONS.filter((peer) => peer.id !== id).map(
+							(peer) => [
+								peer.id,
+								{ sync: true, rank: false, reason: "SCORING" } as const,
+							],
+						),
+					),
+				},
 				distribution: { frameCount, min, max, mean, binWidth, bins },
 				preview,
 				bandingPreview: preview,
@@ -749,7 +765,7 @@ export function demoVmafReport(now = Date.now(), variation = 0, fps = 24) {
 		concurrency: 2,
 		createdAt: new Date(now - 12 * 60_000).toISOString(),
 		updatedAt: new Date(now - 11 * 60_000).toISOString(),
-		reference: { width: 1920, height: 1080, fps },
+		reference,
 		results,
 	} satisfies VmafJobDetail;
 }

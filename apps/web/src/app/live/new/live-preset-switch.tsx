@@ -25,6 +25,7 @@ type Attempt = { preset?: LivePreset; undo: boolean };
 type Creation = ReturnType<typeof useCreationSubmission>;
 type Receipt = NonNullable<ReturnType<Creation["liveWizardRequests"]>>[number];
 type Arguments = {
+	draftsPaused?: boolean;
 	enabled: boolean;
 	history: LivePresetHistory;
 	snapshot: LivePresetSnapshot;
@@ -35,6 +36,7 @@ type Arguments = {
 };
 
 export function useLivePresetSwitch({
+	draftsPaused,
 	enabled,
 	history,
 	snapshot,
@@ -123,11 +125,13 @@ export function useLivePresetSwitch({
 		}
 		async function prepare() {
 			if (!canMove()) return;
-			const revision = await draft.prepareLivePreset(next);
+			const revision = draftsPaused
+				? undefined
+				: await draft.prepareLivePreset(next);
 			if (!mounted.current || !canMove()) return;
 			const current = latest.current;
 			if (
-				!revision ||
+				(!draftsPaused && !revision) ||
 				!current.enabled ||
 				current.snapshot.state !== snapshot.state ||
 				current.snapshot.schedule !== snapshot.schedule
@@ -149,7 +153,7 @@ export function useLivePresetSwitch({
 				history.replace(nextLivePreset(move.preset, snapshot, account), {
 					...snapshot,
 					initialPrefix: history.current?.initialPrefix,
-					revision,
+					revision: revision ?? undefined,
 				});
 			}
 		}

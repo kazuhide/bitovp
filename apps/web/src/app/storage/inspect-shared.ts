@@ -47,6 +47,10 @@ export function isInspectionRunning(status: StorageInspectionStatus): boolean {
  * rather than returning the row so a future column cannot leak by default.
  */
 export type StorageInspectionDto = {
+	code?:
+		| "QUEUE_ACK_UNCONFIRMED"
+		| "QUEUE_DELIVERY_FAILED"
+		| "SLATE_SOURCE_UNVERIFIED";
 	id: string;
 	status: StorageInspectionStatus;
 	verifiedAudioTracks?: AudioCopyTrack[];
@@ -64,6 +68,7 @@ export type StorageInspectionDto = {
 
 /** Prisma select for the projection above — keeps both routes in lock-step. */
 export const INSPECTION_SELECT = {
+	handoffFailure: true,
 	id: true,
 	credentialId: true,
 	status: true,
@@ -80,6 +85,7 @@ export const INSPECTION_SELECT = {
 
 /** Shape `INSPECTION_SELECT` yields — structural, so the routes stay untyped-free. */
 export type StorageInspectionRow = {
+	handoffFailure?: string | null;
 	id: string;
 	status: string;
 	verifyAudioCopy?: boolean;
@@ -99,6 +105,11 @@ export function toInspectionDto(
 ): StorageInspectionDto {
 	return {
 		id: row.id,
+		...(row.status === "ERROR" &&
+			(row.handoffFailure === "QUEUE_DELIVERY_FAILED" ||
+				row.handoffFailure === "SLATE_SOURCE_UNVERIFIED") && {
+				code: row.handoffFailure,
+			}),
 		...(row.status === "FINISHED" &&
 			row.verifyAudioCopy &&
 			audioCopyIdentitySchema.safeParse(row.sourceIdentity).success && {

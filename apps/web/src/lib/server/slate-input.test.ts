@@ -85,7 +85,7 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 		});
 	});
 
-	it("AKAMAI_OBJECT_STORAGE is HTTPS on 443 unless the credential says otherwise", async () => {
+	it("AKAMAI_OBJECT_STORAGE uses the inspected cluster and path style over HTTPS", async () => {
 		const plan = planSlateInput(
 			{
 				provider: "AKAMAI_OBJECT_STORAGE",
@@ -99,6 +99,8 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 			host: "jp-osa-1.linodeobjects.com",
 			port: 443,
 			ssl: true,
+			accessStyle: "PATH",
+			signingRegion: "jp-osa-1",
 			signatureVersion: "S3_V4",
 		});
 	});
@@ -115,7 +117,41 @@ describe("planSlateInput — provider table (mirrors the worker's)", () => {
 		);
 		expect((await wire(plan)).params).toMatchObject({
 			host: "ns.compat.objectstorage.ap-osaka-1.oraclecloud.com",
+			port: 443,
+			ssl: true,
+			accessStyle: "PATH",
+			signingRegion: "ap-osaka-1",
 			signatureVersion: "S3_V4",
+		});
+	});
+
+	it.each([
+		{ settings: {}, port: 443, ssl: true },
+		{ settings: { ssl: false }, port: 80, ssl: false },
+		{ settings: { port: 8443 }, port: 8443, ssl: true },
+	])("sends the actual inspection port to GenericS3 for $settings", async ({
+		settings,
+		port,
+		ssl,
+	}) => {
+		const plan = planSlateInput(
+			{
+				provider: "GENERIC_S3",
+				config: { host: "storage.example.org", ...settings },
+				secret: SECRET,
+			},
+			"bucket",
+			"slate",
+		);
+		expect((await wire(plan)).params).toMatchObject({
+			host: "storage.example.org",
+			port,
+			ssl,
+			accessStyle: "PATH",
+			signingRegion: "us-east-1",
+			signatureVersion: "S3_V4",
+			accessKey: SECRET.accessKeyId,
+			secretKey: SECRET.secretAccessKey,
 		});
 	});
 

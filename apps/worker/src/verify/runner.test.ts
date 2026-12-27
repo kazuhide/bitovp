@@ -16,6 +16,7 @@ import {
 	resumeEligibility,
 } from "./harness-rails";
 import { browsable } from "./job";
+import { withVerificationServer } from "./live-execution-fixture";
 import { capabilitiesFor, loadScenarios, sourcesOf } from "./preflight";
 import type { RunnerConfig, RunReport } from "./runner";
 import {
@@ -165,6 +166,127 @@ it("refuses missing or rotated ONCE sources in rehearsal and before spending the
 	expect(budget.spent()).toBe(1);
 });
 
+it.each([
+	false,
+	true,
+])("preserves the only LOOP slot after a mirror rewrite collapses S3 destinations (publicRead=%s)", (publicRead) => {
+	const plan = loadScenarios().find(
+		(s) => s.name === "live-rtmp-simple",
+	)?.livePlan;
+	const origin = plan?.outputs[0];
+	if (!plan || origin?.kind !== "S3")
+		throw new Error("Expected a Live S3 origin");
+	const input = {
+		plan,
+		rewrite: {
+			bitmovinAccountId: "11111111-1111-4111-8111-111111111111",
+			credentialId: "22222222-2222-4222-8222-222222222222",
+			outputBucket: "verify-out",
+			prefix: "verify/RUN/scenario/",
+			publicRead,
+		},
+		feedSeconds: 45,
+		startTimeoutSec: 60,
+	};
+	const mirrored = {
+		...input,
+		plan: {
+			...plan,
+			outputs: [
+				...plan.outputs,
+				{ ...origin, key: "copy", bucket: "distinct-copy" },
+			],
+			deliveryMirrors: [{ outputKey: "copy" }],
+		},
+	};
+	const budget = createSubmitBudget(1);
+	expect(admitLiveSpend(mirrored, budget.spend)).toMatchObject({
+		verdict: "INVALID",
+		reason: expect.stringMatching(/mirror.*storage/i),
+	});
+	expect(budget.spent()).toBe(0);
+	expect(admitLiveSpend(input, budget.spend)).toBeUndefined();
+	expect(budget.spent()).toBe(1);
+	expect(admitLiveSpend(input, budget.spend)).toMatchObject({
+		verdict: "SKIP",
+		reason: expect.stringMatching(/max-submits/),
+	});
+	expect(budget.spent()).toBe(1);
+});
+
+it.each([
+	"LOOP",
+	"ONCE",
+])("rejects a public direct write to a PRIVATE S3 mirror before reserving a %s slot", async (mode) => {
+	const scenario = "live-rtmp-simple";
+	const fixture = loadScenarios().find((s) => s.name === scenario)?.livePlan;
+	const origin = fixture?.outputs[0];
+	if (!fixture || origin?.kind !== "S3")
+		throw new Error("Expected a Live S3 origin");
+	const credentialId = "22222222-2222-4222-8222-222222222222";
+	const input = {
+		plan: {
+			...fixture,
+			deliveryMirrors: [{ outputKey: origin.key, acl: "PRIVATE" }],
+		},
+		rewrite: {
+			bitmovinAccountId: "11111111-1111-4111-8111-111111111111",
+			credentialId,
+			outputBucket: "verify-out",
+			prefix: "verify/RUN/scenario/",
+			publicRead: true,
+		},
+		feedSeconds: 45,
+		startTimeoutSec: 60,
+		...(mode === "ONCE" && {
+			feedOnce: true,
+			feed: { credentialId, bucket: "verify-in", key: "sample.mov" },
+		}),
+	};
+	const budget = createSubmitBudget(1);
+	expect(admitLiveSpend(input, budget.spend)).toMatchObject({
+		verdict: "INVALID",
+		reason: expect.stringContaining("LIVE_MIRROR_PRIVATE_CONFLICT"),
+	});
+	expect(budget.spent()).toBe(0);
+	expect(() => prepareLiveScenarioForRun(input)).toThrow(
+		/LIVE_MIRROR_PRIVATE_CONFLICT/,
+	);
+	const api = vi.fn(async () => {
+		throw new Error("unexpected product call");
+	});
+	const prepare = vi.fn(async () => {
+		throw new Error("unexpected intent");
+	});
+	const result = await runLiveScenario(
+		{
+			api,
+			readText: async () => "",
+			listAll: async () => [],
+			sleep: async () => {},
+			now: () => 0,
+		},
+		{
+			...input,
+			scenario,
+			intent: {
+				key: "verify:RUN:live-rtmp-simple:LIVE_CHANNEL",
+				prepare,
+				resolveTerminal: vi.fn(),
+			},
+		},
+	);
+	expect(result.invalid).toContain("LIVE_MIRROR_PRIVATE_CONFLICT");
+	expect(prepare).not.toHaveBeenCalled();
+	expect(api).not.toHaveBeenCalled();
+	const privateInput = {
+		...input,
+		rewrite: { ...input.rewrite, publicRead: false },
+	};
+	expect(admitLiveSpend(privateInput, budget.spend)).toBeUndefined();
+	expect(budget.spent()).toBe(1);
+});
+
 it("keeps the only paid slot for a runnable ONCE scenario", () => {
 	const budget = createSubmitBudget(1);
 	const scenarios = loadScenarios();
@@ -239,13 +361,16 @@ describe("paid live encoder version wiring", () => {
 			json: { error: "stop at create boundary" },
 		}));
 		await runLiveScenario(
-			{
-				api,
-				readText: async () => "",
-				listAll: async () => [],
-				sleep: async () => {},
-				now: () => 0,
-			},
+			withVerificationServer(
+				{
+					api,
+					readText: async () => "",
+					listAll: async () => [],
+					sleep: async () => {},
+					now: () => 0,
+				},
+				"live-static-ingest",
+			),
 			{
 				plan,
 				scenario: "live-static-ingest",
@@ -2080,6 +2205,46 @@ describe("Live verification intent cleanup — exact stable provider set", () =>
 		);
 	});
 
+	it("never stops a later airing even if the provider label lookup returns it", async () => {
+		let now = 0;
+		const stop = vi.fn(async (_id: string) => {});
+		const context = {
+			sdk: {
+				stopLiveEncoding: stop,
+				getEncodingStatus: async () => ({ status: "FINISHED" }),
+			},
+			ids: ["enc-a", "enc-b"],
+			identities: [],
+			requireGoneIds: [],
+			identityConflict: false,
+			identityComplete: true,
+			providerProofUncertain: false,
+			row: {
+				status: "STOPPED",
+				bitmovinEncodingId: "enc-b",
+				verificationKey: "verify:run:live:LIVE_CHANNEL",
+				verificationRequestSha256: "a".repeat(64),
+			},
+		} as unknown as NonNullable<
+			Parameters<
+				typeof resolveLiveVerificationIntentCleanup
+			>[0]["initialProvider"]
+		>;
+		const closure = await resolveLiveVerificationIntentCleanup({
+			channelId: "live-1",
+			ownedEncodingId: "enc-a",
+			product: cleanProduct,
+			initialProvider: context,
+			loadProviderContext: async () => context,
+			now: () => now,
+			sleep: async (ms) => {
+				now += ms;
+			},
+		});
+		expect(stop).toHaveBeenCalledWith("enc-a");
+		expect(stop).not.toHaveBeenCalledWith("enc-b");
+		expect(closure.terminal).toBe(false);
+	});
 	it("joins a stable exact provider terminal readback into the persisted cleanup seal", async () => {
 		let now = 0;
 		const stopLiveEncoding = vi.fn(async (_id: string) => undefined);

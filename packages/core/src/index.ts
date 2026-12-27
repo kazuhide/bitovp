@@ -75,11 +75,13 @@ export {
 export * from "./content-library/vod-clipping";
 export * from "./content-production/index";
 export { preparedShotFraming } from "./content-production/prepared-framing";
+export { canonicalJson, synchronousSha256 } from "./creation-submission-digest";
 export type { BucketAddressing } from "./credentials/addressing";
 export {
 	akamaiRegionFromHost,
 	bucketAddressing,
 	resolveAwsS3CloudRegion,
+	slateS3InputEndpoint,
 } from "./credentials/addressing";
 export {
 	matchesExpectedAzureAccount,
@@ -565,6 +567,16 @@ export {
 	type VideoAttributes,
 } from "./live/media-attributes";
 export {
+	type LiveMirrorAccess,
+	type LiveMirrorWrite,
+	liveMirrorAccess,
+} from "./live/mirror-access";
+export {
+	confirmedLiveRequest,
+	type LiveMirrorAction,
+	liveMirrorConfirmation,
+} from "./live/mirror-confirmation";
+export {
 	bindMoqPlaybackNamespace,
 	MOQ_PLAYBACK_NAMESPACE_MAX_LENGTH,
 	moqRunNamespaceSuffix,
@@ -639,7 +651,9 @@ export {
 	SLATE_SUPPORTED_PROVIDERS,
 	type SlateSource,
 	type SourceIdentity,
+	sameSlateSourceVersion,
 	sealedFeederSourceSchema,
+	slateSourceIdentitySchema,
 	slateSourceSchema,
 	sourceIdentitySchema,
 } from "./live/program-schedule";
@@ -1485,6 +1499,7 @@ export {
 	FEEDER_MAX_ACTIVE_SESSIONS,
 	feederJobId,
 	feederJobSchema,
+	handOffInspection,
 	type LiveFeederActionParams,
 	type LiveFeederCommitParams,
 	type LiveFeederStageParams,
@@ -1711,6 +1726,16 @@ export {
 	summarizeLiveEvidence,
 } from "./verify/live-evidence";
 export {
+	LIVE_VERIFICATION_PATH,
+	type LiveExecution,
+	type LiveVerificationOperation,
+	type LiveVerificationRequest,
+	type LiveVerificationTarget,
+	liveVerificationOperationSchema,
+	liveVerificationRequestSchema,
+	liveVerificationTargetSchema,
+} from "./verify/live-execution";
+export {
 	referencedObjectKey,
 	storageObjectUrl,
 } from "./verify/object-reference";
@@ -1888,6 +1913,7 @@ export {
 	type VmafReferencePreparationEvidence,
 	vmafReferencePreparationEvidenceSchema,
 } from "./vmaf/reference-preparation";
+export * from "./vmaf/row-evidence";
 export {
 	VMAF_SPEED_CHROMA_PRESCALE,
 	type VmafChromaLayout,

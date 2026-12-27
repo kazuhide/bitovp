@@ -6,6 +6,7 @@ import {
 import type { AppPrismaClient } from "@bitovp/db";
 import { describe, expect, it } from "vitest";
 import { sealReport } from "./harness-rails";
+import { verifiedExecution } from "./live-execution-fixture";
 import { assessReleaseAcceptance } from "./release-acceptance";
 import {
 	buildEvidenceManifest,
@@ -582,6 +583,49 @@ describe("loadResumeEvidence", () => {
 		).resolves.toMatchObject({ ok: false, code: "SEAL_KEY_UNAVAILABLE" });
 	});
 
+	it.each([
+		"none",
+		"airing",
+		"organization",
+		"scan",
+	])("re-evaluates historical v1 receipts with changed field %s", async (changed) => {
+		const f = fixture();
+		const { execution, intent, cleanup } = verifiedExecution("fixed");
+		// Reseal both exported copies. The independent DB closure must still agree.
+		intent.readback = structuredClone(intent.readback);
+		if (changed === "organization") execution.organizationId = "other-tenant";
+		if (changed === "scan") execution.scan.generation = "other-generation";
+		const tuple = {
+			version: LIVE_EVIDENCE_VERSION,
+			scenario: "fixed",
+			complete: true,
+			channel: {
+				channelId: "chan-1",
+				liveChannelRunId: changed === "airing" ? "other" : "run-1",
+				providerEncodingId: "enc-1",
+			},
+			providerTerminal: { encodingId: "enc-1" },
+			source: { location: "in/v" },
+			cleanup: { clean: true, queueDrained: true, processGone: true },
+		};
+		const scenario = JSON.stringify({ evidence: [tuple], execution });
+		f.files.set(SCENARIO_PATH, scenario);
+		const entry = f.manifest.scenarios[0];
+		if (!entry || !f.report.outcomes[0]) throw new Error("fixture missing");
+		entry.reportSha256 = sha256(scenario);
+		f.row.liveEvidence = [
+			{ scenario: "fixed", outputLeg: "hls@origin", tuple },
+		];
+		f.row.intents = [intent];
+		f.report.resourceIntents = redactIntentDossier([intent]);
+		f.report.outcomes[0].liveCleanup = cleanup;
+		resealFixture(f);
+		await expect(f.run()).resolves.toMatchObject(
+			changed !== "none"
+				? { ok: false, code: "LIVE_EVIDENCE_MISMATCH" }
+				: { ok: true },
+		);
+	});
 	it("refuses a sealed historical live tuple whose attribution contract predates current-run URL binding", async () => {
 		const f = fixture();
 		const oldTuple = {

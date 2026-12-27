@@ -44,6 +44,7 @@ import {
 	vmafAccountConflict,
 	vmafAccountsMatch,
 } from "@/lib/server/vmaf-azure";
+import { measuredRendition } from "@/lib/server/vmaf-comparison";
 import {
 	labMeasurementTargets,
 	validHdrLabIntent,
@@ -72,10 +73,8 @@ const querySchema = z.object({
 });
 
 /**
- * Lean VMAF Lab index. Selects the job columns + each result's renditionRef
- * and pooled JSON (cheap), but NEVER `framesGzip` (the per-frame blob is
- * detail/export-only). Per-rendition mean VMAF is lifted from pooled so the
- * index can show a quality-at-a-glance summary without decoding frames.
+ * Use the same measured height as detail and exports. Keep provenance
+ * server-side and leave the per-frame blob out of the index query.
  */
 export async function GET(req: Request) {
 	// : OFF means this surface does not exist for the deployment.
@@ -117,7 +116,7 @@ export async function GET(req: Request) {
 				createdAt: true,
 				results: {
 					orderBy: { createdAt: "asc" },
-					select: { renditionRef: true, pooled: true },
+					select: { renditionRef: true, pooled: true, provenance: true },
 				},
 			},
 		});
@@ -182,7 +181,10 @@ export async function GET(req: Request) {
 							return pooled.success
 								? [
 										{
-											label: renditionLabel(r.renditionRef as RenditionRef, i),
+											label: renditionLabel(
+												measuredRendition(r, r.renditionRef as RenditionRef),
+												i,
+											),
 											mean: pooled.data.mean,
 											max: pooled.data.max,
 										},
@@ -198,7 +200,10 @@ export async function GET(req: Request) {
 			renditionMeans: isBandingOnly(job.params)
 				? []
 				: job.results.map((r, i) => ({
-						label: renditionLabel(r.renditionRef as RenditionRef, i),
+						label: renditionLabel(
+							measuredRendition(r, r.renditionRef as RenditionRef),
+							i,
+						),
 						mean: (r.pooled as PooledMetrics).mean,
 					})),
 		}));

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodingPlanSchema } from "@bitovp/core";
+import { encodingPlanSchema, liveChannelPlanSchema } from "@bitovp/core";
 import { samplePresetPlan } from "@bitovp/core/presets";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,7 @@ const watchRuleFindMany = vi.fn(async () => [] as unknown[]);
 
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
+		tenant: { organizationId: "org", actor: "none" },
 		prisma: {
 			$transaction<T>(run: (tx: unknown) => Promise<T>) {
 				return run(this);
@@ -477,6 +478,38 @@ describe("PATCH /api/presets/[id]", () => {
 		expect(updateMany).not.toHaveBeenCalled();
 	});
 
+	it("blocks legacy and stale confirmations before editing a Live template", async () => {
+		const plan = liveChannelPlanSchema.parse(
+			JSON.parse(
+				readFileSync(
+					join(
+						__dirname,
+						"../../../../../../../packages/core/src/live/__fixtures__/live-zixi.plan.json",
+					),
+					"utf8",
+				),
+			),
+		);
+		const origin = plan.outputs[0];
+		if (origin?.kind !== "S3") throw new Error("fixture");
+		plan.outputs.push({ ...origin, key: "secondary", bucket: "another" });
+		plan.deliveryMirrors = [{ outputKey: "secondary" }];
+		for (const m of plan.liveManifests) m.destination.acl = "PUBLIC_READ";
+		const { confirmedLiveRequest, liveMirrorConfirmation } = await import(
+			"@/lib/live-mirror-confirmation"
+		);
+		const request = { plan, expectedUpdatedAt: WHEN };
+		const stale = liveMirrorConfirmation(plan, ["org", "none"], {
+			action: "replace",
+			presetId: ID,
+			expectedUpdatedAt: "2025-01-01T00:00:00.000Z",
+		});
+		for (const body of [request, confirmedLiveRequest(request, stale)]) {
+			findFirst.mockResolvedValueOnce({ body: plan, kind: "LIVE_PLAN" });
+			expect((await PATCH(patchRequest(body), withId(ID))).status).toBe(409);
+		}
+		expect(updateMany).not.toHaveBeenCalled();
+	});
 	it("a LIVE_PLAN row parses the plan as a LIVE plan (per-kind schema)", async () => {
 		// A VOD EncodingPlan body sent to a LIVE row must be refused at the
 		// schema boundary — the kinds are not interchangeable.

@@ -37,6 +37,7 @@ export default async function NewLiveChannelPage({
 				ctx.tenant?.organizationId,
 				ctx.tenant?.effectiveUserId,
 			])}
+			draftsPaused={process.env.BITOVP_LIVE_DRAFTS === "paused"}
 			initialPreset={selectedPreset}
 			initialOutputPrefix={
 				isStorageLivePreset(selectedPreset)

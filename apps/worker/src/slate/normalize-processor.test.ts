@@ -1,4 +1,15 @@
-import type { AppPrismaClient } from "@bitovp/db";
+import {
+	type AppPrismaClient,
+	type SlateInspection,
+	slateReceipt,
+} from "@bitovp/db";
+
+const headObject = vi.fn();
+vi.mock("@bitovp/storage", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@bitovp/storage")>()),
+	createBrowserForCredential: () => ({ headObject, dispose: vi.fn() }),
+}));
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SdkOps } from "../orchestrator/sdk-ops";
 import {
@@ -22,6 +33,7 @@ const CRED_ID = "3e7a9b1c-0d2f-4e5a-8b6c-7d8e9f0a1b2c";
 const ENCODING_ID = "enc-1";
 
 type Row = {
+	inspectionReceipt?: unknown;
 	id: string;
 	liveChannelId: string;
 	bitmovinAccountId: string;
@@ -140,6 +152,7 @@ function makeWorld(over: {
 					key: "slates/brb.mp4.normalized-1280x720-30-48000-2ch.ts",
 				},
 				normalized: true,
+				uploadCredentialUpdatedAt: new Date("2020-01-01"),
 				target: {
 					width: 1280,
 					height: 720,
@@ -160,7 +173,8 @@ function makeWorld(over: {
 			tenantOrgId: null,
 		})),
 		makeSdk: vi.fn(() => sdk),
-		resolveCredential: vi.fn(async () => ({
+		resolveCredential: vi.fn(async (_credentialId?: string) => ({
+			updatedAt: new Date("2020-01-01"),
 			provider: "AWS_S3",
 			config: {},
 			secret: { accessKeyId: "ak", secretAccessKey: "sk" },
@@ -182,6 +196,100 @@ beforeEach(() => {
 });
 
 describe("createSlateNormalizeProcessor", () => {
+	it.each([
+		"deleted",
+		"changed",
+		"credential changed",
+		"output changed",
+		"output changed after input",
+		"output unchanged",
+		"output version missing",
+		"unchanged",
+	])("rechecks inspected locations after a long conversion (%s)", async (state) => {
+		const identity = { versionId: "one", size: 100 };
+		const inspection = {
+			id: ROW_ID,
+			credentialId: CRED_ID,
+			bucket: "b",
+			objectKey: "slates/brb.mp4",
+			verifyAudioCopy: false,
+			handoffKind: "SLATE",
+			status: "FINISHED",
+			probe: { streams: [] },
+			slateSourceIdentity: identity,
+			sourceIdentity: identity,
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		} as unknown as SlateInspection;
+		const receipt = slateReceipt("1".repeat(64), inspection);
+		const { sdk, prepare, prisma, deps } = makeWorld({
+			row: { inspectionReceipt: receipt },
+		});
+		if (state.startsWith("output ")) {
+			const uploadedAt = new Date("2020-02-01");
+			const outputId = "4c885bd1-33ef-47b0-9506-3b765f91f324";
+			prepare.mockResolvedValue({
+				kind: "READY",
+				source: { credentialId: outputId, bucket: "out", key: "converted.ts" },
+				normalized: true,
+				target: null,
+				note: "converted",
+				...(state !== "output version missing" && {
+					uploadCredentialUpdatedAt: uploadedAt,
+				}),
+			});
+			const source = await deps.resolveCredential();
+			deps.resolveCredential.mockImplementation(async (id) => {
+				if (id !== outputId) return source;
+				const changed =
+					state === "output changed" ||
+					(state === "output changed after input" &&
+						vi.mocked(sdk.createS3Input).mock.calls.length > 0);
+				return {
+					...source,
+					updatedAt: changed ? new Date("2020-02-02") : uploadedAt,
+				};
+			});
+		}
+		const findUnique = vi.fn().mockResolvedValue(inspection);
+		if (state === "credential changed") {
+			const initial = await deps.resolveCredential();
+			deps.resolveCredential.mockResolvedValueOnce(initial).mockResolvedValue({
+				...initial,
+				updatedAt: new Date(inspection.createdAt.getTime() + 1),
+			});
+		}
+		if (state === "deleted")
+			findUnique.mockResolvedValueOnce(inspection).mockResolvedValue(null);
+		Object.assign(prisma, {
+			storageInspection: { findUnique },
+			createRequest: { findFirst: vi.fn(async () => receipt) },
+		});
+		headObject
+			.mockReset()
+			.mockResolvedValueOnce(identity)
+			.mockResolvedValue(
+				state === "changed" ? { ...identity, versionId: "two" } : identity,
+			);
+		const result = await createSlateNormalizeProcessor(deps)({
+			slateNormalizationId: ROW_ID,
+		});
+		const ok = state === "unchanged" || state === "output unchanged";
+		expect(result.status).toBe(ok ? "READY" : "ERROR");
+		expect(prepare).toHaveBeenCalledWith(
+			expect.objectContaining({
+				checked: {
+					credentialUpdatedAt: new Date("2020-01-01"),
+					probe: inspection.probe,
+					identity,
+				},
+			}),
+		);
+		expect(sdk.createS3Input).toHaveBeenCalledTimes(
+			ok || state === "output changed after input" ? 1 : 0,
+		);
+		expect(sdk.createLiveInsertableContent).toHaveBeenCalledTimes(ok ? 1 : 0);
+	});
 	it("QUEUED → NORMALIZING → REGISTERING → READY: registers the prepared key under the row's marker and links the content id", async () => {
 		const { row, sdk, prepare, prisma, deps } = makeWorld({});
 		const result = await createSlateNormalizeProcessor(deps)({

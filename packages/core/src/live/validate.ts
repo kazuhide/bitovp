@@ -30,6 +30,7 @@ import {
 	liveManifestElementEstimate,
 	liveManifestSegmentLists,
 } from "./manifest-segment-lists";
+import { liveMirrorAccess } from "./mirror-access";
 import {
 	liveDrmIssues,
 	liveFallbackRegionIssues,
@@ -1215,5 +1216,7 @@ export function validateLiveChannel(
 		issues,
 	);
 
+	if (plan.deliveryMirrors?.length && !issues.some((i) => i.level === "error"))
+		issues.push(...liveMirrorAccess(plan).issues);
 	return issues;
 }

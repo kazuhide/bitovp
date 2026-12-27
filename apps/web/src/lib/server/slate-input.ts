@@ -11,9 +11,9 @@ import {
 } from "@bitmovin/api-sdk";
 import {
 	azureStorageAuthentication,
-	ociCompatHost,
 	resolveAwsS3CloudRegion,
 	SLATE_SUPPORTED_PROVIDERS,
+	slateS3InputEndpoint,
 } from "@bitovp/core";
 import type { ServerContext } from "./context";
 
@@ -21,13 +21,9 @@ import type { ServerContext } from "./context";
  * Mint the Bitmovin INPUT a picked slate object is downloaded from (WP-A1).
  *
  * The web mirror of the worker's `slate-register.ts` `createSourceInput` —
- * same provider table, same secret fields, same GenericS3 endpoint rules as
- * `ops/exec-shared.ts` `genericS3Endpoint` (Akamai is HTTPS on 443 unless the
- * credential says otherwise; OCI derives its S3-compat host from
- * namespace+region, C10; GENERIC_S3 carries its endpoint and signing settings
- * in its credential config). The worker's version uses its audited SDK
- * facade. The two execution paths are pinned against each other by
- * `slate-input.test.ts`'s per-provider wire params.
+ * same provider table, secret fields and explicit endpoint as the inspection
+ * driver. Both registration paths use slateS3InputEndpoint so a default
+ * Generic S3 port cannot silently change the selected object store.
  *
  * Account-scoped and deliberately re-created on every registration (ledger
  * #38's documented trade): a duplicate input is inert, and adopting by name
@@ -115,59 +111,12 @@ export function planSlateInput(
 				return { ok: false, reason: accessKey.missing };
 			if (typeof secretKey !== "string")
 				return { ok: false, reason: secretKey.missing };
-			let endpoint: {
-				host: string;
-				port?: number;
-				ssl?: boolean;
-				signatureVersion: S3SignatureVersion;
-				accessStyle?: S3AccessStyle;
-				signingRegion?: string;
-			};
-			if (provider === "OCI_OBJECT_STORAGE") {
-				const namespace = str(config.namespace);
-				const region = str(config.region);
-				if (!namespace || !region) {
-					return {
-						ok: false,
-						reason: "OCI credential is missing namespace/region",
-					};
-				}
-				endpoint = {
-					host: ociCompatHost(namespace, region),
-					signatureVersion: S3SignatureVersion.V4,
+			const endpoint = slateS3InputEndpoint(provider, config);
+			if (!endpoint)
+				return {
+					ok: false,
+					reason: `${provider} credential has no valid storage endpoint`,
 				};
-			} else {
-				const host = str(config.host);
-				if (!host) {
-					return {
-						ok: false,
-						reason: `${provider} credential is missing host`,
-					};
-				}
-				const port = typeof config.port === "number" ? config.port : undefined;
-				const ssl = typeof config.ssl === "boolean" ? config.ssl : undefined;
-				endpoint =
-					provider === "AKAMAI_OBJECT_STORAGE"
-						? {
-								host,
-								port: port ?? 443,
-								ssl: ssl ?? true,
-								signatureVersion: S3SignatureVersion.V4,
-							}
-						: {
-								host,
-								...(port !== undefined ? { port } : {}),
-								...(ssl !== undefined ? { ssl } : {}),
-								accessStyle: Object.values(S3AccessStyle).find(
-									(style) => style === config.accessStyle,
-								),
-								signingRegion: str(config.signingRegion),
-								signatureVersion:
-									config.signatureVersion === "S3_V2"
-										? S3SignatureVersion.V2
-										: S3SignatureVersion.V4,
-							};
-			}
 			return {
 				ok: true,
 				provider,
@@ -179,6 +128,11 @@ export function planSlateInput(
 								name,
 								bucketName: bucket,
 								...endpoint,
+								accessStyle: S3AccessStyle[endpoint.accessStyle],
+								signatureVersion:
+									endpoint.signatureVersion === "S3_V2"
+										? S3SignatureVersion.V2
+										: S3SignatureVersion.V4,
 								accessKey,
 								secretKey,
 							}),
@@ -252,12 +206,18 @@ export async function planSlateInputForCredential(
 	credentialId: string,
 	bucket: string,
 	name: string,
-): Promise<SlateInputPlan | null> {
+): Promise<SlateInputPlan | "changed" | null> {
 	const credential = await ctx.credentials.get(credentialId);
 	if (!credential) {
 		return null;
 	}
-	const secretJson = await ctx.credentials.revealSecret(credentialId);
+	const snapshot = await ctx.credentials.revealVersioned(credentialId);
+	if (
+		snapshot.provider !== credential.provider ||
+		snapshot.updatedAt.getTime() !== credential.updatedAt.getTime()
+	)
+		return "changed";
+	const secretJson = snapshot.secret;
 	let secret: Record<string, string>;
 	try {
 		secret = JSON.parse(secretJson) as Record<string, string>;

@@ -4,6 +4,7 @@ const getAccount = vi.fn();
 const revealApiKey = vi.fn();
 const writeAuditLog = vi.fn();
 const findUnique = vi.fn();
+const priorInspection = vi.fn();
 
 const contentCreate = vi.fn();
 const contentList = vi.fn();
@@ -11,7 +12,10 @@ const contentList = vi.fn();
 vi.mock("@/lib/server/context", () => ({
 	getServerContext: () => ({
 		bitmovinAccounts: { get: getAccount, revealApiKey },
-		prisma: { liveChannel: { findUnique } },
+		prisma: {
+			liveChannel: { findUnique },
+			createRequest: { findFirst: priorInspection },
+		},
 	}),
 }));
 
@@ -71,11 +75,26 @@ function channel(status: string) {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	priorInspection.mockReset().mockResolvedValue(null);
 	getAccount.mockResolvedValue({ id: ACCOUNT_ID, tenantOrgId: null });
 	revealApiKey.mockResolvedValue("bm-api-key");
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("refuses an existing input ID when a concurrent preflight has bound it to an inspection", async () => {
+	channel("RUNNING");
+	priorInspection
+		.mockResolvedValueOnce(null)
+		.mockResolvedValueOnce({ resourceId: "newer" });
+	const res = await POST(
+		postRequest({ bitmovinAccountId: ACCOUNT_ID, content: validContent }),
+		params,
+	);
+	expect(res.status).toBe(409);
+	expect(priorInspection).toHaveBeenCalledTimes(2);
+	expect(contentCreate).not.toHaveBeenCalled();
+});
 
 it("allows an existing input ID through the channel and preflight boundary", async () => {
 	channel("RUNNING");

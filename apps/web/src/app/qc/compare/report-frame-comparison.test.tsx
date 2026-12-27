@@ -49,6 +49,15 @@ const series: CompareSeries[] = reports.flatMap((job, jobIndex) =>
 			frameCount: 241,
 			pooled: computePooled(frames),
 			preview: { url: `/api/vmaf-jobs/${job.id}/preview?resultId=r${rung}` },
+			comparison: {
+				version: 2 as const,
+				reference: null,
+				clock: { fps: 24, startSeconds: 0, frameCount: 241 },
+				pairs: {
+					r1: { sync: true, rank: true, reason: "MATCH" as const },
+					r2: { sync: true, rank: true, reason: "MATCH" as const },
+				},
+			},
 		},
 	})),
 );
@@ -197,7 +206,10 @@ describe("report comparison preview", () => {
 		renderWithQuery(
 			<ReportFrameComparison
 				jobs={mixed}
-				series={series}
+				series={series.map((item) => ({
+					...item,
+					result: { ...item.result, comparison: undefined },
+				}))}
 				shownSeries={series}
 			/>,
 		);

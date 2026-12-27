@@ -254,10 +254,20 @@ export {
 } from "./live-stream-key-admission";
 export {
 	claimLiveToVodAttempt,
+	claimLiveToVodAttemptInTransaction,
 	LiveToVodFenceError,
 	persistLiveToVodAttempt,
 	readLiveToVodAttempt,
 } from "./live-to-vod-state";
+export {
+	acceptLiveVerification,
+	bindRecoveredLiveAiring,
+	type LiveJournal,
+	LiveVerificationConflict,
+	liveJournal,
+	liveVerificationReceipt,
+	readExecutionEvents,
+} from "./live-verification";
 export type {
 	CreateRemediationJobInput,
 	RemediationLease,
@@ -295,6 +305,13 @@ export {
 } from "./reset-cleanup";
 export { readResetRtmpArchives } from "./reset-live-inventory";
 export { readVerificationCleanupWork } from "./reset-verification-encodings";
+export {
+	readCheckedSlate,
+	SLATE_INSPECTION_SELECT,
+	type SlateInspection,
+	type SlateReceipt,
+	slateReceipt,
+} from "./slate-receipt";
 export {
 	appendLiveChannelStepLogEntry,
 	appendLiveEffectStepLogEntry,

@@ -34,35 +34,41 @@ export function ReportFrameComparison({
 }) {
 	const { t } = useT();
 	const available = series.filter(
-		(item) => item.result.preview && "url" in item.result.preview,
+		(item) =>
+			item.result.comparison?.version === 2 &&
+			item.result.preview &&
+			"url" in item.result.preview &&
+			jobs.some((job) => job.id === item.jobId && job.mode === "VOD"),
 	);
-	const reports = available.map((item) =>
-		jobs.find((job) => job.id === item.jobId),
-	);
-	const fps = reports[0]?.reference?.fps;
-	const commonClock =
-		typeof fps === "number" &&
-		Number.isFinite(fps) &&
-		fps > 0 &&
-		reports.every(
-			(job) =>
-				job?.mode === "VOD" &&
-				job.reference?.fps !== undefined &&
-				Math.abs(job.reference.fps - fps) < 0.000001,
-		);
 	const first = available[0];
 	const second =
 		available.find((item) => item.jobId !== first?.jobId) ?? available[1];
 	const labels = Object.fromEntries(
 		series.map((item) => [item.key, item.label]),
 	);
-	const results = series.map((item) => ({ ...item.result, id: item.key }));
+	const results = series.map(({ key, jobId, result }) => ({
+		...result,
+		id: key,
+		comparison:
+			result.comparison &&
+			jobs.some((job) => job.id === jobId && job.mode === "VOD")
+				? {
+						...result.comparison,
+						pairs: Object.fromEntries(
+							series.flatMap((other) => {
+								const decision = result.comparison?.pairs[other.result.id];
+								return decision ? [[other.key, decision]] : [];
+							}),
+						),
+					}
+				: undefined,
+	}));
 	const bandingSeries = shownSeries.filter(
 		(item) => item.result.pooled.banding,
 	);
 	const scope = JSON.stringify([
 		available.map((item) => [item.key, item.result.preview]),
-		reports.map((job) => [job?.id, job?.mode, job?.reference?.fps]),
+		jobs.map((job) => [job.id, job.mode]),
 	]);
 	// Keep the static plots unchanged while the player clock advances.
 	const distribution = (
@@ -125,15 +131,9 @@ export function ReportFrameComparison({
 					/>
 					<FrameComparison
 						results={results}
-						fps={commonClock ? fps : undefined}
 						mode="VOD"
 						labels={labels}
 						initialIds={[first?.key ?? "", second?.key ?? ""]}
-						unavailableReason={
-							available.length > 0 && !commonClock
-								? t("qc.previewReportsClock")
-								: undefined
-						}
 						renderChart={(selection) => (
 							<AnalysisChartLayout
 								frames={

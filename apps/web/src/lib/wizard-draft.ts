@@ -27,6 +27,7 @@ import {
 	publicHdrSourceProjection,
 	streamConditionSchema,
 	streamSelectionModeSchema,
+	synchronousSha256,
 	textFilterSchema,
 	trackMetadataSchema,
 	watermarkFilterSchema,
@@ -49,6 +50,7 @@ import {
 } from "@/app/live/new/live-output-model";
 import type { WizardState } from "@/app/vod/new/build-plan";
 import type { SessionDto } from "./auth/dto";
+import { projectLiveMirrors, restoreLiveMirrors } from "./live-mirror-draft";
 import type { ProtectedVodCopyReplacements } from "./protected-vod-copy";
 import {
 	defaultFileNames,
@@ -92,7 +94,7 @@ export function draftKey(
 	kind: WizardDraftKind,
 	context: string,
 ) {
-	return `bitovp.wizard-draft:${JSON.stringify([...identity, kind, context])}`;
+	return `bitovp.wizard-draft:${kind === "live" ? "v4:" : ""}${JSON.stringify([...identity, kind, context])}`;
 }
 
 /** A local cache discriminator, never an authorization token or stored source document. */
@@ -1387,7 +1389,7 @@ const liveDrm = z.discriminatedUnion("kind", [
 	}),
 ]);
 const live = fields(
-	"name accountId cloudRegion encoderVersion staticIpId inputKind inputKey mirrorKey",
+	"name accountId cloudRegion encoderVersion staticIpId inputKind inputKey",
 	"",
 	"scte35AdMarkers",
 	{
@@ -1431,13 +1433,6 @@ const live = fields(
 		unencryptedMuxingKeys: strings,
 		videos: rows(liveRendition),
 		audios: rows(liveRendition),
-		mirror: group(location),
-		additionalMirrors: rows(
-			fields("key", "", "", { output: group(location) }).required({
-				key: true,
-				output: true,
-			}),
-		),
 		outputOrder: strings,
 		ingestOrder: strings,
 		manifestOrder: strings,
@@ -1660,6 +1655,7 @@ function retainGeneratedFileOutputs(source: unknown, projected: DraftValue) {
 export function projectWizardDraft(
 	kind: WizardDraftKind,
 	value: unknown,
+	liveVersion?: number,
 ): DraftValue {
 	let source = value;
 	// A row reused by the audio selector can still carry its original artwork role.
@@ -1679,6 +1675,22 @@ export function projectWizardDraft(
 		};
 	}
 	const projected = (kind === "vod" ? vod : live).parse(source);
+	if (kind === "live" && draftRecord(source)) {
+		const legacy = liveVersion !== undefined && liveVersion < 4;
+		if (
+			source.mirror !== undefined ||
+			source.additionalMirrors !== undefined ||
+			source.mirrorSet !== undefined ||
+			source.invalidMirrorDraft ||
+			source.inputKind !== undefined ||
+			liveVersion === 4
+		) {
+			projected.mirrorSet =
+				liveVersion === 4 && source.mirrorSet === undefined
+					? { invalid: true }
+					: projectLiveMirrors(source, legacy);
+		}
+	}
 	if (kind === "vod") {
 		retainGeneratedFileOutputs(value, projected);
 		const filters = vodFilterDrafts.parse(projected.filters) ?? [];
@@ -1801,10 +1813,7 @@ export function mergeWizardDraft<T>(
 		],
 		output: outputFields,
 		"output.moq": ["key", "draftVersion", "trackNamespace"],
-		mirror: outputFields,
 		"additionalOutputs.*": outputFields,
-		"additionalMirrors.*": ["key", "output"],
-		"additionalMirrors.*.output": outputFields,
 		"archive.output": outputFields,
 		"inputFiles.*": [
 			"key",
@@ -2090,6 +2099,26 @@ export function mergeWizardDraft<T>(
 					draftRecord(base) ? base.copiedPictureSource : undefined,
 				)
 			: snapshot;
+	if (kind === "live" && draftRecord(base)) {
+		// Do not let the generic array merger see any mirror. Its fallback
+		// deliberately uses the previous row at the same index for other forms.
+		const { mirrorSet, mirror, mirrorKey, additionalMirrors, ...fields } =
+			restored;
+		const {
+			mirror: _first,
+			mirrorKey: _firstKey,
+			additionalMirrors: _other,
+			invalidMirrorDraft: _invalid,
+			...fresh
+		} = base;
+		const saved =
+			mirrorSet ??
+			projectLiveMirrors({ mirror, mirrorKey, additionalMirrors }, true);
+		return Object.assign(
+			merge(fresh, fields, baseDraft) as object,
+			restoreLiveMirrors(base as unknown as LiveWizardState, saved),
+		) as T;
+	}
 	return merge(base, restored, baseDraft) as T;
 }
 
@@ -2341,6 +2370,21 @@ export function restoreLiveWizardDraft<T extends LiveWizardState>(
 					undefined,
 					draft.legacyAdvancedOptions,
 				);
+	if (value === null) {
+		// A metadata-only fallback must not silently reintroduce base mirrors.
+		const mirrors = projectLiveMirrors(draft.value);
+		if (
+			base.mirror ||
+			base.additionalMirrors?.length ||
+			"invalid" in mirrors ||
+			mirrors.rows.length
+		) {
+			delete restored.mirror;
+			delete restored.mirrorKey;
+			delete restored.additionalMirrors;
+			restored.invalidMirrorDraft = true;
+		}
+	}
 	return clearUnsupportedLiveDrmAcls(syncArchivePath(restored));
 }
 
@@ -2553,10 +2597,18 @@ export function restoreVodWizardDraft(
 		additionalOutputs: restored.additionalOutputs.map(retainPin),
 	};
 }
+const draftHash = z.string().regex(/^[a-f0-9]{64}$/);
+const liveMigration = z.object({
+	legacyRevision: draftHash,
+	legacyProjection: draftHash.optional(),
+	legacyReceipt: draftHash.optional(),
+});
+export type LiveDraftMigration = z.infer<typeof liveMigration>;
 const envelope = z
 	.object({
-		version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+		version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
 		vodInputOrder: z.literal("authored").optional(),
+		...liveMigration.partial().shape,
 		renditionSettings: z.literal("complete").optional(),
 		advancedOptions: z.literal("complete").optional(),
 		bandingSettings: z.literal("complete").optional(),
@@ -2569,9 +2621,9 @@ const envelope = z
 		value: z.unknown(),
 	})
 	.refine((record) =>
-		record.version === 2
-			? record.kind === "live"
-			: record.step <= 7 && (record.version === 1 || record.kind === "vod"),
+		record.kind === "live"
+			? record.version !== 1 || record.step <= 7
+			: record.step <= 7 && (record.version === 1 || record.version === 3),
 	);
 
 /** A protected projection changes the old plan fingerprint. The copied job
@@ -2625,9 +2677,65 @@ export function copiedJobDraftSlot(
 }
 // Version 2 separates packaging from manifests in the Live navigation only.
 const LEGACY_LIVE_STEPS = [0, 1, 2, 3, 6, 5, 7, 8] as const;
+export function previousLiveSlot(key: string) {
+	const prefix = "bitovp.wizard-draft:v4:";
+	return key.startsWith(prefix)
+		? `bitovp.wizard-draft:${key.slice(prefix.length)}`
+		: null;
+}
+// Keep the fingerprint of the original record across autosaves. A second tab
+// running an earlier client can write an unrelated revision to the old slot.
+function liveMigrationFor(
+	key: string,
+	store: DraftStorage,
+	capture = false,
+	restore?: LiveDraftMigration,
+): LiveDraftMigration | undefined {
+	const legacy = previousLiveSlot(key);
+	if (!legacy) return;
+	const current = store.getItem(key);
+	if (current !== null) {
+		try {
+			if (current.length > WIZARD_DRAFT_MAX_SIZE) return;
+			return liveMigration.safeParse(JSON.parse(current)).data;
+		} catch {
+			return;
+		}
+	}
+	if (!capture) return;
+	const raw = store.getItem(legacy);
+	if (!raw || raw.length > WIZARD_DRAFT_MAX_SIZE) return;
+	const legacyRevision = synchronousSha256(raw);
+	return restore?.legacyRevision === legacyRevision
+		? restore
+		: { legacyRevision };
+}
+/** Prefer the V4 slot. Suppress only the legacy revision actually retired. */
+export function wizardDraftReadSlot(
+	key: string,
+	storage: DraftStorage = localStorage,
+) {
+	const legacy = previousLiveSlot(key);
+	if (!legacy || storage.getItem(key) !== null) return key;
+	const raw = storage.getItem(legacy);
+	if (raw === null) return key;
+	const retired = storage.getItem(`${key}:migrated`);
+	return retired &&
+		raw.length <= WIZARD_DRAFT_MAX_SIZE &&
+		synchronousSha256(raw) === retired
+		? key
+		: legacy;
+}
 export function discardWizardDraft(key: string, storage?: DraftStorage) {
 	try {
-		(storage ?? localStorage).removeItem(key);
+		const store = storage ?? localStorage;
+		const slot = wizardDraftReadSlot(key, store);
+		// Deleting the newer slot must not revive a legacy destination. Leave
+		// the legacy copy untouched for rollback. Write the marker first so a
+		// quota failure retains the new draft rather than exposing an old one.
+		const retired = liveMigrationFor(key, store)?.legacyRevision;
+		if (retired) store.setItem(`${key}:migrated`, retired);
+		store.removeItem(slot);
 	} catch {
 		/* Browser storage is best effort. */
 	}
@@ -2639,15 +2747,25 @@ export function writeWizardDraft(
 	step: number,
 	storage?: DraftStorage,
 	now = Date.now(),
+	restore?: LiveDraftMigration,
 ) {
 	try {
+		// Capture the revision checked under the shared lock before projecting
+		// the new value. Later autosaves carry this same fingerprint forward.
+		const migration =
+			kind === "live"
+				? liveMigrationFor(key, storage ?? localStorage, true, restore)
+				: undefined;
 		const projected = projectWizardDraft(
 			kind,
 			publicHdrSourceProjection(value, "draft"),
 		);
+		if (kind === "live" && !projected.mirrorSet)
+			projected.mirrorSet = projectLiveMirrors({});
 		const hasInputOrder = kind === "vod" && Array.isArray(projected.inputFiles);
 		const record = envelope.parse({
-			version: kind === "live" ? 2 : 3,
+			version: kind === "live" ? 4 : 3,
+			...migration,
 			renditionSettings: "complete",
 			advancedOptions: "complete",
 			...(kind === "vod"
@@ -2707,9 +2825,16 @@ export function readWizardDraftRecord(
 	kind: WizardDraftKind,
 	storage?: DraftStorage,
 	now = Date.now(),
-): { draft: WizardDraft; serialized: string; savedAt: number } | null {
+	mode: "read" | "snapshot" = "read",
+): {
+	draft: WizardDraft;
+	serialized: string;
+	savedAt: number;
+	legacySlot?: string;
+} | null {
 	try {
-		let serialized = (storage ?? localStorage).getItem(key);
+		const slot = wizardDraftReadSlot(key, storage);
+		let serialized = (storage ?? localStorage).getItem(slot);
 		if (!serialized) return null;
 		if (serialized.length > WIZARD_DRAFT_MAX_SIZE) throw new Error("size");
 		const record = envelope.parse(JSON.parse(serialized));
@@ -2729,7 +2854,7 @@ export function readWizardDraftRecord(
 			kind === "vod"
 				? scrubStoredTextFilterExpressions(safeLocations)
 				: safeLocations;
-		const value = projectWizardDraft(kind, safeValue);
+		const value = projectWizardDraft(kind, safeValue, record.version);
 		if (
 			kind === "live" &&
 			draftRecord(safeValue) &&
@@ -2741,12 +2866,15 @@ export function readWizardDraftRecord(
 			// the serialized snapshot as well as the form restored into memory.
 			safeValue = { ...safeValue, originPlayback: value.originPlayback };
 		}
-		if (safeValue !== record.value) {
+		// Receipt checks take a read-only snapshot outside the lock. Only a
+		// locked read may replace a record or remove an invalid one.
+		if (mode === "read" && safeValue !== record.value) {
 			serialized = JSON.stringify({ ...record, value: safeValue });
-			(storage ?? localStorage).setItem(key, serialized);
+			(storage ?? localStorage).setItem(slot, serialized);
 		}
 		return {
 			serialized,
+			...(slot !== key && record.version < 4 && { legacySlot: slot }),
 			savedAt: record.savedAt,
 			draft: {
 				step,
@@ -2779,7 +2907,7 @@ export function readWizardDraftRecord(
 			},
 		};
 	} catch {
-		discardWizardDraft(key, storage);
+		if (mode === "read") discardWizardDraft(key, storage);
 		return null;
 	}
 }

@@ -1,17 +1,6 @@
-export function canonicalJson(value: unknown): string {
-	const normalized: unknown = JSON.parse(JSON.stringify(value));
-	const sort = (node: unknown): unknown => {
-		if (Array.isArray(node)) return node.map(sort);
-		if (node !== null && typeof node === "object")
-			return Object.fromEntries(
-				Object.entries(node)
-					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-					.map(([key, entry]) => [key, sort(entry)]),
-			);
-		return node;
-	};
-	return JSON.stringify(sort(normalized));
-}
+import { canonicalJson } from "@bitovp/core";
+
+export { canonicalJson, synchronousSha256 } from "@bitovp/core";
 
 export async function sha256(value: string) {
 	const bytes = new TextEncoder().encode(value);

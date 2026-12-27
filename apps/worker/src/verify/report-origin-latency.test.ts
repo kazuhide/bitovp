@@ -1,5 +1,5 @@
-import type { LiveEvidenceLeg } from "@bitovp/core";
 import { describe, expect, it } from "vitest";
+import { completeLiveResult } from "./live-execution-fixture";
 import type { RunReport, ScenarioOutcome } from "./runner";
 import { formatRunReport, outcomeFromLiveResult } from "./runner";
 
@@ -52,27 +52,40 @@ const liveReport = (counts: {
 		typeof outcomeFromLiveResult
 	>[0]["report"];
 
-/** This file tests latency only; satisfy the independent EV-02 tuple gate. */
-const completeEvidence = [
-	{
-		version: 1,
-		outputLeg: "hls@origin",
-		role: "ORIGIN",
-		kind: "HLS",
-		complete: true,
-		missing: [],
-		children: [],
-		probes: [],
-		progression: { detail: "complete fixture" },
-	},
-] as unknown as LiveEvidenceLeg[];
+describe("Live execution review", () => {
+	it("reports the pre-gate verdict, unresolved cleanup and the original request without secrets", () => {
+		const scenario = "live-rtmp-simple";
+		const result = completeLiveResult(scenario);
+		const execution = result.cleanup.execution;
+		if (!execution) throw new Error("expected an execution fixture");
+		execution.feed = {
+			requestId: "feed-key",
+			bodySha256: "f".repeat(64),
+			operation: "feed",
+		};
+		result.cleanup.clean = false;
+		const outcome = outcomeFromLiveResult(
+			{ ...result, report: liveReport({ PASS: 4, WARN: 0, FAIL: 0, SKIP: 0 }) },
+			{ scenario },
+			scenario,
+		);
+		expect(outcome.verdict).toBe("INVALID");
+		const md = formatRunReport(reportOf([outcome]));
+		expect(md).toContain("Unresolved Live cleanups: 1");
+		expect(md).toContain("PASS → INVALID (UNKNOWN)");
+		expect(md).toContain(execution.verificationId);
+		expect(md).toContain("feed-key → pending");
+		expect(md).toContain("run-1");
+		expect(md).not.toContain("f".repeat(64));
+	});
+});
 
 describe("outcomeFromLiveResult — carries the measurement", () => {
 	it("attaches the latency to a green live outcome", () => {
 		const out = outcomeFromLiveResult(
 			{
 				report: liveReport({ PASS: 13, WARN: 0, FAIL: 0, SKIP: 5 }),
-				evidence: completeEvidence,
+				...completeLiveResult("live-rtmp-simple"),
 				firstPublish: {
 					ms: 8_400,
 					polls: 5,

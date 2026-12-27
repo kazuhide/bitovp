@@ -1,19 +1,25 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LiveWizardState } from "@/app/live/new/build-live-plan";
 import { useSession } from "./auth/use-session";
 import {
 	canonicalJson,
 	creationIntentDigest,
+	synchronousSha256,
 } from "./creation-submission-digest";
 import {
 	copiedJobDraftSlot,
 	discardWizardDraft,
 	draftIdentity,
 	draftKey,
+	type LiveDraftMigration,
+	previousLiveSlot,
 	projectWizardDraft,
 	readWizardDraftRecord,
+	restoreLiveWizardDraft,
 	type WizardDraft,
 	type WizardDraftKind,
+	wizardDraftReadSlot,
 	writeWizardDraft,
 } from "./wizard-draft";
 
@@ -25,12 +31,28 @@ function liveDraftValue(record: string | undefined) {
 	return record ? canonicalJson(JSON.parse(record).value) : null;
 }
 
+// Older drafts may omit values that the restore path fills from pristine
+// defaults. Derive the entire restored projection, never just a subset of it.
+function restoredLiveProjection(base: unknown, draft: WizardDraft) {
+	if (
+		!base ||
+		typeof base !== "object" ||
+		!("output" in base) ||
+		!("start" in base)
+	)
+		return null;
+	const state = restoreLiveWizardDraft(base as LiveWizardState, draft);
+	return canonicalJson(projectWizardDraft("live", state));
+}
+
 function matchesDraft(
 	slot: string,
 	expected: string | null | undefined,
+	mode: "visible" | "physical" = "visible",
 ): boolean {
 	try {
-		return localStorage.getItem(slot) === expected;
+		const current = mode === "physical" ? slot : wizardDraftReadSlot(slot);
+		return localStorage.getItem(current) === expected;
 	} catch {
 		return false;
 	}
@@ -50,6 +72,7 @@ export function useWizardDraft({
 	kind,
 	context,
 	liveRecoveryContext = context,
+	liveRestoreBase,
 	legacyCopiedJobId,
 	livePreset,
 	value,
@@ -60,6 +83,7 @@ export function useWizardDraft({
 	kind: WizardDraftKind;
 	context: string | null;
 	liveRecoveryContext?: string | null;
+	liveRestoreBase?: LiveWizardState;
 	legacyCopiedJobId?: string;
 	livePreset?: { resume?: LiveDraftRevision };
 	value: unknown;
@@ -170,6 +194,8 @@ export function useWizardDraft({
 		pendingKey: string;
 		retained: WizardDraft | null;
 		pending: WizardDraft | null;
+		pendingLegacyRevision?: string;
+		migration?: LiveDraftMigration;
 		conflicted?: boolean;
 		baseline: string;
 		// A receipt check can leave the editor mounted (e.g. a deleted
@@ -191,6 +217,7 @@ export function useWizardDraft({
 				...state,
 				pendingKey: slot,
 				pending: saved.draft,
+				pendingLegacyRevision: saved.legacySlot ? saved.serialized : undefined,
 				conflicted: true,
 				writeKey: slot,
 			});
@@ -203,8 +230,12 @@ export function useWizardDraft({
 			const snapshot = JSON.parse(contents);
 			const key = state.key;
 			const workingKey = `${key}:working`;
+			// A separate Live working copy may belong to another editor.
+			// Only VOD redirects autosaves to an existing recovery slot.
 			const slot =
-				state.writeKey === key && readWizardDraftRecord(workingKey, kind)
+				kind === "vod" &&
+				state.writeKey === key &&
+				readWizardDraftRecord(workingKey, kind)
 					? workingKey
 					: state.writeKey;
 			// Navigation alone must not recreate a Live value discarded by a
@@ -222,6 +253,9 @@ export function useWizardDraft({
 				kind,
 				snapshot.value,
 				snapshot.step,
+				undefined,
+				Date.now(),
+				slot === state.pendingKey ? state.migration : undefined,
 			);
 			if (written) {
 				observed.current.set(slot, written);
@@ -241,6 +275,11 @@ export function useWizardDraft({
 		step,
 	});
 	const initial = useRef(serialized);
+	// The pristine form supplies defaults missing from older projections.
+	// Never use the current (possibly edited) form as the restore baseline.
+	const initialLive = useRef(
+		kind === "live" && !liveRestoreBase ? value : null,
+	);
 	const form = useRef(serialized);
 	form.current = serialized;
 	useEffect(() => {
@@ -275,14 +314,16 @@ export function useWizardDraft({
 			const useWorking =
 				!!working &&
 				(!original || legacyOriginal || working.savedAt >= original.savedAt);
+			const offer = restoring ? null : useWorking ? working : original;
+			const pendingKey = useWorking ? workingKey : key;
+			const writeKey = kind === "vod" && working ? workingKey : pendingKey;
 			present({
 				key,
-				writeKey: restoring ? resume.writeKey : working ? workingKey : key,
-				pendingKey: useWorking ? workingKey : key,
+				writeKey: restoring ? resume.writeKey : writeKey,
+				pendingKey,
 				retained: working && original && legacyOriginal ? original.draft : null,
-				pending: restoring
-					? null
-					: ((useWorking ? working : original)?.draft ?? null),
+				pending: offer?.draft ?? null,
+				pendingLegacyRevision: offer?.legacySlot ? offer.serialized : undefined,
 				baseline,
 			});
 		});
@@ -301,7 +342,7 @@ export function useWizardDraft({
 				liveDraftValue(serialized) === liveDraftValue(loaded.baseline) &&
 				!lastWritten.current.size) ||
 			(loaded.recoveredValue !== undefined &&
-				JSON.stringify(JSON.parse(serialized).value) === loaded.recoveredValue)
+				liveDraftValue(serialized) === loaded.recoveredValue)
 		)
 			return;
 		let active = true;
@@ -330,31 +371,129 @@ export function useWizardDraft({
 		digest: string,
 		ownerKey = recoveryKey,
 	) {
-		// Freeze both records before any asynchronous receipt check. Even a
-		// sibling save with identical fields can belong to a different step.
-		const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => ({
-			slot,
-			existing: readWizardDraftRecord(slot, kind),
-		}));
-		const offered =
-			latest.current?.key === recoveryKey ? latest.current.pending : null;
+		// Snapshot both generations of the original and working copies before
+		// awaiting a digest. A newer draft can hide a separate submission
+		// from an older tab, even though both share the same lock.
+		const now = Date.now();
+		const snapshot = (slot: string) =>
+			readWizardDraftRecord(slot, kind, undefined, now, "snapshot");
+		const slots = [recoveryKey, `${recoveryKey}:working`].map((slot) => {
+			const existing = snapshot(slot);
+			const legacySlot = previousLiveSlot(slot);
+			const legacy =
+				legacySlot && (existing?.legacySlot ? existing : snapshot(legacySlot));
+			return { slot, existing, legacySlot, legacy };
+		});
+		const activeOffer =
+			latest.current?.key === recoveryKey ? latest.current : null;
+		const offered = activeOffer?.pending;
+		const legacyKey = previousLiveSlot(recoveryKey);
 		const matchesReceipt = async (value: unknown) =>
 			(await creationIntentDigest([recoveryKey, value])) === digest;
-		const matchesOffer = offered && (await matchesReceipt(offered.value));
-		let submittedValue = matchesOffer ? canonicalJson(offered.value) : null;
-		const copies = new Map<string, string>();
-		for (const { slot, existing } of slots) {
+		const matchesLegacyReceipt = async (revision?: string) => {
+			// Pre-v4 receipts used the old root key (also for :working) and
+			// the stored projection before conversion to mirrorSet.
+			if (!legacyKey || !revision) return false;
+			const original = JSON.parse(revision);
+			return (
+				original.version < 4 &&
+				(await creationIntentDigest([legacyKey, original.value])) === digest
+			);
+		};
+		// The offered revision may have been replaced before lookup began.
+		// Match it independently so a sibling edit can replace a stale offer.
+		const offeredRevision =
+			activeOffer && observed.current.get(activeOffer.pendingKey);
+		let matchesOffer =
+			offered &&
+			((await matchesReceipt(offered.value)) ||
+				(await matchesLegacyReceipt(activeOffer.pendingLegacyRevision)));
+		let submittedValue =
+			matchesOffer && offered ? canonicalJson(offered.value) : null;
+		const restoredProjections = new Map<string, string>();
+		const copies: { slot: string; source: string; serialized: string }[] = [];
+		for (const { slot, existing, legacySlot, legacy } of slots) {
+			const current =
+				existing && !existing.legacySlot
+					? JSON.parse(existing.serialized)
+					: null;
+			// A sibling may have saved a different step or replaced the legacy
+			// slot. The original receipt can still identify the editor's form.
+			// This comparison only suppresses a redundant save. Removal below
+			// requires the original revision and a locked recheck of its bytes.
+			if (
+				current?.version === 4 &&
+				current.legacyReceipt === digest &&
+				current.legacyRevision &&
+				current.legacyProjection
+			)
+				restoredProjections.set(slot, current.legacyProjection);
 			if (existing && (await matchesReceipt(existing.draft.value))) {
 				submittedValue ??= canonicalJson(existing.draft.value);
-				copies.set(slot, existing.serialized);
+				copies.push({
+					slot,
+					source: existing.legacySlot ?? slot,
+					serialized: existing.serialized,
+				});
+			} else if (
+				legacySlot &&
+				legacy &&
+				(await matchesLegacyReceipt(legacy.serialized))
+			) {
+				const projected = canonicalJson(legacy.draft.value);
+				if (existing?.legacySlot) {
+					const restored =
+						recoveryKey === ownerKey
+							? restoredLiveProjection(
+									liveRestoreBase ?? initialLive.current,
+									legacy.draft,
+								)
+							: null;
+					submittedValue ??= restored ?? projected;
+				} else if (existing && current) {
+					// Migration keeps the old revision even after edits. Require both
+					// the original bytes and the unchanged projected form.
+					const saved = canonicalJson(current.value);
+					const migrated =
+						current.version === 4 &&
+						current.legacyRevision === synchronousSha256(legacy.serialized);
+					// An edit can remain saved while the editor returns to the
+					// submitted value. Verify the two projections independently.
+					if (migrated && current.legacyProjection)
+						restoredProjections.set(slot, current.legacyProjection);
+					if (
+						migrated &&
+						(current.legacyProjection
+							? current.legacyProjection === synchronousSha256(saved)
+							: saved === projected)
+					) {
+						submittedValue ??= saved;
+						copies.push({
+							slot,
+							source: slot,
+							serialized: existing.serialized,
+						});
+						if (
+							offered &&
+							activeOffer.pendingKey === slot &&
+							offeredRevision === existing.serialized
+						)
+							matchesOffer = true;
+					}
+				}
+				copies.push({
+					slot,
+					source: legacySlot,
+					serialized: legacy.serialized,
+				});
 			}
 		}
 		const reconcile = () => {
-			// Recheck the exact record under the lock. A sibling tab may
-			// have replaced it while the receipt was being verified.
-			for (const [slot, original] of copies) {
-				if (!matchesDraft(slot, original)) continue;
-				discardWizardDraft(slot);
+			// Recheck and remove only the exact physical record under the lock.
+			for (const { slot, source, serialized } of copies) {
+				if (!matchesDraft(source, serialized, "physical")) continue;
+				discardWizardDraft(source);
+				if (observed.current.get(slot) !== serialized) continue;
 				observed.current.set(slot, null);
 				accepted.current.delete(slot);
 				lastWritten.current.delete(slot);
@@ -366,11 +505,18 @@ export function useWizardDraft({
 			// another tab replaced or already cleared. saveForm rechecks the slot.
 			const currentForm = form.current;
 			const currentValue = liveDraftValue(currentForm);
+			const restored = restoredProjections.get(active.writeKey);
+			const matchesCurrent =
+				completionKey.current === recoveryKey &&
+				(currentValue === submittedValue ||
+					(restored !== undefined &&
+						currentValue !== null &&
+						restored === synchronousSha256(currentValue)));
 			if (
 				completionKey.current === recoveryKey &&
 				!active.pending &&
 				completed.current !== recoveryKey &&
-				currentValue !== submittedValue &&
+				!matchesCurrent &&
 				currentValue !== liveDraftValue(active.baseline) &&
 				!slots.some(
 					({ slot }) =>
@@ -381,9 +527,6 @@ export function useWizardDraft({
 				saveForm(active, currentForm);
 				if (latest.current !== active) return;
 			}
-			const matchesCurrent =
-				completionKey.current === recoveryKey &&
-				currentValue === submittedValue;
 			const removeOffer = matchesOffer && active.pending === offered;
 			if (!matchesCurrent && !removeOffer) return;
 			// Clearing a not-yet-restored offer leaves the original empty form
@@ -392,9 +535,7 @@ export function useWizardDraft({
 			const next = {
 				...active,
 				baseline,
-				recoveredValue: baseline
-					? JSON.stringify(JSON.parse(baseline).value)
-					: undefined,
+				recoveredValue: liveDraftValue(baseline) ?? undefined,
 				pending: removeOffer ? null : active.pending,
 			};
 			if (
@@ -429,8 +570,15 @@ export function useWizardDraft({
 		} while (retry);
 	}
 	const available = key !== null && loaded?.key === key && !!loaded.pending;
+	// Starting fresh writes to :working. When a newer original is offered,
+	// a separate working draft has never been selected for replacement.
+	const canContinueLive =
+		available &&
+		!!livePreset &&
+		(loaded.pendingKey !== key || !observed.current.get(`${key}:working`));
 	return {
 		available,
+		canContinueLive,
 		/** Resolve target availability and flush the captured source before remount.
 		 * Never await another lock inside a draft transaction. */
 		async prepareLivePreset(
@@ -464,11 +612,14 @@ export function useWizardDraft({
 						return;
 					}
 				}
-				const dirty =
-					liveDraftValue(serialized) !== liveDraftValue(active.baseline);
+				const currentValue = liveDraftValue(serialized);
+				const dirty = currentValue !== liveDraftValue(active.baseline);
+				const recovered = active.recoveredValue === currentValue;
 				if (active.pending && (active.conflicted || dirty)) return;
 				const saved = lastWritten.current.get(active.writeKey);
-				if ((dirty || saved) && saved?.form !== serialized) {
+				// The last saved edit can differ from the form that was just
+				// recovered. A preset switch must respect the autosave guard.
+				if (!recovered && (dirty || saved) && saved?.form !== serialized) {
 					saveForm(active, serialized);
 					if (lastWritten.current.get(active.writeKey)?.form !== serialized)
 						return;
@@ -479,14 +630,18 @@ export function useWizardDraft({
 					original: observed.current.get(key) ?? null,
 					working: observed.current.get(working) ?? null,
 					writeKey: active.writeKey,
-					resolved: !active.pending,
+					// Undo must offer the preserved revision instead of claiming
+					// it for the submitted form.
+					resolved:
+						!active.pending &&
+						!(recovered && observed.current.get(active.writeKey)),
 					accepted: accepted.current.has(active.writeKey),
 				};
 			});
 			return revision;
 		},
 		continueLive() {
-			if (!livePreset || !key || !available || !loaded?.pending) return;
+			if (!canContinueLive) return;
 			withWizardDraftLock(key, () => {
 				const working = `${key}:working`;
 				if (
@@ -580,7 +735,34 @@ export function useWizardDraft({
 						baseline: "",
 						retained: offered,
 					});
-				} else present({ ...loaded, pending: null });
+				} else {
+					// Capture the restore projection before any edit or delayed save.
+					// A later page can supply different defaults for omitted fields.
+					const original = loaded.pendingLegacyRevision;
+					const restored =
+						original &&
+						restoredLiveProjection(
+							liveRestoreBase ?? initialLive.current,
+							offered,
+						);
+					present({
+						...loaded,
+						pending: null,
+						migration:
+							original && restored
+								? {
+										legacyRevision: synchronousSha256(original),
+										legacyProjection: synchronousSha256(restored),
+										legacyReceipt: synchronousSha256(
+											canonicalJson([
+												previousLiveSlot(key),
+												JSON.parse(original).value,
+											]),
+										),
+									}
+								: undefined,
+					});
+				}
 			});
 		},
 		discard() {
@@ -655,14 +837,20 @@ export function useWizardDraft({
 						return;
 					}
 
-					// A newer working form still owns its legacy recovery record. The
-					// form just submitted can be cleared even if its original was removed.
-					if (
+					if (kind === "live" && loaded.writeKey === loaded.key) {
+						// Submitting the original leaves an independent working copy alone.
+						if (submitted(loaded.key, expectedOriginal))
+							discardWizardDraft(loaded.key);
+					} else if (
 						matchesDraft(workingKey, null) ||
 						submitted(workingKey, expectedWorking)
 					) {
+						// A newer working form still owns its legacy recovery record.
 						discardWizardDraft(workingKey);
-						if (submitted(loaded.key, expectedOriginal))
+						if (
+							(kind === "vod" || loaded.retained) &&
+							submitted(loaded.key, expectedOriginal)
+						)
 							discardWizardDraft(loaded.key);
 					}
 					if (mounted.current && active?.key === loaded.key)

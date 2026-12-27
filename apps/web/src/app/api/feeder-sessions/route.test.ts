@@ -30,6 +30,7 @@ vi.mock("@/lib/server/context", () => ({
 			feederSession: {
 				create: sessionCreate,
 				update: sessionUpdate,
+				updateMany: sessionUpdate,
 				findMany: sessionFindMany,
 				findUnique: sessionFindUnique,
 				count: sessionCount,
@@ -38,6 +39,7 @@ vi.mock("@/lib/server/context", () => ({
 			//  PR2 + SC-01: manual start binds to the exact current airing.
 			liveChannelRun: { findFirst: runFindFirst },
 			createRequest: { findFirst: receiptLookup, create: receiptCreate },
+			$queryRaw: async () => [{ generation: "g", total: 8 }],
 			$transaction: transaction,
 		},
 		credentials: { get: getCredential },
@@ -129,6 +131,7 @@ beforeEach(() => {
 	sessionCreate.mockImplementation(async ({ data }) => ({
 		id: data.id ?? SESSION_ID,
 		liveChannelId: data.liveChannelId,
+		liveChannelRunId: data.liveChannelRunId,
 		status: data.status,
 		protocol: data.protocol,
 		playbackMode: data.playbackMode,
@@ -824,16 +827,50 @@ describe("POST /api/feeder-sessions", () => {
 		expect(getCredential).toHaveBeenCalledWith(SRT_CRED_ID);
 	});
 
-	it("marks the row ERROR when enqueueing fails (recreate hint — no start action)", async () => {
+	it("retires only an unclaimed ordinary LOOP with no start job, using the same CREATED fence as the worker", async () => {
 		queueAdd.mockRejectedValueOnce(new Error("redis down"));
+		sessionFindUnique.mockResolvedValueOnce({
+			id: SESSION_ID,
+			liveChannelId: CHANNEL_ID,
+			liveChannelRunId: "run-1",
+			status: "CREATED",
+			ownerGeneration: 0,
+			ownerId: null,
+		});
+		sessionUpdate.mockResolvedValueOnce({ count: 1 });
 		const res = await POST(postRequest(rtmpBody));
 		expect(res.status).toBe(500);
+		expect(queueGetJob).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
 		expect(sessionUpdate).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { id: SESSION_ID },
+				where: expect.objectContaining({
+					id: SESSION_ID,
+					status: "CREATED",
+					ownerId: null,
+					ownerGeneration: 0,
+				}),
 				data: expect.objectContaining({ status: "ERROR" }),
 			}),
 		);
+	});
+	it("preserves an ordinary LOOP when dispatch cannot be read or the worker wins the claim race", async () => {
+		queueAdd
+			.mockRejectedValueOnce(new Error("lost ack"))
+			.mockRejectedValueOnce(new Error("lost ack"));
+		sessionFindUnique.mockResolvedValue({
+			id: SESSION_ID,
+			liveChannelId: CHANNEL_ID,
+			liveChannelRunId: "run-1",
+			status: "CREATED",
+			ownerGeneration: 0,
+			ownerId: null,
+		});
+		queueGetJob.mockRejectedValueOnce(new Error("connection dropped"));
+		expect((await POST(postRequest(rtmpBody))).status).toBe(503);
+		expect(sessionUpdate).not.toHaveBeenCalled();
+		sessionUpdate.mockResolvedValueOnce({ count: 0 });
+		expect((await POST(postRequest(rtmpBody))).status).toBe(503);
+		expect(sessionUpdate).toHaveBeenCalledTimes(1);
 	});
 });
 
@@ -954,6 +991,74 @@ describe("GET /api/feeder-sessions", () => {
 			items: { id: string; queued: boolean | null }[];
 		};
 		expect(body.items[0]?.queued).toBe(true);
+	});
+
+	it.each([
+		"LOOP",
+		"ONCE",
+	])("only attests an unclaimed %s stop with untouched worker, publisher and playback fields", async (playbackMode) => {
+		const retired = {
+			id: SESSION_ID,
+			liveChannelId: CHANNEL_ID,
+			liveChannelRunId: "r",
+			status: "STOPPED",
+			playbackMode,
+			stoppedAt: new Date(),
+			ownerGeneration: 0,
+			ownerId: null,
+			ownerHost: null,
+			ownerLeaseAt: null,
+			publisherGeneration: 0,
+			publisherClaimedAt: null,
+			publisherReleasedAt: null,
+			pid: null,
+			processGoneAt: null,
+			startedAt: null,
+			playbackDispatchedAt: null,
+			playbackReceipt: null,
+			readyAt: null,
+			committedAt: null,
+		};
+		const changes = [
+			{ ownerGeneration: 1 },
+			{ ownerGeneration: undefined },
+			{ publisherGeneration: 1 },
+			{ ownerId: "private-worker" },
+			{ pid: 12 },
+			{ playbackDispatchedAt: new Date() },
+			{ playbackMode: undefined },
+			{ playbackMode: "INVALID" },
+			{ playbackReceipt: { reason: "EOF" } },
+			{ startedAt: new Date() },
+		];
+		sessionFindMany.mockResolvedValueOnce([
+			retired,
+			...changes.map((change) => ({ ...retired, ...change })),
+		]);
+		queueGetJob.mockResolvedValue(null);
+		const response = await GET(
+			new Request(
+				`http://test/api/feeder-sessions?liveChannelId=${CHANNEL_ID}&queue=1&snapshot=1`,
+			),
+		);
+		const { items } = await response.json();
+		expect(items[0]).toMatchObject({
+			stoppedBeforeClaim: true,
+			processGoneAt: null,
+			queued: false,
+		});
+		for (const item of items.slice(1))
+			expect(item.stoppedBeforeClaim).not.toBe(true);
+		for (const field of [
+			"ownerId",
+			"ownerGeneration",
+			"ownerHost",
+			"ownerLeaseAt",
+			"publisherGeneration",
+		]) {
+			expect(sessionFindMany.mock.calls.at(-1)?.[0].select[field]).toBe(true);
+			for (const item of items) expect(item).not.toHaveProperty(field);
+		}
 	});
 
 	it("with queue=1, a session whose jobs are all settled or absent is not queued", async () => {

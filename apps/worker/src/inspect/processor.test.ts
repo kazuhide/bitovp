@@ -52,6 +52,7 @@ function setup(
 		runResults?: { code: number | null; stdout: string; stderr: string }[];
 		objectSize?: bigint | null;
 		verifyAudioCopy?: boolean;
+		slateSourceIdentity?: unknown;
 	} = {},
 ) {
 	const row = {
@@ -61,6 +62,8 @@ function setup(
 		objectKey: "masters/movie.mp4",
 		status: opts.status ?? "PENDING",
 		verifyAudioCopy: opts.verifyAudioCopy ?? false,
+		handoffKind: opts.slateSourceIdentity ? "SLATE" : "STORAGE",
+		slateSourceIdentity: opts.slateSourceIdentity,
 		probe: null,
 		bytesRead: null,
 		error: null,
@@ -124,6 +127,65 @@ beforeEach(() => {
 });
 
 describe("storage inspect processor", () => {
+	it("binds both Slate windows to the selected object, including a partial tail", async () => {
+		const version = {
+			versionId: "v1",
+			etag: "a",
+			size: INSPECT_HEAD_BYTES + 300,
+		};
+		const t = setup({
+			slateSourceIdentity: version,
+			runResults: [
+				{ code: 1, stderr: "", stdout: "" },
+				{ code: 0, stderr: "", stdout: PROBE_JSON },
+			],
+		});
+		headObject.mockResolvedValue(version);
+		getObject
+			.mockResolvedValueOnce(Readable.from([Buffer.alloc(INSPECT_HEAD_BYTES)]))
+			.mockResolvedValueOnce(Readable.from([Buffer.alloc(300)]));
+		expect(
+			await t.process({ storageInspectionId: INSPECTION_ID }),
+		).toMatchObject({ status: "FINISHED" });
+		expect(getObject).toHaveBeenCalledTimes(2);
+		for (const [args] of getObject.mock.calls)
+			expect(args).toMatchObject({ expect: version, expectSize: version.size });
+		expect(getObject).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				range: { start: INSPECT_HEAD_BYTES, end: version.size - 1 },
+			}),
+		);
+		expect(t.updates.at(-1)).toMatchObject({ sourceIdentity: version });
+	});
+	it.each([
+		"unversioned",
+		"overwritten",
+		"during-read",
+		"truncated",
+	])("refuses Slate with %s media", async (mode) => {
+		const version = { versionId: "v1", size: 1024 * 1024 };
+		const t = setup({ slateSourceIdentity: version });
+		const replacement = { ...version, versionId: "v2" };
+		headObject.mockResolvedValue(
+			mode === "unversioned"
+				? { size: version.size }
+				: mode === "truncated"
+					? version
+					: replacement,
+		);
+		if (mode === "during-read") headObject.mockResolvedValueOnce(version);
+		if (mode === "truncated")
+			getObject.mockResolvedValueOnce(Readable.from([Buffer.alloc(30)]));
+		expect(
+			await t.process({ storageInspectionId: INSPECTION_ID }),
+		).toMatchObject({ status: "ERROR" });
+		expect(t.updates.at(-1)).toMatchObject({
+			handoffFailure: "SLATE_SOURCE_UNVERIFIED",
+		});
+		expect(getObject).toHaveBeenCalledTimes(
+			mode === "during-read" || mode === "truncated" ? 1 : 0,
+		);
+	});
 	it("pins both probe windows to the same storage version for an audio copy inspection", async () => {
 		const identity = {
 			etag: '"recorded"',

@@ -352,6 +352,12 @@ describe("CompareClient", () => {
 				results: JOB_A.results.map((r) => ({
 					...r,
 					preview: { url: "/api/media/sdr" },
+					comparison: {
+						version: 2 as const,
+						clock: null,
+						reference: null,
+						pairs: {},
+					},
 				})),
 			};
 			const hdr = hdrJob({
@@ -359,6 +365,12 @@ describe("CompareClient", () => {
 				results: JOB_B.results.map((r) => ({
 					...r,
 					preview: { url: "/api/media/hdr" },
+					comparison: {
+						version: 2 as const,
+						clock: null,
+						reference: null,
+						pairs: {},
+					},
 				})),
 			});
 			searchParams = new URLSearchParams({ jobs: `${sdr.id},${hdr.id}` });
@@ -504,6 +516,12 @@ describe("CompareClient", () => {
 			results: JOB_A.results.map((r) => ({
 				...r,
 				preview: { url: "/api/media/low" },
+				comparison: {
+					version: 2 as const,
+					clock: null,
+					reference: null,
+					pairs: {},
+				},
 			})),
 		};
 		const b = {
@@ -511,6 +529,12 @@ describe("CompareClient", () => {
 			results: JOB_B.results.map((r) => ({
 				...r,
 				preview: { url: "/api/media/high" },
+				comparison: {
+					version: 2 as const,
+					clock: null,
+					reference: null,
+					pairs: {},
+				},
 			})),
 		};
 		searchParams = new URLSearchParams({ jobs: `${a.id},${b.id}` });

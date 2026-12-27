@@ -74,8 +74,8 @@ describe("storage mirror controls", () => {
 		expect(toggle).toBeChecked();
 		const sharedPathText =
 			locale === "ja"
-				? /主出力と同じパス・公開設定/
-				: /primary paths and public-read setting/;
+				? /元のパスに複製.*非公開.*継承/
+				: /original paths.*choose private access or inherit/;
 		expect(screen.queryByText(sharedPathText)).not.toBeInTheDocument();
 		await userEvent.click(
 			screen.getByRole("button", {
@@ -130,6 +130,7 @@ describe("storage mirror bucket browser (row #327)", () => {
 			bucket: "mirror-bucket",
 		});
 		expect(screen.getByLabelText("バケット")).toHaveValue("mirror-bucket");
+		expect(screen.getByLabelText("S3 複製先の公開設定")).toHaveValue("");
 	});
 
 	it("shows no 参照 for Azure, which has no browse API", async () => {

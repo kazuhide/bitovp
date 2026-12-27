@@ -7,6 +7,7 @@ import {
 import { describe, expect, it } from "vitest";
 import type { Check, VerificationReport } from "./engine";
 import type { LiveCleanupSeal } from "./live-cleanup-seal";
+import { verifiedExecution } from "./live-execution-fixture";
 import { outcomeFromLiveResult } from "./runner";
 
 /**
@@ -191,6 +192,7 @@ describe("outcomeFromLiveResult", () => {
 		const out = outcomeFromLiveResult(
 			{
 				report: reportOf({ PASS: 13, WARN: 0, FAIL: 0, SKIP: 5 }),
+				cleanup: verifiedExecution("live-rtmp-simple").cleanup,
 				evidence: EVIDENCE,
 			},
 			{ scenario: "live-rtmp-simple" },
@@ -210,11 +212,24 @@ describe("outcomeFromLiveResult", () => {
 		]);
 	});
 
+	it("keeps a legacy, complete tuple without the execution proof out of PASS", () => {
+		const result = outcomeFromLiveResult(
+			{
+				report: reportOf({ PASS: 1, WARN: 0, FAIL: 0, SKIP: 0 }),
+				evidence: EVIDENCE,
+			},
+			{ scenario: "live-rtmp-simple" },
+			"live-rtmp-simple",
+		);
+		expect(result.verdict).toBe("INVALID");
+		expect(result.reason).toContain("UNKNOWN");
+	});
 	it("reports WARN when anything warned, still with the counts", () => {
 		const out = outcomeFromLiveResult(
 			{
 				report: reportOf({ PASS: 9, WARN: 2, FAIL: 0, SKIP: 1 }),
-				evidence: EVIDENCE,
+				evidence: [leg({ scenario: "s" })],
+				cleanup: verifiedExecution("s").cleanup,
 			},
 			{ scenario: "s" },
 			"s",
@@ -233,6 +248,7 @@ describe("outcomeFromLiveResult", () => {
 					check("live:edge:hls:origin", "PASS", "two advancing edge probes"),
 				]),
 				evidence,
+				cleanup: verifiedExecution("live-akamai-msl-ts").cleanup,
 			},
 			{ scenario: "live-akamai-msl-ts" },
 			"live-akamai-msl-ts",
@@ -438,7 +454,7 @@ describe("outcomeFromLiveResult", () => {
 		const out = outcomeFromLiveResult(
 			{
 				report: reportOf({ PASS: 13, WARN: 0, FAIL: 0, SKIP: 5 }),
-				cleanup: seal(true),
+				cleanup: verifiedExecution("live-rtmp-simple").cleanup,
 				evidence: EVIDENCE,
 			},
 			{ scenario: "live-rtmp-simple" },

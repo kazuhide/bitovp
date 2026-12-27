@@ -293,6 +293,91 @@ it("preserves source hydration and manual edits, and refuses an edit draft from 
 	fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
 	expect(screen.getByLabelText(/job name/i)).toHaveValue("Edited copy");
 });
+it("keeps saved Live drafts untouched when restore and autosave are paused", async () => {
+	const key = draftKey(["org", "user"], "live", "new");
+	const old = writeWizardDraft(
+		key,
+		"live",
+		{ ...DEFAULT_LIVE_WIZARD_STATE, name: "Stored" },
+		3,
+	);
+	renderWithQuery(<LiveWizard draftsPaused />);
+	const name = await screen.findByRole("textbox", { name: /channel name/i });
+	fireEvent.change(name, { target: { value: "Transient edit" } });
+	expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+	expect(localStorage.getItem(key)).toBe(old);
+});
+it("requires a fresh answer when a released Live draft supplies no S3 mirror intent", async () => {
+	const legacy = 'bitovp.wizard-draft:["org","user","live","new"]';
+	const output = {
+		...DEFAULT_LIVE_WIZARD_STATE.output,
+		credentialId,
+		bucket: "main",
+		basePath: "synthetic",
+		publicRead: true,
+	};
+	localStorage.setItem(
+		legacy,
+		JSON.stringify({
+			version: 2,
+			kind: "live",
+			savedAt: Date.now(),
+			step: 3,
+			renditionSettings: "complete",
+			advancedOptions: "complete",
+			value: {
+				name: "Legacy",
+				accountId,
+				inputKind: "RTMP",
+				output,
+				mirror: { ...output, bucket: "old-mirror" },
+			},
+		}),
+	);
+	renderWithQuery(<LiveWizard />);
+	fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	const select = await screen.findByLabelText("S3 mirror access");
+	expect(select).toHaveValue("");
+	fireEvent.click(screen.getByRole("button", { name: /^2\. Sources$/i }));
+	fireEvent.change(screen.getByLabelText(/^Stream key$/i), {
+		target: { value: "reentered" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: /^8\. Review$/i }));
+	expect(
+		screen.getByRole("button", { name: /^Create live channel$/i }),
+	).toBeDisabled();
+	expect(
+		screen.queryByRole("button", { name: /save as template/i }),
+	).toBeNull();
+	expect(apiFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(
+		false,
+	);
+	fireEvent.click(screen.getByRole("button", { name: /^4\. Output$/i }));
+	fireEvent.change(screen.getByLabelText("S3 mirror access"), {
+		target: { value: "INHERIT" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: /^8\. Review$/i }));
+	const submit = screen.getByRole("button", { name: /^Create live channel$/i });
+	expect(submit).toBeDisabled();
+	const confirmation = await screen.findByRole("checkbox", {
+		name: /confirm public read/i,
+	});
+	fireEvent.click(confirmation);
+	await waitFor(() => expect(submit).toBeEnabled());
+	fireEvent.click(submit);
+	await waitFor(() =>
+		expect(
+			apiFetch.mock.calls.some(([, init]) => init?.method === "POST"),
+		).toBe(true),
+	);
+	const sent = apiFetch.mock.calls.find(
+		([url, init]) => url === "/api/live-channels" && init?.method === "POST",
+	);
+	expect(JSON.parse(sent?.[1].body)).toMatchObject({
+		mode: "confirmPublicLiveMirrors",
+		request: { plan: { deliveryMirrors: [{ outputKey: "mirror-1" }] } },
+	});
+});
 it.each([
 	"same draft",
 	"sibling edit",

@@ -2557,9 +2557,30 @@ export const ja = {
 	},
 	/* Live-specific step names follow operator tasks without renaming the shared VOD labels. */
 	liveMirror: {
+		privateConflict:
+			"非公開の複製先に公開の書き込みもあります。複製元の公開設定か複製先を変更してください。",
+		accessOverlap:
+			"公開設定の異なる出力が同じ S3 オブジェクトに書き込む可能性があります。パスを分けるか公開設定をそろえてください。",
+		unresolved: "複製先を確認できません。出力先の設定を確認してください。",
 		title: "ストレージ同時出力",
 		enable: "ストレージにも同時出力する",
-		help: "主出力と同じパス・公開設定でセグメントとマニフェストを複製します。MP4アーカイブの公開設定は別です。",
+		help: "セグメントとマニフェストを元のパスに複製します。S3 の複製先ごとに非公開か複製元の公開設定の継承を選べます。",
+		access: "S3 複製先の公開設定",
+		choose: "公開設定を選択",
+		private: "非公開",
+		inherit: "各複製元の設定を継承",
+		confirmTarget: "出力先を確認",
+		effective: "適用される設定　{access}",
+		review: "{keys} の出力先と公開設定を確認してください。",
+		invalidDraft:
+			"保存した複製先に欠落またはキーの重複があります。複製先をすべて設定し直してください。",
+		restart: "複製先をリセット",
+		details: "出力先ごとの S3 公開設定",
+		copy: "複製",
+		direct: "直接",
+		confirm: "表示された S3 複製先への公開書き込みを確認しました。",
+		paused:
+			"Live 下書きの復元と自動保存は一時停止中です。保存済みの下書きは保持されます。",
 		unsupported:
 			"複製先にはS3などのストレージを選択してください。MSLや配信サーバーは指定できません。",
 		sameDestination:
@@ -3305,6 +3326,10 @@ export const ja = {
 		presetRole: "プリセットの用途",
 	},
 	inspect: {
+		undelivered: "検査は実行されませんでした。再検査で新しく依頼できます。",
+		versionUnavailable:
+			"素材の版を確認できません。読取権限とバージョン管理を確認してください。",
+		queueUnconfirmed: "キューの応答を待っています。元の受付の状態を確認中です…",
 		requesting: "検査を要求しています…",
 		probing: "解析中:ファイルの先頭を、読み取り上限まで取得しています…",
 		container: "コンテナ",
@@ -5336,6 +5361,9 @@ export const ja = {
 		sourceFile: "素材ファイル",
 		sourceFileHelp:
 			"映像ストリームがストリーム位置 0 にあり、ライブ配信とコーデック・解像度・フレームレートが一致し、音声ストリーム数・サンプルレート・チャンネル数も同じ動画ファイル。JPG・PNG の静止画も登録できます(無音で、黒背景に収めて表示され、差し込み時に表示時間の指定が必要です)。Bitmovin は差し込み実行時までこれを検査しないため、ここでチェックします。",
+		checkAgain: "再確認",
+		undelivered: "検査が届きませんでした。再確認で新しい検査を開始します。",
+		recheckRequired: "登録する素材をもう一度確認してください。",
 		checkCompatibility: "互換性を確認",
 		checking: "確認中…",
 		registerNeedsCheck: "先に互換性チェックを実行してください。",

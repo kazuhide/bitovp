@@ -13,7 +13,7 @@ export type ComparisonMedia = {
 	endSeconds?: number;
 };
 export type ComparisonClock =
-	| { kind: "frame"; fps: number; max: number }
+	| { kind: "frame"; fps: number; max: number; startSeconds: number }
 	| { kind: "time"; timestamps: number[] };
 
 const control =
@@ -25,7 +25,8 @@ const NATIVE_SEEK_TOLERANCE_SECONDS = 0.005;
 /** Shared decoder lifecycle; each metric supplies its own clock and measured scores. */
 export function MeasuredMediaComparison({
 	candidates,
-	clock,
+	clock: baseClock,
+	frameSelection,
 	metric,
 	initialIds,
 	unavailableReason,
@@ -34,6 +35,10 @@ export function MeasuredMediaComparison({
 }: {
 	candidates: ComparisonMedia[];
 	clock: ComparisonClock | null;
+	frameSelection?: (ids: [string, string]) => {
+		clock: ComparisonClock | null;
+		note?: string;
+	};
 	metric: "VMAF" | "CAMBI";
 	initialIds?: [string, string];
 	unavailableReason: string;
@@ -44,7 +49,8 @@ export function MeasuredMediaComparison({
 	}) => ReactNode;
 }) {
 	const { t } = useT();
-	const available = clock !== null && candidates.length > 0;
+	const available =
+		(baseClock !== null || !!frameSelection) && candidates.length > 0;
 	const [localOpen, setLocalOpen] = useState(false);
 	const preview = useContext(QualityMetricPreviewContext);
 	const { open: openIntent, setOpen } = preview ?? {
@@ -55,6 +61,8 @@ export function MeasuredMediaComparison({
 	const [chosenIds, setIds] = useState<[string, string] | null>(null);
 	const ids: [string, string] = chosenIds ??
 		initialIds ?? [candidates[0]?.id ?? "", candidates[1]?.id ?? ""];
+	const policy = frameSelection?.(ids);
+	const clock = policy ? policy.clock : baseClock;
 	const [position, setPosition] = useState(0);
 	const [draft, setDraft] = useState<string | null>(null);
 	const [playing, setPlaying] = useState(false);
@@ -192,7 +200,9 @@ export function MeasuredMediaComparison({
 		clock?.kind !== "time" ||
 		selection.every((item) => origins.current.has(item.id));
 	const secondsAt = (value: number) =>
-		clock?.kind === "frame" ? (value + 0.5) / clock.fps : value;
+		clock?.kind === "frame"
+			? clock.startSeconds + (value + 0.5) / clock.fps
+			: value;
 	const previous =
 		clock?.kind === "time"
 			? clock.timestamps.filter((time) => time < position - 1e-9).at(-1)
@@ -216,7 +226,9 @@ export function MeasuredMediaComparison({
 			max,
 			Math.max(
 				0,
-				clock.kind === "frame" ? Math.floor(seconds * clock.fps) : seconds,
+				clock.kind === "frame"
+					? Math.floor((seconds - clock.startSeconds) * clock.fps)
+					: seconds,
 			),
 		);
 		pending.current = value;
@@ -235,6 +247,7 @@ export function MeasuredMediaComparison({
 		setPlaying(false);
 	}
 	function seek(value: number) {
+		if (!clock) return;
 		setDraft(null);
 		if (
 			!Number.isFinite(value) ||
@@ -314,6 +327,14 @@ export function MeasuredMediaComparison({
 										for (const [id, video] of videos.current)
 											seekTime(id, video, 0);
 									}
+									if (frameSelection) {
+										pending.current = 0;
+										setPosition(0);
+										setDraft(null);
+										for (const video of videos.current.values())
+											if (video.readyState >= 1)
+												video.currentTime = secondsAt(0);
+									}
 									const id = event.target.value;
 									setReady((old) => ({ ...old, [id]: false }));
 									setIds(slot === 0 ? [id, ids[1]] : [ids[0], id]);
@@ -338,7 +359,37 @@ export function MeasuredMediaComparison({
 					<p className="text-xs text-zinc-400">{unavailableReason}</p>
 				)}
 			</div>
-			{open && available ? (
+			{policy?.note && available ? (
+				<p className="text-xs text-zinc-400" role="status">
+					{policy.note}
+				</p>
+			) : null}
+			{open && available && !clock ? (
+				<section
+					aria-label={t("qc.previewOpen")}
+					className="grid gap-3 md:grid-cols-2"
+				>
+					{selection.map((candidate) => (
+						<figure key={"single:" + candidate.id} className="min-w-0">
+							<video
+								controls
+								muted
+								playsInline
+								preload="metadata"
+								className="aspect-video w-full bg-black object-contain"
+								aria-label={candidate.label}
+								src={candidate.url}
+								onError={() => fail()}
+							/>
+							<figcaption className="mt-1 text-xs text-zinc-400">
+								{candidate.label}
+							</figcaption>
+						</figure>
+					))}
+					{error ? <p role="alert">{t("qc.previewFailed")}</p> : null}
+				</section>
+			) : null}
+			{open && available && clock ? (
 				<section
 					aria-label={t("qc.previewOpen")}
 					className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950 p-3"
@@ -485,7 +536,7 @@ export function MeasuredMediaComparison({
 								? t("qc.previewTiming", {
 										frame: position,
 										fps: Number(clock.fps.toFixed(4)),
-										seconds: (position / clock.fps).toFixed(3),
+										seconds: secondsAt(position).toFixed(3),
 									})
 								: t("banding.previewTiming", { seconds: position.toFixed(3) })}
 						</span>
@@ -513,7 +564,7 @@ export function MeasuredMediaComparison({
 				</section>
 			) : null}
 			{renderChart({
-				selectedPosition: open ? position : undefined,
+				selectedPosition: open && clock ? position : undefined,
 				onPositionSelect: seek,
 			})}
 		</div>

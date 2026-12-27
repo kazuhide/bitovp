@@ -350,7 +350,9 @@ it("waits for the draft lock, ignores a second switch and preserves the generate
 	const lock = vi.spyOn(navigator.locks, "request").mockImplementationOnce(
 		((scope: string, apply: () => void) =>
 			new Promise<void>((resolve) => {
-				expect(scope).toBe(key("preset:moq"));
+				expect(scope).toBe(
+					'bitovp.wizard-draft:["org","user","live","preset:moq"]',
+				);
 				resume = () => {
 					apply();
 					resolve();
@@ -396,6 +398,79 @@ it("allows a fresh working copy without replacing the saved target", async () =>
 	expect(
 		readWizardDraft(`${key("preset:moq")}:working`, "live")?.value.name,
 	).toBe("Working copy");
+	noSubmission();
+});
+
+it("keeps a separate working draft when restoring a newer pre-upgrade Live original", async () => {
+	const target = key("preset:moq");
+	const previous = target.replace("wizard-draft:v4:", "wizard-draft:");
+	const working = `${target}:working`;
+	function original(name: string) {
+		localStorage.setItem(
+			previous,
+			JSON.stringify({
+				version: 2,
+				kind: "live",
+				savedAt: Date.now(),
+				step: 0,
+				renditionSettings: "complete",
+				advancedOptions: "complete",
+				value: { name, inputKind: "RTMP" },
+			}),
+		);
+	}
+	original("Initial");
+	const view = renderWithQuery(<LiveWizard />);
+	await screen.findByRole("option", { name: "Account" });
+	change("lw-preset", "moq");
+	await selected("moq");
+	fireEvent.click(await screen.findByRole("button", { name: "Start fresh" }));
+	change("lw-name", "Working copy");
+	await waitFor(() =>
+		expect(readWizardDraft(working, "live")?.value.name).toBe("Working copy"),
+	);
+	view.unmount();
+	const saved = localStorage.getItem(working);
+	// Equal timestamps deliberately favor the working copy.
+	await waitFor(() =>
+		expect(JSON.parse(saved ?? "{}").savedAt).toBeLessThan(Date.now()),
+	);
+	original("New original");
+	renderWithQuery(<LiveWizard initialPreset="moq" />);
+	fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+	expect(document.getElementById("lw-name")).toHaveValue("New original");
+	await waitFor(() =>
+		expect(localStorage.getItem(target)).toContain("New original"),
+	);
+	expect(localStorage.getItem(working)).toBe(saved);
+	noSubmission();
+});
+
+it("protects the unselected working draft when discarding a newer Live original", async () => {
+	const target = key("preset:moq");
+	const working = `${target}:working`;
+	const preset = newLiveState("moq");
+	const saved = writeWizardDraft(
+		working,
+		"live",
+		{ ...preset, name: "Working" },
+		0,
+		undefined,
+		Date.now() - 1000,
+	);
+	writeWizardDraft(target, "live", { ...preset, name: "Original" }, 0);
+	renderWithQuery(<LiveWizard />);
+	await screen.findByRole("option", { name: "Account" });
+	change("lw-preset", "moq");
+	await selected("moq");
+	await screen.findByRole("button", { name: "Restore" });
+	expect(screen.queryByRole("button", { name: "Start fresh" })).toBeNull();
+	step("Discard");
+	change("lw-name", "Fresh");
+	await waitFor(() =>
+		expect(readWizardDraft(target, "live")?.value.name).toBe("Fresh"),
+	);
+	expect(localStorage.getItem(working)).toBe(saved);
 	noSubmission();
 });
 

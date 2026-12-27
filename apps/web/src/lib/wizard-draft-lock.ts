@@ -1,8 +1,13 @@
+import { previousLiveSlot } from "./wizard-draft";
+
 /** Serialize the localStorage comparison and its write across same-origin tabs. */
 export function withWizardDraftLock(key: string, apply: () => void) {
+	// The previous Live client coordinates both slots on its original key.
+	// A v4 editor must hold that same lock while migrating either slot.
+	const scope = previousLiveSlot(key) ?? key;
 	try {
 		if (navigator.locks) {
-			return navigator.locks.request(key, apply).catch(() => {});
+			return navigator.locks.request(scope, apply).catch(() => {});
 		}
 		// Web Locks require HTTPS. An IndexedDB readwrite transaction gives a
 		// plain HTTP installation the same cross-tab exclusion without storing form data.
@@ -21,7 +26,7 @@ export function withWizardDraftLock(key: string, apply: () => void) {
 					if (blocked) return;
 					const tx = db.transaction("access", "readwrite");
 					tx.oncomplete = tx.onabort = () => resolve();
-					tx.objectStore("access").get(key).onsuccess = apply;
+					tx.objectStore("access").get(scope).onsuccess = apply;
 				} catch {
 					resolve();
 				} finally {

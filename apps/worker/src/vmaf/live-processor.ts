@@ -50,6 +50,7 @@ import type { EmitProductEvent } from "../notify/emitter";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { ResetRowDeleted, whileRowExists } from "../reset/row-liveness";
 import type { DownloadProvenance } from "./download";
+import { verifiedFileIdentity } from "./file-identity";
 import { type Geometry, geometryFromProbe } from "./geometry";
 import {
 	type CaptureDeps,
@@ -68,6 +69,7 @@ import {
 	type LocalResourcePlan,
 	resourceVideoFromProbe,
 } from "./resource-plan";
+import { rowEvidence } from "./row-evidence";
 import {
 	extractStats,
 	type FrameStats,
@@ -944,6 +946,7 @@ function createLiveVmafProcessorRun(
 	/** Scores ONE rendition end-to-end; throws on any ffmpeg failure. */
 	async function scoreTarget(args: {
 		vmafJobId: string;
+		scoringVersion: number;
 		plan: LiveChannelPlan;
 		model: string;
 		target: LiveCaptureTarget;
@@ -1164,14 +1167,21 @@ function createLiveVmafProcessorRun(
 				}
 			}
 
-			const pair = args.resourceSession
-				? {
-						reference: await probeResource(alignedRefPath),
-						distorted: await probeResource(clip.clipPath),
-						model: args.model,
-						outputFps: fps,
-					}
+			const referenceProbe = args.resourceSession
+				? await probeResource(alignedRefPath)
 				: undefined;
+			const distortedProbe = args.resourceSession
+				? await probeResource(clip.clipPath)
+				: undefined;
+			const pair =
+				referenceProbe !== undefined && distortedProbe !== undefined
+					? {
+							reference: resourceVideoFromProbe(referenceProbe),
+							distorted: resourceVideoFromProbe(distortedProbe),
+							model: args.model,
+							outputFps: fps,
+						}
+					: undefined;
 			const modelPath = deps.resolveModelPath?.(args.model);
 			const optionsFor = (
 				allocation?: LocalResourcePlan,
@@ -1352,6 +1362,11 @@ function createLiveVmafProcessorRun(
 						...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
 					};
 					pooled.live = live;
+					// An aligned spool is the actual scoring input, distinct from the original
+					// feeder object. Never imply version pinning from a local hash alone.
+					const alignedReference = await verifiedFileIdentity(
+						alignedRefPath,
+					).catch(() => null);
 
 					const framesGzip = gzipSync(
 						Buffer.from(JSON.stringify(parsed.frames)),
@@ -1384,12 +1399,21 @@ function createLiveVmafProcessorRun(
 							provenance: {
 								/**
 								 * WHICH window this row was captured over.
-								 * Identical across every
-								 * rendition of the job, so a multi-rendition set is provably one
-								 * comparable window rather than a per-target drift.
+								 * The intended window is shared. Actual selected coverage can differ.
 								 */
+								rowEvidence: rowEvidence({
+									geometry: { ...args.referenceGeometry, fps },
+									model: args.model,
+									scoringVersion: args.scoringVersion,
+									stride,
+									frames: parsed.inferredFrameNumbers ? [] : parsed.frames,
+									referenceProbe,
+									distortedProbe,
+									liveFrameCount: distortedFrames,
+								}),
 								captureWindow: window,
 								reference: args.sourceProvenance,
+								alignedReference,
 								referenceSource: args.referenceSource,
 								distorted: {
 									bucket: source.bucket,
@@ -1450,7 +1474,7 @@ function createLiveVmafProcessorRun(
 		]);
 		if (probe.code !== 0)
 			throw new Error("Cannot probe quality measurement input");
-		return resourceVideoFromProbe(probe.stdout);
+		return probe.stdout;
 	}
 
 	async function run(vmafJobId: string): Promise<LiveVmafResult> {
@@ -1872,6 +1896,7 @@ function createLiveVmafProcessorRun(
 							const window = await scoreTarget({
 								vmafJobId,
 								plan,
+								scoringVersion: row.scoringVersion,
 								model: row.model,
 								target,
 								sourceStats,

@@ -1,4 +1,5 @@
 import { feederProcessMayBeAlive } from "@bitovp/core";
+import type { ExecutionProof } from "./live-execution";
 
 /**
  * The durable Live cleanup seal
@@ -50,6 +51,7 @@ export type SealElement = {
 
 /** The durable seal, as it rides onto the live scenario outcome. */
 export type LiveCleanupSeal = {
+	execution?: ExecutionProof;
 	channelId: string;
 	/**
 	 * The airing (LiveChannelRun.id) and the provider encoding the channel

@@ -320,6 +320,8 @@ model SlateNormalization {
   credentialId        String                   @db.Uuid
   bucket              String
   sourceKey           String
+  /// Exact receipt and checked version for newly accepted Slate files.
+  inspectionReceipt   Json?
   status              SlateNormalizationStatus @default(QUEUED)
   /// The ingest attributes the file was matched to (`SlateNormalizationTarget`), once known.
   target              Json?

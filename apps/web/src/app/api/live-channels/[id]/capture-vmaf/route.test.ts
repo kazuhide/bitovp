@@ -5,6 +5,7 @@ const feederFindFirst = vi.fn();
 const runFindFirst = vi.fn();
 const vmafCreate = vi.fn();
 const vmafUpdate = vi.fn();
+const vmafRead = vi.fn();
 const queueAdd = vi.fn();
 const listObjects = vi.fn();
 const locks = vi.fn();
@@ -39,7 +40,7 @@ vi.mock("@/lib/server/context", () => ({
 			liveChannel: { findUnique: channelFindUnique },
 			liveChannelRun: { findFirst: runFindFirst },
 			feederSession: { findFirst: feederFindFirst },
-			vmafJob: { create: vmafCreate, update: vmafUpdate },
+			vmafJob: { create: vmafCreate, findUnique: vmafRead, update: vmafUpdate },
 		},
 	}),
 }));
@@ -431,6 +432,7 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 			expect.objectContaining({
 				data: expect.objectContaining({
 					mode: "LIVE",
+					handoffKind: "LIVE_VMAF",
 					status: "PENDING",
 					// review-284 m4: the run on air is PINNED so a re-air between
 					// queue and processing cannot swap the subtree under the job.
@@ -790,16 +792,35 @@ describe("POST /api/live-channels/[id]/capture-vmaf", () => {
 		expect((await postCapture({ windowSeconds: 9999 })).status).toBe(400);
 	});
 
-	it("marks the job ERROR and 500s when the enqueue fails", async () => {
+	it.each([
+		"PENDING",
+		"RUNNING",
+		"FINISHED",
+		"ERROR",
+		"unreadable",
+	])("preserves %s and the accepted id when only the Redis acknowledgement is lost", async (state) => {
 		queueAdd.mockRejectedValueOnce(new Error("redis down"));
-		const res = await postCapture();
-		expect(res.status).toBe(500);
-		expect(vmafUpdate).toHaveBeenCalledWith(
+		if (state === "unreadable")
+			vmafRead.mockRejectedValueOnce(new Error("database down"));
+		else vmafRead.mockResolvedValueOnce({ status: state });
+		const response = await postCapture();
+		const uncertain = state === "PENDING" || state === "unreadable";
+		expect(response.status).toBe(uncertain ? 202 : 200);
+		expect(await response.json()).toMatchObject({
+			id: VMAF_JOB_ID,
+			mode: "LIVE",
+			windowSeconds: 120,
+			status: uncertain ? "PENDING" : state,
+			...(uncertain && { code: "QUEUE_ACK_UNCONFIRMED" }),
+		});
+		expect(vmafRead).toHaveBeenCalledWith(
 			expect.objectContaining({
-				where: { id: VMAF_JOB_ID },
-				data: expect.objectContaining({ status: "ERROR" }),
+				where: expect.objectContaining({ id: VMAF_JOB_ID }),
 			}),
 		);
+		expect(vmafUpdate).not.toHaveBeenCalled();
+		expect(vmafCreate).toHaveBeenCalledOnce();
+		expect(queueAdd).toHaveBeenCalledOnce();
 	});
 });
 

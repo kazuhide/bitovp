@@ -1,6 +1,6 @@
 "use client";
 
-import type { CredentialSummaryWire } from "@bitovp/core";
+import type { CredentialSummaryWire, LiveMirrorWrite } from "@bitovp/core";
 import { Button } from "@/components/ui/button";
 import { HelpOverlay } from "@/components/ui/help-overlay";
 import { useT } from "@/lib/i18n/context";
@@ -11,10 +11,12 @@ import { LiveMirrorSection } from "./mirror-section";
 
 export function LiveMirrorListSection({
 	state,
+	writes,
 	credentials,
 	onPatch,
 }: {
 	state: LiveWizardState;
+	writes?: LiveMirrorWrite[];
 	credentials: Pick<CredentialSummaryWire, "id" | "label" | "provider">[];
 	onPatch: (patch: Partial<LiveWizardState>) => void;
 }) {
@@ -30,7 +32,7 @@ export function LiveMirrorListSection({
 						: t("wizardGuide.optional", { name: title })}
 					<HelpOverlay labelFor={title}>{t("liveMirror.help")}</HelpOverlay>
 				</h3>
-				{!count && (
+				{!count && !state.invalidMirrorDraft && (
 					<Button
 						variant="ghost"
 						size="sm"
@@ -40,10 +42,25 @@ export function LiveMirrorListSection({
 					</Button>
 				)}
 			</div>
+			{state.invalidMirrorDraft && (
+				<div role="alert" className="space-y-2 text-amber-300 text-sm">
+					<p>{t("liveMirror.invalidDraft")}</p>
+					<Button
+						size="sm"
+						variant="secondary"
+						onClick={() => onPatch({ invalidMirrorDraft: undefined })}
+					>
+						{t("liveMirror.restart")}
+					</Button>
+				</div>
+			)}
 			{state.mirror && (
 				<LiveMirrorSection
 					title={t("liveOutputs.mirrorNumber", { number: 1 })}
-					onRemove={() => onPatch({ mirror: undefined })}
+					onRemove={() => onPatch({ mirror: undefined, mirrorKey: undefined })}
+					writes={writes?.filter(
+						(w) => w.key === (state.mirrorKey ?? "mirror-1"),
+					)}
 					state={state}
 					credentials={credentials}
 					onPatch={onPatch}
@@ -67,6 +84,7 @@ export function LiveMirrorListSection({
 							state={{
 								...state,
 								mirror: entry.output,
+								mirrorKey: entry.key,
 								additionalMirrors: undefined,
 							}}
 							credentials={credentials}
@@ -74,6 +92,7 @@ export function LiveMirrorListSection({
 							title={t("liveOutputs.mirrorNumber", {
 								number: index + (state.mirror ? 2 : 1),
 							})}
+							writes={writes?.filter((w) => w.key === entry.key)}
 							disableRemoval={referenced}
 							onRemove={remove}
 							onPatch={(patch) => {

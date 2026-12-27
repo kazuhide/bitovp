@@ -441,6 +441,8 @@ export type LiveWizardState = {
 		explicitPrivateAcl?: boolean;
 		/** The delivery copy may be more restrictive than the primary. */
 		privateS3Mirror?: boolean;
+		/** Form-only. Never serialized in the submitted Live plan. */
+		mirrorReview?: "required" | "confirmed";
 		/** Storage presets only. Resolve against the currently selected provider. */
 		privateOnS3?: boolean;
 		kind:
@@ -497,6 +499,7 @@ export type LiveWizardState = {
 	 */
 	mirror?: LiveWizardState["output"];
 	mirrorKey?: string;
+	invalidMirrorDraft?: boolean;
 	additionalMirrors?: { key: string; output: LiveWizardState["output"] }[];
 	/** Imported resource order is independent of mirror-reference order. */
 	outputOrder?: string[];

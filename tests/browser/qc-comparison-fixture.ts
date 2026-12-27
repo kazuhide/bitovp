@@ -116,6 +116,19 @@ function result(
 					binWidth: (max - min) / bins.length,
 					bins,
 				},
+		comparison: {
+			version: 2 as const,
+			reference: { width: 160, height: 90 },
+			clock: { fps: FPS, startSeconds: 0, frameCount: FRAME_COUNT },
+			pairs: Object.fromEntries(
+				["main", "flat", "sparse", "unknown", "primary", "secondary"].map(
+					(key) => [
+						key,
+						{ sync: true, rank: false, reason: "SAMPLES" as const },
+					],
+				),
+			),
+		},
 		preview: { url: `/api/qc-browser-fixture/${jobId}/${id}.mp4` },
 	};
 }
@@ -1134,13 +1147,34 @@ export async function verifyQcComparisonBrowser(
 			name: "Selected frame",
 			exact: true,
 		});
-		await frame.fill("30");
+		// Validate the frame actually presented, as well as the target seek time.
+		await page.locator("video").evaluateAll((videos) => {
+			for (const element of videos) {
+				if (!(element instanceof HTMLVideoElement))
+					throw new Error("Missing player");
+				const record: VideoFrameRequestCallback = (_, frame) => {
+					element.dataset.presented = String(Math.round(frame.mediaTime * 30));
+					if (frame.mediaTime < 1) element.requestVideoFrameCallback(record);
+				};
+				element.requestVideoFrameCallback(record);
+			}
+		});
+		await frame.fill("48");
 		await frame.press("Tab");
-		await expect(frame).toHaveValue("30");
+		await expect(frame).toHaveValue("48");
+		await expect
+			.poll(() =>
+				page
+					.locator("video")
+					.evaluateAll((videos) =>
+						videos.map((v) => v.getAttribute("data-presented")),
+					),
+			)
+			.toEqual(["48", "48"]);
 		await expect
 			.poll(async () =>
 				(await videoState(page)).every(
-					(video) => Math.abs(video.time - 30.5 / FPS) < 0.04,
+					(video) => Math.abs(video.time - 48.5 / FPS) < 0.003,
 				),
 			)
 			.toBe(true);
@@ -1153,7 +1187,7 @@ export async function verifyQcComparisonBrowser(
 				const videos = await videoState(page);
 				return (
 					videos.every(
-						(video) => !video.paused && video.time > 30.5 / FPS + 0.2,
+						(video) => !video.paused && video.time > 48.5 / FPS + 0.2,
 					) && Math.abs((videos[0]?.time ?? 0) - (videos[1]?.time ?? 0)) < 0.15
 				);
 			})

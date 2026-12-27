@@ -50,6 +50,7 @@ const BASE = `/api/live-channels/${CHANNEL_ID}/insertable-content`;
 
 const OK_VERDICT = {
 	status: "DONE",
+	inspectionId: "insp-1",
 	verdict: "OK",
 	compared: ["resolution", "frame rate", "audio sample rate"],
 	notComparable: [
@@ -218,6 +219,7 @@ describe("SlateRegisterForm (C36 / WP-A1)", () => {
 		);
 		expect(JSON.parse((createCall?.[1] as { body: string }).body)).toEqual({
 			bitmovinAccountId: ACCOUNT_ID,
+			inspectionId: "insp-1",
 			content: {
 				name: "brb",
 				source: {
@@ -370,8 +372,55 @@ describe("SlateRegisterForm (C36 / WP-A1)", () => {
 			{ timeout: 8000 },
 		);
 		expect(calls).toBeGreaterThanOrEqual(2);
+		const polls = apiFetch.mock.calls.filter(
+			([url]) => url === `${BASE}/preflight`,
+		);
+		expect(JSON.parse(polls[1]?.[1].body)).toMatchObject({
+			inspectionId: "insp-1",
+		});
 	});
 
+	it("requires an explicit new check after terminal delivery failure", async () => {
+		let calls = 0;
+		mockApis({
+			preflight: () =>
+				++calls === 1
+					? {
+							status: "DONE",
+							inspectionId: "insp-A",
+							code: "QUEUE_DELIVERY_FAILED",
+							verdict: "UNVERIFIED",
+							inputPath: OK_VERDICT.inputPath,
+						}
+					: { ...OK_VERDICT, inspectionId: "insp-B" },
+		});
+		const user = userEvent.setup();
+		renderForm();
+		await pickFile(user);
+		await user.click(
+			screen.getByRole("button", { name: "Check compatibility" }),
+		);
+		expect(
+			await screen.findByText(/The inspection was not delivered/),
+		).toBeInTheDocument();
+		const button = screen.getByRole("button", { name: "Register content" });
+		expect(button).toBeDisabled();
+		await user.click(screen.getByRole("button", { name: "Check again" }));
+		await waitFor(() => expect(button).toBeEnabled());
+		const polls = apiFetch.mock.calls.filter(
+			([url]) => url === `${BASE}/preflight`,
+		);
+		expect(JSON.parse(polls[1]?.[1].body)).toMatchObject({
+			inspectionId: "insp-A",
+			reselect: true,
+		});
+		await user.click(button);
+		await waitFor(() =>
+			expect(
+				JSON.parse(apiFetch.mock.calls.find(([url]) => url === BASE)?.[1].body),
+			).toMatchObject({ inspectionId: "insp-B" }),
+		);
+	});
 	it("changing the picked file disarms the previous verdict", async () => {
 		mockApis();
 		const user = userEvent.setup();

@@ -73,7 +73,13 @@ configured feeder and shutdown budget.
 
 The Live verifier requests `PRIVATE` for AWS S3 media and manifests. Use
 `--live-public-read` only for intentional public playback with non-sensitive
-test media. On S3, Live-to-VOD requests public access only if all recorded
+test media. This flag also approves public S3 mirrors in the selected plan.
+The verifier binds the [mirror acknowledgement](LIVE-MIRROR-ACCESS.md) to the
+final rewritten destinations and the actor and organization from its v1
+reservation. Without that identity, a public mirror run stops before creation.
+An explicit PRIVATE mirror stays private even with the flag.
+
+On S3, Live-to-VOD requests public access only if all recorded
 Live manifests for the same output and format explicitly requested it.
 Otherwise it requests `PRIVATE`. Check stored object ACLs separately.
 
@@ -84,6 +90,47 @@ uses a different storage provider. The private default does not propagate
 to mirrors without ACL support. Explicit public delivery settings for
 other providers remain unchanged. For recordings started before the
 upgrade, lookup uses the original request, even if it omitted the ACL.
+
+### Live execution and recovery
+
+The runner uses one native S3 test bucket. It rejects mirror plans that map
+two destinations to the same bucket after rewriting. A single stored object
+cannot establish two independent deliveries. Choose a supported scenario
+with separate storage destinations.
+
+Deploy the web and worker services with the same Live verification protocol.
+The runner confirms its tenant and scenario reservation with
+`GET /api/live-channels/verification/v1?verificationId=<intent-id>` before
+creating the channel. Its versioned POST creates the channel, requests a file
+input or recording, or stops an owned resource. Channel creation already
+schedules the first airing. A 404 during rollout blocks verification. Restore
+the matching web service before recovery. Never retry these writes through
+the ordinary operator routes.
+
+Use the scenario's `liveCleanup.execution` in the report or the matching
+`resourceIntents[].events` in an incomplete run. `LIVE_BOUND` identifies the
+original channel, airing, encoding and stop generation. `LIVE_PREPARED` gives
+the request ID and body digest. `LIVE_ACCEPTED` adds the issued feeder or
+recording attempt ID. To inspect a missing reply, add
+`&requestId=<original-request-id>` to the GET above. Compare the returned
+target and request digest with the ledger. A missing ID or unreadable
+receipt leaves cleanup unresolved. Keep the intent open and investigate the
+original queue and provider state without issuing a second request.
+
+The feeder ID is reserved before the queue acknowledges the start. For a
+lost reply, require `dispatch` to be `QUEUED` or `CLAIMED` on the matching
+receipt. A database ID alone cannot confirm delivery. For both LOOP and ONCE,
+a stop before the first worker claim can yield `stoppedBeforeClaim`.
+This can establish cleanup only when the queue is drained and the recorded
+session and airing match. It supplies no evidence of playback. A process
+that started still requires a recorded `processGoneAt`.
+
+A recording must finish on its original airing and attempt. Cleanup checks
+all feeder pages against the same list generation and count, including a
+closing read. Every accepted feeder must be present, stopped, proven gone
+and free of queued work. An unknown observation or conflicting identity
+blocks approval. Recovery reads the original ledger. Historical reports
+without this proof cannot supply a reusable Live PASS.
 
 For a single pass, add `--live-feed-seconds 45 --live-feed-once` to the selected
 Live run. Stage a longer `VERIFY_SOURCE_OBJECT` (for example, 90 seconds of
@@ -103,13 +150,15 @@ MSL-only destinations do not qualify.
 The feed window starts before submitting the Feeder request and includes
 download and packet inspection. The verifier initiates teardown at the
 deadline even when the request or a storage read is pending. If the response
-has no session ID, teardown uses the channel. `liveFeed.fedSeconds` measures
+has no session ID, teardown checks the original request ledger and stops
+only bound resources. `liveFeed.fedSeconds` measures
 playback from the first push to the observed stop or verified EOF. A stop
 delay of up to five seconds counts toward playback.
 
 The second media observation starts at least ten seconds after the first
 completes. Both reads must finish by the proven playback end, even if the
-EOF notification arrives later. An incomplete observation, a late or
+EOF notification arrives later. The final source digest, location, size and
+object version must match the first confirmed playback observation. An incomplete observation, a late or
 unconfirmed stop, or missing source or media evidence makes the run INVALID
 and skips Live-to-VOD. The verifier checks the channel and airing identities
 before attributing an error. A confirmed ERROR during provisioning or the

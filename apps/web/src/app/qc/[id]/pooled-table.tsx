@@ -177,6 +177,19 @@ export function PooledTable({ results }: { results: VmafResultDetail[] }) {
 													)}
 												</span>
 											</span>
+											{r.comparison?.reference?.height &&
+											r.renditionRef.height &&
+											r.renditionRef.height > 0 ? (
+												<div className="text-xs tabular-nums text-zinc-400">
+													{r.renditionRef.height}p →{" "}
+													{r.comparison.reference.height}p ·{" "}
+													{(
+														r.comparison.reference.height /
+														r.renditionRef.height
+													).toFixed(2)}
+													×
+												</div>
+											) : null}
 											<LocalExecutionSummary execution={r.localExecution} />
 										</td>
 										<ScoreTd value={p.mean} />

@@ -8,7 +8,8 @@ vi.mock("@/lib/api", async (original) => ({
 	...(await original<Record<string, unknown>>()),
 	apiFetch: (...args: unknown[]) => apiFetch(...args),
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
 import { CaptureVmafPanel } from "./capture-vmaf-panel";
 
@@ -99,4 +100,22 @@ it("blocks capture when a cached feeder list fails to refresh", async () => {
 	expect(
 		screen.queryByText(/No attached pseudo-live feeder/),
 	).not.toBeInTheDocument();
+});
+
+it("opens the original QC report after an unconfirmed queue acknowledgement", async () => {
+	apiFetch.mockImplementation(async (_url, opts) =>
+		opts?.method === "POST"
+			? { id: "retained", status: "PENDING", code: "QUEUE_ACK_UNCONFIRMED" }
+			: { items: [{ id: "session", status: "PUSHING" }] },
+	);
+	renderWithQuery(
+		<CaptureVmafPanel channelId="channel" channelStatus="RUNNING" />,
+	);
+	const button = screen.getByRole("button", { name: "Capture VMAF" });
+	await waitFor(() => expect(button).toBeEnabled());
+	await userEvent.click(button);
+	await waitFor(() => expect(push).toHaveBeenCalledWith("/qc/retained"));
+	expect(
+		apiFetch.mock.calls.filter(([, opts]) => opts?.method === "POST"),
+	).toHaveLength(1);
 });

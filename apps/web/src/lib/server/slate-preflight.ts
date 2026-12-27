@@ -1,5 +1,6 @@
 import "server-only";
 import type BitmovinApi from "@bitmovin/api-sdk";
+import type { GenericS3Input } from "@bitmovin/api-sdk";
 import {
 	compareSlateCompatibility,
 	decideSlatePreparation,
@@ -7,7 +8,7 @@ import {
 	heartbeatIngestMedia,
 	isSlateSupportedProvider,
 	type MediaAttributes,
-	masterKeyFromEnv,
+	matchesExpectedAzureAccount,
 	normalizeSlateInputPath,
 	type ProbeResult,
 	parseMediaAttributes,
@@ -15,14 +16,16 @@ import {
 	type SlateSource,
 	slateConversionDestination,
 	slateImageDifference,
+	slateS3InputEndpoint,
 } from "@bitovp/core";
-import { INSPECTION_SELECT } from "@/app/storage/inspect-shared";
+import type { CredentialSummary, SlateReceipt } from "@bitovp/db";
+import { fileQcStorageNamespace } from "@bitovp/storage";
 import type {
 	SlatePreflightDto,
 	SlatePreflightStandDown,
 } from "@/lib/live-runtime/schemas";
 import type { ServerContext } from "./context";
-import { getStorageInspectQueue } from "./queue";
+import { inspectSlate, slateHistory } from "./slate-inspection";
 import { browserForCredentialId } from "./storage";
 
 /**
@@ -59,7 +62,7 @@ export type SlatePreflightRequest =
 	| { kind: "source"; source: SlateSource }
 	| { kind: "input"; inputId: string; inputPath: string };
 
-export type SlatePreflightOutcome =
+type PreflightResult =
 	| { status: "PENDING"; dto: SlatePreflightDto }
 	| { status: "OK"; dto: SlatePreflightDto; candidate: SlateSource | null }
 	| {
@@ -74,6 +77,11 @@ export type SlatePreflightOutcome =
 			dto: SlatePreflightDto;
 			candidate: SlateSource | null;
 	  };
+
+export type SlatePreflightOutcome = PreflightResult & {
+	verify?: () => Promise<boolean>;
+	receipt?: SlateReceipt;
+};
 
 /** The plain sentence a stood-down verdict carries — one spelling everywhere. */
 export function unverifiedSummary(
@@ -121,40 +129,110 @@ export async function loadSlateIngestReference(
 	return heartbeatIngestMedia(channel?.lastHeartbeat ?? null);
 }
 
-/**
- * The bucket a Bitmovin file-storage input reads from, by input type. Only the
- * types a slate credential can be vaulted for are resolved; an ingest input
- * (RTMP/SRT/ZIXI), an HTTPS input or an unknown type has no bucket to probe.
- */
-export async function resolveInputBucket(
+type StorageInput = {
+	bucket: string;
+	matches: (
+		ctx: ServerContext,
+		credential: CredentialSummary,
+	) => boolean | Promise<boolean>;
+};
+
+/** A generic endpoint can serve multiple private namespaces under the same
+ * bucket name. Compare the account in memory only, never in a DTO or receipt. */
+async function matchesGenericS3(
+	ctx: ServerContext,
+	credential: CredentialSummary,
+	input: GenericS3Input,
+) {
+	const { provider } = credential;
+	if (
+		(provider !== "GENERIC_S3" &&
+			provider !== "AKAMAI_OBJECT_STORAGE" &&
+			provider !== "OCI_OBJECT_STORAGE") ||
+		!input.host ||
+		!input.accessKey ||
+		typeof input.ssl !== "boolean" ||
+		(input.accessStyle !== "PATH" && input.accessStyle !== "VIRTUAL_HOSTED")
+	)
+		return false;
+	const config = (credential.config ?? {}) as Record<string, unknown>;
+	const endpoint = slateS3InputEndpoint(provider, config);
+	// Compare the provider's effective port even when it was omitted at creation.
+	if (
+		!endpoint ||
+		endpoint.host !== input.host.toLowerCase() ||
+		endpoint.ssl !== input.ssl ||
+		endpoint.port !== (input.port ?? 8000) ||
+		endpoint.accessStyle !== input.accessStyle ||
+		(input.signingRegion && input.signingRegion !== endpoint.signingRegion)
+	)
+		return false;
+	const auth = await ctx.credentials.revealVersioned(credential.id);
+	return (
+		auth.provider === provider &&
+		auth.updatedAt.getTime() === credential.updatedAt.getTime() &&
+		JSON.parse(auth.secret)?.accessKeyId === input.accessKey
+	);
+}
+
+/** A readable bucket alone is not proof of the provider's object location. */
+async function resolveInputBucket(
 	api: BitmovinApi,
 	inputId: string,
-): Promise<{ bucket: string } | { bucket: null; reason: string }> {
+): Promise<StorageInput | { bucket: null; reason: string }> {
 	const typed = await api.encoding.inputs.type.get(inputId);
 	const type = String(typed.type ?? "");
 	switch (type) {
 		case "S3": {
 			const input = await api.encoding.inputs.s3.get(inputId);
+			// S3 bucket names are unique within an AWS partition, not across
+			// China, GovCloud and standard AWS deployments.
+			const partition = fileQcStorageNamespace({
+				provider: "AWS_S3",
+				config: {
+					region: input.cloudRegion?.toLowerCase().replaceAll("_", "-"),
+				},
+			});
 			return input.bucketName
-				? { bucket: input.bucketName }
+				? {
+						bucket: input.bucketName,
+						matches: (_, { provider, config }) =>
+							provider === "AWS_S3" &&
+							fileQcStorageNamespace({
+								provider,
+								config: config as Record<string, unknown>,
+							}) === partition,
+					}
 				: { bucket: null, reason: "S3 input carries no bucketName" };
 		}
 		case "GENERIC_S3": {
 			const input = await api.encoding.inputs.genericS3.get(inputId);
 			return input.bucketName
-				? { bucket: input.bucketName }
+				? {
+						bucket: input.bucketName,
+						matches: (ctx, credential) =>
+							matchesGenericS3(ctx, credential, input),
+					}
 				: { bucket: null, reason: "Generic S3 input carries no bucketName" };
 		}
 		case "GCS": {
 			const input = await api.encoding.inputs.gcs.get(inputId);
 			return input.bucketName
-				? { bucket: input.bucketName }
+				? {
+						bucket: input.bucketName,
+						matches: (_, credential) => credential.provider === "GCS_HMAC",
+					}
 				: { bucket: null, reason: "GCS input carries no bucketName" };
 		}
 		case "AZURE": {
 			const input = await api.encoding.inputs.azure.get(inputId);
 			return input.container
-				? { bucket: input.container }
+				? {
+						bucket: input.container,
+						matches: (_, credential) =>
+							!!input.accountName &&
+							matchesExpectedAzureAccount(input.accountName, credential),
+					}
 				: { bucket: null, reason: "Azure input carries no container" };
 		}
 		default:
@@ -165,87 +243,45 @@ export async function resolveInputBucket(
 	}
 }
 
-/**
- * Which vaulted credential can read this object? Bounded, sequential, and
- * asks for exactly the key (`prefix = key, limit 1`) — "may I read this", not
- * "what is in here". A credential-level refusal says nothing about the bucket
- * and is skipped like a bucket-level one.
- */
-export async function findCredentialForObject(
+/** Preserve the legacy stand-down for an empty vault or an unreadable
+ * object. A different storage location cannot stand in for that object. */
+async function findCredentialForObject(
 	ctx: ServerContext,
-	bucket: string,
+	input: StorageInput,
 	key: string,
-): Promise<string | null> {
-	const candidates = (await ctx.credentials.list())
-		.filter((c) => isSlateSupportedProvider(c.provider))
-		.slice(0, LEGACY_CREDENTIAL_SEARCH_CAP);
+	boundId?: string,
+): Promise<CredentialSummary | "mismatch" | null> {
+	const candidates = boundId
+		? [await ctx.credentials.get(boundId)]
+		: (await ctx.credentials.list()).filter((c) =>
+				isSlateSupportedProvider(c.provider),
+			);
+	// Only a compatible storage location consumes a remote probe.
+	let probes = 0;
 	for (const candidate of candidates) {
+		if (probes >= LEGACY_CREDENTIAL_SEARCH_CAP) break;
 		let browser: Awaited<ReturnType<typeof browserForCredentialId>> = null;
 		try {
-			browser = await browserForCredentialId(ctx, candidate.id);
-			if (!browser) {
-				continue;
-			}
-			const page = await browser.listObjects({ bucket, prefix: key, limit: 1 });
-			if (page.objects.some((object) => object.key === key)) {
-				return candidate.id;
-			}
+			if (!candidate || !(await input.matches(ctx, candidate))) continue;
+			if (boundId) return candidate;
+			probes += 1;
+			browser = await browserForCredentialId(ctx, candidate.id, undefined, {
+				expectedCredential: candidate,
+			});
+			if (!browser) continue;
+			const page = await browser.listObjects({
+				bucket: input.bucket,
+				prefix: key,
+				limit: 1,
+			});
+			if (page.objects.some((object) => object.key === key)) return candidate;
 		} catch {
-			// Not this one — or not readable at all; either way no evidence.
+			// Missing credentials or a redacted input are not evidence.
 		} finally {
 			browser?.dispose?.();
 		}
 	}
-	return null;
-}
-
-async function latestInspection(ctx: ServerContext, source: SlateSource) {
-	return ctx.prisma.storageInspection.findFirst({
-		where: {
-			credentialId: source.credentialId,
-			bucket: source.bucket,
-			objectKey: source.key,
-		},
-		orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-		select: INSPECTION_SELECT,
-	});
-}
-
-/**
- * Start a storage inspection for the object — the same row + enqueue the
- * storage browser's `POST /api/storage-inspections` performs (jobId = row id
- * dedupes a redelivery; an enqueue failure marks the row ERROR and rethrows).
- */
-export async function startSlateInspection(
-	ctx: ServerContext,
-	source: SlateSource,
-): Promise<string> {
-	// The worker must decrypt the credential to read the object; fail here
-	// rather than leave a row PENDING forever behind a broken MASTER_KEY.
-	masterKeyFromEnv();
-	const row = await ctx.prisma.storageInspection.create({
-		data: {
-			credentialId: source.credentialId,
-			bucket: source.bucket,
-			objectKey: source.key,
-			status: "PENDING",
-		},
-		select: { id: true },
-	});
-	try {
-		await getStorageInspectQueue().add(
-			"storage-inspect",
-			{ storageInspectionId: row.id },
-			{ jobId: row.id, removeOnComplete: 1000, removeOnFail: 1000 },
-		);
-	} catch (enqueueErr) {
-		await ctx.prisma.storageInspection.update({
-			where: { id: row.id },
-			data: { status: "ERROR", error: "Enqueue failed — inspect again" },
-		});
-		throw enqueueErr;
-	}
-	return row.id;
+	return probes === 0 && candidates.length ? "mismatch" : null;
 }
 
 function unverified(
@@ -285,73 +321,139 @@ export async function runSlatePreflight(options: {
 	api: BitmovinApi;
 	channelId: string;
 	request: SlatePreflightRequest;
+	bitmovinAccountId: string;
+	inspectionId?: string;
+	reselect?: boolean;
 }): Promise<SlatePreflightOutcome> {
 	const { ctx, api, channelId, request } = options;
 	const inputPath = normalizeSlateInputPath(
 		request.kind === "source" ? request.source.key : request.inputPath,
 	);
 
+	const history = await slateHistory(
+		ctx,
+		options.bitmovinAccountId,
+		request,
+		inputPath.path,
+	);
+	const refuse = (
+		code: NonNullable<SlatePreflightDto["code"]>,
+		inspectionId = history.receipt?.resourceId,
+	) => {
+		const note =
+			code === "QUEUE_DELIVERY_FAILED"
+				? "The queue did not deliver this inspection. Run a new check."
+				: code === "SLATE_SOURCE_UNVERIFIED"
+					? "The selected file has no readable, stable version."
+					: "Check the selected Slate inspection again before registration.";
+		const result = unverified("INSPECTION_FAILED", note, inputPath, null);
+		return { ...result, dto: { ...result.dto, inspectionId, code } };
+	};
+	if (history.receipt && history.receipt.resourceId !== options.inspectionId)
+		return refuse("SLATE_RECHECK_REQUIRED");
+	if (
+		(!history.receipt && options.inspectionId) ||
+		(history.receipt && !history.row && !options.reselect)
+	)
+		return refuse("SLATE_RESELECT_REQUIRED");
+	const unresolved = (reason: SlatePreflightStandDown, note: string) =>
+		history.receipt
+			? refuse("SLATE_SOURCE_UNVERIFIED")
+			: {
+					...unverified(reason, note, inputPath, null),
+					verify: history.stillUnbound,
+				};
+
 	// 1. Which object?
 	let candidate: SlateSource;
+	let expectedCredential: CredentialSummary | undefined;
+	let verifyInput: (() => Promise<boolean>) | undefined;
 	if (request.kind === "source") {
 		candidate = { ...request.source, key: inputPath.path };
+		const credential = await ctx.credentials.get(candidate.credentialId);
+		if (!credential) return refuse("SLATE_SOURCE_UNVERIFIED");
+		expectedCredential = credential;
 	} else {
 		let resolved: Awaited<ReturnType<typeof resolveInputBucket>>;
 		try {
 			resolved = await resolveInputBucket(api, request.inputId);
 		} catch (err) {
-			return unverified(
+			return unresolved(
 				"INPUT_UNRESOLVED",
 				`the Bitmovin input ${request.inputId} could not be read: ${err instanceof Error ? err.message : String(err)}`,
-				inputPath,
-				null,
 			);
 		}
 		if (resolved.bucket === null) {
-			return unverified(
+			return unresolved(
 				"INPUT_UNRESOLVED",
 				`the Bitmovin input ${request.inputId} names no bucket to probe (${resolved.reason})`,
-				inputPath,
-				null,
 			);
 		}
-		const credentialId = await findCredentialForObject(
+		// A revoked selection cannot fall back to a different credential.
+		const credential = await findCredentialForObject(
 			ctx,
-			resolved.bucket,
+			resolved,
 			inputPath.path,
+			history.row && !options.reselect ? history.row.credentialId : undefined,
 		);
-		if (credentialId === null) {
-			return unverified(
+		if (credential === "mismatch") return refuse("SLATE_SOURCE_UNVERIFIED");
+		if (!credential) {
+			return unresolved(
 				"NO_CREDENTIAL",
 				`no vaulted storage credential can read ${resolved.bucket}/${inputPath.path}, so the clip was not probed`,
-				inputPath,
-				null,
 			);
 		}
-		candidate = { credentialId, bucket: resolved.bucket, key: inputPath.path };
+		expectedCredential = credential;
+		candidate = {
+			credentialId: credential.id,
+			bucket: resolved.bucket,
+			key: inputPath.path,
+		};
+		verifyInput = async () => {
+			try {
+				const current = await resolveInputBucket(api, request.inputId);
+				return (
+					current.bucket === resolved.bucket &&
+					(await current.matches(ctx, credential))
+				);
+			} catch {
+				return false;
+			}
+		};
 	}
 
-	// 2. Its probe — adopt the latest inspection or start one.
-	const latest = await latestInspection(ctx, candidate);
-	if (latest === null || latest.status === "ERROR") {
-		if (latest?.status === "ERROR") {
-			return unverified(
-				"INSPECTION_FAILED",
-				`the object's inspection failed (${latest.error ?? "no reason recorded"}), so its attributes could not be compared`,
-				inputPath,
-				candidate,
-			);
-		}
-		const inspectionId = await startSlateInspection(ctx, candidate);
+	// 2. Poll only the bound inspection. Delivery failures cannot
+	// stand down as a legacy parser failure.
+	const checked = await inspectSlate(
+		ctx,
+		candidate,
+		history,
+		options.reselect === true,
+		expectedCredential,
+	);
+	if (typeof checked === "string") return refuse(checked);
+	const { row: latest, receipt } = checked;
+	const verify = async () =>
+		(await checked.verify()) && (!verifyInput || (await verifyInput()));
+	if (latest.handoffFailure)
+		return refuse(
+			latest.handoffFailure === "QUEUE_DELIVERY_FAILED"
+				? "QUEUE_DELIVERY_FAILED"
+				: "SLATE_SOURCE_UNVERIFIED",
+			latest.id,
+		);
+	if (latest.status === "ERROR") {
+		const result = unverified(
+			"INSPECTION_FAILED",
+			`the object's inspection failed (${latest.error ?? "no reason recorded"}), so its attributes could not be compared`,
+			inputPath,
+			candidate,
+		);
 		return {
-			status: "PENDING",
-			dto: {
-				status: "PENDING",
-				inspectionId,
-				summary: `PENDING: inspection ${inspectionId} started`,
-				candidate,
-				inputPath,
-			},
+			...result,
+			verify,
+			receipt,
+			dto: { ...result.dto, inspectionId: latest.id },
 		};
 	}
 	if (latest.status !== "FINISHED") {
@@ -360,6 +462,7 @@ export async function runSlatePreflight(options: {
 			dto: {
 				status: "PENDING",
 				inspectionId: latest.id,
+				...(checked.unconfirmed && { code: "QUEUE_ACK_UNCONFIRMED" as const }),
 				summary: `PENDING: inspection ${latest.id} is ${latest.status}`,
 				candidate,
 				inputPath,
@@ -422,6 +525,8 @@ export async function runSlatePreflight(options: {
 			: describeMediaDifferences(verdict.differences.filter((d) => d.blocking));
 		return {
 			status: "INCOMPATIBLE",
+			verify,
+			receipt,
 			candidate,
 			image,
 			dto: {
@@ -441,6 +546,8 @@ export async function runSlatePreflight(options: {
 					: "the channel has no ingest reference yet (no heartbeat and no recorded source), so the clip's attributes could not be compared";
 		return {
 			status: "UNVERIFIED",
+			verify,
+			receipt,
 			candidate,
 			dto: {
 				...base,
@@ -456,6 +563,8 @@ export async function runSlatePreflight(options: {
 	// format or channels — "matches the live ingest" alone read as all of it.
 	return {
 		status: "OK",
+		verify,
+		receipt,
 		candidate,
 		dto: {
 			...base,

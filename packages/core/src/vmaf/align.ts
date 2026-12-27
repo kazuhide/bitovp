@@ -1086,16 +1086,14 @@ export function alignLoopedSegments(
 				if (!luma?.included) {
 					confidence =
 						clean.offset === best.offset ? Math.min(confidence, strength) : 0;
-				} else if (strength >= threshold) {
-					// A strong alternative still vetoes luma. If removing
-					// the edge restores agreement, keep the original fit.
-					if (clean.offset === luma.offset) confidence = 0;
 				} else if (luma.isolatedFrame !== undefined) {
 					// This retry already verified both halves without the edge.
-					confidence = 0;
+					if (strength < threshold || clean.offset === luma.offset)
+						confidence = 0;
 				} else if (enriched.verifyLuma) {
-					// Neither signal gets to win on the disputed picture
-					// alone. For direct luma, check the rest of the segment.
+					// Both fits can change phase after dropping the edge.
+					// Keep direct luma only with independent support and
+					// no remaining contradiction from either interior fit.
 					const interior = bestOffsetOverSlice(
 						enriched.outputLuma,
 						enriched.verifyLuma.source,
@@ -1105,10 +1103,14 @@ export function alignLoopedSegments(
 						mask,
 						suspect === start + 1 ? start : end - 1,
 					);
-					if (
-						interior.offset === luma.offset &&
+					const strongLuma =
 						Number.isFinite(interior.dist) &&
-						computeConfidence(interior.ncc, interior.secondNcc) >= threshold
+						computeConfidence(interior.ncc, interior.secondNcc) >= threshold;
+					const strongEnriched = strength >= threshold;
+					if (
+						(strongLuma || strongEnriched) &&
+						(!strongLuma || interior.offset === luma.offset) &&
+						(!strongEnriched || clean.offset === luma.offset)
 					)
 						confidence = 0;
 				}

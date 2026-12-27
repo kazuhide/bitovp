@@ -624,3 +624,31 @@ it("preserves a direct luma match and drift when a weak window needs no isolated
 		true,
 	]);
 });
+
+it("withholds a boundary conflict when the interior fits exchange their winning offsets", () => {
+	const source = Array.from({ length: 60 }, () => ({ yavg: 120, ydif: 40 }));
+	source[5] = { yavg: 120, ydif: 41 };
+	source[8] = { yavg: 120, ydif: 39 };
+	source[29] = { yavg: 80, ydif: 60 };
+	source[40] = { yavg: 122, ydif: 39 };
+	source[45] = { yavg: 118, ydif: 41 };
+	source[59] = { yavg: 120, ydif: 64 };
+	const capture = [...source.slice(30), ...source.slice(0, 30)];
+	capture[5] = { yavg: 120, ydif: 41 };
+	capture[8] = { yavg: 120, ydif: 39 };
+	capture[29] = { yavg: 80, ydif: 84 };
+	// The final picture favours luma 0 and enriched 30. Without it,
+	// interior luma selects 30 and interior motion favours 0.
+	const { alignment, signatureConflict } = alignWithFallback(source, capture, {
+		segmentFrames: 30,
+		mask: source.map(() => false),
+		includeThreshold: LOW_CONFIDENCE_THRESHOLD,
+	});
+	expect(signatureConflict).toBe(true);
+	expect(alignment.includedFrames).toBe(30);
+	expect(alignment.segments).toMatchObject([
+		{ included: false },
+		{ included: true, offset: 30 },
+	]);
+	expect(alignment.drift.detected).toBe(false);
+});

@@ -1060,6 +1060,8 @@ those samples. Use the export for exact frame-level analysis.
   match at an isolated edge extreme must also hold without the transition
   touching that picture. If a conflict disappears when that transition
   is removed, the retained position still needs independent support.
+  Neither fit may confidently indicate a different position without the
+  disputed picture.
   The minimum sample count still uses the full
   segment length. `live.signatureMode` is `enriched` when the fallback
   supplies a match. Confirmed retries retain their `isolatedFrame` marker.

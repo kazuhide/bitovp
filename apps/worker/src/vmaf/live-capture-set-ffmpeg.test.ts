@@ -21,9 +21,9 @@ function hasMediaTools() {
 describe.skipIf(!hasMediaTools())(
 	"measured segment intervals with ffprobe",
 	() => {
-		it("excludes original 25 fps pictures crossing either cut after 30 fps conform", async () => {
+		it("keeps exactly the complete 25 fps pictures and 30 fps slots inside both cuts", async () => {
 			const t = fixture("TS", "HLS", ["a"]);
-			const epoch = NOW - 2875;
+
 			const path = join(t.jobDir, "s0.ts");
 			execFileSync("ffmpeg", [
 				"-v",
@@ -34,7 +34,7 @@ describe.skipIf(!hasMediaTools())(
 				"-i",
 				"testsrc2=size=160x96:rate=25:duration=3",
 				"-vf",
-				"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='eq(n,3)+eq(n,71)'",
+				"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='eq(n,1)+eq(n,3)+eq(n,71)+eq(n,73)'",
 				"-c:v",
 				"libx264",
 				"-threads",
@@ -47,55 +47,66 @@ describe.skipIf(!hasMediaTools())(
 			t.data.delete("out/a/s2.ts");
 			t.data.set("out/a/s0.ts", readFileSync(path));
 			t.listedTimes.set("out/a/s0.ts", new Date(NOW - 200).toISOString());
-			t.data.set(
-				"out/video_500000.m3u8",
-				Buffer.from(
-					`#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:${new Date(epoch).toISOString()}\n#EXTINF:3,\na/s0.ts\n`,
-				),
-			);
-			t.deps.probe = {
-				runner: createNodeProcessRunner(),
-				ffprobePath: "ffprobe",
-				signatureFps: 30,
-			};
-			const clip = clipOf(
-				await t.capture({
-					runStartedAt: NOW - 50000,
-					connectedAt: epoch + 125,
-				}),
-				"a",
-			);
-			const stats = parseSignalstats(
-				execFileSync(
-					"ffmpeg",
-					[
-						"-v",
-						"error",
-						"-nostdin",
-						"-i",
-						clip.clipPath,
-						"-vf",
-						liveSignatureFilter(30),
-						"-an",
-						"-f",
-						"null",
-						"-",
-					],
-					{ encoding: "utf8" },
-				),
-				{ live: true },
-			);
-			expect(stats).toHaveLength(90);
-			expect(
-				stats.flatMap(({ yavg }, i) => (Number(yavg) < 75 ? [i] : [])),
-			).toEqual([4, 85]);
-			expect(liveAlignmentGrid(clip, 30, 90).activeRange).toEqual({
-				start: 5,
-				end: 85,
-			});
-			const mask = liveCaptureMask(clip.selection, 30, 90);
-			expect(mask.reasons).toContain("capture-frame-rate-conversion");
-			expect(mask.include).toEqual(stats.map((_, i) => i >= 5 && i < 85));
+			// The first cut crosses pictures 3 and 71. Moving it outward
+			// admits the complete pictures 1 and 73, which FFmpeg rounds
+			// into slots 1 and 88. Do not round these pictures away twice.
+			for (const [cutMs, start, end] of [
+				[125, 5, 85],
+				[30, 1, 89],
+			] as const) {
+				const epoch = NOW - 3000 + cutMs;
+				t.data.set(
+					"out/video_500000.m3u8",
+					Buffer.from(
+						`#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:${new Date(epoch).toISOString()}\n#EXTINF:3,\na/s0.ts\n`,
+					),
+				);
+				t.deps.probe = {
+					runner: createNodeProcessRunner(),
+					ffprobePath: "ffprobe",
+					signatureFps: 30,
+				};
+				const clip = clipOf(
+					await t.capture({
+						runStartedAt: NOW - 50000,
+						connectedAt: epoch + cutMs,
+					}),
+					"a",
+				);
+				const stats = parseSignalstats(
+					execFileSync(
+						"ffmpeg",
+						[
+							"-v",
+							"error",
+							"-nostdin",
+							"-i",
+							clip.clipPath,
+							"-vf",
+							liveSignatureFilter(30),
+							"-an",
+							"-f",
+							"null",
+							"-",
+						],
+						{ encoding: "utf8" },
+					),
+					{ live: true },
+				);
+				expect(stats).toHaveLength(90);
+				expect(
+					stats.flatMap(({ yavg }, i) => (Number(yavg) < 75 ? [i] : [])),
+				).toEqual([1, 4, 85, 88]);
+				expect(liveAlignmentGrid(clip, 30, 90).activeRange).toEqual({
+					start,
+					end,
+				});
+				const mask = liveCaptureMask(clip.selection, 30, 90);
+				expect(mask.reasons).toContain("capture-frame-rate-conversion");
+				expect(mask.include).toEqual(
+					stats.map((_, i) => i >= start && i < end),
+				);
+			}
 		}, 15000);
 		it.each([
 			"FMP4",

@@ -73,6 +73,7 @@ import {
 	referenceList,
 	referencePieceArgs,
 } from "./live-reference";
+import { insertLiveResult } from "./live-result";
 import type {
 	LocalVmafResourceSession,
 	LocalVmafResources,
@@ -489,9 +490,35 @@ export function alignWithFallback(
 	// look perfect. Conflicting phases cannot be used to choose a
 	// reference, vote on the window offset or enter the pooled score.
 	const conflicts = new Set<number>();
+	const motion = (frame: FrameStats) => frame.ydif ?? Number.NaN;
+	const sourceMotion = recovered.length ? sourceStats.map(motion) : [];
+	const hasMotion = sourceMotion.every(Number.isFinite);
 	for (const seg of recovered) {
 		const direct = enrichedAlignment.segments[seg.index];
-		if (direct?.included && direct.offset !== seg.offset)
+		if (direct?.included && direct.offset !== seg.offset) {
+			conflicts.add(seg.index);
+			continue;
+		}
+		// An extreme YAVG can drown out a clear YDIF match in the blend.
+		// Fit only differences between pictures inside this segment. The
+		// first difference spans the previous segment or a clipped epoch.
+		if (!hasMotion) continue;
+		const start = seg.frameStart + 1;
+		const observed = distortedStatsArr.slice(start, seg.frameEnd).map(motion);
+		if (!observed.every(Number.isFinite)) continue;
+		const independent = alignLoopedSegments(sourceMotion, observed, {
+			segmentFrames: observed.length,
+			includeThreshold: Math.max(
+				LOW_CONFIDENCE_THRESHOLD,
+				options.includeThreshold,
+			),
+		});
+		// The local match starts at zero. Project the recovered phase onto
+		// the same first picture before comparing offsets on the source ring.
+		if (
+			independent.includedSegments &&
+			independent.offset !== (seg.offset + start) % sourceMotion.length
+		)
 			conflicts.add(seg.index);
 	}
 	if (conflicts.size)
@@ -1410,46 +1437,44 @@ function createLiveVmafProcessorRun(
 					runSignal.throwIfAborted();
 					await args.assertSource();
 					await assertOwned?.();
-					await deps.prisma.vmafResult.create({
-						data: {
-							vmafJobId: args.vmafJobId,
-							renditionRef: renditionRef(target) as Prisma.InputJsonValue,
-							pooled: pooled as unknown as Prisma.InputJsonValue,
-							framesGzip,
-							// Bind even a spool-only loop to its feeder. Keep object selectors internal.
-							provenance: {
-								/**
-								 * WHICH window this row was captured over.
-								 * The intended window is shared. Actual selected coverage can differ.
-								 */
-								rowEvidence: rowEvidence({
-									geometry: { ...args.referenceGeometry, fps },
-									model: args.model,
-									scoringVersion: args.scoringVersion,
-									stride,
-									frames: parsed.inferredFrameNumbers ? [] : parsed.frames,
-									referenceProbe,
-									distortedProbe,
-									liveFrameCount: distortedFrames,
-								}),
-								captureWindow: window,
-								reference: args.sourceProvenance,
-								liveSource: args.liveSource,
-								alignedReference,
-								referenceSource: args.referenceSource,
-								distorted: {
-									bucket: clip.bucket,
-									keys: clip.keys,
-									objects: clip.objects,
-									segmentCount: clip.segmentCount,
-									container: clip.container,
-									pinned: clip.selection.timing.versionVerified,
-									sha256: clip.sha256,
-									bytes: clip.bytes,
-									captureSelection: clip.selection,
-								},
-							} as unknown as Prisma.InputJsonValue,
-						},
+					await insertLiveResult(deps.prisma, {
+						vmafJobId: args.vmafJobId,
+						renditionRef: renditionRef(target) as Prisma.InputJsonValue,
+						pooled: pooled as unknown as Prisma.InputJsonValue,
+						framesGzip,
+						// Bind even a spool-only loop to its feeder. Keep object selectors internal.
+						provenance: {
+							/**
+							 * WHICH window this row was captured over.
+							 * The intended window is shared. Actual selected coverage can differ.
+							 */
+							rowEvidence: rowEvidence({
+								geometry: { ...args.referenceGeometry, fps },
+								model: args.model,
+								scoringVersion: args.scoringVersion,
+								stride,
+								frames: parsed.inferredFrameNumbers ? [] : parsed.frames,
+								referenceProbe,
+								distortedProbe,
+								liveFrameCount: distortedFrames,
+							}),
+							captureWindow: window,
+							reference: args.sourceProvenance,
+							liveSource: args.liveSource,
+							alignedReference,
+							referenceSource: args.referenceSource,
+							distorted: {
+								bucket: clip.bucket,
+								keys: clip.keys,
+								objects: clip.objects,
+								segmentCount: clip.segmentCount,
+								container: clip.container,
+								pinned: clip.selection.timing.versionVerified,
+								sha256: clip.sha256,
+								bytes: clip.bytes,
+								captureSelection: clip.selection,
+							},
+						} as unknown as Prisma.InputJsonValue,
 					});
 					// Echo the window this rendition actually recorded so the caller can
 					// SEAL the set — the fail-closed check compares every rendition's

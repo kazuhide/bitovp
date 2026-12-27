@@ -25,7 +25,7 @@ export type CaptureTiming = {
 	decodedFrames?: number;
 	/** A source PTS does not occupy its original ordinal on that grid. */
 	cadenceChanged?: boolean;
-	/** Bounds of whole original pictures inside the shared interval. */
+	/** First retained picture PTS and first excluded successor PTS on the shared clock. */
 	completePictures?: { start: number; end: number };
 	ptsStartSec?: number;
 	ptsEndSec?: number;
@@ -265,7 +265,12 @@ export function sealCaptureTiming(
 							? { start: end, end }
 							: {
 									start: (intervals[left] as number) + shift,
-									end: (intervals[right - 1] as number) + shift,
+									// fps changes pictures at the next input PTS. Its
+									// rounded packet duration need not end on that tick.
+									end:
+										right < intervals.length
+											? (intervals[right] as number) + shift
+											: t.ptsEndSec + shift,
 								};
 			}
 		}
@@ -305,12 +310,23 @@ function gridRange(
 	)
 		return null;
 	const origin = t.ptsStartSec + (t.presentationShiftSec ?? 0);
-	const start = Math.max(startSec, t.completePictures?.start ?? startSec);
-	const end = Math.min(endSec, t.completePictures?.end ?? endSec);
-	// Only absorb the six decimal places of ffprobe timestamps.
+	// Whole output slots must fit in the admitted clock interval. Separately
+	// project the original pictures using the fps filter's nearest rounding
+	// after PTS rebasing. Rounding the original start up (or end down) again
+	// can hide a whole picture, e.g. a 40 ms PTS is slot 1 at 30 fps.
+	const epsilon = 0.000002;
+	const pictures = t.completePictures;
+	// At an ambiguous half tick use the later first and earlier last
+	// boundary. ffprobe reports only six decimal places.
+	const first = pictures
+		? Math.floor((pictures.start - origin + epsilon) * fps + 0.5)
+		: 0;
+	const after = pictures
+		? Math.floor((pictures.end - origin - epsilon) * fps + 0.5)
+		: frames;
 	return {
-		start: Math.max(0, Math.ceil((start - origin - 0.000002) * fps)),
-		end: Math.min(frames, Math.floor((end - origin + 0.000002) * fps)),
+		start: Math.max(0, first, Math.ceil((startSec - origin - epsilon) * fps)),
+		end: Math.min(frames, after, Math.floor((endSec - origin + epsilon) * fps)),
 	};
 }
 

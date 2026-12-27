@@ -31,7 +31,11 @@ import { digestNormalizedLoop } from "../feeder/loop-digest";
 import { createNodeProcessRunner } from "../feeder/process-runner";
 import type { ResolvedCredential } from "../orchestrator/executor";
 import { createLiveVmafProcessor, type LiveMetadata } from "./live-processor";
-import { LIVE_FIXTURE_FEEDER, liveSourceFixture } from "./live-source-fixture";
+import {
+	LIVE_FIXTURE_FEEDER,
+	liveSourceFixture,
+	recordLiveResults,
+} from "./live-source-fixture";
 
 /**
  * , end to end with real ffmpeg + libvmaf: a source whose video
@@ -405,12 +409,7 @@ describe.skipIf(!HAVE_TOOLS)(
 						return { ...job };
 					},
 				},
-				vmafResult: {
-					create: async ({ data }: { data: Row }) => {
-						results.push(data);
-						return { id: `r${results.length}`, ...data };
-					},
-				},
+				$executeRaw: recordLiveResults(results),
 				credential: admission.credential,
 				liveChannel: { findUnique: async () => admission.channel },
 				feederSession: { findMany: async () => [admission.feeder] },
@@ -666,12 +665,7 @@ describe.skipIf(!HAVE_TOOLS)(
 							return { ...job };
 						},
 					},
-					vmafResult: {
-						create: async ({ data }: { data: Row }) => {
-							results.push(data);
-							return { id: `r${results.length}`, ...data };
-						},
-					},
+					$executeRaw: recordLiveResults(results),
 					credential: admission.credential,
 					liveChannel: { findUnique: async () => admission.channel },
 					feederSession: { findMany: async () => [admission.feeder] },

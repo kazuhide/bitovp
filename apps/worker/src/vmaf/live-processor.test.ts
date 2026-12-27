@@ -26,7 +26,7 @@ import {
 	spliceDistortedInput,
 	windowFromNow,
 } from "./live-processor";
-import { liveSourceFixture } from "./live-source-fixture";
+import { liveSourceFixture, recordLiveResults } from "./live-source-fixture";
 import {
 	createLocalVmafResources,
 	type LocalVmafResources,
@@ -240,12 +240,6 @@ function setup(
 			return { ...job };
 		}),
 	};
-	const vmafResult = {
-		create: vi.fn(async ({ data }: { data: Row }) => {
-			results.push(data);
-			return { id: `r${results.length}`, ...data };
-		}),
-	};
 	const liveChannel = {
 		findUnique: vi.fn(async () => (channel ? { ...channel } : null)),
 	};
@@ -298,7 +292,7 @@ function setup(
 	const prisma = {
 		credential: fixture.credential,
 		vmafJob,
-		vmafResult,
+		$executeRaw: recordLiveResults(results),
 		liveChannel,
 		feederSession,
 		feederPushAttempt,

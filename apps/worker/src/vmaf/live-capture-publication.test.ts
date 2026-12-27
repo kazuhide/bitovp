@@ -99,13 +99,22 @@ describe("Live publication evidence", () => {
 		["s1.m4s", "generation=55", false],
 		["s1.m4s", "partNumber=2", false],
 		["init.mp4", "versionId=frozen&part%4eumber=1", false],
+		["s1.m4s", "uploadId=U&x-id=ListParts", false],
+		["init.mp4", "uploadId=U&x-id=ListParts", false],
+		["init.mp4", "versionId=frozen&Up%6CoAdID=U", false],
+		["s1.m4s", "tagging&versionId=frozen", false],
+		["init.mp4", "acl=&X-Amz-Signature=token", false],
+		["s1.m4s", "comp=blocklist&sig=token", false],
+		["init.mp4", "comp=tags", false],
 		["init.mp4", "snapshot=frozen", false],
 		["s1.m4s", "versionId=", false],
+		["s1.m4s", "x-id=GetObject&X-Amz-Signature=token", true],
+		["init.mp4", "part=1&comp=video&token=uploadId%3DU", true],
 		["s1.m4s", "versionId=frozen&signature=token", true],
 		["init.mp4", "versionid=froz%65n", true],
 		["s1.m4s", "signature=token#versionId=ignored", true],
 	] as const)("compares HLS %s?%s against the captured version", async (name, query, valid) => {
-		const t = datedHls();
+		const t = datedHls("2026-06-18T20:59:50.000+0900");
 		const playlist = t.data.get(hlsKey)?.toString() ?? "";
 		t.data.set(hlsKey, Buffer.from(playlist.replace(name, `${name}?${query}`)));
 		const clip = clipOf(await t.capture(attempt), "a");
@@ -196,6 +205,8 @@ describe("Live publication evidence", () => {
 	it.each([
 		["?versionId=old", "", false],
 		["?partNumber=2", "", false],
+		["?uploadId=U&amp;x-id=ListParts", "", false],
+		["", "?uploadId=U", false],
 		["", "?versionId=frozen&amp;partNumber=1", false],
 		["", "?versionId=old", false],
 		["?signature=token&amp;generation=99", "", false],

@@ -197,6 +197,13 @@ as a reference estimate. Keep the source and rendition frame rates aligned
 when every delivered picture matters. The common 10-bit luma format used
 to find corresponding frames does not modify the pictures sent for scoring.
 
+New Live results retain the precision used to verify the score when written
+to PostgreSQL. Earlier writes could round a summary value and cause
+`inconsistent-scoring-evidence` even with intact frame data. That issue
+also covers genuine mismatches. Historical rows are left unchanged.
+Keep the diagnostic readings and obtain a new measurement if you need
+a verified score.
+
 ### Post-deployment smoke
 
 Run the check on the deployment host with Node.js 24 or later. Use a

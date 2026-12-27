@@ -2386,7 +2386,7 @@ export const ja = {
 		vmafSegmentNumberRequired:
 			"VMAF キャプチャでは、レンディション {rendition} のセグメント名に %number% が必要です。順序を確認するための制限で、エンコードには引き続きこの命名を利用できます。",
 		vmafFeederRequired:
-			"VMAF キャプチャには比較元となる疑似ライブのファイル入力が必要です。ファイル入力を開始または関連付けてから再実行してください。",
+			"VMAF キャプチャには、今回の放送で接続を確認でき、送出の切り替えがないループ入力が必要です。参照素材と送出履歴を確認してください。",
 		vmafFirstSegmentPending:
 			"対象すべての出力セグメントをまだ確認できません。入力・出力を確認し、少し待って再実行してください。",
 		vmafReadinessUnobservable:

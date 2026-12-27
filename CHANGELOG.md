@@ -12,6 +12,8 @@ before upgrading Web and Workers together. Reload open Live and QC tabs.
 
 ### Fixed
 
+- Bind a Live VMAF capture to its original feed and source version. Preserve the reference pixels during alignment and withhold scores when no sample can be verified.
+- Use the same accepted samples for Live VMAF charts, pooled scores and exports. Keep the full set of readings with exclusion reasons in diagnostic exports.
 - Keep each Live mirror's access choice through draft edits and template reuse. Require confirmation before a mirror can become public.
 - Keep the same inspection or Live VMAF request after a queue acknowledgement is lost. Bind Slate registration to the inspected object version.
 - Bind Live verification, recording and cleanup to the accepted broadcast and request. Leave cleanup unconfirmed when evidence is incomplete.
@@ -19,6 +21,7 @@ before upgrading Web and Workers together. Reload open Live and QC tabs.
 
 ### Changed
 
+- Read [Live VMAF results](./docs/API-USAGE.md#live-vmaf) from `liveResults`. Drain old captures and check worker scratch space before upgrading.
 - Include row-level reference dimensions and measured frame times in VMAF exports when available. Read CSV fields by column name.
 - Update the Web, Worker and local evaluation images to Node.js 24.24.0 and the editing gateway to nginx 1.31.11.
 

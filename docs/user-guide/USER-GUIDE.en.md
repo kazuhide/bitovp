@@ -977,7 +977,7 @@ The detail page groups information into operations, program, input, output, diag
 
 The DNS section lets you view and copy hostnames pointing to the running channel's encoder. Create and delete mappings in the account-level Live settings. These hostnames serve a different purpose from public playback URLs.
 
-If there is a problem, review alerts, broadcast-run history, step logs, the ladder, heartbeat logs and provider diagnostics in order. Live VMAF capture is for a running channel with a file-input source available as the reference. It covers the most recent 10–600 seconds. See Chapter 11 for results and measurement conditions.
+If there is a problem, review alerts, broadcast-run history, step logs, the ladder, heartbeat logs and provider diagnostics in order. Live VMAF capture requires a running channel with one confirmed looping file feed. Request the most recent 10–600 seconds. Review coverage in the export. An unaligned window has no representative score. See Chapter 11 for results and measurement conditions.
 
 ### Stop, startup cancellation, and repeat broadcasts
 

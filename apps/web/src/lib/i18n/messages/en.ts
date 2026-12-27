@@ -2416,7 +2416,7 @@ export const en = {
 		vmafSegmentNumberRequired:
 			"VMAF capture needs %number% in rendition {rendition}'s segment filename to determine segment order. Encoding with this filename is still available.",
 		vmafFeederRequired:
-			"VMAF capture needs a pseudo-live file input as its reference. Start or attach a file input, then capture again.",
+			"VMAF capture requires one confirmed looping file feed for this airing. Check the source version and feed history before retrying.",
 		vmafFirstSegmentPending:
 			"Not every capture target has current segments yet. Check the input and output, wait briefly, then try again.",
 		vmafReadinessUnobservable:
